@@ -419,6 +419,61 @@ def main():
             browser.picture(out / "diff.png")
             assert errors() == "[]", errors()
 
+            # ---- sidebar batch-close workflows: live bar, multi-select with group checkboxes, confirm dialog, hover quick-close, status shelf batch-close
+            for title_part, msg in (("补充单元测试", "看下边界用例"), ("整理周报", "汇总本周改动")):
+                value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes(%s)).click()" % q(title_part))
+                until("document.querySelector('.head-title')?.textContent === %s" % q(title_part), "opened " + title_part)
+                compose(msg)
+                until("!!document.querySelector('.ask-card')", "ask card for " + title_part)
+                press(".ask-card button", "允许")
+                until("document.querySelector('.run-status')?.textContent === '等待消息'", "idle open for " + title_part)
+
+            until("document.querySelector('.side-live-bar')?.textContent.includes('运行对话 3') && document.querySelector('.side-live-bar')?.textContent.includes('关空闲 (3)')",
+                  "sidebar live bar shows 3 endable conversations")
+            browser.picture(out / "side-live-bar.png")
+            # Project context menu exposes project-level batch close
+            value("(n => n.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 220 })))(Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'web-shop').querySelector('.proj-head'))")
+            until("Array.from(document.querySelectorAll('.ctx-item .ctx-label')).some(n => n.textContent === '关闭空闲对话 (2)')", "project menu has idle batch close")
+            value("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+            until("!document.querySelector('.ctx-menu')", "project menu closed")
+            # Thread context menu exposes close-others action
+            value("(n => n.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 300 })))(Array.from(document.querySelectorAll('.th-row')).find(n => n.textContent.includes('结算页')))")
+            until("Array.from(document.querySelectorAll('.ctx-item .ctx-label')).some(n => n.textContent === '结束其它运行对话 (2)')", "thread menu has close others")
+            value("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+            until("!document.querySelector('.ctx-menu')", "thread menu closed")
+            # Enter sidebar multi-select mode -> group checkbox on web-shop -> batch-end dialog with per-item toggle
+            press(".side-live-bar button", "多选")
+            until("!!document.querySelector('.side-batch') && document.querySelectorAll('.grp-check').length >= 2 && document.querySelectorAll('.proj .th-check').length === 3",
+                  "sidebar multi-select mode with group & row checkboxes")
+            value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'web-shop').querySelector('.grp-check').click()")
+            until("document.querySelector('.side-batch-head')?.textContent.includes('已选 2 项')", "group checkbox selected 2 web-shop threads")
+            browser.picture(out / "side-batch.png")
+            press(".side-batch-acts button", "结束 (2)")
+            until("!!document.querySelector('.end-dlg-list') && document.querySelectorAll('.end-dlg-row').length === 2", "batch-end confirmation dialog opened")
+            browser.picture(out / "side-end-dialog.png")
+            value("Array.from(document.querySelectorAll('.end-dlg-row')).find(n => n.textContent.includes('结算页')).querySelector('input').click()")
+            until("Array.from(document.querySelectorAll('.dlg-foot button')).some(b => b.textContent.trim() === '关闭 1 个对话')", "unchecked one thread in dialog")
+            press(".dlg-foot button", "关闭 1 个对话")
+            until("!document.querySelector('.dlg') && !document.querySelector('.side-batch')", "closed selected thread and exited multi-select")
+            until("fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 2)", "2 live terminals remain after batch close")
+            assert value("document.querySelectorAll('.proj .th-row').length") == 3, "closed thread stays listed as saved conversation"
+            # Hover quick-close button on idle-open row closes immediately without confirmation dialog
+            value("Array.from(document.querySelectorAll('.th-row-wrap.has-end')).find(n => n.textContent.includes('整理周报')).querySelector('.th-end-btn').click()")
+            until("!document.querySelector('.dlg') && fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 1)",
+                  "quick-close ended idle-open thread without modal")
+            # Status shelf batch close for remaining open thread
+            press(".view-switch button", "按状态")
+            until("Array.from(document.querySelectorAll('.status-shelf .shelf-act')).some(b => b.textContent.trim() === '全部关闭')", "open status shelf exposes batch close")
+            press(".status-shelf .shelf-act", "全部关闭")
+            until("!!document.querySelector('.end-dlg-list') && document.querySelectorAll('.end-dlg-row').length === 1", "shelf batch-end dialog opened")
+            press(".dlg-foot button", "关闭 1 个对话")
+            until("!document.querySelector('.dlg') && fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 0)",
+                  "all live terminals closed via status shelf")
+            press(".view-switch button", "按项目")
+            until("!document.querySelector('.side-live-bar') && document.querySelectorAll('.proj .th-row').length === 3",
+                  "live bar hidden when no running threads remain and all 3 saved threads kept")
+            assert errors() == "[]", errors()
+
             # ---- a compact desktop window (e.g. half-screen / high-DPI): sidebar and main console stay side by side
             browser.open(origin + "/console/", "document.querySelectorAll('.proj .th-row').length >= 3", "the console, compact desktop", width=780, height=700, deviceScaleFactor=1, mobile=False)
             assert value("getComputedStyle(document.querySelector('.col-side')).display") != "none"

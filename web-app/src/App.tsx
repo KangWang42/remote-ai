@@ -23,6 +23,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { ContextMenu, SEP, type MenuItem, type MenuState } from './components/ContextMenu';
 import { Dialog } from './components/Dialog';
 import { DiffView } from './components/DiffView';
+import { EndThreadsDialog } from './components/EndThreadsDialog';
 import { FilePreviewBody } from './components/FileExplorer';
 import { HandoffDialog } from './components/HandoffDialog';
 import { Home, type HomeView } from './components/Home';
@@ -72,8 +73,11 @@ export function App() {
   // the conversation in view: by its key, and by its terminal while its tool has not named it yet
   const [sel, setSel] = useState<{ key: string; terminal: string }>({ key: '', terminal: '' });
   const [split, setSplit] = useState('');
+  const [sideSelect, setSideSelect] = useState(false);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [lastPick, setLastPick] = useState('');
+  const [endConfirm, setEndConfirm] = useState<{ title: string; threads: Thread[]; skipped: number } | null>(null);
+  const [endingBatch, setEndingBatch] = useState(false);
 
   const [inspector, setInspector] = useState(() => window.innerWidth >= 1180);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('changes');
@@ -349,8 +353,17 @@ export function App() {
       hint: '记录会保留',
       danger: true,
       disabled: end.ok ? false : end.why,
-      run: () => window.confirm(`结束“${t.title}”？对话记录会保留，之后可以接着聊。`) && attempt(() => act.end(t), '已结束'),
+      run: () => quickEndThread(t),
     });
+    const otherEndable = model.all.filter((x) => x.key !== t.key && canEnd(x).ok);
+    if (otherEndable.length > 0) {
+      items.push({
+        label: `结束其它运行对话 (${otherEndable.length})`,
+        hint: '保留当前，记录均保留',
+        danger: true,
+        run: () => requestBatchEnd(otherEndable, '结束其它运行对话'),
+      });
+    }
     items.push(SEP);
     if (t.record) items.push({ label: t.pinned ? '取消置顶' : '置顶', run: () => attempt(() => act.mark(t, { pinned: !t.pinned })) });
     if (t.needs === 'done' || t.needs === 'failed') items.push({ label: '标为已读', run: () => markSeen([t]) });
@@ -359,19 +372,97 @@ export function App() {
     return items;
   };
 
+  const requestBatchEnd = (many: Thread[], title?: string) => {
+    const endable = many.filter((t) => canEnd(t).ok);
+    if (endable.length === 0) {
+      say('所选对话没有可结束的运行项', true);
+      return;
+    }
+    const skipped = many.length - endable.length;
+    const allIdle = endable.every((t) => !t.busy && t.needs !== 'confirm');
+    setEndConfirm({
+      title: title || (endable.length === 1 ? `结束“${endable[0].title}”` : allIdle ? '批量关闭空闲对话' : '批量结束运行对话'),
+      threads: endable,
+      skipped,
+    });
+  };
+
+  const executeBatchEnd = async (targets: Thread[]) => {
+    if (targets.length === 0 || endingBatch) return;
+    setEndingBatch(true);
+    const succeeded: string[] = [];
+    const failed: Thread[] = [];
+    try {
+      await runPool(targets, 5, async (t) => {
+        try {
+          await act.end(t);
+          succeeded.push(t.key);
+        } catch {
+          failed.push(t);
+        }
+      });
+      setEndConfirm(null);
+      if (failed.length === 0) {
+        setPicked({});
+        setSideSelect(false);
+        const allIdle = targets.every((t) => !t.busy && t.needs !== 'confirm');
+        say(
+          targets.length === 1
+            ? `${allIdle ? '已关闭' : '已结束'}“${targets[0].title}”，记录已保留`
+            : `${allIdle ? '已关闭' : '已结束'} ${targets.length} 个对话，记录已保留`,
+        );
+      } else {
+        setPicked(Object.fromEntries(failed.map((t) => [t.key, true])));
+        say(`${succeeded.length} 个已结束，${failed.length} 个未能结束`, true);
+      }
+      refresh();
+    } finally {
+      setEndingBatch(false);
+    }
+  };
+
+  const quickEndThread = (t: Thread) => {
+    if (!canEnd(t).ok) return;
+    if (!t.busy && t.needs !== 'confirm') {
+      attempt(async () => {
+        await act.end(t);
+        setPicked((prev) => {
+          if (!prev[t.key]) return prev;
+          const next = { ...prev };
+          delete next[t.key];
+          return next;
+        });
+      }, `已关闭“${t.title}”，记录已保留`);
+      return;
+    }
+    requestBatchEnd([t], '结束运行中的对话');
+  };
+
   const runBatchAction = (action: 'stop' | 'read' | 'archive' | 'end', many: Thread[]) => {
     if (many.length === 0) return;
     if (action === 'read') {
       markSeen(many);
       setPicked({});
+      setSideSelect(false);
       say(`已将 ${many.length} 个对话标为已读`);
+      return;
+    }
+    if (action === 'end') {
+      requestBatchEnd(many);
       return;
     }
     const all = (list: Thread[], work: (t: Thread) => Promise<unknown>, done: string) =>
       attempt(async () => {
-        const results = await Promise.allSettled(list.map(work));
-        const failed = results.filter((r) => r.status === 'rejected').length;
+        let failed = 0;
+        await runPool(list, 5, async (t) => {
+          try {
+            await work(t);
+          } catch {
+            failed++;
+          }
+        });
         setPicked({});
+        setSideSelect(false);
         if (failed) throw new Error(`${list.length - failed} 个完成，${failed} 个没有完成`);
       }, done);
     if (action === 'stop') {
@@ -380,11 +471,6 @@ export function App() {
     } else if (action === 'archive') {
       const archivable = many.filter((t) => canArchive(t).ok);
       if (archivable.length) all(archivable, (t) => act.mark(t, { hidden: true, pinned: false }), '已归档');
-    } else if (action === 'end') {
-      const endable = many.filter((t) => canEnd(t).ok);
-      if (endable.length && window.confirm(`结束 ${endable.length} 个对话？记录会保留。`)) {
-        all(endable, act.end, '已结束');
-      }
     }
   };
 
@@ -411,7 +497,10 @@ export function App() {
 
   const projectMenu = (name: string): MenuItem[] => {
     const info = device?.projects?.find((p) => p.name === name);
-    return [
+    const projThreads = model.all.filter((t) => t.project === name);
+    const projEndable = projThreads.filter((t) => canEnd(t).ok);
+    const projIdleEndable = projEndable.filter((t) => !t.busy && t.needs !== 'confirm');
+    const items: MenuItem[] = [
       { label: '新建对话', run: () => newThread(name) },
       { label: '打开终端', run: () => attempt(async () => {
           const id = await act.openShell(name);
@@ -421,6 +510,26 @@ export function App() {
       SEP,
       { label: '查看改动', run: () => (setBrowse(name), setInspectorTab('changes'), setInspector(true)) },
       { label: '浏览文件', run: () => (setBrowse(name), setInspectorTab('files'), setInspector(true)) },
+    ];
+    if (projEndable.length > 0) {
+      items.push(SEP);
+      if (projIdleEndable.length > 0) {
+        items.push({
+          label: `关闭空闲对话 (${projIdleEndable.length})`,
+          hint: '记录会保留',
+          run: () => requestBatchEnd(projIdleEndable, `关闭“${name}”中的空闲对话`),
+        });
+      }
+      if (projEndable.length !== projIdleEndable.length) {
+        items.push({
+          label: `结束全部运行对话 (${projEndable.length})`,
+          hint: '记录会保留',
+          danger: true,
+          run: () => requestBatchEnd(projEndable, `结束“${name}”下的运行对话`),
+        });
+      }
+    }
+    items.push(
       SEP,
       {
         label: pinned[name] ? '取消置顶' : '置顶',
@@ -439,14 +548,15 @@ export function App() {
         disabled: info?.fixed && !features.includes('projects') ? '写在电脑端配置文件里' : false,
         run: () => window.confirm(`把“${name}”从项目列表里移除？文件夹和对话记录都不会删除。`) && attempt(() => terminalOp({ action: 'project_remove', name }), '已移除'),
       },
-    ];
+    );
+    return items;
   };
 
   const showMenu = (items: MenuItem[], e: MouseEvent) => setMenu({ x: e.clientX, y: e.clientY, items });
 
-  const pick = (t: Thread, range: boolean) => {
+  const pick = (t: Thread, range: boolean, visibleOrder?: string[]) => {
     if (range && lastPick) {
-      const order = model.all.map((x) => x.key);
+      const order = visibleOrder && visibleOrder.length > 0 ? visibleOrder : model.all.map((x) => x.key);
       const [a, b] = [order.indexOf(lastPick), order.indexOf(t.key)].sort((x, y) => x - y);
       if (a >= 0 && b >= 0) {
         setPicked((prev) => ({ ...prev, ...Object.fromEntries(order.slice(a, b + 1).map((k) => [k, true])) }));
@@ -458,6 +568,21 @@ export function App() {
       const next = { ...prev };
       if (next[t.key]) delete next[t.key];
       else next[t.key] = true;
+      return next;
+    });
+  };
+
+  const pickMany = (keys: string[], mode: 'replace' | 'add' | 'remove' = 'replace') => {
+    if (mode === 'replace') {
+      setPicked(Object.fromEntries(keys.map((k) => [k, true])));
+      return;
+    }
+    setPicked((prev) => {
+      const next = { ...prev };
+      for (const k of keys) {
+        if (mode === 'add') next[k] = true;
+        else delete next[k];
+      }
       return next;
     });
   };
@@ -490,6 +615,13 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !menu && !palette && !settings && !adding && !handoff && !endConfirm) {
+        if (sideSelect || Object.keys(picked).length > 0) {
+          setSideSelect(false);
+          setPicked({});
+          return;
+        }
+      }
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
         if (e.key === '[') {
           e.preventDefault();
@@ -710,13 +842,21 @@ export function App() {
           activeNav={activeNav}
           autoCount={autoCount}
           groupMode={groupMode}
+          selectMode={sideSelect}
           picked={picked}
           connected={connected}
           route={routeName(device)}
           onGroupMode={changeGroupMode}
+          onSelectMode={(on) => {
+            setSideSelect(on);
+            if (!on) setPicked({});
+          }}
           onOpen={open}
           onPick={pick}
+          onPickMany={pickMany}
           onClearPicked={() => setPicked({})}
+          onQuickEnd={quickEndThread}
+          onRequestBatchEnd={requestBatchEnd}
           onBatchAction={runBatchAction}
           onThreadMenu={(t, e) => showMenu(threadMenu(t), e)}
           onProjectMenu={(name, e) => showMenu(projectMenu(name), e)}
@@ -869,11 +1009,40 @@ export function App() {
             { label: '多 AI 协作列表', run: openTeamsHome },
             { label: '定时与接力任务', run: openAutomationsHome },
             { label: `切换侧栏分组：${groupMode === 'project' ? '按状态' : '按项目'}`, run: () => changeGroupMode(groupMode === 'project' ? 'status' : 'project') },
+            { label: sideSelect ? '退出侧栏多选管理' : '侧栏多选管理对话', run: () => setSideSelect((v) => { if (v) setPicked({}); return !v; }) },
+            ...(() => {
+              const allEndable = model.all.filter((t) => canEnd(t).ok);
+              const idleEndable = allEndable.filter((t) => !t.busy && t.needs !== 'confirm');
+              const extra: Array<{ label: string; run: () => void }> = [];
+              if (idleEndable.length > 0) {
+                extra.push({
+                  label: `关闭全部空闲对话 (${idleEndable.length})`,
+                  run: () => requestBatchEnd(idleEndable, '关闭空闲对话'),
+                });
+              }
+              if (allEndable.length > 0) {
+                extra.push({
+                  label: `结束全部运行对话 (${allEndable.length})`,
+                  run: () => requestBatchEnd(allEndable, '结束全部运行对话'),
+                });
+              }
+              return extra;
+            })(),
             { label: '项目终端', keys: 'Ctrl+J', run: () => setTermOpen((v) => !v) },
             { label: '变更与文件', keys: 'Ctrl+B', run: () => setInspector((v) => !v) },
             { label: '添加项目文件夹', run: addProject },
             { label: '设置', run: () => setSettings(true) },
           ]}
+        />
+      )}
+      {endConfirm && (
+        <EndThreadsDialog
+          title={endConfirm.title}
+          threads={endConfirm.threads}
+          skipped={endConfirm.skipped}
+          busy={endingBatch}
+          onClose={() => !endingBatch && setEndConfirm(null)}
+          onConfirm={executeBatchEnd}
         />
       )}
       {adding && (
@@ -989,4 +1158,17 @@ function routeName(device: DeviceInfo | null): string {
   if (/^\/c\/[a-f0-9]{20}\//.test(window.location.pathname)) return '公共中转';
   if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return '局域网';
   return device?.routes?.length ? '中转' : '已连接';
+}
+
+async function runPool<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
+  let cursor = 0;
+  const slots = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(
+    Array.from({ length: slots }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        await worker(items[idx]);
+      }
+    }),
+  );
 }

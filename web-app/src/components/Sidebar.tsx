@@ -25,13 +25,18 @@ interface Props {
   activeNav: SideNavSection;
   autoCount: number;
   groupMode: SideGroupMode;
+  selectMode: boolean;
   picked: Record<string, boolean>;
   connected: boolean;
   route: string;
   onGroupMode: (mode: SideGroupMode) => void;
+  onSelectMode: (on: boolean) => void;
   onOpen: (t: Thread) => void;
-  onPick: (t: Thread, range: boolean) => void;
+  onPick: (t: Thread, range: boolean, order?: string[]) => void;
+  onPickMany: (keys: string[], mode?: 'replace' | 'add' | 'remove') => void;
   onClearPicked: () => void;
+  onQuickEnd: (t: Thread) => void;
+  onRequestBatchEnd: (threads: Thread[], title?: string) => void;
   onBatchAction: (action: 'stop' | 'read' | 'archive' | 'end', threads: Thread[]) => void;
   onThreadMenu: (t: Thread, e: MouseEvent) => void;
   onProjectMenu: (name: string, e: MouseEvent) => void;
@@ -127,8 +132,76 @@ export function Sidebar(p: Props) {
     });
   };
 
+  const isIdleEndable = (t: Thread) => canEnd(t).ok && !t.busy && t.needs !== 'confirm';
+  const isActiveEndable = (t: Thread) => canEnd(t).ok && (t.busy || t.needs === 'confirm');
+
+  const pickedList = useMemo(() => p.model.all.filter((t) => p.picked[t.key]), [p.model.all, p.picked]);
+  const pickingActive = p.selectMode || pickedList.length > 0;
+  const pickedStoppable = useMemo(() => pickedList.filter((t) => canStop(t).ok).length, [pickedList]);
+  const pickedArchivable = useMemo(() => pickedList.filter((t) => canArchive(t).ok).length, [pickedList]);
+  const pickedEndable = useMemo(() => pickedList.filter((t) => canEnd(t).ok).length, [pickedList]);
+
+  const allEndable = useMemo(() => p.model.all.filter((t) => canEnd(t).ok), [p.model.all]);
+  const scopedThreads = useMemo(
+    () => (found ? found : p.model.all.filter(matchesFilter)),
+    [found, p.model.all, filter, now],
+  );
+  const scopedEndable = useMemo(() => scopedThreads.filter((t) => canEnd(t).ok), [scopedThreads]);
+  const scopedIdleEndable = useMemo(() => scopedEndable.filter(isIdleEndable), [scopedEndable]);
+  const scopedActiveEndable = useMemo(() => scopedEndable.filter(isActiveEndable), [scopedEndable]);
+
+  const showLiveBar =
+    !pickingActive &&
+    (allEndable.length >= 2 || ((filter === 'running' || filter === 'open') && scopedEndable.length >= 1));
+
+  const visibleOrder: string[] = [];
+  const visibleOrderSet = new Set<string>();
+  const trackOrder = (key: string) => {
+    if (!visibleOrderSet.has(key)) {
+      visibleOrderSet.add(key);
+      visibleOrder.push(key);
+    }
+  };
+
+  const exitSelectMode = () => {
+    p.onClearPicked();
+    p.onSelectMode(false);
+  };
+
+  const toggleGroupPicked = (items: Thread[]) => {
+    if (items.length === 0) return;
+    const allOn = items.every((t) => p.picked[t.key]);
+    p.onPickMany(
+      items.map((t) => t.key),
+      allOn ? 'remove' : 'add',
+    );
+  };
+
+  const groupCheck = (items: Thread[], label: string) => {
+    if (!pickingActive || items.length === 0) return null;
+    const count = items.filter((t) => p.picked[t.key]).length;
+    const allOn = count === items.length;
+    const partial = count > 0 && count < items.length;
+    return (
+      <button
+        type="button"
+        class={`grp-check${allOn ? ' on' : partial ? ' partial' : ''}`}
+        aria-label={allOn ? `取消全选${label}` : `全选${label}（${items.length} 个）`}
+        aria-pressed={allOn}
+        title={allOn ? `取消全选 ${label}` : `全选 ${label}（${items.length} 个）`}
+        onClick={(e) => {
+          e.stopPropagation();
+          toggleGroupPicked(items);
+        }}
+      >
+        {allOn ? '✓' : partial ? '−' : ''}
+      </button>
+    );
+  };
+
   const row = (t: Thread, opts: { withPreview?: boolean; showProject?: boolean } = {}) => {
     const { withPreview = false, showProject = false } = opts;
+    trackOrder(t.key);
     const meta = toolMeta(t.tool);
     const active = p.selectedKey === t.key;
     const picked = !!p.picked[t.key];
@@ -151,60 +224,85 @@ export function Sidebar(p: Props) {
       Boolean(t.needs) ||
       t.busy ||
       t.runtime !== 'idle';
+    const canQuickEnd = !pickingActive && canEnd(t).ok;
 
     return (
-      <button
+      <div
         key={t.key}
-        type="button"
-        class={`th-row${active ? ' active' : ''}${picked ? ' picked' : ''}${todayHit ? ` is-${tier}` : ''}`}
-        onClick={(e) => {
-          if (e.ctrlKey || e.metaKey || e.shiftKey) p.onPick(t, e.shiftKey);
-          else p.onOpen(t);
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          p.onThreadMenu(t, e);
-        }}
-        title={exact ? `${t.title} · ${exact}` : t.title}
+        class={`th-row-wrap${active ? ' active' : ''}${picked ? ' picked' : ''}${canQuickEnd ? ' has-end' : ''}${pickingActive ? ' is-selecting' : ''}`}
       >
-        <span class={`th-dot st-${state}`} aria-hidden="true" />
-        <span class="tool-mark" style={toolBadgeStyle(t.tool)} title={meta.label}>
-          {meta.mono}
-        </span>
-        <span class="th-main">
-          <span class="th-top">
-            <span class="th-title">{t.title}</span>
-            {t.pinned && (
-              <span class="th-pin" title="已置顶" aria-label="已置顶">
-                置顶
-              </span>
-            )}
-            {todayHit && (
-              <span class={`rec-tag is-${tier}`} title={exact ? `今日更新：${exact}` : '今日'}>
-                今日
-              </span>
-            )}
-            <span class={`th-time is-${tier}`} title={exact || undefined}>
-              {formatRelativeTime(t.at, now)}
+        <button
+          type="button"
+          class={`th-row${active ? ' active' : ''}${picked ? ' picked' : ''}${todayHit ? ` is-${tier}` : ''}`}
+          onClick={(e) => {
+            if (pickingActive || e.ctrlKey || e.metaKey || e.shiftKey) p.onPick(t, e.shiftKey, visibleOrder);
+            else p.onOpen(t);
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            p.onThreadMenu(t, e);
+          }}
+          title={exact ? `${t.title} · ${exact}` : t.title}
+        >
+          {pickingActive ? (
+            <span key="check" class={`th-check${picked ? ' on' : ''}`} aria-hidden="true">
+              {picked ? '✓' : ''}
             </span>
+          ) : (
+            <span key="dot" class={`th-dot st-${state}`} aria-hidden="true" />
+          )}
+          <span class="tool-mark" style={toolBadgeStyle(t.tool)} title={meta.label}>
+            {meta.mono}
           </span>
-          {showSub && (statusWord || t.preview || (showProject && projLabel)) ? (
-            <span class="th-sub">
-              {t.needs ? (
-                <span class={`th-need need-${t.needs}`}>{NEED_WORD[t.needs]}</span>
-              ) : t.busy ? (
-                <span class="th-state st-busy">运行中</span>
-              ) : t.runtime !== 'idle' ? (
-                <span class="th-state st-open">{place || '已打开'}</span>
-              ) : null}
-              {showProject && projLabel ? <span class="th-proj-tag">{projLabel}</span> : null}
-              <span class="th-preview">
-                {t.preview || (!t.needs && t.runtime !== 'idle' && !t.busy ? '等待下一条消息' : '')}
+          <span class="th-main">
+            <span class="th-top">
+              <span class="th-title">{t.title}</span>
+              {t.pinned && (
+                <span class="th-pin" title="已置顶" aria-label="已置顶">
+                  置顶
+                </span>
+              )}
+              {todayHit && (
+                <span class={`rec-tag is-${tier}`} title={exact ? `今日更新：${exact}` : '今日'}>
+                  今日
+                </span>
+              )}
+              <span class={`th-time is-${tier}`} title={exact || undefined}>
+                {formatRelativeTime(t.at, now)}
               </span>
             </span>
-          ) : null}
-        </span>
-      </button>
+            {showSub && (statusWord || t.preview || (showProject && projLabel)) ? (
+              <span class="th-sub">
+                {t.needs ? (
+                  <span class={`th-need need-${t.needs}`}>{NEED_WORD[t.needs]}</span>
+                ) : t.busy ? (
+                  <span class="th-state st-busy">运行中</span>
+                ) : t.runtime !== 'idle' ? (
+                  <span class="th-state st-open">{place || '已打开'}</span>
+                ) : null}
+                {showProject && projLabel ? <span class="th-proj-tag">{projLabel}</span> : null}
+                <span class="th-preview">
+                  {t.preview || (!t.needs && t.runtime !== 'idle' && !t.busy ? '等待下一条消息' : '')}
+                </span>
+              </span>
+            ) : null}
+          </span>
+        </button>
+        {canQuickEnd && (
+          <button
+            type="button"
+            class="th-end-btn"
+            title={t.busy || t.needs === 'confirm' ? '结束运行中的对话（记录会保留）' : '关闭已打开的对话（记录会保留）'}
+            aria-label={`结束对话：${t.title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              p.onQuickEnd(t);
+            }}
+          >
+            ×
+          </button>
+        )}
+      </div>
     );
   };
 
@@ -270,6 +368,7 @@ export function Sidebar(p: Props) {
     const shownHistory = showAllHistory ? history : history.slice(0, Math.max(0, HISTORY_SHOWN - live.length));
     const hidden = history.length - shownHistory.length;
     const projTitle = g.latestAt ? `${g.name} · 最近活跃：${formatRelativeTime(g.latestAt, now)}` : g.name;
+    const projSelectable = g.threads.filter(matchesFilter);
 
     return (
       <section key={g.name} class={`proj${todayInProj > 0 ? ' has-today' : ''}`}>
@@ -280,6 +379,7 @@ export function Sidebar(p: Props) {
             p.onProjectMenu(g.name, e);
           }}
         >
+          {groupCheck(projSelectable, g.name)}
           <button
             type="button"
             class="proj-toggle"
@@ -393,7 +493,7 @@ export function Sidebar(p: Props) {
     title: string,
     items: Thread[],
     tone: 'need' | 'busy' | 'open' | 'pin' | 'saved',
-    opts: { limit?: number; action?: { label: string; onClick: () => void } } = {},
+    opts: { limit?: number; action?: { label: string; danger?: boolean; onClick: () => void } } = {},
   ) => {
     if (items.length === 0) return null;
     const isFolded = !!statusFolded[key];
@@ -402,6 +502,7 @@ export function Sidebar(p: Props) {
     return (
       <section key={key} class={`status-shelf tone-${tone}`}>
         <div class="proj-head">
+          {groupCheck(items, title)}
           <button
             type="button"
             class="proj-toggle"
@@ -416,8 +517,12 @@ export function Sidebar(p: Props) {
               </span>
             </span>
           </button>
-          {opts.action && (
-            <button type="button" class="link-btn shelf-act" onClick={opts.action.onClick}>
+          {!pickingActive && opts.action && (
+            <button
+              type="button"
+              class={`link-btn shelf-act${opts.action.danger ? ' danger-link' : ''}`}
+              onClick={opts.action.onClick}
+            >
               {opts.action.label}
             </button>
           )}
@@ -441,10 +546,12 @@ export function Sidebar(p: Props) {
     );
   };
 
-  const pickedList = useMemo(() => p.model.all.filter((t) => p.picked[t.key]), [p.model.all, p.picked]);
-  const pickedStoppable = useMemo(() => pickedList.filter((t) => canStop(t).ok).length, [pickedList]);
-  const pickedArchivable = useMemo(() => pickedList.filter((t) => canArchive(t).ok).length, [pickedList]);
-  const pickedEndable = useMemo(() => pickedList.filter((t) => canEnd(t).ok).length, [pickedList]);
+  const allScopedPicked = scopedThreads.length > 0 && scopedThreads.every((t) => p.picked[t.key]);
+  const allIdlePicked = scopedIdleEndable.length > 0 && scopedIdleEndable.every((t) => p.picked[t.key]);
+  const allActivePicked = scopedActiveEndable.length > 0 && scopedActiveEndable.every((t) => p.picked[t.key]);
+
+  const statusRunEndable = useMemo(() => statusBuckets.run.filter((t) => canEnd(t).ok), [statusBuckets.run]);
+  const statusOpenEndable = useMemo(() => statusBuckets.opn.filter((t) => canEnd(t).ok), [statusBuckets.opn]);
 
   const filterHeading =
     filter === 'running'
@@ -615,26 +722,142 @@ export function Sidebar(p: Props) {
           </button>
         </div>
 
-        {pickedList.length > 0 && (
+        {showLiveBar && (
+          <div class="side-live-bar" role="region" aria-label="运行对话快捷管理">
+            <span
+              class="side-live-summary"
+              title={`当前共有 ${allEndable.length} 个可关闭的运行/已打开对话（空闲 ${allEndable.filter(isIdleEndable).length} 个）`}
+            >
+              <span class={`side-live-dot${scopedActiveEndable.length > 0 ? ' is-busy' : ''}`} aria-hidden="true" />
+              {filter === 'open'
+                ? `已打开 ${scopedEndable.length}`
+                : filter === 'running'
+                  ? `运行中 ${scopedEndable.length}`
+                  : q
+                    ? `可关闭 ${scopedEndable.length}`
+                    : `运行对话 ${allEndable.length}`}
+            </span>
+            <span class="side-live-acts">
+              {filter === 'open' && scopedEndable.length > 0 ? (
+                <button
+                  type="button"
+                  class="link-btn danger-link"
+                  onClick={() => p.onRequestBatchEnd(scopedEndable, '关闭已打开的对话')}
+                  title="关闭当前全部已打开的空闲对话（记录会保留）"
+                >
+                  全部关闭
+                </button>
+              ) : filter === 'running' && scopedEndable.length > 0 ? (
+                <button
+                  type="button"
+                  class="link-btn danger-link"
+                  onClick={() => p.onRequestBatchEnd(scopedEndable, '结束运行中的对话')}
+                  title="结束当前全部运行中的对话（记录会保留）"
+                >
+                  全部结束
+                </button>
+              ) : scopedIdleEndable.length > 0 ? (
+                <button
+                  type="button"
+                  class="link-btn"
+                  onClick={() => p.onRequestBatchEnd(scopedIdleEndable, '关闭空闲对话')}
+                  title={`关闭当前列表中的 ${scopedIdleEndable.length} 个空闲已打开对话（记录会保留）`}
+                >
+                  关空闲 ({scopedIdleEndable.length})
+                </button>
+              ) : scopedEndable.length > 0 ? (
+                <button
+                  type="button"
+                  class="link-btn danger-link"
+                  onClick={() => p.onRequestBatchEnd(scopedEndable, '结束运行中的对话')}
+                  title={`结束当前列表中的 ${scopedEndable.length} 个运行对话（记录会保留）`}
+                >
+                  全结束 ({scopedEndable.length})
+                </button>
+              ) : null}
+              <button
+                type="button"
+                class="link-btn"
+                onClick={() => p.onSelectMode(true)}
+                title="进入多选模式，可按项目或逐条勾选后批量关闭"
+              >
+                多选
+              </button>
+            </span>
+          </div>
+        )}
+
+        {pickingActive && (
           <div class="side-batch" role="region" aria-label="侧栏多选操作">
             <div class="side-batch-head">
               <span>已选 {pickedList.length} 项</span>
-              <button type="button" class="link-btn" onClick={p.onClearPicked}>
-                取消
+              <button type="button" class="link-btn" onClick={exitSelectMode}>
+                完成
               </button>
             </div>
+            <div class="side-batch-picks">
+              {scopedThreads.length > 0 && (
+                <button
+                  type="button"
+                  class={`batch-pick-pill${allScopedPicked ? ' on' : ''}`}
+                  onClick={() => toggleGroupPicked(scopedThreads)}
+                >
+                  {allScopedPicked ? '取消全选' : `全选 (${scopedThreads.length})`}
+                </button>
+              )}
+              {scopedIdleEndable.length > 0 && (
+                <button
+                  type="button"
+                  class={`batch-pick-pill${allIdlePicked ? ' on' : ''}`}
+                  onClick={() => toggleGroupPicked(scopedIdleEndable)}
+                  title="选择当前列表中所有空闲已打开、可安全关闭的对话"
+                >
+                  选空闲 ({scopedIdleEndable.length})
+                </button>
+              )}
+              {scopedActiveEndable.length > 0 && (
+                <button
+                  type="button"
+                  class={`batch-pick-pill${allActivePicked ? ' on' : ''}`}
+                  onClick={() => toggleGroupPicked(scopedActiveEndable)}
+                  title="选择当前列表中正在运行或待确认的对话"
+                >
+                  选运行中 ({scopedActiveEndable.length})
+                </button>
+              )}
+            </div>
             <div class="side-batch-acts">
-              <button type="button" class="btn quiet small" disabled={pickedStoppable === 0} onClick={() => p.onBatchAction('stop', pickedList)}>
-                停止
+              <button
+                type="button"
+                class="btn quiet small is-danger"
+                disabled={pickedEndable === 0}
+                onClick={() => p.onBatchAction('end', pickedList)}
+              >
+                结束{pickedEndable > 0 ? ` (${pickedEndable})` : ''}
               </button>
-              <button type="button" class="btn quiet small" onClick={() => p.onBatchAction('read', pickedList)}>
+              <button
+                type="button"
+                class="btn quiet small"
+                disabled={pickedStoppable === 0}
+                onClick={() => p.onBatchAction('stop', pickedList)}
+              >
+                停止{pickedStoppable > 0 ? ` (${pickedStoppable})` : ''}
+              </button>
+              <button
+                type="button"
+                class="btn quiet small"
+                disabled={pickedList.length === 0}
+                onClick={() => p.onBatchAction('read', pickedList)}
+              >
                 已读
               </button>
-              <button type="button" class="btn quiet small" disabled={pickedArchivable === 0} onClick={() => p.onBatchAction('archive', pickedList)}>
-                归档
-              </button>
-              <button type="button" class="btn quiet small is-danger" disabled={pickedEndable === 0} onClick={() => p.onBatchAction('end', pickedList)}>
-                结束
+              <button
+                type="button"
+                class="btn quiet small"
+                disabled={pickedArchivable === 0}
+                onClick={() => p.onBatchAction('archive', pickedList)}
+              >
+                归档{pickedArchivable > 0 ? ` (${pickedArchivable})` : ''}
               </button>
             </div>
           </div>
@@ -685,6 +908,16 @@ export function Sidebar(p: Props) {
                       按状态
                     </button>
                   </span>
+                  {!pickingActive && !showLiveBar && p.model.all.length > 0 && (
+                    <button
+                      type="button"
+                      class="link-btn"
+                      onClick={() => p.onSelectMode(true)}
+                      title="多选对话以批量关闭、停止或归档"
+                    >
+                      多选
+                    </button>
+                  )}
                   {p.groupMode === 'project' && visibleProjectNames.length >= 2 && (
                     <button
                       type="button"
@@ -730,8 +963,25 @@ export function Sidebar(p: Props) {
                         ? { label: '全部已读', onClick: p.onSeenAll }
                         : undefined,
                     })}
-                    {statusShelf('running', '运行中', statusBuckets.run, 'busy')}
-                    {statusShelf('open', '已打开', statusBuckets.opn, 'open')}
+                    {statusShelf('running', '运行中', statusBuckets.run, 'busy', {
+                      action:
+                        statusRunEndable.length > 0
+                          ? {
+                              label: '全部结束',
+                              danger: true,
+                              onClick: () => p.onRequestBatchEnd(statusRunEndable, '结束运行中的对话'),
+                            }
+                          : undefined,
+                    })}
+                    {statusShelf('open', '已打开', statusBuckets.opn, 'open', {
+                      action:
+                        statusOpenEndable.length > 0
+                          ? {
+                              label: '全部关闭',
+                              onClick: () => p.onRequestBatchEnd(statusOpenEndable, '关闭已打开的对话'),
+                            }
+                          : undefined,
+                    })}
                     {statusShelf('pinned', '已置顶', statusBuckets.pin, 'pin')}
                     {statusShelf('saved', '最近记录', statusBuckets.sav, 'saved', { limit: STATUS_HISTORY_SHOWN })}
                   </div>
