@@ -16,19 +16,20 @@ import {
   saveSeen,
   type Thread,
 } from './runtime/threads';
-import type { DeviceInfo, FilePreviewTarget, SessionEntry, TeamCardEntry, TerminalEntry } from './runtime/types';
+import { toolBadgeStyle, toolMeta, type DeviceInfo, type FilePreviewTarget, type SessionEntry, type TeamCardEntry, type TerminalEntry } from './runtime/types';
 import type { DiffTarget } from './components/ChangesPanel';
+import { BoardView } from './components/BoardView';
 import { CommandPalette } from './components/CommandPalette';
 import { ContextMenu, SEP, type MenuItem, type MenuState } from './components/ContextMenu';
 import { Dialog } from './components/Dialog';
 import { DiffView } from './components/DiffView';
 import { FilePreviewBody } from './components/FileExplorer';
 import { HandoffDialog } from './components/HandoffDialog';
-import { Home } from './components/Home';
+import { Home, type HomeView } from './components/Home';
 import { Inspector, type InspectorTab } from './components/Inspector';
 import { NewThread } from './components/NewThread';
 import { SettingsDialog } from './components/SettingsDialog';
-import { Sidebar } from './components/Sidebar';
+import { Sidebar, type SideGroupMode, type SideNavSection } from './components/Sidebar';
 import { TeamView } from './components/TeamView';
 import { TerminalPanel } from './components/TerminalPanel';
 import { ThreadView } from './components/ThreadView';
@@ -36,6 +37,7 @@ import { ThreadView } from './components/ThreadView';
 /** What the middle of the window shows. */
 type Center =
   | { kind: 'home' }
+  | { kind: 'board' }
   | { kind: 'thread' }
   | { kind: 'new'; dir: string; together?: boolean }
   | { kind: 'team'; id: string }
@@ -58,6 +60,15 @@ export function App() {
   const [pinned, setPinned] = useState<Record<string, boolean>>(loadPinned);
 
   const [center, setCenter] = useState<Center>({ kind: 'home' });
+  const [homeView, setHomeView] = useState<HomeView>('all');
+  const [autoCount, setAutoCount] = useState(0);
+  const [groupMode, setGroupMode] = useState<SideGroupMode>(() => {
+    try {
+      return localStorage.getItem('rcli-console-group-v1') === 'status' ? 'status' : 'project';
+    } catch {
+      return 'project';
+    }
+  });
   // the conversation in view: by its key, and by its terminal while its tool has not named it yet
   const [sel, setSel] = useState<{ key: string; terminal: string }>({ key: '', terminal: '' });
   const [split, setSplit] = useState('');
@@ -235,10 +246,37 @@ export function App() {
     setNarrowList(false);
     refresh();
   };
+  const changeGroupMode = (mode: SideGroupMode) => {
+    setGroupMode(mode);
+    try {
+      localStorage.setItem('rcli-console-group-v1', mode);
+    } catch {
+      // kept for this page only
+    }
+  };
+
   const goHome = () => {
+    setHomeView('all');
     setCenter({ kind: 'home' });
     setSplit('');
     setNarrowList(true);
+  };
+  const openBoard = () => {
+    setCenter({ kind: 'board' });
+    setSplit('');
+    setNarrowList(false);
+  };
+  const openTeamsHome = () => {
+    setHomeView('teams');
+    setCenter({ kind: 'home' });
+    setSplit('');
+    setNarrowList(false);
+  };
+  const openAutomationsHome = () => {
+    setHomeView((v) => (v === 'chains' ? 'chains' : 'schedules'));
+    setCenter({ kind: 'home' });
+    setSplit('');
+    setNarrowList(false);
   };
   const newThread = (dir?: string) => {
     setCenter({ kind: 'new', dir: dir ?? current?.project ?? '', together: false });
@@ -441,8 +479,27 @@ export function App() {
   }, []);
 
   // ---- keys
+  const activePool = useMemo(() => [...model.attention, ...model.running, ...model.open], [model.attention, model.running, model.open]);
+
+  const stepActiveThread = (delta: number) => {
+    if (activePool.length === 0) return;
+    const idx = current ? activePool.findIndex((t) => t.key === current.key) : -1;
+    const nextIdx = idx < 0 ? (delta > 0 ? 0 : activePool.length - 1) : (idx + delta + activePool.length) % activePool.length;
+    open(activePool[nextIdx]);
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (e.key === '[') {
+          e.preventDefault();
+          stepActiveThread(-1);
+        } else if (e.key === ']') {
+          e.preventDefault();
+          stepActiveThread(1);
+        }
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
       if (k === 'k') setPalette((v) => !v);
@@ -538,7 +595,17 @@ export function App() {
   );
 
   let middle;
-  if (center.kind === 'new') {
+  if (center.kind === 'board') {
+    middle = (
+      <BoardView
+        model={model}
+        onOpen={open}
+        onNew={newThread}
+        onChanged={refresh}
+        onToast={say}
+      />
+    );
+  } else if (center.kind === 'new') {
     middle = (
       <NewThread
         device={device}
@@ -595,7 +662,10 @@ export function App() {
       <Home
         device={device}
         model={model}
+        view={homeView}
         picked={picked}
+        onView={setHomeView}
+        onAutoCount={setAutoCount}
         onOpen={open}
         onPick={pick}
         onPickMany={(keys) => setPicked(Object.fromEntries(keys.map((k) => [k, true])))}
@@ -606,12 +676,28 @@ export function App() {
         onNew={newThread}
         onNewTeam={newTeam}
         onAddProject={addProject}
+        onSettings={() => setSettings(true)}
         onSeenAll={() => markSeen(model.attention.filter((t) => t.needs === 'done' || t.needs === 'failed'))}
         onToast={say}
         onChanged={refresh}
       />
     );
   }
+
+  const activeNav: SideNavSection =
+    center.kind === 'board'
+      ? 'board'
+      : center.kind === 'team' || (center.kind === 'home' && homeView === 'teams')
+        ? 'teams'
+        : center.kind === 'home' && (homeView === 'schedules' || homeView === 'chains')
+          ? 'automations'
+          : center.kind === 'home'
+            ? 'overview'
+            : '';
+
+  const pendingConfirmOther = current
+    ? model.attention.find((t) => t.needs === 'confirm' && t.key !== current.key) || null
+    : null;
 
   return (
     <div class={`shell${narrowList ? ' show-list' : ' show-main'}`}>
@@ -621,9 +707,13 @@ export function App() {
           model={model}
           selectedKey={center.kind === 'thread' ? current?.key || '' : ''}
           teamOpen={center.kind === 'team' ? center.id : ''}
+          activeNav={activeNav}
+          autoCount={autoCount}
+          groupMode={groupMode}
           picked={picked}
           connected={connected}
           route={routeName(device)}
+          onGroupMode={changeGroupMode}
           onOpen={open}
           onPick={pick}
           onClearPicked={() => setPicked({})}
@@ -632,10 +722,15 @@ export function App() {
           onProjectMenu={(name, e) => showMenu(projectMenu(name), e)}
           onOpenTeam={openTeam}
           onNew={newThread}
+          onNewTeam={newTeam}
           onAddProject={addProject}
           onSeenAll={() => markSeen(model.attention.filter((t) => t.needs === 'done' || t.needs === 'failed'))}
           onSettings={() => setSettings(true)}
           onHome={goHome}
+          onOpenBoard={openBoard}
+          onOpenTeams={openTeamsHome}
+          onOpenAutomations={openAutomationsHome}
+          onPalette={() => setPalette(true)}
         />
       </div>
       <div class="col-grip" onMouseDown={(e) => dragWidth(e, 'left')} />
@@ -644,6 +739,64 @@ export function App() {
         <button type="button" class="back-to-list" onClick={() => setNarrowList(true)}>
           ← 对话列表
         </button>
+        {center.kind === 'thread' && activePool.length >= 2 && (
+          <div class="active-strip" role="navigation" aria-label="活跃对话快速切换">
+            <div class="active-strip-tabs">
+              {activePool.map((t) => {
+                const isCur = current?.key === t.key;
+                const st = t.needs || (t.busy ? 'busy' : 'open');
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    class={`as-tab${isCur ? ' on' : ''}${t.needs === 'confirm' ? ' is-alert' : ''}`}
+                    onClick={() => open(t)}
+                    title={`${t.title} · ${t.project || '未归项目'}`}
+                  >
+                    <span class={`th-dot st-${st}`} aria-hidden="true" />
+                    <span class="tool-mark tiny" style={toolBadgeStyle(t.tool)}>
+                      {toolMeta(t.tool).mono}
+                    </span>
+                    <span class="as-tab-title">{t.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div class="active-strip-acts">
+              {pendingConfirmOther && (
+                <button
+                  type="button"
+                  class="as-jump-alert"
+                  onClick={() => open(pendingConfirmOther)}
+                  title={`跳到等待确认的对话：${pendingConfirmOther.title}`}
+                >
+                  待确认 · {pendingConfirmOther.title}
+                </button>
+              )}
+              <button
+                type="button"
+                class="as-arrow"
+                onClick={() => stepActiveThread(-1)}
+                title="上一个活跃对话 (Alt+[)"
+                aria-label="上一个活跃对话"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                class="as-arrow"
+                onClick={() => stepActiveThread(1)}
+                title="下一个活跃对话 (Alt+])"
+                aria-label="下一个活跃对话"
+              >
+                ›
+              </button>
+              <button type="button" class="as-board-btn" onClick={openBoard} title="把所有活跃对话铺开同屏查看">
+                并行看板
+              </button>
+            </div>
+          </div>
+        )}
         <div class="main-area">{middle}</div>
         {termOpen && (
           <TerminalPanel
@@ -657,7 +810,7 @@ export function App() {
         )}
       </div>
 
-      {inspector && center.kind !== 'new' && (
+      {inspector && center.kind !== 'new' && center.kind !== 'board' && (
         <>
           <div class="col-grip" onMouseDown={(e) => dragWidth(e, 'right')} />
           <div class="col-insp" style={{ width: `${inspWidth}px` }}>
@@ -710,7 +863,12 @@ export function App() {
           onClose={() => setPalette(false)}
           commands={[
             { label: '新建对话', keys: 'Ctrl+N', run: () => newThread() },
+            { label: '并行看板（多对话同屏监控）', run: openBoard },
+            { label: '发起多 AI 协作', run: () => newTeam() },
             { label: '总览', keys: 'Ctrl+0', run: goHome },
+            { label: '多 AI 协作列表', run: openTeamsHome },
+            { label: '定时与接力任务', run: openAutomationsHome },
+            { label: `切换侧栏分组：${groupMode === 'project' ? '按状态' : '按项目'}`, run: () => changeGroupMode(groupMode === 'project' ? 'status' : 'project') },
             { label: '项目终端', keys: 'Ctrl+J', run: () => setTermOpen((v) => !v) },
             { label: '变更与文件', keys: 'Ctrl+B', run: () => setInspector((v) => !v) },
             { label: '添加项目文件夹', run: addProject },

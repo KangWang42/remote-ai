@@ -13,12 +13,15 @@ import {
 } from '../runtime/types';
 import { ChainDialog, ScheduleDialog, automatableThreads } from './AutomationModals';
 
-type HomeView = 'all' | 'attention' | 'running' | 'today' | 'teams' | 'schedules' | 'chains';
+export type HomeView = 'all' | 'attention' | 'running' | 'open' | 'today' | 'teams' | 'schedules' | 'chains';
 
 interface Props {
   device: DeviceInfo | null;
   model: ThreadModel;
+  view: HomeView;
   picked: Record<string, boolean>;
+  onView: (view: HomeView) => void;
+  onAutoCount?: (count: number) => void;
   onOpen: (t: Thread) => void;
   onPick: (t: Thread, range: boolean) => void;
   onPickMany: (keys: string[]) => void;
@@ -29,6 +32,7 @@ interface Props {
   onNew: (dir?: string) => void;
   onNewTeam: (dir?: string) => void;
   onAddProject: () => void;
+  onSettings?: () => void;
   onSeenAll?: () => void;
   onToast?: (text: string, bad?: boolean) => void;
   onChanged?: () => void;
@@ -95,7 +99,10 @@ function formatNextDue(ms?: number, now = Date.now()): string {
 export function Home({
   device,
   model,
+  view,
   picked,
+  onView,
+  onAutoCount,
   onOpen,
   onPick,
   onPickMany,
@@ -106,11 +113,11 @@ export function Home({
   onNew,
   onNewTeam,
   onAddProject,
+  onSettings,
   onSeenAll,
   onToast,
   onChanged,
 }: Props) {
-  const [view, setView] = useState<HomeView>('all');
   const [selectMode, setSelectMode] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [schedules, setSchedules] = useState<ScheduleEntry[]>([]);
@@ -147,19 +154,23 @@ export function Home({
         hasWork ? workAction<{ schedules?: ScheduleEntry[] }>('schedules').catch(() => ({ schedules: [] })) : Promise.resolve({ schedules: [] }),
         hasChains ? workAction<{ chains?: ChainEntry[] }>('chains').catch(() => ({ chains: [] })) : Promise.resolve({ chains: [] }),
       ]);
-      setSchedules(Array.isArray(schedRes.schedules) ? schedRes.schedules : []);
-      setChains(Array.isArray(chainRes.chains) ? chainRes.chains : []);
+      const nextSchedules = Array.isArray(schedRes.schedules) ? schedRes.schedules : [];
+      const nextChains = Array.isArray(chainRes.chains) ? chainRes.chains : [];
+      setSchedules(nextSchedules);
+      setChains(nextChains);
+      onAutoCount?.(nextSchedules.filter((s) => s.on).length + nextChains.filter((c) => c.left > 0).length);
     } finally {
       setAutoLoading(false);
     }
-  }, [device?.online, hasWork, hasChains]);
+  }, [device?.online, hasWork, hasChains, onAutoCount]);
 
   useEffect(() => {
     loadAutomations();
   }, [loadAutomations]);
 
   const attention = model.attention;
-  const running = useMemo(() => model.all.filter((t) => !t.needs && t.runtime !== 'idle'), [model.all]);
+  const running = model.running;
+  const openThreads = model.open;
   const todayAll = useMemo(() => model.all.filter((t) => isToday(t.at, now)), [model.all, now]);
   const todayIdle = useMemo(() => model.all.filter((t) => !t.needs && t.runtime === 'idle' && isToday(t.at, now)), [model.all, now]);
   const earlier = useMemo(() => model.all.filter((t) => !t.needs && t.runtime === 'idle' && !isToday(t.at, now)).slice(0, 8), [model.all, now]);
@@ -177,12 +188,13 @@ export function Home({
   const visibleThreadsForBatch = useMemo(() => {
     if (view === 'attention') return attention;
     if (view === 'running') return running;
+    if (view === 'open') return openThreads;
     if (view === 'today') return todayAll;
-    if (view === 'all') return [...attention, ...running, ...todayIdle.slice(0, 6), ...earlier];
+    if (view === 'all') return [...attention, ...running, ...openThreads, ...todayIdle.slice(0, 6), ...earlier];
     return [];
-  }, [view, attention, running, todayAll, todayIdle, earlier]);
+  }, [view, attention, running, openThreads, todayAll, todayIdle, earlier]);
 
-  const toggleView = (next: HomeView) => setView((cur) => (cur === next ? 'all' : next));
+  const toggleView = (next: HomeView) => onView(view === next ? 'all' : next);
 
   const exitSelectMode = () => {
     setSelectMode(false);
@@ -568,7 +580,8 @@ export function Home({
   const empty = model.all.length === 0 && teamCards.length === 0 && schedules.length === 0 && chains.length === 0;
   const subSummary = [
     attention.length > 0 ? `${attention.length} 项待处理` : '',
-    running.length > 0 ? `${running.length} 段进行中` : '',
+    running.length > 0 ? `${running.length} 段运行中` : '',
+    openThreads.length > 0 ? `${openThreads.length} 段已打开` : '',
     teamCards.length > 0 ? `${teamCards.length} 个协作` : '',
     activeSchedules.length > 0 ? `${activeSchedules.length} 个定时` : '',
     activeChains.length > 0 ? `${activeChains.length} 条接力` : '',
@@ -584,8 +597,25 @@ export function Home({
         {empty ? (
           <div class="welcome">
             <div class="brand-mark big">R</div>
-            <h1>开始第一段对话</h1>
-            <p>选一个项目文件夹，交给电脑上的 AI 去做。手机上也能看到并接着说。</p>
+            <h1>欢迎使用 Remote AI</h1>
+            <p>在一个工作台里集中管理电脑上的 AI 编程对话、多 AI 协作与定时任务，手机扫码也能随时查看和接管。</p>
+            <div class="welcome-steps">
+              <div class="welcome-step">
+                <span class="step-num">1</span>
+                <strong>添加项目文件夹</strong>
+                <span>选择你平时写代码的目录，左侧会自动归类它的全部对话与改动。</span>
+              </div>
+              <div class="welcome-step">
+                <span class="step-num">2</span>
+                <strong>发起对话或协作</strong>
+                <span>支持 Claude Code、Codex 等工具，可随时切换模型或让多个 AI 分工写审。</span>
+              </div>
+              <div class="welcome-step">
+                <span class="step-num">3</span>
+                <strong>手机端随时跟进</strong>
+                <span>离开电脑后在手机上查看进度、批准权限或直接补充下一句要求。</span>
+              </div>
+            </div>
             <div class="row-btns center">
               <button type="button" class="btn primary" onClick={() => onNew()} disabled={!(device?.workspaces || []).length}>
                 新建对话
@@ -593,13 +623,26 @@ export function Home({
               <button type="button" class="btn quiet" onClick={onAddProject}>
                 添加项目文件夹
               </button>
+              {onSettings && (
+                <button type="button" class="btn quiet" onClick={onSettings}>
+                  手机扫码连接
+                </button>
+              )}
             </div>
           </div>
         ) : (
           <>
             <header class="home-head">
               <div class="home-head-text">
-                <h1>总览</h1>
+                <h1>
+                  {view === 'teams'
+                    ? '多 AI 协作'
+                    : view === 'schedules'
+                      ? '定时任务'
+                      : view === 'chains'
+                        ? '对话接力'
+                        : '总览'}
+                </h1>
                 <p class="home-sub">{subSummary}</p>
               </div>
               <div class="home-head-acts">
@@ -647,9 +690,22 @@ export function Home({
               >
                 <span class="kpi-label">
                   {running.length > 0 && <span class="kpi-dot" aria-hidden="true" />}
-                  进行中
+                  运行中
                 </span>
                 <strong class="kpi-val">{running.length}</strong>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={view === 'open'}
+                class={`kpi-cell${openThreads.length > 0 ? ' has-open' : ''}${view === 'open' ? ' is-on' : ''}`}
+                onClick={() => toggleView('open')}
+              >
+                <span class="kpi-label">
+                  {openThreads.length > 0 && <span class="kpi-dot" aria-hidden="true" />}
+                  已打开
+                </span>
+                <strong class="kpi-val">{openThreads.length}</strong>
               </button>
               <button
                 type="button"
@@ -669,7 +725,7 @@ export function Home({
                 role="tab"
                 aria-selected={view === 'all'}
                 class={`kpi-cell${view === 'all' ? ' is-on' : ''}`}
-                onClick={() => setView('all')}
+                onClick={() => onView('all')}
               >
                 <span class="kpi-label">全部对话</span>
                 <strong class="kpi-val">{model.all.length}</strong>
@@ -680,9 +736,9 @@ export function Home({
               <button
                 type="button"
                 role="tab"
-                aria-selected={view === 'all' || view === 'attention' || view === 'running' || view === 'today'}
-                class={`task-tab${view === 'all' || view === 'attention' || view === 'running' || view === 'today' ? ' on' : ''}`}
-                onClick={() => setView('all')}
+                aria-selected={view === 'all' || view === 'attention' || view === 'running' || view === 'open' || view === 'today'}
+                class={`task-tab${view === 'all' || view === 'attention' || view === 'running' || view === 'open' || view === 'today' ? ' on' : ''}`}
+                onClick={() => onView('all')}
               >
                 全部概览
               </button>
@@ -691,7 +747,7 @@ export function Home({
                 role="tab"
                 aria-selected={view === 'teams'}
                 class={`task-tab${view === 'teams' ? ' on' : ''}`}
-                onClick={() => setView('teams')}
+                onClick={() => onView('teams')}
               >
                 多 AI 协作
                 {teamCards.length > 0 && <span class="pill-n">{teamCards.length}</span>}
@@ -703,7 +759,7 @@ export function Home({
                   aria-selected={view === 'schedules'}
                   class={`task-tab${view === 'schedules' ? ' on' : ''}`}
                   onClick={() => {
-                    setView('schedules');
+                    onView('schedules');
                     loadAutomations();
                   }}
                 >
@@ -718,7 +774,7 @@ export function Home({
                   aria-selected={view === 'chains'}
                   class={`task-tab${view === 'chains' ? ' on' : ''}`}
                   onClick={() => {
-                    setView('chains');
+                    onView('chains');
                     loadAutomations();
                   }}
                 >
@@ -926,14 +982,37 @@ export function Home({
             ) : view === 'running' ? (
               <section class="home-sec">
                 <div class="home-sec-head">
-                  <h2>正在进行</h2>
-                  <span class="sec-count">{running.length}</span>
+                  <h2>正在运行</h2>
+                  <span class="sec-count is-busy">{running.length}</span>
                 </div>
                 {running.length ? (
                   <div class="home-grid">{running.map(card)}</div>
                 ) : (
                   <div class="home-empty-card">
-                    <span>当前没有正在运行的对话。</span>
+                    <span>当前没有正在执行的对话。</span>
+                    {openThreads.length > 0 ? (
+                      <button type="button" class="link-btn" onClick={() => onView('open')}>
+                        查看已打开的对话 ({openThreads.length})
+                      </button>
+                    ) : (
+                      <button type="button" class="link-btn" onClick={() => onNew()}>
+                        新建一段对话
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+            ) : view === 'open' ? (
+              <section class="home-sec">
+                <div class="home-sec-head">
+                  <h2>已打开（等待消息）</h2>
+                  <span class="sec-count">{openThreads.length}</span>
+                </div>
+                {openThreads.length ? (
+                  <div class="home-grid">{openThreads.map(card)}</div>
+                ) : (
+                  <div class="home-empty-card">
+                    <span>当前没有已打开的空闲对话。</span>
                     <button type="button" class="link-btn" onClick={() => onNew()}>
                       新建一段对话
                     </button>
@@ -972,10 +1051,20 @@ export function Home({
                 {running.length > 0 && (
                   <section class="home-sec">
                     <div class="home-sec-head">
-                      <h2>正在进行</h2>
+                      <h2>正在运行</h2>
                       <span class="sec-count is-busy">{running.length}</span>
                     </div>
                     <div class="home-grid">{running.map(card)}</div>
+                  </section>
+                )}
+
+                {openThreads.length > 0 && (
+                  <section class="home-sec">
+                    <div class="home-sec-head">
+                      <h2>已打开</h2>
+                      <span class="sec-count is-open">{openThreads.length}</span>
+                    </div>
+                    <div class="home-grid">{openThreads.map(card)}</div>
                   </section>
                 )}
 
@@ -986,7 +1075,7 @@ export function Home({
                       <span class="sec-count">{teamCards.length + schedules.length + chains.length}</span>
                     </div>
                     <div class="home-hub">
-                      <div class="hub-tile" onClick={() => setView('teams')}>
+                      <div class="hub-tile" onClick={() => onView('teams')}>
                         <div class="hub-top">
                           <span class="hub-name">多 AI 协作</span>
                           <span class="hub-num">{teamCards.length}</span>
@@ -1004,7 +1093,7 @@ export function Home({
                             class="link-btn"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setView('teams');
+                              onView('teams');
                             }}
                           >
                             查看全部
@@ -1025,7 +1114,7 @@ export function Home({
                       </div>
 
                       {hasWork && (
-                        <div class="hub-tile" onClick={() => setView('schedules')}>
+                        <div class="hub-tile" onClick={() => onView('schedules')}>
                           <div class="hub-top">
                             <span class="hub-name">定时提问</span>
                             <span class="hub-num">{activeSchedules.length}</span>
@@ -1049,7 +1138,7 @@ export function Home({
                               class="link-btn"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setView('schedules');
+                                onView('schedules');
                               }}
                             >
                               管理定时
@@ -1070,7 +1159,7 @@ export function Home({
                       )}
 
                       {hasChains && (
-                        <div class="hub-tile" onClick={() => setView('chains')}>
+                        <div class="hub-tile" onClick={() => onView('chains')}>
                           <div class="hub-top">
                             <span class="hub-name">对话接力</span>
                             <span class="hub-num">{activeChains.length}</span>
@@ -1088,7 +1177,7 @@ export function Home({
                               class="link-btn"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setView('chains');
+                                onView('chains');
                               }}
                             >
                               管理接力

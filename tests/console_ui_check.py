@@ -107,10 +107,31 @@ def main():
             value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).find(b => b.textContent.startsWith('今日')).click()")
             until("document.querySelectorAll('.proj .th-row').length === 2", "today sidebar filter")
             assert sorted(value(titles)) == sorted(["补充单元测试", "结算页金额多一位小数"]), value(titles)
+            # Folding/unfolding a project must work inside filtered views too (e.g. 今日 / 运行中 / 已打开).
+            value("document.querySelector('.proj .proj-toggle').click()")
+            until("document.querySelectorAll('.proj .th-row').length === 0 && document.querySelector('.proj .proj-toggle')?.getAttribute('aria-expanded') === 'false'", "project folds inside filtered view")
+            value("document.querySelector('.proj .proj-toggle').click()")
+            until("document.querySelectorAll('.proj .th-row').length === 2 && document.querySelector('.proj .proj-toggle')?.getAttribute('aria-expanded') === 'true'", "project unfolds inside filtered view")
+            # Separate 运行中 vs 已打开 filters both exist in sidebar
+            filter_labels = value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).map(b => b.textContent.trim())")
+            assert any(l.startswith("运行中") for l in filter_labels) and any(l.startswith("已打开") for l in filter_labels), filter_labels
+            # T3-style status grouping toggle in sidebar
+            press(".view-switch button", "按状态")
+            until("document.querySelectorAll('.status-shelf').length >= 1", "status shelves rendered")
+            press(".view-switch button", "按项目")
+            until("document.querySelectorAll('.proj .th-row').length === 2", "project grouping restored")
             value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).find(b => b.textContent.startsWith('全部')).click()")
             until("document.querySelectorAll('.proj .th-row').length === 3", "all sidebar filter restored")
+            # Sidebar workspace nav -> 并行看板 -> add a thread to board -> back to 总览
+            press(".side-nav .nav-item", "并行看板")
+            until("!!document.querySelector('.board-page')", "parallel board opened from sidebar nav")
+            press(".board-recent button", "加入看板")
+            until("document.querySelectorAll('.board-tile').length === 1", "thread pinned onto parallel board")
+            browser.picture(out / "board.png")
+            press(".side-nav .nav-item", "总览")
+            until("!!document.querySelector('.home-kpi-strip')", "returned to overview from sidebar nav")
             home_geom = value("(() => { const kpis = Array.from(document.querySelectorAll('.home-kpi-strip .kpi-val')).map(n => n.textContent); const cards = Array.from(document.querySelectorAll('.home-grid .home-card')).map(n => { const r = n.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }); const earlier = Array.from(document.querySelectorAll('.home-list-row .hl-title')).map(n => n.textContent); const stripes = [...document.querySelectorAll('.th-row, .home-card')].filter(n => getComputedStyle(n, '::before').content !== 'none').length; return { kpis, cards, earlier, stripes }; })()")
-            assert home_geom["kpis"] == ["0", "0", "2", "3"], home_geom
+            assert home_geom["kpis"] == ["0", "0", "0", "2", "3"], home_geom
             assert len(home_geom["cards"]) == 2 and abs(home_geom["cards"][0][0] - home_geom["cards"][1][0]) <= 2 and abs(home_geom["cards"][0][1] - home_geom["cards"][1][1]) <= 2, home_geom
             assert home_geom["earlier"] == ["整理周报"], home_geom
             assert home_geom["stripes"] == 0, ("no left accent stripes on rows/cards", home_geom)

@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -18,9 +19,49 @@ internal sealed class DesktopConsole : Form {
     const int LogicalMinHeight = 600;
     const int LogicalDefaultWidth = 1340;
     const int LogicalDefaultHeight = 860;
+    const int WM_GETMINMAXINFO = 0x0024;
+    const uint MONITOR_DEFAULTTONEAREST = 2;
+    const uint ABM_GETSTATE = 0x00000004;
+    const uint ABM_GETTASKBARPOS = 0x00000005;
+    const uint ABM_GETAUTOHIDEBAREX = 0x0000000B;
+    const uint ABS_AUTOHIDE = 0x00000001;
+    const uint ABE_LEFT = 0;
+    const uint ABE_TOP = 1;
+    const uint ABE_RIGHT = 2;
+    const uint ABE_BOTTOM = 3;
+    const int AutoHideTaskbarGapPx = 2;
+    internal const int EdgeLeft = 1;
+    internal const int EdgeTop = 2;
+    internal const int EdgeRight = 4;
+    internal const int EdgeBottom = 8;
 
-    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] internal struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] internal struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] internal struct MINMAXINFO {
+        public POINT ptReserved;
+        public POINT ptMaxSize;
+        public POINT ptMaxPosition;
+        public POINT ptMinTrackSize;
+        public POINT ptMaxTrackSize;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct MONITORINFO {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct APPBARDATA {
+        public uint cbSize;
+        public IntPtr hWnd;
+        public uint uCallbackMessage;
+        public uint uEdge;
+        public RECT rc;
+        public IntPtr lParam;
+    }
     [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+    [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
     [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     readonly string userDataDir;
@@ -36,6 +77,7 @@ internal sealed class DesktopConsole : Form {
     bool initialized;
     bool initializing;
     bool forceClose;
+    FormWindowState lastWindowState = FormWindowState.Normal;
     string currentOrigin = "";
     string pendingUrl = "";
 
@@ -124,6 +166,13 @@ internal sealed class DesktopConsole : Form {
             }
         };
         ResizeEnd += (s, e) => PersistWindowGeometry();
+        SizeChanged += (s, e) => {
+            if (IsDisposed || WindowState == FormWindowState.Minimized) return;
+            if (WindowState != lastWindowState) {
+                lastWindowState = WindowState;
+                PersistWindowGeometry();
+            }
+        };
         DpiChanged += (s, e) => {
             if (IsDisposed) return;
             Screen cur = Screen.FromControl(this);
@@ -136,6 +185,101 @@ internal sealed class DesktopConsole : Form {
     protected override void OnHandleCreated(EventArgs e) {
         base.OnHandleCreated(e);
         Theme.Title(Handle);
+    }
+
+    protected override void WndProc(ref Message m) {
+        base.WndProc(ref m);
+        if (m.Msg == WM_GETMINMAXINFO && IsHandleCreated && m.LParam != IntPtr.Zero) {
+            AdjustMinMaxForAutoHideTaskbar(m.LParam);
+        }
+    }
+
+    void AdjustMinMaxForAutoHideTaskbar(IntPtr lParam) {
+        try {
+            IntPtr mon = MonitorFromWindow(Handle, MONITOR_DEFAULTTONEAREST);
+            if (mon == IntPtr.Zero) return;
+            var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+            if (!GetMonitorInfo(mon, ref mi)) return;
+            // Only adjust when the monitor has no docked taskbar reserving space (typical of auto-hide taskbar).
+            if (mi.rcWork.Left != mi.rcMonitor.Left || mi.rcWork.Top != mi.rcMonitor.Top
+                || mi.rcWork.Right != mi.rcMonitor.Right || mi.rcWork.Bottom != mi.rcMonitor.Bottom) {
+                return;
+            }
+            int edges = DetectAutoHideEdges(mi.rcMonitor);
+            if (edges == 0) return;
+            var mmi = (MINMAXINFO)Marshal.PtrToStructure(lParam, typeof(MINMAXINFO));
+            ApplyAutoHideGap(ref mmi, edges, AutoHideTaskbarGapPx);
+            Marshal.StructureToPtr(mmi, lParam, false);
+        } catch { }
+    }
+
+    static int DetectAutoHideEdges(RECT monitorRect) {
+        int edges = 0;
+        uint[] checkEdges = { ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM };
+        int[] edgeBits = { EdgeLeft, EdgeTop, EdgeRight, EdgeBottom };
+        for (int i = 0; i < checkEdges.Length; i++) {
+            var abd = new APPBARDATA {
+                cbSize = (uint)Marshal.SizeOf(typeof(APPBARDATA)),
+                uEdge = checkEdges[i],
+                rc = monitorRect
+            };
+            if (SHAppBarMessage(ABM_GETAUTOHIDEBAREX, ref abd) != UIntPtr.Zero) {
+                edges |= edgeBits[i];
+            }
+        }
+        if (edges != 0) return edges;
+
+        // Fallback when Windows 11 secondary-monitor taskbar or shell state does not answer ABM_GETAUTOHIDEBAREX.
+        var stateData = new APPBARDATA { cbSize = (uint)Marshal.SizeOf(typeof(APPBARDATA)) };
+        bool autoHide = (SHAppBarMessage(ABM_GETSTATE, ref stateData).ToUInt64() & ABS_AUTOHIDE) != 0;
+        uint edge = ABE_BOTTOM;
+        if (autoHide) {
+            var posData = new APPBARDATA { cbSize = (uint)Marshal.SizeOf(typeof(APPBARDATA)) };
+            if (SHAppBarMessage(ABM_GETTASKBARPOS, ref posData) != UIntPtr.Zero && posData.uEdge <= ABE_BOTTOM) {
+                edge = posData.uEdge;
+            }
+        } else if (!ReadExplorerAutoHideEdge(out edge)) {
+            return 0;
+        }
+        return EdgeFlagFromAppBarEdge(edge);
+    }
+
+    static bool ReadExplorerAutoHideEdge(out uint edge) {
+        edge = ABE_BOTTOM;
+        try {
+            byte[] settings = Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3",
+                "Settings",
+                null) as byte[];
+            if (settings == null || settings.Length < 13 || (settings[8] & 1) == 0) return false;
+            if (settings[12] <= ABE_BOTTOM) edge = settings[12];
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    internal static int EdgeFlagFromAppBarEdge(uint appBarEdge) {
+        switch (appBarEdge) {
+            case ABE_LEFT: return EdgeLeft;
+            case ABE_TOP: return EdgeTop;
+            case ABE_RIGHT: return EdgeRight;
+            default: return EdgeBottom;
+        }
+    }
+
+    internal static void ApplyAutoHideGap(ref MINMAXINFO mmi, int edges, int gapPx) {
+        if (gapPx <= 0 || mmi.ptMaxSize.X <= 200 || mmi.ptMaxSize.Y <= 200) return;
+        if ((edges & EdgeBottom) != 0) mmi.ptMaxSize.Y -= gapPx;
+        if ((edges & EdgeRight) != 0) mmi.ptMaxSize.X -= gapPx;
+        if ((edges & EdgeLeft) != 0) {
+            mmi.ptMaxPosition.X += gapPx;
+            mmi.ptMaxSize.X -= gapPx;
+        }
+        if ((edges & EdgeTop) != 0) {
+            mmi.ptMaxPosition.Y += gapPx;
+            mmi.ptMaxSize.Y -= gapPx;
+        }
     }
 
     internal void ApplyTheme() {
