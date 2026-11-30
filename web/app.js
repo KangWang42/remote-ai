@@ -575,6 +575,7 @@
     const html = DOMPurify.sanitize(RemoteReplyMarkdown.parse(raw),
       { FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'input', 'img', 'a', 'iframe', 'video', 'audio'], FORBID_ATTR: ['style', 'href', 'src'] });
     const body = el('div', { className: 'md', html });
+    RemoteReplyMarkdown.typeset(body);
     body.querySelectorAll('table').forEach(table => { const wrap = el('div', { className: 'wide' }); table.replaceWith(wrap); wrap.append(table); });
     if (cache) {
       cache.set(raw, body.cloneNode(true));

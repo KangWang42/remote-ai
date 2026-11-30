@@ -9,7 +9,10 @@ declare global {
     marked: {
       Renderer: new () => MarkdownRenderer;
     };
-    RemoteReplyMarkdown: { parse(text: string, options: { renderer: MarkdownRenderer }): string };
+    RemoteReplyMarkdown: {
+      parse(text: string, options: { renderer: MarkdownRenderer }): string;
+      typeset(root: HTMLElement): void;
+    };
     DOMPurify: {
       sanitize(html: string, options: {
         RETURN_DOM_FRAGMENT: true; ALLOWED_TAGS: string[]; ALLOWED_ATTR: string[];
@@ -30,10 +33,11 @@ export function renderMarkdown(text: string): string {
   const body = document.createElement('div');
   body.append(window.DOMPurify.sanitize(html, {
     RETURN_DOM_FRAGMENT: true,
-    ALLOWED_TAGS: ['p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li',
+    ALLOWED_TAGS: ['span', 'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li',
       'strong', 'em', 'del', 'code', 'pre', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td'],
     ALLOWED_ATTR: ['href', 'start', 'class'],
   }));
+  window.RemoteReplyMarkdown.typeset(body);
   for (const link of body.querySelectorAll('a')) {
     if (!/^https?:\/\//i.test(link.getAttribute('href') || '')) {
       link.replaceWith(...link.childNodes);

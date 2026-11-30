@@ -90,6 +90,7 @@
     node.style.whiteSpace = '';
     node.innerHTML = DOMPurify.sanitize(RemoteReplyMarkdown.parse(text),
       { FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'input', 'img', 'iframe', 'video', 'audio'], FORBID_ATTR: ['style', 'src'] });
+    RemoteReplyMarkdown.typeset(node);
     node.querySelectorAll('table').forEach(table => { const wrap = el('div', { className: 'wide' }); table.replaceWith(wrap); wrap.append(table); });
     // links are not followed from here: one to a file of the project opens it in the project's files, any other is its words
     node.querySelectorAll('a').forEach(a => {
