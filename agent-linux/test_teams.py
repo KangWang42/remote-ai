@@ -136,6 +136,10 @@ class TeamsTest(unittest.TestCase):
         self.assertEqual(len(self.hands.said), 1)
         self.assertIn("加法写好了", self.hands.said[0][1])
         self.teams.turned(leader, "done", "DONE: 全部完成")
+        # a bare DONE opens the acceptance phase; the leader must then show evidence
+        self.assertEqual(self.teams.of(team.id).phase, "verify")
+        self.assertEqual(self.teams.of(team.id).state, "running")
+        self.teams.turned(leader, "done", "VERIFIED: 跑了测试，全部通过\nDONE: 全部完成")
         self.assertEqual(self.teams.of(team.id).state, "done")
 
     def test_a_leader_without_assignments_is_reminded_then_the_team_pauses(self):
@@ -256,6 +260,171 @@ class TeamsTest(unittest.TestCase):
         team = self.teams.start(self.item())
         self.assertEqual(team.state, "failed")
         self.assertIn("最多同时运行 16 个终端", team.note)
+
+
+class RosterAndVerifyTest(unittest.TestCase):
+    """The Windows roster/acceptance additions now working on this machine."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.hands = FakeHands()
+        self.file = os.path.join(self.folder.name, "teams.json")
+        self.teams = teams.Teams(self.file, self.hands)
+        self.item = {"id": "b" * 24, "mode": "lead", "dir": "demo", "goal": "写加法",
+                     "tools": ["codex", "opencode"], "rounds": 3}
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_roster_rows_are_checked_and_kept(self):
+        given = dict(self.item, roster=[
+            {"role": "leader", "tool": "codex", "model": "gpt-5.1-codex", "effort": "high"},
+            {"role": "member-1", "tool": "opencode", "model": "", "effort": "medium"}])
+        team = self.teams.start(given)
+        self.assertEqual(team.tools, ["codex", "opencode"])
+        self.assertEqual(team.models["codex"], "gpt-5.1-codex")
+        self.assertEqual(team.efforts["opencode"], "medium")
+        self.assertEqual(teams.Team.from_json(team.to_json()).models, team.models)
+        self.assertEqual(teams.Team.from_json(team.to_json()).efforts, team.efforts)
+
+    def test_an_invalid_roster_is_refused(self):
+        bad = [
+            [{"role": "member-1", "tool": "opencode", "model": "", "effort": ""}],
+            [{"role": "leader", "tool": "codex", "model": "", "effort": ""},
+             {"role": "leader", "tool": "opencode", "model": "", "effort": ""}],
+            [{"role": "leader", "tool": "codex", "model": "", "effort": ""},
+             {"role": "member-1", "tool": "", "model": "", "effort": ""}],
+            [{"role": "leader", "tool": "codex", "model": "bad name!", "effort": ""},
+             {"role": "member-1", "tool": "opencode", "model": "", "effort": ""}],
+            [{"role": "leader", "tool": "codex", "model": "", "effort": "very high"},
+             {"role": "member-1", "tool": "opencode", "model": "", "effort": ""}],
+        ]
+        for rows in bad:
+            with self.subTest(rows=rows), self.assertRaises(teams.OpError):
+                self.teams.start(dict(self.item, roster=rows))
+
+    def test_acceptance_needs_evidence_and_survives_a_restart(self):
+        team = self.teams.start(self.item)
+        leader = self.hands.opened[0]["terminal"]
+        self.teams.turned(leader, "done", "DONE: 写好了")
+        self.assertEqual(self.teams.of(team.id).phase, "verify")
+        self.teams.turned(leader, "done", "DONE: 还是写好了")
+        self.assertTrue(self.teams.of(team.id).reminded)
+        self.assertEqual(self.teams.of(team.id).state, "running")
+        self.teams.turned(leader, "done", "VERIFIED: 跑了 unittest\nDONE: 完成")
+        self.assertEqual(self.teams.of(team.id).state, "done")
+        again = teams.Teams(self.file, FakeHands())
+        self.assertEqual(again.of(team.id).state, "done")
+
+    def test_model_and_effort_accept_only_safe_names(self):
+        self.assertTrue(teams.model_ok(""))
+        self.assertTrue(teams.model_ok("models/gemini-3-pro"))
+        self.assertTrue(teams.model_ok("sonnet[1m]"))
+        self.assertFalse(teams.model_ok("gpt 5; rm -rf /"))
+        self.assertTrue(teams.effort_ok(""))
+        self.assertTrue(teams.effort_ok("xhigh"))
+        self.assertFalse(teams.effort_ok("VERY HIGH"))
+
+    def test_auto_roster_accepts_a_leader_only_phone_roster(self):
+        # The phone sends one leader row plus auto_roster when it asks the
+        # computer to pick the members; this is not the manual two-role case.
+        given = dict(self.item, roster=[{"role": "leader", "tool": "codex", "model": "", "effort": ""}],
+                     auto_roster=True)
+        team = self.teams.start(given)
+        self.assertEqual(team.tools, ["codex"])
+        self.assertEqual(team.state, "running")
+
+    def test_a_roster_tool_must_be_one_this_computer_has(self):
+        rows = [{"role": "leader", "tool": "codex", "model": "", "effort": ""},
+                {"role": "member-1", "tool": "not-a-tool", "model": "", "effort": ""}]
+        with self.assertRaises(teams.OpError):
+            self.teams.start(dict(self.item, roster=rows))
+
+    def test_auto_roster_creates_reuses_and_switches_member(self):
+        self.hands.limits = lambda tool: [{"name": "five_hour", "used": 100}] if tool == "pi" else []
+        team = self.teams.start(dict(self.item, auto_roster=True, rounds=5,
+                                     roster=[{"role": "leader", "tool": "codex"}]))
+        lead = self.hands.opened[0]["terminal"]
+        self.assertIn("ASSIGN member-1 ", self.hands.opened[0]["words"])
+        self.teams.turned(lead, "done", "ASSIGN member-1 pi: busy\nASSIGN member-2 unknown: absent")
+        self.assertEqual(len(self.hands.opened), 1)
+        self.teams.turned(lead, "done", "ASSIGN member-1 opencode: implement\ncheck the output")
+        worker = self.hands.opened[1]
+        self.assertEqual(worker["tool"], "opencode")
+        self.assertIn("implement\ncheck the output", worker["words"])
+        self.teams.turned(worker["terminal"], "done", "implemented")
+        self.teams.turned(lead, "done", "ASSIGN member-1: revise")
+        self.assertEqual(self.hands.said[-1][0], worker["terminal"])
+        self.teams.turned(worker["terminal"], "done", "revised")
+        self.teams.turned(lead, "done", "ASSIGN member-1 claude: verify")
+        self.assertEqual(self.hands.opened[-1]["tool"], "claude")
+        self.assertEqual(self.teams.cards()[0]["roster"][-1]["tool"], "claude")
+        again = teams.Teams(self.file, FakeHands()).of(team.id)
+        self.assertEqual(again.roster[-1]["tool"], "claude")
+        self.assertEqual(again.awaited, ["member-1"])
+
+    def test_same_tool_roles_return_separate_reports_for_final_acceptance(self):
+        rows = [{"role": role, "tool": "codex"} for role in ("leader", "member-1", "member-2")]
+        team = self.teams.start(dict(self.item, roster=rows, rounds=1))
+        leader = self.hands.opened[0]["terminal"]
+        self.teams.turned(leader, "done", "ASSIGN member-1: build\nASSIGN member-2: inspect")
+        first, second = self.hands.opened[1:]
+        self.assertEqual([first["tool"], second["tool"]], ["codex", "codex"])
+        self.assertNotEqual(first["terminal"], second["terminal"])
+        self.teams.turned(second["terminal"], "done", "inspection report")
+        self.assertEqual(self.teams.of(team.id).awaited, ["member-1"])
+        self.teams.turned(first["terminal"], "done", "build report")
+        self.assertEqual(self.teams.of(team.id).phase, "verify")
+        for report in ("inspection report", "build report"):
+            self.assertIn(report, self.hands.said[-1][1])
+        self.teams.turned(leader, "done", "DONE: finished")
+        self.assertEqual(self.teams.of(team.id).state, "running")
+        self.teams.turned(leader, "done", "VERIFIED: checked both reports\nDONE: finished")
+        self.assertEqual(self.teams.of(team.id).state, "done")
+
+    def test_final_round_repair_waits_for_resume_and_runs_in_its_role(self):
+        rows = [{"role": "leader", "tool": "codex"}, {"role": "member-1", "tool": "opencode"}]
+        team = self.teams.start(dict(self.item, roster=rows, rounds=1))
+        leader = self.hands.opened[0]["terminal"]
+        self.teams.turned(leader, "done", "ASSIGN member-1: implement")
+        member = self.hands.opened[1]["terminal"]
+        self.teams.turned(member, "done", "implemented")
+        self.teams.turned(leader, "done", "ASSIGN member-1: repair")
+        self.assertEqual(self.teams.of(team.id).state, "paused")
+        self.teams.resume(team.id)
+        self.assertEqual(self.hands.said[-1][0], member)
+        self.assertIn("repair", self.hands.said[-1][1])
+        self.teams.turned(member, "done", "repaired")
+        self.assertEqual(self.teams.of(team.id).phase, "verify")
+
+    def test_a_non_list_roster_is_refused_not_ignored(self):
+        with self.assertRaises(teams.OpError):
+            self.teams.start(dict(self.item, roster={"role": "leader", "tool": "codex"}))
+
+    def test_assignment_in_the_acceptance_turn_is_not_lost(self):
+        team = self.teams.start(self.item)
+        leader = self.hands.opened[0]["terminal"]
+        self.teams.turned(leader, "done", "DONE: 写好了")
+        self.assertEqual(self.teams.of(team.id).phase, "verify")
+        self.teams.turned(leader, "done",
+                          "VERIFIED: 跑了 unittest\nDONE: 还有问题\nASSIGN opencode: 修掉失败的用例")
+        state = self.teams.of(team.id)
+        self.assertNotEqual(state.state, "done")   # a fix was asked for; it must run first
+        self.assertEqual(state.awaited, ["opencode"])
+
+    def test_metadata_reaches_the_phone_and_survives_a_restart(self):
+        given = dict(self.item, roster=[
+            {"role": "leader", "tool": "codex", "model": "gpt-5.1-codex", "effort": "high"},
+            {"role": "member-1", "tool": "opencode", "model": "", "effort": "medium"}],
+            context="只用标准库")
+        team = self.teams.start(given)
+        shown = teams.Teams.shown(team)
+        for key in ("roster", "auto_roster", "models", "efforts", "context"):
+            self.assertIn(key, shown)
+        cards = {card["id"]: card for card in self.teams.cards()}
+        self.assertEqual(cards[team.id]["models"], team.models)
+        again = teams.Teams(self.file, FakeHands()).of(team.id)
+        self.assertEqual(again.context, "只用标准库")
 
 
 if __name__ == "__main__":

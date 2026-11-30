@@ -842,6 +842,8 @@ A member whose whole answer is only its tool saying that its account ran out (at
 `quota reached`, `usage limit reached`, `upgrade your plan`, `额度已用完`, and no `ASSIGN`, `DONE`, `VERIFIED` or
 `REVIEW` line; Antigravity CLI 1.5 ends such a turn as done) is taken as a failed turn for quota, as a tool error is.
 
+The Linux Python agent also advertises `teams-roster`. Each role owns a separate conversation, including when multiple roles use the same provider. At the round limit the leader receives the final member reports and must return `VERIFIED` evidence and a `DONE` summary. Requested fixes wait for the user to add a round. Linux uses each tool's default model and reasoning effort.
+
 With `item.auto_roster: true` (自动组队), the request supplies only a `leader` entry (including its chosen `model` and `effort`). The agent shows the leader every installed provider's shared quota
 and offers by name, with examples built from them, only the providers that can still take work: an `ASSIGN` to one that
 failed in the task or has a spent quota window is not given out. With none left the leader is told to work alone or report the blocker.
