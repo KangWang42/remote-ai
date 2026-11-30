@@ -227,6 +227,17 @@ export function ThreadView(p: Props) {
     if (text) setRecallInsert({ nonce: Date.now(), text });
   };
 
+  const headState =
+    phase === 'confirm'
+      ? { label: '等你确认', cls: 'st-bad' }
+      : phase === 'busy' || phase === 'starting'
+        ? { label: '运行中', cls: 'st-busy', pulse: true }
+        : phase === 'failed'
+          ? { label: '出错', cls: 'st-bad' }
+          : t.runtime !== 'idle'
+            ? { label: '已打开', cls: 'st-open' }
+            : { label: '已保存', cls: 'st-idle' };
+
   return (
     <main class="thread">
       <header class="thread-head">
@@ -237,11 +248,15 @@ export function ThreadView(p: Props) {
           <h1 class="head-title" title={t.title}>
             {t.title}
           </h1>
+          <span class={`head-state ${headState.cls}${headState.pulse ? ' is-pulse' : ''}`}>
+            <span class="hc-dot" aria-hidden="true" />
+            {headState.label}
+          </span>
           {viewSwitch}
         </div>
         <div class="head-meta">
           {(t.project || t.folder) && (
-            <button type="button" class="chip" onClick={p.onOpenFiles} title={t.folder || t.project}>
+            <button type="button" class="chip" onClick={p.onOpenFiles} title={`打开项目文件：${t.folder || t.project}`}>
               {t.project || t.folder.split(/[\\/]/).pop()}
             </button>
           )}
@@ -255,34 +270,57 @@ export function ThreadView(p: Props) {
             </button>
           ) : (
             <>
+              {t.runtime !== 'screen' && (
+                <button
+                  type="button"
+                  class={`icon-btn${searching ? ' on' : ''}`}
+                  onClick={() => {
+                    setSearching((v) => {
+                      const next = !v;
+                      if (next) window.setTimeout(() => searchBox.current?.focus(), 20);
+                      else setQuery('');
+                      return next;
+                    });
+                  }}
+                  title="在对话里查找 (Ctrl+F)"
+                  aria-label="在对话里查找"
+                >
+                  <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+                    <circle cx="8.8" cy="8.8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5" />
+                    <path d="m12.6 12.6 3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                </button>
+              )}
               <button type="button" class="btn quiet small" onClick={p.onHandOff} title="交给另一个 AI 接着做">
                 交接
               </button>
               <button
                 type="button"
-                class={`icon-btn${p.terminalOpen ? ' on' : ''}`}
+                class={`icon-btn head-tool-btn${p.terminalOpen ? ' on' : ''}`}
                 onClick={p.onToggleTerminal}
                 title="项目终端 (Ctrl+J)"
               >
-                <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
                   <rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" />
                   <path d="m6 8 2.5 2L6 12M10.5 12.5h3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
+                <span class="head-tool-label">终端</span>
               </button>
               <button
                 type="button"
-                class={`icon-btn${p.inspectorOpen ? ' on' : ''}`}
+                class={`icon-btn head-tool-btn${p.inspectorOpen ? ' on' : ''}`}
                 onClick={p.onToggleInspector}
                 title="变更与文件 (Ctrl+B)"
               >
-                <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true">
+                <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
                   <rect x="2.5" y="3.5" width="15" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" />
                   <path d="M12.5 3.5v13" stroke="currentColor" stroke-width="1.5" />
                 </svg>
+                <span class="head-tool-label">文件</span>
               </button>
             </>
           )}
-          <button type="button" class="icon-btn" title="更多" onClick={(e) => p.onMenu(e as unknown as MouseEvent)}>
+          <button type="button" class="icon-btn" title="更多操作" onClick={(e) => p.onMenu(e as unknown as MouseEvent)}>
             <Dots />
           </button>
         </div>
@@ -546,7 +584,9 @@ export function ThreadView(p: Props) {
                       ? '补充要求（可多条累计，或点“停止并发送”立即执行）'
                       : '说点什么'
             }
-            pictureDir={t.runtime === 'chat' && t.project && !pendingSwitch ? t.project : ''}
+            key={t.key}
+            allowFiles={p.features.includes('file-attachments')}
+            attachmentDir={p.features.includes('attachments') && t.runtime === 'chat' && t.project && !pendingSwitch ? t.project : ''}
             tail={
               <ToolSwitch
                 thread={t}
@@ -567,7 +607,7 @@ export function ThreadView(p: Props) {
             insert={composerInsert}
             onSend={async (text, pictures) => {
               if (pendingSwitch) {
-                if (pictures.length > 0) throw new Error('换 AI 的第一条消息暂不支持图片，请先发送文字');
+                if (pictures.length > 0) throw new Error('换 AI 的第一条消息暂不支持附件，请先发送文字');
                 if (working || phase === 'confirm' || phase === 'starting') throw new Error('请等这一轮结束后再切换 AI');
                 const nextTerm = await act.handover(t, pendingSwitch.tool, text, pendingSwitch.model, pendingSwitch.effort);
                 setPendingSwitch(null);
