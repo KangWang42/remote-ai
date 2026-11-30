@@ -6,6 +6,7 @@ import { canSay, canStop, runtimeLabel, type Thread, type ThreadModel } from '..
 import { useConversation } from '../runtime/useConversation';
 import { toolBadgeStyle, toolLabel, toolMeta } from '../runtime/types';
 import { RunStatus } from './RunStatus';
+import { MarkdownView } from './MarkdownView';
 
 type BoardScope = 'active' | 'working' | 'open';
 
@@ -424,7 +425,9 @@ function BoardTile({
                 <span class="bf-tag">
                   {m.role === 'user' ? '我' : m.role === 'tool' ? m.title || '步骤' : m.role === 'error' ? '错误' : meta.short}
                 </span>
-                <span class="bf-text">{(m.text || m.output || m.title || '').trim() || '…'}</span>
+                <div class="bf-text">{m.role === 'assistant' && m.text
+                  ? <MarkdownView text={m.text} />
+                  : (m.text || m.output || m.title || '').trim() || '…'}</div>
               </div>
             ))}
           </div>

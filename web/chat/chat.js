@@ -88,7 +88,7 @@
     // a long answer is set as plain text while it is written, and in full once it is
     if (!canRich || (writing && text.length > 24000)) { node.className = node.className.replace(/\bmd\b/, '').trim() + ' plain'; node.style.whiteSpace = 'pre-wrap'; node.textContent = text; return; }
     node.style.whiteSpace = '';
-    node.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }),
+    node.innerHTML = DOMPurify.sanitize(RemoteReplyMarkdown.parse(text),
       { FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'input', 'img', 'iframe', 'video', 'audio'], FORBID_ATTR: ['style', 'src'] });
     node.querySelectorAll('table').forEach(table => { const wrap = el('div', { className: 'wide' }); table.replaceWith(wrap); wrap.append(table); });
     // links are not followed from here: one to a file of the project opens it in the project's files, any other is its words

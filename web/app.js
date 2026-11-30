@@ -572,7 +572,7 @@
     if (rich && cache && cache.has(raw)) return cache.get(raw).cloneNode(true);
     if (!rich) return el('div', { className: 'plain', textContent: raw });
     // nothing that could act or load: no links to follow, no pictures, no forms, no styles of its own
-    const html = DOMPurify.sanitize(marked.parse(raw, { gfm: true, breaks: true }),
+    const html = DOMPurify.sanitize(RemoteReplyMarkdown.parse(raw),
       { FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'input', 'img', 'a', 'iframe', 'video', 'audio'], FORBID_ATTR: ['style', 'href', 'src'] });
     const body = el('div', { className: 'md', html });
     body.querySelectorAll('table').forEach(table => { const wrap = el('div', { className: 'wide' }); table.replaceWith(wrap); wrap.append(table); });

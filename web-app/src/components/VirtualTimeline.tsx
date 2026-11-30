@@ -118,7 +118,7 @@ const TimelineRow = memo(function TimelineRow({
           <span class="tool-card-title">{item.text.startsWith('【子任务提问】') ? '子任务在等回答' : '子任务的结果已送回'}</span>
           <span class="caret">{expanded ? '▾' : '▸'}</span>
         </button>
-        {expanded && <div class="relayed-body"><MarkdownView text={item.text} streaming={false} /></div>}
+        {expanded && <div class="relayed-body"><MarkdownView text={item.text} /></div>}
       </div>
     );
   } else if (item.role === 'switch') {
@@ -144,7 +144,7 @@ const TimelineRow = memo(function TimelineRow({
   } else {
     content = (
       <div class="msg msg-assistant">
-        <MarkdownView text={item.text} streaming={streaming} />
+        <MarkdownView text={item.text} />
       </div>
     );
   }
