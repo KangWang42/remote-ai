@@ -60,6 +60,29 @@ jobs:
       - name: agent-linux tests (unit + e2e against the real relay, Python and Rust binaries)
         run: python -m unittest discover -s agent-linux -p "test_*.py"
 
+  tests-ubuntu-26:
+    # The matrix above stays on 22.04 for its Python 3.9/3.11. This job checks
+    # the current Ubuntu LTS and the interpreter a fresh install would find.
+    runs-on: ubuntu-26.04
+    name: tests (Ubuntu 26.04, Python 3.14)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: relay unit tests
+        run: python -m unittest discover -s relay -p "test_*.py"
+      - name: build the Rust agent
+        run: |
+          cargo build --release --manifest-path agent-rust/Cargo.toml
+          test -x agent-rust/target/release/remote-cli-agent
+      - name: python lint (runtime errors only)
+        run: |
+          pip install ruff
+          ruff check --select E9,F63,F7,F82 relay agent-linux tools
+      - name: agent-linux tests (unit + e2e against the real relay, Python and Rust binaries)
+        run: python -m unittest discover -s agent-linux -p "test_*.py"
+
   android-checks:
     runs-on: ubuntu-latest
     name: android source checks
