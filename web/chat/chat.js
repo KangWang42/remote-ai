@@ -183,6 +183,50 @@
     const at = raw.indexOf(HANDOVER_SEP);
     return at >= 0 ? raw.slice(at + HANDOVER_SEP.length) : raw;
   }
+  // What Remote AI brought back from the tasks this conversation gave out: folded, it is not the user's words.
+  const RELAYED = /^【子任务(结果|提问)】/;
+  function relayedNode(text) {
+    const kind = RELAYED.exec(text)[1];
+    const body = el('div', { className: 'text md', hidden: true });
+    const head = el('button', { type: 'button', ariaExpanded: 'false' }, el('span', { className: 'mark', ariaHidden: 'true', html: icon('many', 16) }),
+      el('span', { className: 'what', textContent: kind === '结果' ? '子任务的结果已送回' : '子任务在等回答' }), chev());
+    head.onclick = () => {
+      const open = body.hidden;
+      if (open && !body.readText) setText(body, text, false);
+      body.hidden = !open; head.setAttribute('aria-expanded', String(open)); node.classList.toggle('shut', !open);
+    };
+    const node = el('div', { className: 'relayed shut' }, head, body);
+    return node;
+  }
+  // ---- the tasks this conversation gave out (`task` events): one card each, brought up to date in place; a tap opens
+  // the task's own conversation.
+  const tasks = new Map();
+  const TASK_STATES = { running: '进行中', waiting: '等回答', completed: '已完成', failed: '未完成', cancelled: '已停止' };
+  function tookOf(e) {
+    if (!e.ended || !e.started) return '';
+    const s = Math.max(0, Math.round((e.ended - e.started) / 1000));
+    return s < 60 ? s + ' 秒' : Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒';
+  }
+  function taskCard(e) {
+    let card = tasks.get(e.id);
+    if (!card) {
+      const tool = ['claude', 'codex', 'agy'].includes(e.tool) ? e.tool : '';
+      card = { node: el('button', { type: 'button', className: 'task' }), mark: el('span', { className: 'mark tool-' + tool, ariaHidden: 'true', html: icon(tool || 'spark', 16) }),
+        title: el('b'), line: el('span', { className: 'line' }), state: el('span', { className: 'state' }) };
+      card.node.append(card.mark, el('span', { className: 'body' }, card.title, card.line), card.state, chev());
+      tasks.set(e.id, card);
+      // the card takes the place of the step that gave the task out: it says the same, and more
+      const step = Array.from(said.querySelectorAll('.step:not([data-task])')).reverse().find(n => /^派给 /.test((n.querySelector('.what') || {}).textContent || ''));
+      if (step) { step.dataset.task = e.id; step.after(card.node); step.hidden = true; }
+      else intoSteps(said, card.node);
+    }
+    card.node.onclick = () => { if (e.terminal) location.href = '?id=' + encodeURIComponent(e.terminal) + '&from=task'; };
+    card.node.dataset.state = e.state;
+    card.title.textContent = (TOOLS[e.tool] || e.tool) + ' · ' + (e.title || '子任务');
+    card.line.textContent = e.state === 'completed' ? (e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.worktree ? '在独立工作树里进行' : '正在进行') : (e.error || '');
+    const took = tookOf(e);
+    card.state.textContent = (TASK_STATES[e.state] || e.state) + (took ? ' · ' + took : '');
+  }
   const shotsOf = names => RemoteAttach.shots(names, { base: '../', dir: terminal ? terminal.dir : '', from: 'terminal' });
   function userNode(text) {
     const { text: words, names } = RemoteAttach.split(text);
@@ -284,7 +328,7 @@
       if (changed) saveMine();
       endTurn(lastWords); lastWords = null;
       item.shown = shownUserText(item.text);
-      node = userNode(item.shown);
+      node = RELAYED.test(item.shown) ? relayedNode(item.shown) : userNode(item.shown);
     } else if (e.kind === 'text') {
       node = el('div', { className: 'text md' });
       setText(node, item.text, true);
@@ -301,8 +345,9 @@
     items.set(e.id, item);
     if (e.kind === 'step' || e.kind === 'thought') intoSteps(said, node);
     else said.append(node);
-    if (e.kind === 'user') said.append(metaNode(item.shown, item.at, true));
+    if (e.kind === 'user' && !RELAYED.test(item.shown)) said.append(metaNode(item.shown, item.at, true));
     if (e.kind === 'text' || e.kind === 'thought') write(e.id);
+    else if (writing) write('');
     return item;
   }
   // the item that is being written: marked so, until another one is, or the turn ends
@@ -340,7 +385,7 @@
     let words = null;      // the last answer before the next message, which gets the meta line
     const close = () => { if (words) words.node.after(metaNode(words.text, 0, false)); words = null; };
     (messages || []).forEach(m => {
-      if (m.role === 'user') { const shown = shownUserText(m.text); close(); box.append(userNode(shown), metaNode(shown, 0, true)); }
+      if (m.role === 'user') { const shown = shownUserText(m.text); close(); if (RELAYED.test(shown)) box.append(relayedNode(shown)); else box.append(userNode(shown), metaNode(shown, 0, true)); }
       else if (m.role === 'switch') {
         close();
         const t = m.tool || '';
@@ -386,6 +431,7 @@
         if (e.end === 'stopped') said.append(el('div', { className: 'note', textContent: '已停止' }));
         else if (e.end === 'failed') said.append(el('div', { className: 'note bad', textContent: e.error ? '没有完成：' + e.error : '没有完成' }));
         break;
+      case 'task': taskCard(e); break;
       case 'note': said.append(el('div', { className: 'note', textContent: e.text })); break;
     }
   }
@@ -415,7 +461,7 @@
     const ended = terminal && terminal.state === 'closed', line = $('stands');
     const kind = ended ? 'ended' : !device.online ? 'off' : terminal && terminal.state === 'starting' ? 'starting' : state;
     line.className = kind;
-    $('standing').textContent = { ended: '对话已结束', off: '电脑离线', starting: '正在启动', busy: '已工作', confirm: '等你确认', idle: lastEnd === 'stopped' ? '已停止' : '等你的消息' }[kind] || '';
+    $('standing').textContent = { ended: '对话已结束', off: '电脑离线', starting: '正在启动', busy: '已工作', confirm: '等你确认', idle: idleLabel() }[kind] || '';
     $('clock').textContent = kind === 'busy' && since ? worked(Date.now() - since) : '';
     // the round button at the end: a stop while it works and nothing is written, the arrow otherwise
     const working = kind === 'busy' || kind === 'confirm', typed = !!$('box').value.trim() || !!(picker && picker.count);
@@ -428,6 +474,9 @@
     $('go').hidden = !(kind === 'idle' && (lastEnd === 'stopped' || lastEnd === 'failed') && !typed && !pendingSwitch);
     $('send').disabled = kind === 'off' || handingOver;
     $('send').classList.toggle('going', sendingPictures || handingOver);
+  }
+  function idleLabel() {
+    return { done: '本轮已完成', stopped: '已停止', failed: '本轮未完成' }[lastEnd] || '等你的消息';
   }
   // The model button at the end of the box: the active (or staged) tool's icon, tinted when customized or switching AI.
   let paramsDrawn = '', pendingSwitch = null, handingOver = false;
@@ -611,7 +660,7 @@
   function canPicture() {
     if (pictureAsked || !terminal) return;
     pictureAsked = true;
-    work.ensure().then(data => { knowRoot(data); picker.enabled = !!(data && terminal.dir && (data.device.features || []).includes('attachments')); }, () => { pictureAsked = false; });
+    work.ensure().then(data => { knowRoot(data); picker.allowFiles = !!data?.device.features?.includes('file-attachments'); picker.enabled = !!(data && terminal.dir && (data.device.features || []).includes('attachments')); }, () => { pictureAsked = false; });
   }
   async function handoverSend(words, target) {
     if (!words || !terminal || terminal.state === 'closed') return;
@@ -636,7 +685,7 @@
     if (sendingPictures || handingOver) return;
     if (!box.value.trim() && !picker.count) return box.focus();
     if (pendingSwitch && terminal && terminal.state !== 'closed') {
-      if (picker.count) return toast('换 AI 的第一条消息暂不支持图片，请先发送文字');
+      if (picker.count) return toast('换 AI 的第一条消息暂不支持附件，请先发送文字');
       if (state === 'busy' || state === 'confirm') return toast('请等这一轮结束后再切换 AI');
       return handoverSend(box.value.trim(), pendingSwitch);
     }
@@ -721,7 +770,8 @@
     const { ui } = RemoteSheet;
     return { title: '对话', build(p) {
       const ended = terminal.state === 'closed', kind = ended ? 'ended' : terminal.state === 'starting' ? 'starting' : state;
-      const [standing, colour] = STATE[kind] || STATE.idle;
+      const [label, colour] = STATE[kind] || STATE.idle;
+      const standing = kind === 'idle' ? idleLabel() : label;
       p.body.append(ui.who({ icon: ['claude', 'agy'].includes(terminal.tool) ? terminal.tool : 'codex', tint: ['claude', 'agy'].includes(terminal.tool) ? terminal.tool : 'codex', title: terminal.title || TOOLS[terminal.tool] || '对话',
         line: (TOOLS[terminal.tool] || terminal.tool) + (terminal.dir ? ' · ' + terminal.dir : '') + ' · ' + (device.online ? standing : '电脑离线'), state: device.online ? colour : 'var(--bad)' }));
       const noSession = terminal.session ? '' : '发出第一条消息后才能使用';

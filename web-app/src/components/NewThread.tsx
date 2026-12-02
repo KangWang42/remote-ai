@@ -142,7 +142,17 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
   return (
     <main class="new-page">
       <div class="new-inner">
-        <h1 class="new-title">{together ? '几个 AI 一起做' : '新建对话'}</h1>
+        <div class="new-head-row">
+          <button type="button" class="link-btn new-back" onClick={onCancel}>
+            ← 返回总览
+          </button>
+        </div>
+        <h1 class="new-title">{together ? '发起多 AI 协作' : '新建对话'}</h1>
+        <p class="new-sub">
+          {together
+            ? '选一个项目并分配角色，多个 AI 会按约定分工、写审或比稿完成任务。'
+            : '选好项目和 AI 工具即可开始；进行中可随时切换模型、切到终端或手机接管。'}
+        </p>
 
         <div class="new-line">
           <label class="new-field">
@@ -182,18 +192,27 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
 
         {together && (
           <div class="team-plan">
-            <div class="seg">
-              {(
-                [
-                  ['lead', '分工', '领队拆分任务，成员各做一部分'],
-                  ['review', '写审', '一个写，一个审，轮流改到通过'],
-                  ['compare', '比稿', '几个 AI 各做一版，比较后选用'],
-                ] as Array<[TeamMode, string, string]>
-              ).map(([id, label, hint]) => (
-                <button key={id} type="button" class={teamMode === id ? 'on' : ''} title={hint} onClick={() => setTeamMode(id)}>
-                  {label}
-                </button>
-              ))}
+            <div class="team-mode-bar">
+              <div class="seg">
+                {(
+                  [
+                    ['lead', '分工', '领队拆分任务，成员各做一部分'],
+                    ['review', '写审', '一个写，一个审，轮流改到通过'],
+                    ['compare', '比稿', '几个 AI 各做一版，比较后选用'],
+                  ] as Array<[TeamMode, string, string]>
+                ).map(([id, label, hint]) => (
+                  <button key={id} type="button" class={teamMode === id ? 'on' : ''} title={hint} onClick={() => setTeamMode(id)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span class="team-mode-hint">
+                {teamMode === 'lead'
+                  ? '领队拆分任务，成员各做一部分'
+                  : teamMode === 'review'
+                    ? '一个写，一个审，轮流改到通过'
+                    : '几个 AI 各做一版，比较后选用'}
+              </span>
             </div>
             {teamMode === 'lead' && (
               <div class="team-row">

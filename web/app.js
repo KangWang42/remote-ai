@@ -943,7 +943,8 @@
       box.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); send.click(); } });
       // a conversation that has stopped is most often told to go on: one press, beside what is typed
       const goOn = el('button', { type: 'button', className: 'go', textContent: '继续', hidden: true, onclick: () => { if (!box.value.trim()) { box.value = '继续'; send.click(); } else box.focus(); } });
-      write.append(goOn, box, send);
+      write.before(goOn);
+      write.append(box, send);
       let shown = '';
       function show() {
         // how it stands is what the computer said of it last: with the conversation itself, or in the lists
@@ -1127,10 +1128,13 @@
       }
     });
     const out = [];
+    const terminalIds = new Set((data.terminals || []).map(t => t.id));
     (data.terminals || []).forEach(t => {
       const s = t.session ? saved[t.tool + ':' + t.session] || null : null;
       const belongs = (t.team && teamIds.has(t.team)) || (s && s.team && teamIds.has(s.team));
       if (belongs) return;
+      // a task another conversation gave out is found in that conversation's card, unless it waits for the user
+      if (t.parent && terminalIds.has(t.parent) && phaseOf(t) !== 'confirm') return;
       const phase = phaseOf(t), live = running(t), tool = isAgyShell(t) ? 'agy' : t.tool;
       // an ended terminal whose conversation is listed is found there, to be gone on with: it is not listed twice
       out.push({ t, s, tool, title: t.title, place: t.dir || base(t.folder), project: t.dir, apart: !t.dir, live, phase, rank: PHASE[phase][1], at: t.phase_at || t.created,

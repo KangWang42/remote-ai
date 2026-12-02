@@ -196,7 +196,7 @@ and `why` (see "The ways into a conversation, and stopping one"): by which way e
 computer's words for what cannot be done. `activity` is `active` for a conversation in a
 command-line window of its own or one with `reach`, `locked` for another that a program holds, `history` otherwise.
 
-Agents may advertise `info.features`: `codex-fork`, `codex-takeover`, `terminal-exit`, `files`, `file-upload`, `attachments`, `update`, `peek`, `organize`, `settings`, `work`, `chains`, `brief`, `schedule-days`, `chat`, `chat-agy`, `chat-params`, `teams`, `teams-v2`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort`, `teams-flex-rounds`, `teams-promote`, `chat-model`, `handover`, `reopen`, `<tool>-team` (one per tool that can join a collaboration task on this computer, such as `opencode-team`, `qoder-team`, `cline-team`, `pi-team`), and `<tool>-desktop-open` for desktop hand-off. Agents with `chat-params` also report `info.max_mode` (`full`, `edit`, or `read`) and each terminal's effective `model`, `effort`, and `mode`.
+Agents may advertise `info.features`: `codex-fork`, `codex-takeover`, `terminal-exit`, `files`, `file-upload`, `attachments`, `file-attachments`, `update`, `peek`, `organize`, `settings`, `work`, `chains`, `brief`, `schedule-days`, `chat`, `chat-agy`, `chat-params`, `teams`, `teams-v2`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort`, `teams-flex-rounds`, `teams-promote`, `chat-model`, `handover`, `reopen`, `<tool>-team` (one per tool that can join a collaboration task on this computer, such as `opencode-team`, `qoder-team`, `cline-team`, `pi-team`), and `<tool>-desktop-open` for desktop hand-off. Agents with `chat-params` also report `info.max_mode` (`full`, `edit`, or `read`) and each terminal's effective `model`, `effort`, and `mode`.
 (the work capabilities are described in "The owner's work", below; `organize` is described in "Conversation organization"). These are forwarded
 under `device.features`. Sessions may include `can_takeover`, `ownership_known`, and `takeover_reason`.
 Every session and every terminal carries `team`: the id of the collaboration task it is or was a member of, `""` for
@@ -288,7 +288,7 @@ to held requests. Switching to the background cancels the active reader; returni
 | --- | --- |
 | `start` | `tool` (`claude`, `codex`, `agy`, `opencode`, `qoder`, `cline`, `pi`, `shell`), `dir` (a workspace name); optional `session` (continue that conversation), `takeover` (end the owning computer CLI first), `fork` (Codex only: new conversation with the source history), `history` (let the tool show its own list), `form: "chat"` (a conversation run through its tool's structured mode, see "Chats"; `claude` and `codex` need `chat`, `agy` needs `chat` and `chat-agy`, not with `history` or `fork`) with optional `text` (the first thing to say, at most 8,000 characters), `model`, `effort` (what the tool runs with, as `team_models` lists them; applies to both structured chats and CLI terminals), and `mode` (`full`, `edit`, or `read`, clamped to the computer's `RemoteMaxMode`). A chat that goes on with `session` and names no `model` keeps the model, effort and read-only mode its last chat of that conversation had on the computer; a conversation that was a collaboration member becomes that member again (see "The owner's work"). With `reopen` (the id of a running `claude` or `codex` terminal; the agent advertises `reopen`) the same conversation is shown the other way: `form: "chat"` reopens a terminal that runs the tool's own screen as a chat, no `form` reopens a chat on the tool's own screen. Only `tool`, `dir` (both the terminal's) and `form` may come with it; the session, model, effort, mode and worktree are the terminal's. The computer refuses a terminal whose tool has not named or saved the conversation yet, one that is at work or asking, and a collaboration member; otherwise it ends that terminal's whole process tree, waits until no program of its own holds the conversation, and starts the new terminal. The relay then lists the conversation once, as the new terminal; a viewer that had the old one open finds the new one by `tool` and `session` |
 | `input` | `terminal`, `data` (at most 16,000 characters) |
-| `say` | `terminal`, `text` (at most 8,000 characters, no control characters but line breaks and tabs), optional `attachments` (1-4 reserved screenshot paths, when the computer advertises `attachments`). A chat may send attachments with empty `text`. The computer appends one blank line and `附图：<absolute path>` for each image. Claude Code, Codex app-server and ACP use native image input only where that channel has been verified to accept it. A message for a running terminal from where the terminal is not on the screen (a list, the app's workbench): what the box of the terminal's page sends, the text and then Enter. The relay knows from the program's output whether it takes pasted text in brackets (`ESC [ ? 2004 h`): it then gives the computer `input` with the text between `ESC [ 200 ~` and `ESC [ 201 ~` and `\r`, and otherwise the text on one line and `\r`. Refused while the terminal's phase is `confirm`: Enter would answer its question |
+| `say` | `terminal`, `text` (at most 8,000 characters, no control characters but line breaks and tabs), optional `attachments` (1–4 reserved attachment paths as specified under Uploads). A chat may send attachments with empty `text`. The computer appends a blank line and one absolute-path reference per attachment (`附图：` for an image, `附件：` for a document or other file). Claude Code, Codex app-server and ACP use native image input only where that channel has been verified to accept it. A message for a running terminal from where the terminal is not on the screen (a list, the app's workbench): what the box of the terminal's page sends, the text and then Enter. The relay knows from the program's output whether it takes pasted text in brackets (`ESC [ ? 2004 h`): it then gives the computer `input` with the text between `ESC [ 200 ~` and `ESC [ 201 ~` and `\r`, and otherwise the text on one line and `\r`. Refused while the terminal's phase is `confirm`: Enter would answer its question |
 | `resize` | `terminal`, `cols` (20–240), `rows` (6–100). Not for a chat |
 | `stop` | `terminal` of a chat: stop what it is at now (see "Chats"). Refused while its phase is not `busy` or `confirm` |
 | `answer` | `terminal` of a chat, `ask` (the id of what it asks), `decision`: `allow`, `always`, `deny`, or `choice:<n>` for a question with choices |
@@ -311,13 +311,21 @@ Linux `RemoteMaxMode=read` starts Qoder with `--permission-mode plan` and Cline 
 
 ### Files
 
-`POST /api/files` `{"id": "<16 to 32 hex digits>", "action": "file_list" | "file_read", "dir": "<workspace>", "path": "sub/folder", "offset": 0}`
+`POST /api/files` `{"id": "<16 to 32 hex digits>", "action": "file_list" | "file_read" | "file_find", "dir": "<workspace>", "path": "sub/folder", "offset": 0}`
 is held until the computer has answered, at most 25 seconds; it needs the `files` capability. `path` is relative
 to the project folder, with `/`.
 
 - `file_list` → `{"path", "entries": [{"name", "dir", "size", "modified" (ms), "hidden"}], "more"}`; at most 3,000 entries.
 - `file_read` → `{"path", "size", "modified", "offset", "data" (base64), "end"}`; one piece is at most 737,280 bytes,
   the next is asked for with `offset` advanced by the bytes received.
+- `file_find` (capability `file-find`; Windows program and Linux Python agent) → `{"found": ["a/b/Peers.cs", ...], "more"}`:
+  the project's files whose path ends with `path` (a bare name such as `Peers.cs`, or a tail such as `chat/chat.js`;
+  case-insensitive, `\` read as `/`), nearest to the project folder first, at most 20. The folder is walked breadth first
+  without following links and without entering `node_modules`, `bin`, `obj`, `dist`, `build`, `target`, `__pycache__`,
+  `venv` or hidden folders (unless `path` names one), and stops after 200,000 entries or 3 seconds (`more` is then
+  true). The files page asks it when a file opened by a link is not where the link says: an answer naming one file
+  opens it in place (`history.replaceState`), several are listed to choose from. A computer without the capability is
+  refused by the relay and the page shows the original error.
 
 A refusal is `400 {"error": "..."}`. The computer answers only for paths inside the project folder and refuses a
 path whose real location, after links and junctions, is outside it. The relay keeps nothing of an answer.
@@ -336,6 +344,13 @@ An agent advertising `attachments` accepts screenshot uploads at `.remote-ai/att
 `YYYYMMDD-HHMMSS-<six lowercase hexadecimal digits>.(png|jpg|jpeg|webp|gif)`, up to 20 MiB. The computer creates
 `.remote-ai/attachments/` when needed and writes `.remote-ai/.gitignore` with `*` if that file is absent. Other upload
 paths keep the ordinary upload limits and checks.
+
+An agent also advertising `file-attachments` accepts other file types in the same directory.
+Their stored names use the same timestamp and six-digit hexadecimal ID followed by `-` and a display
+name up to 60 characters. The display name excludes path separators, Windows filename delimiters,
+control characters and line separators, and cannot end with a space or dot. The client keeps a short
+extension when shortening a name. Each attachment is limited to 20 MiB. A single `say` or `team_say`
+can mix files and images. Non-image files are available to the tool by absolute path.
 
 The Windows agent owns at most four uploads per instance. Each holds its destination directory and ancestors
 against rename, rejects reparse-point subdirectories, absolute/traversal paths, alternate streams and reserved
@@ -667,7 +682,7 @@ on as the operation `work_<action>` and keeps nothing.
 | `teams` | none; needs `teams` | `{"teams": [...]}`: multi-AI collaboration tasks kept on this computer |
 | `team_start` | `item`: `id` (16 to 32 hex digits; repeated id returns the existing task), `mode` (`review`, `lead` or `compare`), `dir` (a workspace name), `goal` (1 to 4,000 characters), optional `discuss` (boolean for `review` / `lead`: run a read-only planning round before writing), optional `rules` (at most 1,000 characters of custom delegation preference), `tools` (2 chat-capable tools for `review`: `[writer, reviewer]`; 2 to 4 distinct chat-capable tools for legacy `lead`: `[leader, ...members]`; 2 to 3 distinct chat-capable tools for `compare`), optional `roster` (for `lead` with `teams-roster`: `[{role, tool, model, effort?}]`, first entry `leader`, optional `member-1`..`member-3`; `auto_roster: true` supplies only `leader`), `rounds` (1 to 10, default 3; 1 for `compare`; `0` for `lead` leaves the number to the leader, 自由轮数, and needs `teams-flex-rounds`), optional `models` (`{tool: model}` for tools of `tools`; a non-empty model needs `teams-models`), optional `efforts` (`{tool: effort}` or `roster[*].effort`; a non-empty effort needs `teams-effort`), optional `from_terminal` (32 hex digits: promote an idle live structured chat in `dir` in-place as `leader`/`writer` for `lead`/`review` without `discuss`; needs `teams-promote`), optional `context` (at most 6,000 characters of agreed pre-collaboration background synced to members; needs `teams-promote`) | `{"team": {...}}` |
 | `team_models` | none; needs `teams-models` | `{"models": {"codex": [{"id", "label", "efforts"?, "default_effort"?, "is_default"?}], "claude": [...], "agy": [...]}}`: for each chat tool installed on the computer, the models and reasoning effort tiers it lists itself (empty lists where it lists none: only its default is offered) |
-| `team_say` | `team`: its `id`, `text` (up to 4,000 characters, may be empty when screenshots are attached), optional `target` (role or tool name, max 32 chars), optional `attachments` (1-4 reserved screenshot paths, when the computer advertises `attachments`). Requires `teams-v2`. | `{"team": {...}}`: interjects while `running`, resumes with guidance while `paused`, refines candidates while `choose`, or starts a follow-up round after `done`/`stopped` (`review`/`lead`) |
+| `team_say` | `team`: its `id`, `text` (up to 4,000 characters, may be empty when attachments are present), optional `target` (role or tool name, max 32 chars), optional `attachments` (1–4 reserved attachment paths as specified under Uploads). Requires `teams-v2`. | `{"team": {...}}`: interjects while `running`, resumes with guidance while `paused`, refines candidates while `choose`, or starts a follow-up round after `done`/`stopped` (`review`/`lead`) |
 | `team_pick` | `team`: its `id`, `tool`: winning tool name (from `CHAT_TOOLS`) or `""` to discard all; needs `teams-v2` | `{"team": {...}}`: checks and applies the chosen `compare` worktree patch to the main project folder (or discards all) and removes all temporary worktrees |
 | `team_swap` | `team`: its `id`, optional `role` (role or tool name, max 32 chars), `tool`: replacement chat-capable tool, optional `note` (max 1,000 chars), optional `model` (that role/tool's model from now on; needs `teams-models`), optional `effort` (that role/tool's reasoning effort tier, `""` to reset to tool default; non-empty needs `teams-effort`); needs `teams-v2` | `{"team": {...}}`: swaps a role's AI, model or reasoning effort, or reassigns an execution member's task to another installed AI mid-run or while paused |
 | `team_stop` | `team`: its `id` | `{}` |
@@ -676,7 +691,7 @@ on as the operation `work_<action>` and keeps nothing.
 
 Claude Code receives `team_say` screenshots as native image blocks. ACP members receive image blocks when the initialize
 result advertises `agentCapabilities.promptCapabilities.image`. Codex app-server and ACP members without that capability
-receive absolute-path references. The task history keeps `附图` lines linking to the original files. When the leader receives
+receive absolute-path references. The task history keeps `附图` and `附件` lines linking to the original files. When the leader receives
 several queued messages together, at most four images from the latest messages are attached. Other images remain file
 references. Queued image paths are stored with the task and checked again when the leader receives them.
 
@@ -831,6 +846,8 @@ A member whose whole answer is only its tool saying that its account ran out (at
 `quota reached`, `usage limit reached`, `upgrade your plan`, `额度已用完`, and no `ASSIGN`, `DONE`, `VERIFIED` or
 `REVIEW` line; Antigravity CLI 1.5 ends such a turn as done) is taken as a failed turn for quota, as a tool error is.
 
+The Linux Python agent also advertises `teams-roster`. Each role owns a separate conversation, including when multiple roles use the same provider. At the round limit the leader receives the final member reports and must return `VERIFIED` evidence and a `DONE` summary. Requested fixes wait for the user to add a round. Linux uses each tool's default model and reasoning effort.
+
 With `item.auto_roster: true` (自动组队), the request supplies only a `leader` entry (including its chosen `model` and `effort`). The agent shows the leader every installed provider's shared quota
 and offers by name, with examples built from them, only the providers that can still take work: an `ASSIGN` to one that
 failed in the task or has a spent quota window is not given out. With none left the leader is told to work alone or report the blocker.
@@ -942,7 +959,9 @@ commands in `system` / `background_tasks_changed` (`tasks`, the whole list each 
 (Teams.cs) takes a member's turn as over only when nothing it started still runs in the background, and passes on
 what it said at the end of the turn that follows. Entries marked `ambient` (for example, live-update watchers)
 do not hold a member's result. A subagent marked `awaited` reports to its waiting tool call and does not start
-a follow-up turn, so it does not hold the result either.
+a follow-up turn, so it does not hold the result either. The chat stays `busy` between the intermediate
+`result` and the result of the follow-up turn. A requested Windows chat closure reports a normal exit,
+while an independent process exit retains the tool's exit code.
 
 On Windows (`agent-windows/Peers.cs`), a chat can consult another installed chat-capable AI in the same project
 mid-turn through a per-conversation local MCP server (`remote_ai`, tool `ask_ai(tool, question, fresh?)`) bridged by
@@ -966,6 +985,46 @@ peer runs in `read` mode without MCP (preventing recursion), receives a compact 
 turn, automatically denies write/command permission prompts
 (allowing only read/search inspection on ACP), reuses its read-only session for follow-ups unless `fresh: true`, and is
 disposed together with any temporary config file when the caller chat closes.
+
+#### Tasks a conversation gives out (`delegate_task`)
+
+A conversation the phone runs (a chat with a terminal id, not one in read mode) is also offered four task tools by the
+same `remote_ai` server (`agent-windows/Delegations.cs`, `agent-linux/delegations.py`; capability `tasks`). A
+conversation that is itself such a task is offered `ask_ai` only, so work is given out one level deep.
+
+- `delegate_task(tool, task, title?, model?, isolation?)`: begins a new conversation of `tool` (any installed chat tool,
+  the caller's own included) in the caller's folder, or with `isolation: "worktree"` in a new Git worktree of the project
+  (`Worktrees.CreateSessionWorktree` on Windows, a detached worktree on Linux). Its permission mode is the caller's,
+  never wider than `RemoteMaxMode`. Its first words are `【子任务】<caller> 在另一段对话里把这项工作派给你…` followed by
+  `task` and how to report. The call returns at once: `已派出子任务 <id>（<tool> · <title>）` and the instruction not to
+  wait or poll. At most 6 tasks of one conversation run at once.
+- `task_status(task_id)`: state and, once ended, the result (folded to 24,000 characters); marks it delivered.
+- `task_cancel(task_id, reason?)`: stops and closes the task's conversation; an ended task keeps its result.
+- `task_answer(task_id, answer)`: answers the question with choices a task asks, by the choice's number (from 1) or
+  words. Approvals (commands, edits) are not answerable here: they stay on the phone.
+
+When a task's turn ends (`done` → completed, `stopped` → cancelled, `failed`), its conversation is closed and its
+result is told to the giver with `say`: at once where the giver is `idle`, else when the giver's turn ends; results of
+several tasks that ended meanwhile go in one message. The message begins `【子任务结果】…由 Remote AI 送回，不是用户的新要求`,
+gives each task as `## 子任务 <id>（<tool> · <title>）已完成，用时 N 秒` and its result (12,000 characters in all; a
+longer one is folded where it is alone, else pointed to `task_status`), says how many still run, and asks to go on with
+the work. A question with choices from a task is told the same way, beginning `【子任务提问】`. The giver stopped
+(`turn` `stopped`) or ended stops its open tasks. A task whose conversation ends by itself fails and is told.
+
+What the phone sees:
+
+- The giver's stream carries a `task` event per change: `{"t": "task", "id": "task-<id>", "task_id", "tool", "title",
+  "state": "running" | "waiting" | "completed" | "failed" | "cancelled", "terminal" (the task's conversation),
+  "started", "ended"?, "model"?, "error"?, "worktree"?, "branch"?, "question"? and "choices"? (while waiting),
+  "said"? (first line of the result)}`. The same `id` again updates the card in place.
+- The task's terminal in the list carries `parent` (the giver's terminal id) and `task` (the 8-hex id); the relay keeps
+  both. The pages leave a task out of the lists while its giver is listed, unless it waits for a confirmation.
+- The conversation pages show the card in place of the `派给 …` step of the call, open the task's conversation from it
+  (`chat/?id=<terminal>&from=task`, whose back arrow returns), and fold user items that begin with `【子任务结果】` or
+  `【子任务提问】`.
+
+Tasks are kept in memory: the program restarts for an update only when every conversation is quiet, so no task is
+running then.
 
 Claude permission suggestions are validated by the computer before offering `always`, both for chats
 (Windows and Python Linux) and Windows `PermissionRequest` hooks. Only a complete `addRules` / `allow`

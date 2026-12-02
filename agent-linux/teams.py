@@ -40,7 +40,8 @@ STRENGTHS = {
 QUOTA_ERROR = re.compile(r"(hit your limit|rate[\s_-]*limit|usage[\s_-]*limit|quota(?: reached)?|out of credits"
                          r"|credit balance|upgrade your plan|too many requests|\b429\b|overloaded"
                          r"|额度|限额|已达上限|额度用尽|额度已用完|额度用完)", re.IGNORECASE)
-ASSIGN_HEAD = re.compile(r"^[\s>*\-_`]*ASSIGN[*_`]*\s+[*_`]*([a-z][a-z0-9_-]*)[*_`]*\s*[:：]\s*(.*)$", re.IGNORECASE)
+ASSIGN_HEAD = re.compile(r"^[\s>*\-_`]*ASSIGN[*_`]*\s+[*_`]*([a-z][a-z0-9_-]*)[*_`]*"
+                         r"(?:\s+([a-z][a-z0-9_-]*))?\s*[:：]\s*(.*)$", re.IGNORECASE)
 ASSIGN = ASSIGN_HEAD                    # 验收解析沿用的分派行
 VERIFIED_OK = re.compile(r"^[\s>*\-_`]*VERIFIED[*_`]*\s*[:：]\s*(.*)$", re.IGNORECASE)
 DONE = re.compile(r"^[\s>*\-_`]*DONE[*_`]*\s*[:：]\s*(.*)$", re.MULTILINE | re.IGNORECASE)
@@ -382,6 +383,8 @@ class Teams:
                         "awaited": list(team.awaited), "tools": list(team.tools),
                         "models": dict(team.models), "efforts": dict(team.efforts),
                         "auto_roster": team.auto_roster}
+                if team.roster:
+                    card["roster"] = [dict(row) for row in team.roster]
                 awaited_terms = [team.members[role] for role in team.awaited if team.members.get(role)] \
                     if team.state == "running" else []
                 snapshot.append((card, awaited_terms))
@@ -464,7 +467,7 @@ class Teams:
             effort = effort.strip().lower() if isinstance(effort, str) else ""
             if role not in ROSTER_ROLES or role in seen or not tool:
                 raise OpError("协作成员无效")
-            if available and tool not in available:
+            if tool not in available:
                 raise OpError("协作成员无效")
             if (index == 0) != (role == "leader"):
                 raise OpError("协作成员无效")   # the first row is the leader, the rest are members
@@ -495,8 +498,8 @@ class Teams:
         if roster_raw is not None and not isinstance(roster_raw, list):
             raise OpError("协作成员无效")
         roster = self.read_roster(roster_raw) if roster_raw is not None else []
-        if roster and auto_roster and len(roster) < 1:
-            raise OpError("自动组队至少要一个成员")
+        if auto_roster and len(roster) != 1:
+            raise OpError("自动组队只需指定领队")
         if roster and not auto_roster and len(roster) < 2:
             raise OpError("按成员安排至少要两个角色")
         if roster:
@@ -531,7 +534,8 @@ class Teams:
         team.discuss, team.tools = discuss, tools
         team.roster, team.auto_roster = roster, auto_roster
         team.models, team.efforts = models, efforts
-        team.rounds = 0 if (given.get("rounds") == 0 and mode == "lead") else             max(1, min(MOST_ROUNDS, rounds if rounds else (1 if mode == "compare" else 3)))
+        team.rounds = (0 if given.get("rounds") == 0 and mode == "lead" else
+                       max(1, min(MOST_ROUNDS, rounds or (1 if mode == "compare" else 3))))
         team.created = now_ms()
         team.touch()
         if not ID_OK.match(team.id) or team.mode not in MODES:
@@ -591,8 +595,8 @@ class Teams:
             return self.of(team.id)
 
         self.log(team, "目标", team.goal)
-        if team.discuss:
-            discussants = team.tools[1:] if team.mode == "lead" else list(dict.fromkeys(team.tools))
+        if team.discuss and not team.auto_roster:
+            discussants = self.lead_members(team) if team.mode == "lead" else list(dict.fromkeys(team.tools))
             with self.gate:
                 team.phase = "discuss"
                 for tool in discussants:
@@ -600,8 +604,9 @@ class Teams:
                         team.awaited.append("discuss:" + tool)
                 team.touch()
                 self.save()
-            for tool in discussants:
-                self.open(team, "discuss:" + tool, tool, self.discuss_first(team, tool), True, None)
+            for role in discussants:
+                tool = self.tool_of(team, role)
+                self.open(team, "discuss:" + role, tool, self.discuss_first(team, tool), True, None)
             return self.of(team.id)
 
         role = "writer" if team.mode == "review" else "leader"
@@ -674,7 +679,7 @@ class Teams:
         target = (target or "").strip()
         attachments = list(attachments or [])
         if (not text and not attachments) or len(text) > 4000:
-            raise OpError("请输入文字或添加图片，文字最多 4000 字")
+            raise OpError("请输入文字或添加附件，文字最多 4000 字")
         with self.gate:
             team = next((one for one in self.items if one.id == id), None)
             if team is None:
@@ -741,7 +746,7 @@ class Teams:
                 team.touch()
                 self.save()
 
-        shown_text = text or ("发送了 %d 张附图" % len(attachments))
+        shown_text = "\n\n".join(part for part in (text, "\n".join(one["reference"] for one in attachments)) if part)
         self.log(team, "user", ("@" + self.label(self.tool_of(team, self.resolve_role(team, target) or target)) + " "
                                 if target else "") + shown_text)
 
@@ -864,6 +869,16 @@ class Teams:
                     team.awaited.clear()
                     team.awaited.append(resolved)
                     launch_now = True
+            elif team.roster:
+                member_role = resolved.split(":")[-1]
+                self.set_roster_tool(team, member_role, new_tool)
+                team.members.pop(resolved, None)
+                team.sessions.pop(resolved, None)
+                if was_active:
+                    team.state, team.note = "running", ""
+                    if resolved not in team.awaited:
+                        team.awaited.append(resolved)
+                    launch_now = True
             elif resolved == "leader":
                 self.promote_leader(team, new_tool)
                 team.members.pop("leader", None)
@@ -938,9 +953,21 @@ class Teams:
             return "writer"
         return team.tools[1] if len(team.tools) > 1 else "leader"
 
-    @staticmethod
-    def promote_leader(team, new_leader):
+    def promote_leader(self, team, new_leader):
+        if team.roster:
+            self.set_roster_tool(team, "leader", new_leader)
+            team.sessions.pop("leader", None)
+            return
         team.tools = [new_leader] + [one for one in team.tools if one != new_leader]
+
+    @staticmethod
+    def set_roster_tool(team, role, tool):
+        row = next((row for row in team.roster if row["role"] == role), None)
+        if row is None:
+            row = {"role": role}
+            team.roster.append(row)
+        row.update(tool=tool, model="", effort="")
+        team.tools = [row["tool"] for row in team.roster]
 
     def remove(self, id):
         with self.gate:
@@ -976,6 +1003,8 @@ class Teams:
             return wanted
         if team.phase == "discuss" and "discuss:" + wanted in team.members:
             return "discuss:" + wanted
+        if team.roster:
+            return wanted if any(row["role"] == wanted for row in team.roster) else None
         if team.mode == "review":
             if wanted == team.tools[0]:
                 return "writer"
@@ -990,7 +1019,11 @@ class Teams:
     @staticmethod
     def tool_of(team, role):
         if role.startswith("discuss:"):
-            return role[8:]
+            role = role[8:]
+        if team.roster:
+            for row in team.roster:
+                if row["role"] == role:
+                    return row["tool"]
         if role in ("writer", "leader"):
             return team.tools[0]
         if role == "reviewer":
@@ -1002,7 +1035,7 @@ class Teams:
             self.hands.say_with_attachments(terminal, words, attachments)
             return
         if attachments:
-            suffix = "\n".join("附图：" + one["absolute"] for one in attachments)
+            suffix = "\n".join(one["reference"] for one in attachments)
             words = (words + "\n\n" + suffix).strip() if words else suffix
         self.hands.say(terminal, words)
 
@@ -1031,7 +1064,7 @@ class Teams:
         else:
             prompt = "【协作任务】继续完成这项工作：" + team.goal + "\n\n" + words
         if attachments:
-            suffix = "\n".join("附图：" + one["absolute"] for one in attachments)
+            suffix = "\n".join(one["reference"] for one in attachments)
             prompt = prompt + "\n\n" + suffix
         self.open(team, role, tool, prompt, read, wt)
 
@@ -1087,7 +1120,7 @@ class Teams:
             except Exception:
                 pass            # its conversation was closed: begun anew
         if attachments:
-            suffix = "\n".join("附图：" + one["absolute"] for one in attachments)
+            suffix = "\n".join(one["reference"] for one in attachments)
             words = words + "\n\n" + suffix
         self.open(team, role, tool, words, read, folder_override)
 
@@ -1180,7 +1213,7 @@ class Teams:
                     team.answers.clear()
                     has_live_member = any(tool not in team.failed and not self.is_exhausted(self.safe_limits(tool))
                                           for tool in team.tools[1:])
-                    if not has_live_member:
+                    if not has_live_member and not team.roster:
                         added_backup = self.fallback_tool(team, failed_tool, team.tools[0])
                         if added_backup:
                             if added_backup not in team.tools:
@@ -1198,10 +1231,10 @@ class Teams:
             if answers is None or pause_no_member:
                 self.tell_changed()
                 return
+            if team.round >= self.cap(team):
+                self.verify(team, answers)
+                return
             if any(not value.startswith("【执行失败】") for value in answers.values()):
-                if team.round >= team.rounds:
-                    self.end(team, "done", "已到 " + str(team.rounds) + " 轮，成员最后的结果没有交给领队检查")
-                    return
                 with self.gate:
                     team.round += 1
                     team.touch()
@@ -1356,7 +1389,9 @@ class Teams:
         verifying = team.phase == "verify"
         if role == "leader":
             summary = self.finished(said)
-            tasks = self.assigned(said, self.lead_members(team))
+            tasks = self.assigned(team, said)
+            if not tasks and any(ASSIGN_HEAD.match(line) for line in (said or "").splitlines()):
+                summary = None
             if verifying:
                 # a fix asked for in the acceptance turn still has to run: never
                 # call the task done while the leader is assigning more work
@@ -1365,7 +1400,7 @@ class Teams:
                     return
                 # the acceptance turn: only VERIFIED evidence with DONE ends the task
                 evidence = self.verified(said)
-                if summary is not None and evidence is not None:
+                if summary and evidence:
                     self.end(team, "done", "领队验收通过：" + cut(summary, 600))
                     return
                 with self.gate:
@@ -1389,7 +1424,7 @@ class Teams:
                 self.ask(team, "leader", team.tools[0], VERIFY_REMIND, False)
                 return
             # a DONE outside the acceptance turn opens it
-            if summary is not None and not tasks:
+            if summary and not tasks:
                 self.verify(team)
                 return
             if not tasks:
@@ -1423,7 +1458,7 @@ class Teams:
                 team.touch()
                 self.save()
             for member, task in tasks.items():
-                self.ask(team, member, member, self.member_task(team, task), False)
+                self.ask(team, member, self.tool_of(team, member), self.member_task(team, task), False)
             return
         answers = None
         with self.gate:
@@ -1435,16 +1470,8 @@ class Teams:
             team.answers.clear()
             team.touch()
             self.save()
-        if team.round >= self.cap(team) and not verifying:
-            self.end(team, "done", "已到 " + str(self.cap(team)) + " 轮，成员最后的结果没有交给领队检查")
-            return
-        if verifying:
-            # the leader is accepting: the members' results join the acceptance turn
-            self.ask(team, "leader", team.tools[0],
-                     self.results(team, answers, self.safe_changes(team), self.rooms(team)), False)
-            return
-        if not self.free(team) and team.round >= team.rounds:
-            self.hold(team, answers, "成员最后的结果没有交给领队检查")
+        if verifying or team.round >= self.cap(team):
+            self.verify(team, answers)
             return
         with self.gate:
             team.round += 1
@@ -1453,7 +1480,8 @@ class Teams:
                  self.results(team, answers, self.safe_changes(team), self.rooms(team)), False)
 
     def lead_members(self, team):
-        """The member tools of a lead team: everything but the leader's own."""
+        if team.roster:
+            return [row["role"] for row in team.roster if row["role"] != "leader"]
         return team.tools[1:]
 
     def verified(self, said):
@@ -1524,8 +1552,7 @@ class Teams:
     def verify_ask(self, team, changes, rooms, last):
         return "【协作任务 · 领队验收" + (" · 最后一轮" if last else "") + "】" + \
             "第 " + str(team.round) + (" 轮（不限轮数）。" if self.free(team) else " 轮，共 " + str(team.rounds) + " 轮。") + \
-            ("已到协作任务最多的 " + str(MAX_TOTAL_ROUNDS) + " 轮，请做最后一次验收。" if last else
-             "已到设定的 " + str(team.rounds) + " 轮上限，请做最后一次验收。") + \
+            ("已到轮数上限，请做最后一次验收。" if last else "") + \
             "\n\n整体目标：" + cut(team.goal, 2000) + \
             ("\n\n## 文件夹中的当前改动\n" + cut(changes, 20000) if changes else "") + \
             self.rooms_block(team, rooms) + \
@@ -1555,18 +1582,19 @@ class Teams:
             team.touch()
             self.save()
         for member, task in tasks.items():
-            self.ask(team, member, member, self.member_task(team, task), False)
+            self.ask(team, member, self.tool_of(team, member), self.member_task(team, task), False)
 
-    def verify(self, team):
+    def verify(self, team, answers=None):
         with self.gate:
             team.phase = "verify"
             team.last = team.round >= self.cap(team)
             team.reminded = False
             team.touch()
             self.save()
-        self.log(team, "验收", "领队表示已完成，开始单独验收")
+        self.log(team, "验收", "成员已交回结果，请领队验收" if answers else "领队表示已完成，开始单独验收")
+        reports = self.answer_text(answers) + "\n\n" if answers else ""
         self.ask(team, "leader", team.tools[0],
-                 self.verify_ask(team, self.safe_changes(team), self.rooms(team), team.last), False)
+                 reports + self.verify_ask(team, self.safe_changes(team), self.rooms(team), team.last), False)
 
     def hold(self, team, held, why):
         if team.round >= MAX_TOTAL_ROUNDS:
@@ -1615,16 +1643,26 @@ class Teams:
             if role == "leader":
                 self.ask(team, "leader", team.tools[0], self.leader_first(team, self.rooms(team)) + added, False)
             else:
-                self.ask(team, role, role, self.member_task(team, task) + added, False)
+                self.ask(team, role, self.tool_of(team, role), self.member_task(team, task) + added, False)
 
     def leader_first(self, team, rooms, discussion=""):
         def room(tool):
             return "；" + rooms[tool] if tool in rooms else ""
-        members = "\n".join("- " + tool + "：" + self.label(tool) + ("，" + STRENGTHS[tool] if tool in STRENGTHS else "") + room(tool)
-                            for tool in team.tools[1:])
+        members = []
+        for role in self.lead_members(team):
+            tool = self.tool_of(team, role)
+            members.append("- " + role + "：" + self.label(tool) + room(tool))
+        if team.auto_roster:
+            available = [tool for tool in self.hands.available()
+                         if tool not in team.failed and not self.is_exhausted(self.safe_limits(tool))]
+            if available:
+                members.append(self.rooms_block(team, rooms) + "\n可选工具：" + "、".join(available) + "。用 ASSIGN member-1 " + available[0] +
+                               ": 任务内容 创建或更换成员，最多三位。用 ASSIGN member-1: 任务内容 继续派给原成员。")
+            else:
+                members.append("当前没有可派工的工具，请自己完成或说明阻塞。")
         return "【协作任务 · 领队】目标：" + team.goal + self.extra_rules(team) + \
             ("" if not discussion else "\n\n## 成员前期方案讨论（只读）\n" + cut(discussion, 12000)) + \
-            "\n\n你负责决策、按任务特点高效干净地分工、验收结果并在达标时结束。成员都在同一个项目文件夹中工作：\n" + members + \
+            "\n\n你负责决策、按任务特点高效干净地分工、验收结果并在达标时结束。成员都在同一个项目文件夹中工作：\n" + "\n".join(members) + \
             ("\n你自己（" + self.label(team.tools[0]) + "）的" + rooms[team.tools[0]] if team.tools[0] in rooms else "") + \
             "\n\n分工原则：\n1. 按具体任务按需派工，不必每次把所有成员都派满；不需要的成员可以不派。\n" \
             "2. 并行分派时写清各自负责的文件和验收标准，避免多人改同一批文件。\n" \
@@ -1644,9 +1682,12 @@ class Teams:
             "\n\n你正在该项目的独立 Git worktree 副本中工作，不会与其他候选 AI 冲突。请直接完成你的最佳实现并验证关键路径，" \
             "完成后简明说明你的方案思路、改了哪些文件以及取舍理由。用户会对比各候选方案并选择一个合并。"
 
+    def answer_text(self, answers):
+        return "\n\n".join("## " + self.label(key) + "\n" + cut(value, 8000) for key, value in answers.items())
+
     def results(self, team, answers, changes, rooms):
         return "【协作任务 · 成员结果 · 第 " + str(team.round) + " 轮】\n\n" + \
-            "\n\n".join("## " + self.label(key) + "\n" + cut(value, 8000) for key, value in answers.items()) + \
+            self.answer_text(answers) + \
             ("\n\n## 文件夹中的改动\n" + cut(changes, 20000) if changes else "") + \
             self.rooms_block(team, rooms) + \
             "\n\n请检查结果，再分派下一步（ASSIGN 成员名: 任务）或结束（DONE: 总结）。"
@@ -1681,25 +1722,19 @@ class Teams:
         found = DONE.search(said or "")
         return found.group(1).strip() if found else None
 
-    @staticmethod
-    def assigned(said, members):
+    def assigned(self, team, said):
         """Parses ASSIGN <member>: <task> blocks, including continuation lines up to the next
         ASSIGN / DONE / VERIFIED directive (capped at 8,000 characters per member)."""
         tasks = {}
-        known = set(members)
         current = None
         lines = (said or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
         for line in lines:
             match = ASSIGN_HEAD.match(line)
             if match:
-                tool = match.group(1).lower()
-                first = match.group(2).strip()
-                if tool in known:
-                    current = tool
-                    if first:
-                        tasks[tool] = (tasks.get(tool, "") + ("\n" if tool in tasks else "") + first)[:8000]
-                else:
-                    current = None
+                current = (match.group(1).lower(), (match.group(2) or "").lower())
+                first = match.group(3).strip()
+                if first:
+                    tasks[current] = (tasks.get(current, "") + ("\n" if current in tasks else "") + first)[:8000]
                 continue
             if DONE.match(line) or DIRECTIVE_LINE.match(line):
                 current = None
@@ -1710,7 +1745,25 @@ class Teams:
                     prev = tasks.get(current, "")
                     joined = (prev + ("\n" if prev else "") + stripped) if stripped else (prev + "\n")
                     tasks[current] = joined[:8000]
-        return {tool: body.strip() for tool, body in tasks.items() if body.strip()}
+        accepted = {}
+        with self.gate:
+            for (role, provider), body in tasks.items():
+                if not body.strip():
+                    continue
+                if provider:
+                    if (not team.auto_roster or role not in ROSTER_ROLES[1:] or role in accepted
+                            or provider not in self.hands.available() or provider in team.failed):
+                        continue
+                    if self.tool_of(team, role) != provider:
+                        if self.is_exhausted(self.safe_limits(provider)):
+                            continue
+                        self.set_roster_tool(team, role, provider)
+                        team.members.pop(role, None)
+                        team.sessions.pop(role, None)
+                if role not in self.lead_members(team) or (team.roster and self.tool_of(team, role) in team.failed):
+                    continue
+                accepted[role] = (accepted.get(role, "") + "\n" + body.strip()).strip()[:8000]
+        return accepted
 
 
     def discuss_first(self, team, tool):
@@ -1764,8 +1817,8 @@ class Teams:
         rooms = {}
         with self.gate:
             failed = dict(team.failed)
-            tools = list(dict.fromkeys(team.tools))
-        if self.hands.limits is None and not failed:
+            tools = list(dict.fromkeys(list(team.tools) + (self.hands.available() if team.auto_roster else [])))
+        if self.hands.limits is None and not failed and not team.auto_roster:
             return rooms
         for tool in tools:
             is_failed = tool in failed
@@ -1774,13 +1827,15 @@ class Teams:
                 rooms[tool] = room + ("；当前不可用（" + failed[tool] + "，请勿再派工）" if is_failed else "")
             elif is_failed:
                 rooms[tool] = "不可用（" + failed[tool] + "，请勿再派工）"
+            elif team.auto_roster:
+                rooms[tool] = self.room(None)
         return rooms
 
     def rooms_block(self, team, rooms):
         if not rooms:
             return ""
         lines = ["- " + self.label(tool) + ("（你）" if tool == team.tools[0] else "") + "：" + rooms[tool]
-                 for tool in dict.fromkeys(team.tools) if tool in rooms]
+                 for tool in rooms]
         return "\n\n## 当前额度\n" + "\n".join(lines) if lines else ""
 
     def safe_changes(self, team):

@@ -107,10 +107,31 @@ def main():
             value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).find(b => b.textContent.startsWith('今日')).click()")
             until("document.querySelectorAll('.proj .th-row').length === 2", "today sidebar filter")
             assert sorted(value(titles)) == sorted(["补充单元测试", "结算页金额多一位小数"]), value(titles)
+            # Folding/unfolding a project must work inside filtered views too (e.g. 今日 / 运行中 / 已打开).
+            value("document.querySelector('.proj .proj-toggle').click()")
+            until("document.querySelectorAll('.proj .th-row').length === 0 && document.querySelector('.proj .proj-toggle')?.getAttribute('aria-expanded') === 'false'", "project folds inside filtered view")
+            value("document.querySelector('.proj .proj-toggle').click()")
+            until("document.querySelectorAll('.proj .th-row').length === 2 && document.querySelector('.proj .proj-toggle')?.getAttribute('aria-expanded') === 'true'", "project unfolds inside filtered view")
+            # Separate 运行中 vs 已打开 filters both exist in sidebar
+            filter_labels = value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).map(b => b.textContent.trim())")
+            assert any(l.startswith("运行中") for l in filter_labels) and any(l.startswith("已打开") for l in filter_labels), filter_labels
+            # T3-style status grouping toggle in sidebar
+            press(".view-switch button", "按状态")
+            until("document.querySelectorAll('.status-shelf').length >= 1", "status shelves rendered")
+            press(".view-switch button", "按项目")
+            until("document.querySelectorAll('.proj .th-row').length === 2", "project grouping restored")
             value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).find(b => b.textContent.startsWith('全部')).click()")
             until("document.querySelectorAll('.proj .th-row').length === 3", "all sidebar filter restored")
+            # Sidebar workspace nav -> 并行看板 -> add a thread to board -> back to 总览
+            press(".side-nav .nav-item", "并行看板")
+            until("!!document.querySelector('.board-page')", "parallel board opened from sidebar nav")
+            press(".board-recent button", "加入看板")
+            until("document.querySelectorAll('.board-tile').length === 1", "thread pinned onto parallel board")
+            browser.picture(out / "board.png")
+            press(".side-nav .nav-item", "总览")
+            until("!!document.querySelector('.home-kpi-strip')", "returned to overview from sidebar nav")
             home_geom = value("(() => { const kpis = Array.from(document.querySelectorAll('.home-kpi-strip .kpi-val')).map(n => n.textContent); const cards = Array.from(document.querySelectorAll('.home-grid .home-card')).map(n => { const r = n.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }); const earlier = Array.from(document.querySelectorAll('.home-list-row .hl-title')).map(n => n.textContent); const stripes = [...document.querySelectorAll('.th-row, .home-card')].filter(n => getComputedStyle(n, '::before').content !== 'none').length; return { kpis, cards, earlier, stripes }; })()")
-            assert home_geom["kpis"] == ["0", "0", "2", "3"], home_geom
+            assert home_geom["kpis"] == ["0", "0", "0", "2", "3"], home_geom
             assert len(home_geom["cards"]) == 2 and abs(home_geom["cards"][0][0] - home_geom["cards"][1][0]) <= 2 and abs(home_geom["cards"][0][1] - home_geom["cards"][1][1]) <= 2, home_geom
             assert home_geom["earlier"] == ["整理周报"], home_geom
             assert home_geom["stripes"] == 0, ("no left accent stripes on rows/cards", home_geom)
@@ -186,6 +207,16 @@ def main():
             chats = [t for t in listed() if t[2] == SAVED]
             assert len(chats) == 1 and chats[0][1] == "chat", chats
             browser.picture(out / "chat.png")
+            value("""(() => {
+              const input = document.querySelector('.composer input[type=file]');
+              const transfer = new DataTransfer();
+              transfer.items.add(new File(['sample'], '会议记录.txt', {type: 'text/plain'}));
+              input.files = transfer.files; input.dispatchEvent(new Event('change', {bubbles: true}));
+            })()""")
+            until("document.querySelector('.pic-chip')?.textContent.includes('会议记录.txt')", "document attached in the desktop composer")
+            uploaded, = (shop / ".remote-ai" / "attachments").glob("*-会议记录.txt")
+            assert uploaded.read_bytes() == b"sample"
+            value("document.querySelector('.pic-chip button').click()")
             press(".ask-card button", "允许")
             until("Array.from(document.querySelectorAll('.thread-head .seg button')).some(b => b.textContent === '终端' && !b.disabled)", "the turn ended: it can be shown the other way")
 
@@ -386,6 +417,61 @@ def main():
             value("document.querySelector('.git-st-btn.st-M').click()")
             until("document.querySelectorAll('.d-line.k-add').length === 1 && document.querySelectorAll('.d-line.k-del').length === 1", "the file's changes from explorer git badge")
             browser.picture(out / "diff.png")
+            assert errors() == "[]", errors()
+
+            # ---- sidebar batch-close workflows: live bar, multi-select with group checkboxes, confirm dialog, hover quick-close, status shelf batch-close
+            for title_part, msg in (("补充单元测试", "看下边界用例"), ("整理周报", "汇总本周改动")):
+                value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes(%s)).click()" % q(title_part))
+                until("document.querySelector('.head-title')?.textContent === %s" % q(title_part), "opened " + title_part)
+                compose(msg)
+                until("!!document.querySelector('.ask-card')", "ask card for " + title_part)
+                press(".ask-card button", "允许")
+                until("document.querySelector('.run-status')?.textContent === '等待消息'", "idle open for " + title_part)
+
+            until("document.querySelector('.side-live-bar')?.textContent.includes('运行对话 3') && document.querySelector('.side-live-bar')?.textContent.includes('关空闲 (3)')",
+                  "sidebar live bar shows 3 endable conversations")
+            browser.picture(out / "side-live-bar.png")
+            # Project context menu exposes project-level batch close
+            value("(n => n.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 220 })))(Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'web-shop').querySelector('.proj-head'))")
+            until("Array.from(document.querySelectorAll('.ctx-item .ctx-label')).some(n => n.textContent === '关闭空闲对话 (2)')", "project menu has idle batch close")
+            value("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+            until("!document.querySelector('.ctx-menu')", "project menu closed")
+            # Thread context menu exposes close-others action
+            value("(n => n.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 300 })))(Array.from(document.querySelectorAll('.th-row')).find(n => n.textContent.includes('结算页')))")
+            until("Array.from(document.querySelectorAll('.ctx-item .ctx-label')).some(n => n.textContent === '结束其它运行对话 (2)')", "thread menu has close others")
+            value("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+            until("!document.querySelector('.ctx-menu')", "thread menu closed")
+            # Enter sidebar multi-select mode -> group checkbox on web-shop -> batch-end dialog with per-item toggle
+            press(".side-live-bar button", "多选")
+            until("!!document.querySelector('.side-batch') && document.querySelectorAll('.grp-check').length >= 2 && document.querySelectorAll('.proj .th-check').length === 3",
+                  "sidebar multi-select mode with group & row checkboxes")
+            value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'web-shop').querySelector('.grp-check').click()")
+            until("document.querySelector('.side-batch-head')?.textContent.includes('已选 2 项')", "group checkbox selected 2 web-shop threads")
+            browser.picture(out / "side-batch.png")
+            press(".side-batch-acts button", "结束 (2)")
+            until("!!document.querySelector('.end-dlg-list') && document.querySelectorAll('.end-dlg-row').length === 2", "batch-end confirmation dialog opened")
+            browser.picture(out / "side-end-dialog.png")
+            value("Array.from(document.querySelectorAll('.end-dlg-row')).find(n => n.textContent.includes('结算页')).querySelector('input').click()")
+            until("Array.from(document.querySelectorAll('.dlg-foot button')).some(b => b.textContent.trim() === '关闭 1 个对话')", "unchecked one thread in dialog")
+            press(".dlg-foot button", "关闭 1 个对话")
+            until("!document.querySelector('.dlg') && !document.querySelector('.side-batch')", "closed selected thread and exited multi-select")
+            until("fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 2)", "2 live terminals remain after batch close")
+            assert value("document.querySelectorAll('.proj .th-row').length") == 3, "closed thread stays listed as saved conversation"
+            # Hover quick-close button on idle-open row closes immediately without confirmation dialog
+            value("Array.from(document.querySelectorAll('.th-row-wrap.has-end')).find(n => n.textContent.includes('整理周报')).querySelector('.th-end-btn').click()")
+            until("!document.querySelector('.dlg') && fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 1)",
+                  "quick-close ended idle-open thread without modal")
+            # Status shelf batch close for remaining open thread
+            press(".view-switch button", "按状态")
+            until("Array.from(document.querySelectorAll('.status-shelf .shelf-act')).some(b => b.textContent.trim() === '全部关闭')", "open status shelf exposes batch close")
+            press(".status-shelf .shelf-act", "全部关闭")
+            until("!!document.querySelector('.end-dlg-list') && document.querySelectorAll('.end-dlg-row').length === 1", "shelf batch-end dialog opened")
+            press(".dlg-foot button", "关闭 1 个对话")
+            until("!document.querySelector('.dlg') && fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 0)",
+                  "all live terminals closed via status shelf")
+            press(".view-switch button", "按项目")
+            until("!document.querySelector('.side-live-bar') && document.querySelectorAll('.proj .th-row').length === 3",
+                  "live bar hidden when no running threads remain and all 3 saved threads kept")
             assert errors() == "[]", errors()
 
             # ---- a compact desktop window (e.g. half-screen / high-DPI): sidebar and main console stay side by side

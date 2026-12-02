@@ -12,6 +12,22 @@ import { toolShort, type DeviceInfo, type SessionEntry, type TeamCardEntry, type
  */
 export type Runtime = 'chat' | 'screen' | 'elsewhere' | 'idle';
 export type Needs = 'confirm' | 'failed' | 'done' | null;
+export type ThreadBucket = 'attention' | 'running' | 'open' | 'saved';
+
+export function threadBucket(t: Thread): ThreadBucket {
+  if (t.needs !== null) return 'attention';
+  if (t.busy) return 'running';
+  if (t.runtime !== 'idle') return 'open';
+  return 'saved';
+}
+
+export function isRunningThread(t: Thread): boolean {
+  return t.busy;
+}
+
+export function isOpenIdleThread(t: Thread): boolean {
+  return t.runtime !== 'idle' && !t.busy;
+}
 
 export interface Thread {
   key: string;
@@ -42,6 +58,7 @@ export interface ProjectGroup {
   pinned: boolean;
   attention: number;
   busy: number;
+  open: number;
   latestAt: number;
 }
 
@@ -49,6 +66,12 @@ export interface ThreadModel {
   all: Thread[];
   byKey: Map<string, Thread>;
   attention: Thread[];
+  /** Actively running right now (busy / generating / tool executing), excluding attention items. */
+  running: Thread[];
+  /** Opened in chat, terminal, or another desktop window, currently idle waiting for input. */
+  open: Thread[];
+  /** Closed / saved history conversations. */
+  saved: Thread[];
   projects: ProjectGroup[];
   /** Conversations open in folders that are no project. */
   loose: Thread[];
@@ -84,6 +107,9 @@ export function buildThreads(
 
   // Terminals first: a running one is how its conversation runs now; of ended ones the relay keeps the last.
   const ordered = [...terminals].sort((a, b) => Number(LIVE(b)) - Number(LIVE(a)) || b.created - a.created);
+  // A task another conversation gave out is found in that conversation's card, unless it waits for the user.
+  const ids = new Set(terminals.map((t) => t.id));
+  const givenOut = new Set(terminals.filter((t) => t.parent && ids.has(t.parent) && t.status !== 'confirm').map((t) => t.id));
   for (const t of ordered) {
     if (t.tool === 'shell') {
       if (LIVE(t)) shells.push(t);
@@ -116,14 +142,18 @@ export function buildThreads(
     byKey.set(key, thread);
   }
 
-  const all = [...byKey.values()].sort(order);
+  // (opened from the card; not listed)
+  const all = [...byKey.values()].filter((t) => !(t.terminal && givenOut.has(t.terminal.id))).sort(order);
   const attention = all.filter((t) => t.needs !== null);
+  const running = all.filter((t) => !t.needs && t.busy);
+  const open = all.filter((t) => !t.needs && !t.busy && t.runtime !== 'idle');
+  const saved = all.filter((t) => !t.needs && t.runtime === 'idle');
 
   const groups = new Map<string, ProjectGroup>();
   const group = (name: string) => {
     let g = groups.get(name);
     if (!g) {
-      g = { name, threads: [], teams: [], pinned: Boolean(pinnedProjects[name]), attention: 0, busy: 0, latestAt: 0 };
+      g = { name, threads: [], teams: [], pinned: Boolean(pinnedProjects[name]), attention: 0, busy: 0, open: 0, latestAt: 0 };
       groups.set(name, g);
     }
     return g;
@@ -140,17 +170,23 @@ export function buildThreads(
     g.threads.push(t);
     if (t.needs) g.attention++;
     if (t.busy) g.busy++;
+    else if (t.runtime !== 'idle') g.open++;
     g.latestAt = Math.max(g.latestAt, t.at);
   }
   for (const card of device?.team_cards || []) {
     if (card.dir) group(card.dir).teams.push(card);
   }
   const projects = [...groups.values()].sort(
-    (a, b) => Number(b.pinned) - Number(a.pinned) || b.attention - a.attention || b.busy - a.busy || b.latestAt - a.latestAt,
+    (a, b) =>
+      Number(b.pinned) - Number(a.pinned) ||
+      b.attention - a.attention ||
+      b.busy - a.busy ||
+      b.open - a.open ||
+      b.latestAt - a.latestAt,
   );
 
   for (const t of all) t.preview = plain(t.preview);
-  return { all, byKey, attention, projects, loose, shells };
+  return { all, byKey, attention, running, open, saved, projects, loose, shells };
 }
 
 function blank(key: string, tool: string, session: string): Thread {
@@ -228,6 +264,7 @@ function order(a: Thread, b: Thread): number {
   const na = a.needs ? NEED_RANK[a.needs] : 9;
   const nb = b.needs ? NEED_RANK[b.needs] : 9;
   if (na !== nb) return na - nb;
+  if (a.busy !== b.busy) return a.busy ? -1 : 1;
   const la = a.runtime === 'idle' ? 1 : 0;
   const lb = b.runtime === 'idle' ? 1 : 0;
   if (la !== lb) return la - lb;

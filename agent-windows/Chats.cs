@@ -41,6 +41,7 @@ public abstract class Chat : IRunning {
     Stream input;
     bool disposed;
     int? exit;
+    bool closingProcess;
     readonly Timer flusher;
     // a run of pieces of one text, gathered so that a fast writer gives a few lines a second rather than one a word
     string gatherKind = "", gatherId = "";
@@ -209,6 +210,15 @@ public abstract class Chat : IRunning {
         if (String.IsNullOrWhiteSpace(text)) return;
         lock (gate) { if (!Closed && !disposed) Note(text); }
     }
+    /// Shows the card of a task this conversation gave out (Delegations.cs) in its stream: a `task` event, the same
+    /// id again bringing it up to date.
+    public void Card(Dictionary<string, object> card) {
+        lock (gate) { if (!Closed && !disposed) Event(card); }
+    }
+    /// The choices of what it asks now, by the request's id; none where it asks for a decision, not a choice.
+    public IList<string> ChoicesOf(string ask) {
+        lock (gate) { Asked asked; return asks.TryGetValue(ask ?? "", out asked) ? asked.Choices.ToList() : new List<string>(); }
+    }
     void WithdrawInternal(string askId) {
         Action<string> notify = null;
         lock (gate) {
@@ -274,11 +284,13 @@ public abstract class Chat : IRunning {
     }
     protected virtual void OnEnded() { }
     void Ended() {
-        try { process.WaitForExit(5000); exit = process.ExitCode; } catch { }
+        int? processExit = null;
+        try { process.WaitForExit(5000); processExit = process.ExitCode; } catch { }
         Action<string, string> notify = null;
         string crashNote = "";
         var droppedReplies = new List<Action<string>>();
         lock (gate) {
+            exit = closingProcess ? 0 : processExit;
             OnEnded();
             foreach (var one in asks.Values.ToArray()) {
                 Event(new Dictionary<string, object> { { "t", "answered" }, { "id", one.Id }, { "decision", "gone" } });
@@ -310,11 +322,16 @@ public abstract class Chat : IRunning {
     public void Write(string text) { throw new InvalidOperationException("对话不接受终端输入"); }
     public void Resize(int cols, int rows) { }
     public void Dispose() {
-        lock (gate) { if (disposed) return; disposed = true; Flush(); }
+        lock (gate) {
+            if (disposed) return;
+            disposed = true;
+            closingProcess = process != null && !process.HasExited;
+            Flush();
+        }
         flusher.Dispose();
         var seat = Interlocked.Exchange(ref mcp, null);
         if (seat != null) seat.Dispose();
-        try { if (process != null && !process.HasExited) ProcessText.KillProcessTree(process.Id, 10000); } catch { }
+        try { if (closingProcess) ProcessText.KillProcessTree(process.Id, 10000); } catch { }
         if (process == null) { Closed = true; Drained = true; }
     }
 
@@ -387,9 +404,6 @@ public abstract class Chat : IRunning {
     /// A permission request arrived (id, kind, title, text); told on a thread of its own outside the lock so an
     /// automated listener (such as a read-only peer consultant) can call Answer immediately.
     public event Action<string, string, string, string> AskedFor;
-    int background;
-    /// How many commands the tool now runs in the background of this conversation, as the tool says it.
-    protected void Background(int running) { background = Math.Max(0, running); }
     protected void Note(string text) { Event(new Dictionary<string, object> { { "t", "note" }, { "text", text }, { "at", Now() } }); }
     protected void TurnEndedQuiet(string how, string error) {
         LastError = error ?? "";
@@ -400,7 +414,6 @@ public abstract class Chat : IRunning {
     }
     protected void TurnEnded(string how, string error) {
         TurnEndedQuiet(how, error);
-        if (how == "done" && background > 0) return;
         var turned = Turned;
         if (turned != null) {
             string said = words.ToString();
@@ -467,6 +480,7 @@ public abstract class Chat : IRunning {
 /// computer, whether a step may run (`--permission-prompt-tool stdio`: a `can_use_tool` request, answered with the
 /// decision). Run on Claude Code 2.1.283 (docs/PROTOCOL.md, "Chats").
 public sealed class ClaudeChat : Chat {
+    bool backgroundWork;
     public ClaudeChat(string folder, Action<string> emit) : base("claude", folder, emit) { }
     string messageId = "";
     readonly HashSet<string> streamed = new HashSet<string>();       // messages whose text came in pieces
@@ -528,7 +542,7 @@ public sealed class ClaudeChat : Chat {
             else if (Text(m, "subtype") == "background_tasks_changed") {
                 // Watchers stay alive across turns. An awaited agent reports into its tool
                 // call. Neither produces a later turn for the collaboration to wait for.
-                Background(Many(m, "tasks").Count(task => !true.Equals(At(task, "ambient")) && !true.Equals(At(task, "awaited"))));
+                backgroundWork = Many(m, "tasks").Any(task => !true.Equals(At(task, "ambient")) && !true.Equals(At(task, "awaited")));
             }
             return;
         }
@@ -586,8 +600,13 @@ public sealed class ClaudeChat : Chat {
                 State(asks.Count > 0 ? "confirm" : "busy");
                 return;
             }
-            TurnEnded(stopping && !ok ? "stopped" : ok ? "done" : "failed", ok || stopping ? "" : Text(m, "result").Length > 0 ? Cut(Text(m, "result"), 600) : subtype);
             blocks.Clear();
+            if (ok && backgroundWork && !stopping) {
+                TurnEndedQuiet("done", "");
+                State(asks.Count > 0 ? "confirm" : "busy");
+                return;
+            }
+            TurnEnded(stopping && !ok ? "stopped" : ok ? "done" : "failed", ok || stopping ? "" : Text(m, "result").Length > 0 ? Cut(Text(m, "result"), 600) : subtype);
             State(asks.Count > 0 ? "confirm" : "idle");
         }
     }
@@ -623,15 +642,11 @@ public sealed class ClaudeChat : Chat {
                 string toolName = Text(part, "name");
                 var input = At(part, "input");
                 var more = new Dictionary<string, object> { { "name", toolName }, { "state", "run" } };
-                string title;
-                if (toolName == "mcp__" + Peers.ServerName + "__" + Peers.ToolName || toolName.EndsWith("__" + Peers.ToolName, StringComparison.Ordinal)) {
-                    string question = Text(input, "question");
-                    title = Peers.StepTitle(Text(input, "tool"), question);
-                    if (question.Length > 0) more["detail"] = Cut(question, 2000);
-                } else if (toolName == "mcp__" + Peers.ServerName + "__" + Peers.CollabToolName || toolName.EndsWith("__" + Peers.CollabToolName, StringComparison.Ordinal)) {
-                    string goal = Text(input, "goal");
-                    title = Peers.CollabStepTitle(Text(input, "mode"), goal);
-                    if (goal.Length > 0) more["detail"] = Cut(goal, 2000);
+                string title, own = toolName.StartsWith("mcp__" + Peers.ServerName + "__", StringComparison.Ordinal) ? Peers.OwnTool(toolName) : "";
+                if (own.Length > 0) {
+                    string detail;
+                    title = Peers.StepOf(own, input, out detail);
+                    if (detail.Length > 0) more["detail"] = Cut(detail, 2000);
                 } else {
                     title = Brief(At(part, "name"), input);
                     string command = Text(input, "command");
@@ -679,8 +694,9 @@ public sealed class ClaudeChat : Chat {
         }
         string name = Text(request, "tool_name"), shown = Text(request, "display_name");
         var input = At(request, "input");
-        // Built-in Remote AI MCP tools run through Remote AI's own controls (`ask_ai` is read-only; `start_collaboration` shows Remote AI's own confirmation card).
-        if (mcp != null && (name == "mcp__" + mcp.Name + "__" + Peers.ToolName || name == "mcp__" + mcp.Name + "__" + Peers.CollabToolName)) {
+        // Built-in Remote AI MCP tools run through Remote AI's own controls (`ask_ai` is read-only; `start_collaboration`
+        // shows Remote AI's own confirmation card; a task given out never works more widely than this conversation).
+        if (mcp != null && name.StartsWith("mcp__" + mcp.Name + "__", StringComparison.Ordinal) && Peers.OwnTool(name).Length > 0) {
             Respond(id, new Dictionary<string, object> { { "behavior", "allow" }, { "updatedInput", input ?? new Dictionary<string, object>() } }, null);
             return;
         }
@@ -983,16 +999,10 @@ public sealed class CodexChat : JsonRpcChat {
             string toolName = Text(item, "tool");
             var more = new Dictionary<string, object> { { "name", "mcp" }, { "state", "run" } };
             string title;
-            if (toolName == Peers.ToolName) {
-                var argsObj = At(item, "arguments");
-                string question = Text(argsObj, "question");
-                title = Peers.StepTitle(Text(argsObj, "tool"), question);
-                if (question.Length > 0) more["detail"] = Cut(question, 2000);
-            } else if (toolName == Peers.CollabToolName) {
-                var argsObj = At(item, "arguments");
-                string goal = Text(argsObj, "goal");
-                title = Peers.CollabStepTitle(Text(argsObj, "mode"), goal);
-                if (goal.Length > 0) more["detail"] = Cut(goal, 2000);
+            if (Text(item, "server") == Peers.ServerName && Array.IndexOf(Peers.ToolNames, toolName) >= 0) {
+                string detail;
+                title = Peers.StepOf(toolName, At(item, "arguments"), out detail);
+                if (detail.Length > 0) more["detail"] = Cut(detail, 2000);
             } else {
                 title = Text(item, "server") + "：" + toolName;
             }

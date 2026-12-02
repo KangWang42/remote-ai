@@ -25,7 +25,7 @@ namespace RemoteCli {
 /// The program on the computer: a small window and a tray icon around the relay, the optional tunnel and the
 /// terminal agent. Everything it starts ends when it exits.
 public sealed partial class App : Form {
-    internal const string Version = "1.35.0";
+    internal const string Version = "1.39.0";
     // cloudflared pinned to one release, checked against the sha256 Cloudflare publishes
     // for the artifact (the digest field of the release API, cross-checked 2026-10-12).
     const string TunnelDownload = "https://github.com/cloudflare/cloudflared/releases/download/2026.10.0/cloudflared-windows-amd64.exe";
@@ -94,6 +94,7 @@ public sealed partial class App : Form {
     readonly NotifyIcon tray = new NotifyIcon();
     DesktopConsole desktopConsole;
     bool consoleAutoOpened;
+    bool startHidden, autoShowConsoleOnStart, runtimeStarted;
     bool quitting, hinted, updating;
     ReleaseUpdate availableUpdate;
     readonly UpdateChecks updateChecks = new UpdateChecks(channel => AutoUpdater.CheckAsync(Version, channel));
@@ -381,24 +382,26 @@ public sealed partial class App : Form {
         try {
             if (mode == "own" || mode == "public") {
                 StopTunnelOnly();
+                // Keep the local relay alive beside the remote relay so desktop and LAN/Tailscale phones connect directly,
+                // and let the desktop console load immediately even if remote relay setup is slow or fails.
+                await EnsureLocalRelay(port, true);
+                if (mine != generation) return;
+                TryAutoOpenConsole();
                 Relay chosen = Remembered();
                 string server, wrong = "";
                 if (mode == "public") {
                     // A chosen for everyone gave this computer a place of its own; one it removed meanwhile is asked for again.
-                    if (chosen == null) { Say("该公共中转已从列表中移除，请在“公共中转”中另选一个", true); return; }
+                    if (chosen == null) { SyncAgentLinks(); Say("该公共中转已从列表中移除，请在“公共中转”中另选一个", true); return; }
                     Say("正在连接公共中转…");
                     string secret;
                     wrong = relays.Space(chosen, out server, out secret);
                     if (mine != generation) return;
-                    if (wrong.Length > 0) { Say(wrong, true); return; }
+                    if (wrong.Length > 0) { SyncAgentLinks(); Say(wrong, true); return; }
                     if (secret != password) WritePassword(secret);
                 } else {
                     server = Relays.Clean(Convert.ToString(config["OwnServer"]), true);
-                    if (server.Length == 0) { Say("尚未选择中转，请在“我的中转”中选择或添加", true); return; }
+                    if (server.Length == 0) { SyncAgentLinks(); Say("尚未选择中转，请在“我的中转”中选择或添加", true); return; }
                 }
-                // Keep the local relay alive beside the remote relay so desktop and LAN/Tailscale phones connect directly.
-                await EnsureLocalRelay(port, true);
-                if (mine != generation) return;
                 Keep("Server", server);
                 SyncAgentLinks(server, password);
                 ShowAddress(server);
@@ -426,6 +429,7 @@ public sealed partial class App : Form {
                 }
                 Keep("Server", "http://127.0.0.1:" + port);
                 SyncAgentLinks();
+                TryAutoOpenConsole();
             } else {
                 StopChildren();
                 if (!File.Exists(Python)) { Say("安装不完整：缺少 " + Python, true); return; }
@@ -442,6 +446,7 @@ public sealed partial class App : Form {
                 localRelayUp = true; localRelayPort = port;
                 Keep("Server", "http://127.0.0.1:" + port);
                 SyncAgentLinks();
+                TryAutoOpenConsole();
                 ShowAddress("http://" + ip + ":" + port);
                 Say("局域网直连已就绪，用 App 扫码。连接失败可点“连接诊断”");
                 return;
@@ -937,9 +942,19 @@ public sealed partial class App : Form {
                     EnsureDesktopConsoleVisible().NavigateTo(origin, ticket, openId, tab, Convert.ToString(config["Skin"]));
                 }));
             } catch (Exception error) {
-                BeginInvoke(new Action(() => Toast("桌面总控台没有打开：" + error.Message)));
+                BeginInvoke(new Action(() => {
+                    if (desktopConsole != null && !desktopConsole.IsDisposed) desktopConsole.SetStatusText("桌面总控台没有打开：" + error.Message);
+                    Toast("桌面总控台没有打开：" + error.Message);
+                }));
             }
         });
+    }
+    void TryAutoOpenConsole() {
+        if (consoleAutoOpened || offstage || quitting || !localRelayUp || !CanUseDesktopConsole()) return;
+        if (Environment.GetCommandLineArgs().Contains("--classic") || Environment.GetCommandLineArgs().Contains("--hidden")) return;
+        if (!String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("REMOTECLI_DATA"))) return;
+        consoleAutoOpened = true;
+        try { BeginInvoke(new Action(() => OpenConsole())); } catch (InvalidOperationException) { }
     }
     void OpenWindow(string terminal) { OpenConsole(terminal ?? "", ""); }
     void OpenNewTeam() { OpenConsole("", "together"); }
@@ -1245,8 +1260,29 @@ public sealed partial class App : Form {
         HandleCreated += (s, e) => sizeRows();
         DpiChanged += (s, e) => sizeRows();
         sizeRows();
-        Shown += (s, e) => {
-            agent = new TerminalAgent(dataDir) { Version = Version };
+        Shown += (s, e) => StartRuntime();
+    }
+    internal void ConfigureHiddenLaunch(bool openConsole) {
+        startHidden = true;
+        autoShowConsoleOnStart = openConsole;
+    }
+    protected override void SetVisibleCore(bool value) {
+        if (startHidden && value) {
+            if (!IsHandleCreated) CreateHandle();
+            base.SetVisibleCore(false);
+            StartRuntime();
+            if (autoShowConsoleOnStart) {
+                autoShowConsoleOnStart = false;
+                BeginInvoke(new Action(() => EnsureDesktopConsoleVisible()));
+            }
+            return;
+        }
+        base.SetVisibleCore(value);
+    }
+    void StartRuntime() {
+        if (runtimeStarted) return;
+        runtimeStarted = true;
+        agent = new TerminalAgent(dataDir) { Version = Version };
             agent.RoutesProvider = CurrentRoutes;
             // The phone may ask for the update: it is looked for and installed at once, whatever the terminals are doing.
             agent.UpdateRequested = () => BeginInvoke(new Action(() => CheckForUpdate(false, true)));
@@ -1321,12 +1357,15 @@ public sealed partial class App : Form {
             routeCatalog.RefreshAsync(true);
             Task.Run(async () => {
                 await Connect();
-                if (!consoleAutoOpened && !offstage && !quitting && localRelayUp && CanUseDesktopConsole()
-                    && !Environment.GetCommandLineArgs().Contains("--classic")
-                    && !Environment.GetCommandLineArgs().Contains("--hidden")
-                    && String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("REMOTECLI_DATA"))) {
-                    consoleAutoOpened = true;
-                    try { BeginInvoke(new Action(() => OpenConsole())); } catch (InvalidOperationException) { }
+                TryAutoOpenConsole();
+                if (!consoleAutoOpened && !offstage && !quitting) {
+                    try {
+                        BeginInvoke(new Action(() => {
+                            if (desktopConsole != null && !desktopConsole.IsDisposed) {
+                                desktopConsole.SetStatusText(said.Length > 0 ? said : "本机服务未能启动，请从托盘打开“连接与扫码设置”检查。");
+                            }
+                        }));
+                    } catch (InvalidOperationException) { }
                 }
                 await agent.Run();
             });
@@ -1334,10 +1373,9 @@ public sealed partial class App : Form {
             if (!offstage && !Environment.GetCommandLineArgs().Contains("--hidden") && String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("REMOTECLI_DATA")) && Convert.ToString(config["ToolInstallSuggested"]).Length == 0) {
                 Keep("ToolInstallSuggested", true);
                 if (TerminalAgent.FindTool("claude") == null || TerminalAgent.FindTool("codex") == null)
-                    BeginInvoke(new Action(() => ToolInstaller.Show(this, dataDir)));
+                    BeginInvoke(new Action(() => ToolInstaller.Show(desktopConsole != null && !desktopConsole.IsDisposed ? (Form)desktopConsole : (Form)this, dataDir)));
             }
             CheckForUpdate(false);
-        };
     }
     // manual: the button in this window. remote: the phone asked. Neither: the program looks by itself every ten
     // minutes, where that is switched on; switched off, it looks only when it is asked to.
@@ -1400,7 +1438,7 @@ public sealed partial class App : Form {
             updating = Mode == "cloud" && address.Length > 0; quitting = true; Shutdown(); Application.Exit();
         } catch (Exception error) { updateButton.Enabled = true; updateButton.Text = "更新失败"; Say("更新失败：" + error.Message, true); }
     }
-    void Reveal() { Show(); WindowState = FormWindowState.Normal; Activate(); }
+    void Reveal() { startHidden = false; Show(); WindowState = FormWindowState.Normal; Activate(); }
     void Shutdown() {
         generation++;
         if (systemEventsHooked) {
@@ -1523,19 +1561,12 @@ public sealed partial class App : Form {
             }
             // --offstage: the program runs as usual where nobody sees it or can press it, for a test that plays the phone.
             if (args.Contains("--offstage")) { offstage = true; window.StartPosition = FormStartPosition.Manual; window.Location = new Point(-30000, -30000); window.ShowInTaskbar = false; window.tray.Visible = false; }
-            if (args.Contains("--hidden")) { window.WindowState = FormWindowState.Minimized; window.ShowInTaskbar = false; window.Shown += (s, e) => { window.Hide(); window.ShowInTaskbar = true; }; }
-            else if (!args.Contains("--offstage") && !args.Contains("--classic") && String.IsNullOrWhiteSpace(elsewhere) && CanUseDesktopConsole()) {
-                // Direct desktop console launch: keep the legacy QR/settings dialog hidden until requested.
-                window.WindowState = FormWindowState.Minimized;
-                window.ShowInTaskbar = false;
-                window.Opacity = 0;
-                window.Shown += (s, e) => {
-                    window.Hide();
-                    window.ShowInTaskbar = true;
-                    window.Opacity = 1;
-                    window.WindowState = FormWindowState.Normal;
-                    window.EnsureDesktopConsoleVisible();
-                };
+            if (args.Contains("--hidden")) {
+                window.ConfigureHiddenLaunch(false);
+            } else if (!args.Contains("--offstage") && !args.Contains("--classic") && String.IsNullOrWhiteSpace(elsewhere) && CanUseDesktopConsole()) {
+                // Direct desktop console launch: keep the legacy QR/settings dialog hidden via SetVisibleCore so WinForms
+                // never recreates a visible/taskbar ghost HWND for the hidden host form.
+                window.ConfigureHiddenLaunch(true);
             }
             Application.Run(window);
         }

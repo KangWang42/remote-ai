@@ -71,6 +71,22 @@ def free_port():
 class Pure(unittest.TestCase):
     """The pieces that need no network and no processes."""
 
+    def test_document_and_image_in_one_prompt(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = ".remote-ai/attachments/"
+            os.makedirs(os.path.join(root, directory))
+            document = directory + "20261129-003442-abcdef-会议记录.txt"
+            image = directory + "20261129-003442-012abc.png"
+            for relative in (document, image):
+                with open(os.path.join(root, relative), "wb") as stream:
+                    stream.write(b"data")
+            items = agent.read_attachments(root, [document, image])
+            shown = agent.attachment_text("总结", items)
+            self.assertIn("附件：" + os.path.join(root, document), shown)
+            self.assertIsNone(items[0]["data"])
+            self.assertEqual([item["type"] for item in agent.claude_content(shown, items)], ["text", "image"])
+            self.assertEqual([item["type"] for item in agent.codex_content(shown, items)], ["text", "localImage"])
+
     def test_normal_folder(self):
         self.assertEqual(agent.normal_folder("/home/you/demo "), "/home/you/demo")
         self.assertEqual(agent.normal_folder("/a/./b/../c"), "/a/c")
@@ -437,6 +453,19 @@ class Pure(unittest.TestCase):
                 agent.files(root, path, action, 0)
         with self.assertRaises(agent.OpError):
             agent.files(root, ".hidden", "file_read", 5)
+        # a file named without its folder, as answers name them, is found by that name: nearest first, no links followed
+        os.makedirs(root + "/另/子")
+        with open(root + "/另/子/文件.bin", "w") as stream:
+            stream.write("x")
+        os.makedirs(root + "/node_modules/子")
+        with open(root + "/node_modules/子/文件.bin", "w") as stream:
+            stream.write("x")
+        self.assertEqual(agent.find_file(root, "文件.bin"), {"found": ["子/文件.bin", "另/子/文件.bin"], "more": False})
+        self.assertEqual(agent.find_file(root, "另\\子\\文件.BIN")["found"], ["另/子/文件.bin"])
+        self.assertEqual(agent.find_file(root, "secret")["found"], [])
+        for given in ("", "../x", "a//b"):
+            with self.assertRaises(agent.OpError, msg=given):
+                agent.find_file(root, given)
 
     def test_tool_argv(self):
         sid = "11111111-2222-3333-4444-555555555555"
@@ -2218,8 +2247,15 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
                                                          "delta": {"type": "text_delta", "text": "REVIEW: PASS\n"}}})
         chat.received({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
                                                          "delta": {"type": "text_delta", "text": "没有问题"}}})
+        chat.received({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "tests"}]})
+        chat.received({"type": "result", "subtype": "success", "is_error": False})
+        self.assertEqual(chat.status, "busy")
+        self.assertFalse(done.is_set())
+        chat.received({"type": "system", "subtype": "background_tasks_changed",
+                       "tasks": [{"ambient": True}, {"awaited": True}]})
         chat.received({"type": "result", "subtype": "success", "is_error": False})
         self.assertTrue(done.wait(3))
+        self.assertEqual(chat.status, "idle")
         self.assertEqual(heard[-1], ("done", "REVIEW: PASS\n没有问题"))
 
         # Error text on failure reaches turned() so quota failover works.

@@ -340,6 +340,63 @@ class RosterAndVerifyTest(unittest.TestCase):
         with self.assertRaises(teams.OpError):
             self.teams.start(dict(self.item, roster=rows))
 
+    def test_auto_roster_creates_reuses_and_switches_member(self):
+        self.hands.limits = lambda tool: [{"name": "five_hour", "used": 100}] if tool == "pi" else []
+        team = self.teams.start(dict(self.item, auto_roster=True, rounds=5,
+                                     roster=[{"role": "leader", "tool": "codex"}]))
+        lead = self.hands.opened[0]["terminal"]
+        self.assertIn("ASSIGN member-1 ", self.hands.opened[0]["words"])
+        self.teams.turned(lead, "done", "ASSIGN member-1 pi: busy\nASSIGN member-2 unknown: absent")
+        self.assertEqual(len(self.hands.opened), 1)
+        self.teams.turned(lead, "done", "ASSIGN member-1 opencode: implement\ncheck the output")
+        worker = self.hands.opened[1]
+        self.assertEqual(worker["tool"], "opencode")
+        self.assertIn("implement\ncheck the output", worker["words"])
+        self.teams.turned(worker["terminal"], "done", "implemented")
+        self.teams.turned(lead, "done", "ASSIGN member-1: revise")
+        self.assertEqual(self.hands.said[-1][0], worker["terminal"])
+        self.teams.turned(worker["terminal"], "done", "revised")
+        self.teams.turned(lead, "done", "ASSIGN member-1 claude: verify")
+        self.assertEqual(self.hands.opened[-1]["tool"], "claude")
+        self.assertEqual(self.teams.cards()[0]["roster"][-1]["tool"], "claude")
+        again = teams.Teams(self.file, FakeHands()).of(team.id)
+        self.assertEqual(again.roster[-1]["tool"], "claude")
+        self.assertEqual(again.awaited, ["member-1"])
+
+    def test_same_tool_roles_return_separate_reports_for_final_acceptance(self):
+        rows = [{"role": role, "tool": "codex"} for role in ("leader", "member-1", "member-2")]
+        team = self.teams.start(dict(self.item, roster=rows, rounds=1))
+        leader = self.hands.opened[0]["terminal"]
+        self.teams.turned(leader, "done", "ASSIGN member-1: build\nASSIGN member-2: inspect")
+        first, second = self.hands.opened[1:]
+        self.assertEqual([first["tool"], second["tool"]], ["codex", "codex"])
+        self.assertNotEqual(first["terminal"], second["terminal"])
+        self.teams.turned(second["terminal"], "done", "inspection report")
+        self.assertEqual(self.teams.of(team.id).awaited, ["member-1"])
+        self.teams.turned(first["terminal"], "done", "build report")
+        self.assertEqual(self.teams.of(team.id).phase, "verify")
+        for report in ("inspection report", "build report"):
+            self.assertIn(report, self.hands.said[-1][1])
+        self.teams.turned(leader, "done", "DONE: finished")
+        self.assertEqual(self.teams.of(team.id).state, "running")
+        self.teams.turned(leader, "done", "VERIFIED: checked both reports\nDONE: finished")
+        self.assertEqual(self.teams.of(team.id).state, "done")
+
+    def test_final_round_repair_waits_for_resume_and_runs_in_its_role(self):
+        rows = [{"role": "leader", "tool": "codex"}, {"role": "member-1", "tool": "opencode"}]
+        team = self.teams.start(dict(self.item, roster=rows, rounds=1))
+        leader = self.hands.opened[0]["terminal"]
+        self.teams.turned(leader, "done", "ASSIGN member-1: implement")
+        member = self.hands.opened[1]["terminal"]
+        self.teams.turned(member, "done", "implemented")
+        self.teams.turned(leader, "done", "ASSIGN member-1: repair")
+        self.assertEqual(self.teams.of(team.id).state, "paused")
+        self.teams.resume(team.id)
+        self.assertEqual(self.hands.said[-1][0], member)
+        self.assertIn("repair", self.hands.said[-1][1])
+        self.teams.turned(member, "done", "repaired")
+        self.assertEqual(self.teams.of(team.id).phase, "verify")
+
     def test_a_non_list_roster_is_refused_not_ignored(self):
         with self.assertRaises(teams.OpError):
             self.teams.start(dict(self.item, roster={"role": "leader", "tool": "codex"}))
