@@ -1,26 +1,61 @@
-"""Exercise the desktop console and WebView2 on each connected Windows monitor after packaging."""
+"""Exercise DesktopConsole (WebView2) and classic App high-DPI scaling on Windows."""
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
-root = Path(__file__).resolve().parents[1]
-stage = root / ".build/windows/stage"
-src = root / "agent-windows"
-compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-manifest = src / "RemoteCli.manifest"
-assert b"PerMonitorV2" in (stage / "RemoteCli.exe").read_bytes(), "packaged window lacks its DPI manifest"
-with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-    out = Path(folder)
-    for dll in stage.glob("*.dll"):
-        shutil.copy2(dll, out)
-    shutil.copy2(stage / "RemoteCli.exe.config", out / "probe.exe.config")
-    exe = out / "probe.exe"
-    subprocess.run([str(compiler), "/nologo", "/platform:x64", "/codepage:65001", "/win32manifest:" + str(manifest),
-                    "/resource:" + str(src / "remote-ai.ico") + ",remote-ai.ico",
-                    "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
-                    *["/reference:" + str(out / ("Microsoft.Web.WebView2." + name + ".dll")) for name in ("Core", "WinForms")],
-                    "/out:" + str(exe), str(src / "DesktopConsole.cs"), str(src / "Controls.cs"),
-                    str(root / "tests/DesktopDpiCheck.cs")], check=True)
-    subprocess.run([str(exe), str(out / "profile")], check=True, timeout=45)
+from agent_build import AGENT, COMPILER, REFERENCES, ROOT
+
+WINDOW = [
+    "RemoteCliApp", "DesktopConsole", "TunnelSupervisor", "ToolInstaller", "LanNetwork",
+    "Controls", "Notice", "QrCode", "AutoUpdater", "Relays", "Remote",
+]
+
+
+def main():
+    if len(sys.argv) > 1:
+        bin_dir = Path(sys.argv[1]).resolve()
+    else:
+        stage = ROOT / ".build/windows/stage"
+        bin_dir = stage if (stage / "RemoteCli.exe").is_file() else ROOT / "agent-windows/bin"
+
+    src = ROOT / "agent-windows"
+    manifest = src / "RemoteCli.manifest"
+    exe_bytes = (bin_dir / "RemoteCli.exe").read_bytes()
+    assert b"PerMonitorV2" in exe_bytes, "RemoteCli.exe lacks its PerMonitorV2 DPI manifest"
+    assert b".NETFramework,Version=v4.7.2" in exe_bytes, "RemoteCli.exe lacks TargetFrameworkAttribute for .NET 4.7.2 DPI scaling"
+
+    with tempfile.TemporaryDirectory(prefix="rc-dpi-", ignore_cleanup_errors=True) as folder:
+        out = Path(folder)
+        for name in ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll"):
+            shutil.copy2(bin_dir / name, out / name)
+        shutil.copy2(bin_dir / "RemoteCli.exe.config", out / "probe.exe.config")
+        exe = out / "probe.exe"
+        sources = [str(src / (name + ".cs")) for name in AGENT + WINDOW] + [str(ROOT / "tests/DesktopDpiCheck.cs")]
+        refs = [f"/reference:{name}.dll" for name in REFERENCES + ["System.Windows.Forms", "System.Drawing"]] + [
+            f"/reference:{out / 'Microsoft.Web.WebView2.Core.dll'}",
+            f"/reference:{out / 'Microsoft.Web.WebView2.WinForms.dll'}",
+        ]
+        subprocess.run([
+            str(COMPILER), "/nologo", "/target:exe", "/platform:x64", "/codepage:65001",
+            "/win32manifest:" + str(manifest),
+            f"/resource:{src / 'remote-ai.ico'},remote-ai.ico",
+            *refs, "/main:RemoteCli.DesktopDpiCheck", "/out:" + str(exe), *sources,
+        ], check=True)
+
+        # 1. DesktopConsole + WebView2 across all connected monitors
+        subprocess.run([str(exe), str(out / "profile")], check=True, timeout=45)
+
+        # 2. Classic App across native DPI, multi-monitor transitions, and 175% scaling
+        data = out / "data"
+        data.mkdir()
+        env = {**os.environ, "REMOTECLI_DATA": str(data), "REMOTECLI_LAN": "127.0.0.1"}
+        subprocess.run([str(exe), "--app"], env=env, check=True, timeout=45)
+
+    print("desktop dpi: PerMonitorV2 manifest, TargetFramework 4.7.2, DesktopConsole WebView2 and classic App layout pass")
+
+
+if __name__ == "__main__":
+    main()

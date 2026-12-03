@@ -76,8 +76,19 @@ public static class Theme {
         IconAdd = "", IconDelete = "", IconEdit = "", IconOpen = "", IconWifi = "", IconGlobe = "", IconServer = "",
         IconLock = "", IconDownload = "", IconCheck = "", IconPhone = "", IconPower = "", IconTerminal = "";
 
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
     public static Font Text(float size = 9f, bool bold = false) { return new Font(Family, size, bold ? FontStyle.Bold : FontStyle.Regular); }
     public static float Dpi(Graphics g) { return g.DpiX / 96f; }
+    /// The monitor scale of this control (PerMonitorV2-aware; falls back to DeviceDpi before a handle exists).
+    public static float Dpi(Control control) {
+        if (control != null) {
+            if (control.IsHandleCreated) {
+                try { uint dpi = GetDpiForWindow(control.Handle); if (dpi >= 96) return dpi / 96f; } catch { }
+            }
+            if (control.DeviceDpi >= 96) return control.DeviceDpi / 96f;
+        }
+        return 1f;
+    }
     public static void Smooth(Graphics g) {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -145,7 +156,8 @@ public static class Theme {
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
             if (!e.Item.Selected || !e.Item.Enabled) return;
             Smooth(e.Graphics);
-            Fill(e.Graphics, new RectangleF(4, 2, e.Item.Width - 8, e.Item.Height - 4), 8f * Dpi(e.Graphics), Raised);
+            float k = e.ToolStrip != null ? Dpi(e.ToolStrip) : Dpi(e.Graphics);
+            Fill(e.Graphics, new RectangleF(4 * k, 2 * k, e.Item.Width - 8 * k, e.Item.Height - 4 * k), 8f * k, Raised);
         }
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
             // The note at the right (how long a relay took to answer) is quieter than the name; a heading is quieter still.
@@ -156,7 +168,7 @@ public static class Theme {
         protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) { e.ArrowColor = Muted; base.OnRenderArrow(e); }
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
             Smooth(e.Graphics);
-            float k = Dpi(e.Graphics), x = e.ImageRectangle.X + e.ImageRectangle.Width / 2f, y = e.Item.Height / 2f;
+            float k = e.ToolStrip != null ? Dpi(e.ToolStrip) : Dpi(e.Graphics), x = e.ImageRectangle.X + e.ImageRectangle.Width / 2f, y = e.Item.Height / 2f;
             using (var pen = new Pen(Accent, 1.8f * k) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                 e.Graphics.DrawLines(pen, new[] { new PointF(x - 4 * k, y), new PointF(x - 1 * k, y + 3 * k), new PointF(x + 5 * k, y - 4 * k) });
         }
@@ -189,7 +201,7 @@ public sealed class RoundButton : Button {
     protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; Theme.Smooth(g);
-        float k = Theme.Dpi(g);
+        float k = Theme.Dpi(this);
         using (var back = new SolidBrush(Parent == null ? Theme.Bg : Parent.BackColor)) g.FillRectangle(back, ClientRectangle);
         Color fill, ink, edge;
         switch (Kind) {
@@ -201,7 +213,7 @@ public sealed class RoundButton : Button {
         if (!Enabled) { ink = Theme.Faint; if (Kind == ButtonKind.Primary) { fill = Theme.Raised; edge = Theme.Line; } }
         Theme.Fill(g, new RectangleF(1f, 1f, Width - 2f, Height - 2f), 10f * k, fill, edge, 1f);
         if (Focused && ShowFocusCues) using (var ring = new Pen(Theme.Accent, 1.4f * k)) using (var path = Theme.Rounded(new RectangleF(1.5f, 1.5f, Width - 3, Height - 3), 7f * k)) g.DrawPath(ring, path);
-        using (var brush = new SolidBrush(ink)) using (var icon = new Font(Theme.Icons, Font.Size + 1f)) {
+        using (var brush = new SolidBrush(ink)) using (var icon = new Font(Theme.Icons, Font.Size * (10f / 9f))) {
             SizeF text = g.MeasureString(Text, Font), glyph = Glyph.Length > 0 ? g.MeasureString(Glyph, icon) : SizeF.Empty;
             float gap = Glyph.Length > 0 && Text.Length > 0 ? 3 * k : 0, total = text.Width + glyph.Width + gap, x = (Width - total) / 2;
             if (Glyph.Length > 0) { g.DrawString(Glyph, icon, brush, x, (Height - glyph.Height) / 2 + 1 * k); x += glyph.Width + gap; }
@@ -217,22 +229,38 @@ public sealed class Card : Panel {
     protected override void OnPaint(PaintEventArgs e) {
         Theme.Smooth(e.Graphics);
         using (var back = new SolidBrush(Parent == null ? Theme.Bg : Parent.BackColor)) e.Graphics.FillRectangle(back, ClientRectangle);
-        Theme.Fill(e.Graphics, new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f * Theme.Dpi(e.Graphics), Fill ?? Theme.Panel, Theme.Line, 1f);
+        Theme.Fill(e.Graphics, new RectangleF(1f, 1f, Width - 2f, Height - 2f), 14f * Theme.Dpi(this), Fill ?? Theme.Panel, Theme.Line, 1f);
     }
 }
 
 /// A text box on a rounded dark field.
 public sealed class Field : Panel {
     public readonly TextBox Box = new TextBox { BorderStyle = BorderStyle.None, BackColor = Theme.Bg, ForeColor = Theme.Ink };
-    public Field() { BackColor = Theme.Panel; DoubleBuffered = true; Controls.Add(Box); Box.GotFocus += (s, e) => Invalidate(); Box.LostFocus += (s, e) => Invalidate(); Click += (s, e) => Box.Focus(); }
-    void Arrange() { int inset = Math.Max(8, Height / 3); Box.SetBounds(inset, (Height - Box.PreferredHeight) / 2, Math.Max(10, Width - inset * 2), Box.PreferredHeight); }
+    bool arranging;
+    public Field() {
+        BackColor = Theme.Panel; DoubleBuffered = true; Controls.Add(Box);
+        Box.GotFocus += (s, e) => Invalidate(); Box.LostFocus += (s, e) => Invalidate();
+        Box.LocationChanged += (s, e) => Arrange(); Box.SizeChanged += (s, e) => Arrange(); Box.FontChanged += (s, e) => Arrange();
+        Click += (s, e) => Box.Focus();
+    }
+    void Arrange() {
+        if (arranging || Box == null) return;
+        arranging = true;
+        try {
+            int inset = Math.Max((int)Math.Round(8 * Theme.Dpi(this)), Height / 3);
+            int h = Math.Min(Math.Max(1, Height - 2), Box.PreferredHeight);
+            Box.SetBounds(inset, Math.Max(0, (Height - h) / 2), Math.Max(10, Width - inset * 2), h);
+        } finally { arranging = false; }
+    }
     // Scaling the window for the screen also moves the box; it is centred again afterwards.
     protected override void ScaleControl(SizeF factor, BoundsSpecified specified) { base.ScaleControl(factor, specified); Arrange(); }
     protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); Arrange(); }
+    protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); Arrange(); }
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Arrange(); }
     protected override void OnPaint(PaintEventArgs e) {
         Theme.Smooth(e.Graphics);
         using (var back = new SolidBrush(Parent == null ? Theme.Bg : Parent.BackColor)) e.Graphics.FillRectangle(back, ClientRectangle);
-        Theme.Fill(e.Graphics, new RectangleF(1f, 1f, Width - 2f, Height - 2f), 10f * Theme.Dpi(e.Graphics), Theme.Bg, Box.Focused && !Box.ReadOnly ? Theme.SolidInk : Theme.Line, 1f);
+        Theme.Fill(e.Graphics, new RectangleF(1f, 1f, Width - 2f, Height - 2f), 10f * Theme.Dpi(this), Theme.Bg, Box.Focused && !Box.ReadOnly ? Theme.SolidInk : Theme.Line, 1f);
     }
 }
 
@@ -250,7 +278,7 @@ public sealed class Option : Control {
     protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; Theme.Smooth(g);
-        float k = Theme.Dpi(g);
+        float k = Theme.Dpi(this);
         Theme.Fill(g, new RectangleF(1f, 1f, Width - 2f, Height - 2f), 10f * k, chosen ? Theme.Raised : hover ? Theme.Mix(Theme.Panel, Theme.Raised, 0.5f) : Theme.Panel, chosen ? Theme.SolidInk : Theme.Line, chosen ? 1.5f : 1f);
         float ring = 16 * k, x = 14 * k, y = (Height - ring) / 2;
         using (var pen = new Pen(chosen ? Theme.SolidInk : Theme.Muted, 1.6f * k)) g.DrawEllipse(pen, x, y, ring, ring);
@@ -281,7 +309,7 @@ public sealed class Switch : Control {
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; Theme.Smooth(g);
         using (var back = new SolidBrush(Parent == null ? Theme.Bg : Parent.BackColor)) g.FillRectangle(back, ClientRectangle);
-        float h = Math.Min(Height - 2, Width / 1.9f), y = (Height - h) / 2, knob = h - 6 * Theme.Dpi(g) * 0.8f;
+        float h = Math.Min(Height - 2, Width / 1.9f), y = (Height - h) / 2, knob = h - 6 * Theme.Dpi(this) * 0.8f;
         Theme.Fill(g, new RectangleF(1, y, Width - 2, h), h / 2, on ? (over ? Theme.SolidOver : Theme.SolidInk) : (over ? Theme.Hover : Theme.Raised), on ? (Color?)null : Theme.Line);
         float pad = (h - knob) / 2, x = on ? Width - 1 - pad - knob : 1 + pad;
         using (var brush = new SolidBrush(on ? Theme.OnSolid : Theme.Muted)) g.FillEllipse(brush, x, y + pad, knob, knob);
@@ -309,7 +337,7 @@ public sealed class Segmented : Control {
     protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; Theme.Smooth(g);
-        float k = Theme.Dpi(g);
+        float k = Theme.Dpi(this);
         using (var back = new SolidBrush(Parent == null ? Theme.Bg : Parent.BackColor)) g.FillRectangle(back, ClientRectangle);
         Theme.Fill(g, new RectangleF(1f, 1f, Width - 2f, Height - 2f), 10f * k, Theme.Raised, Focused && ShowFocusCues ? Theme.Muted : Theme.Line, 1f);
         if (Items.Length == 0) return;
@@ -338,11 +366,11 @@ public sealed class NavItem : Control {
     protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; Theme.Smooth(g);
-        float k = Theme.Dpi(g);
+        float k = Theme.Dpi(this);
         using (var back = new SolidBrush(Theme.Side)) g.FillRectangle(back, ClientRectangle);
         if (chosen || over || (Focused && ShowFocusCues)) Theme.Fill(g, new RectangleF(1f, 1f, Width - 2f, Height - 2f), 10f * k, chosen ? Theme.Panel : Theme.Mix(Theme.Side, Theme.Panel, 0.55f), chosen ? Theme.Line : (Focused && ShowFocusCues ? Theme.Muted : (Color?)null), 1f);
         if (chosen) Theme.Fill(g, new RectangleF(2f, Height * 0.28f, 3 * k, Height * 0.44f), 1.5f * k, Theme.SolidInk);
-        using (var icon = new Font(Theme.Icons, Font.Size + 2.5f)) using (var bold = new Font(Font, chosen ? FontStyle.Bold : FontStyle.Regular))
+        using (var icon = new Font(Theme.Icons, Font.Size * (11.5f / 9f))) using (var bold = new Font(Font, chosen ? FontStyle.Bold : FontStyle.Regular))
         using (var ink = new SolidBrush(chosen ? Theme.Ink : Theme.Muted)) using (var accent = new SolidBrush(chosen ? Theme.Ink : Theme.Muted))
         using (var format = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }) {
             g.DrawString(Glyph, icon, accent, new RectangleF(13 * k, 1 * k, 30 * k, Height), format);
@@ -365,7 +393,7 @@ public sealed class StatusLine : Control {
     public string Line { get { return line; } }
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; Theme.Smooth(g);
-        float k = Theme.Dpi(g), size = 8 * k;
+        float k = Theme.Dpi(this), size = 8 * k;
         using (var back = new SolidBrush(Parent == null ? Theme.Bg : Parent.BackColor)) g.FillRectangle(back, ClientRectangle);
         using (var halo = new SolidBrush(Color.FromArgb(50, dot))) g.FillEllipse(halo, 1 * k, (Height - size) / 2 - 3 * k, size + 6 * k, size + 6 * k);
         using (var brush = new SolidBrush(dot)) g.FillEllipse(brush, 4 * k, (Height - size) / 2, size, size);
@@ -396,7 +424,7 @@ public sealed class RowList : ListBox {
     protected override void OnDrawItem(DrawItemEventArgs e) {
         if (e.Index < 0 || e.Index >= Rows.Count) return;
         var g = e.Graphics; Theme.Smooth(g);
-        float k = Theme.Dpi(g);
+        float k = Theme.Dpi(this);
         Row row = Rows[e.Index];
         bool chosen = (e.State & DrawItemState.Selected) != 0;
         using (var back = new SolidBrush(Theme.Panel)) g.FillRectangle(back, e.Bounds);
@@ -404,7 +432,7 @@ public sealed class RowList : ListBox {
         if (chosen) Theme.Fill(g, inner, 9f * k, Theme.Raised, Theme.Line);
         var tile = new RectangleF(inner.X + 8 * k, inner.Y + (inner.Height - 34 * k) / 2, 34 * k, 34 * k);
         Theme.Fill(g, tile, 9f * k, chosen ? Theme.Hover : Theme.Bg);
-        using (var icon = new Font(Theme.Icons, Font.Size + 3f)) using (var accent = new SolidBrush(Theme.Ink)) using (var centre = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        using (var icon = new Font(Theme.Icons, Font.Size * (12f / 9f))) using (var accent = new SolidBrush(Theme.Ink)) using (var centre = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             g.DrawString(row.Glyph, icon, accent, new RectangleF(tile.X, tile.Y + 1 * k, tile.Width, tile.Height), centre);
         float left = tile.Right + 12 * k, right = inner.Right - 10 * k;
         if (row.Tag.Length > 0) {
@@ -428,7 +456,7 @@ public sealed class RowList : ListBox {
         if (m.Msg == Paint && Items.Count == 0 && EmptyTitle.Length > 0) using (var g = CreateGraphics()) {
             Theme.Smooth(g);
             using (var back = new SolidBrush(Theme.Panel)) g.FillRectangle(back, ClientRectangle);
-            using (var bold = new Font(Font.FontFamily, Font.Size + 1.5f, FontStyle.Bold)) using (var ink = new SolidBrush(Theme.Ink)) using (var muted = new SolidBrush(Theme.Muted))
+            using (var bold = new Font(Font.FontFamily, Font.Size * (10.5f / 9f), FontStyle.Bold)) using (var ink = new SolidBrush(Theme.Ink)) using (var muted = new SolidBrush(Theme.Muted))
             using (var centre = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
                 float mid = Height / 2f, line = bold.GetHeight(g);
                 g.DrawString(EmptyTitle, bold, ink, new RectangleF(0, mid - line * 1.5f, Width, line * 1.4f), centre);
@@ -460,10 +488,10 @@ public sealed class Picker : Control {
     protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; Theme.Smooth(g);
-        float k = Theme.Dpi(g);
+        float k = Theme.Dpi(this);
         using (var back = new SolidBrush(Parent == null ? Theme.Bg : Parent.BackColor)) g.FillRectangle(back, ClientRectangle);
         Theme.Fill(g, new RectangleF(1f, 1f, Width - 2f, Height - 2f), 10f * k, over ? Theme.Mix(Theme.Panel, Theme.Raised, 0.65f) : Theme.Panel, Focused && ShowFocusCues ? Theme.Accent : over ? Theme.Mix(Theme.Line, Theme.Ink, 0.18f) : Theme.Line, 1f);
-        using (var bold = new Font(Font, FontStyle.Bold)) using (var arrow = new Font(Theme.Icons, Font.Size - 1f)) using (var ink = new SolidBrush(Theme.Ink)) using (var muted = new SolidBrush(Theme.Muted))
+        using (var bold = new Font(Font, FontStyle.Bold)) using (var arrow = new Font(Theme.Icons, Font.Size * (8f / 9f))) using (var ink = new SolidBrush(Theme.Ink)) using (var muted = new SolidBrush(Theme.Muted))
         using (var beside = new SolidBrush(tone == 1 ? Theme.Good : tone == 2 ? Theme.Bad : Theme.Muted))
         using (var left = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
         using (var right = new StringFormat { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Far, FormatFlags = StringFormatFlags.NoWrap }) {
@@ -478,29 +506,62 @@ public sealed class Picker : Control {
 /// A title, a line of explanation and a control at the right: one setting.
 public sealed class SettingRow : Panel {
     readonly Control side; readonly Label name, text;
+    bool arranging;
     /// What the setting is for, at length: shown where the pointer rests on its words.
     public void Tip(ToolTip tips, string words) { foreach (Control over in new Control[] { this, name, text }) tips.SetToolTip(over, words); }
     /// The line under the title says how the setting stands, where that changes: in the colour of what it says.
     public void Say(string about, Color colour) { if (text.Text != about) text.Text = about; if (text.ForeColor != colour) text.ForeColor = colour; }
     public SettingRow(string title, string about, Control control, int controlWidth, int controlHeight) {
+        SuspendLayout();
         BackColor = Theme.Panel; Height = 53; side = control;
         // The words end short of the control, which sits at the right edge of a row 648 wide: beside a switch there is room for a longer line.
         int room = 600 - controlWidth;
         name = Theme.Label(title, Theme.Ink, Theme.Panel, 9.5f, true); name.SetBounds(18, 3, Math.Min(360, room), 20);
         text = Theme.Label(about, Theme.Muted, Theme.Panel, 8.5f); text.SetBounds(18, 22, Math.Min(controlWidth <= 60 ? 540 : 370, room), 18);
         Controls.Add(name); Controls.Add(text);
-        if (control != null) { control.SetBounds(0, 0, controlWidth, controlHeight); Controls.Add(control); control.BringToFront(); }
+        name.LocationChanged += (s, e) => Arrange(); name.SizeChanged += (s, e) => Arrange(); name.FontChanged += (s, e) => Arrange();
+        text.LocationChanged += (s, e) => Arrange(); text.SizeChanged += (s, e) => Arrange(); text.FontChanged += (s, e) => Arrange();
+        if (control != null) {
+            control.SetBounds(0, 0, controlWidth, controlHeight);
+            Controls.Add(control);
+            control.BringToFront();
+            control.LocationChanged += (s, e) => Arrange();
+            control.SizeChanged += (s, e) => Arrange();
+        }
+        ResumeLayout(false);
+    }
+    void Arrange() {
+        if (arranging || name == null || text == null) return;
+        arranging = true;
+        try {
+            float k = Theme.Dpi(this);
+            int pad = (int)Math.Round(18 * k);
+            if (side != null) {
+                var wanted = new Point(Math.Max(pad, Width - side.Width - pad), Math.Max(0, (Height - side.Height) / 2));
+                if (side.Location != wanted) side.Location = wanted;
+            }
+            int gap = (int)Math.Round(12 * k);
+            int textWidth = Math.Max(40, (side != null ? side.Left - pad - gap : Width - pad * 2));
+            int availH = Math.Max(2, Height - 2);
+            int nameH = Math.Max(1, Math.Min(availH, name.PreferredHeight));
+            int textH = Math.Max(1, Math.Min(Math.Max(1, availH - nameH), text.PreferredHeight));
+            int top = Math.Max(1, (Height - nameH - textH) / 2);
+            if (name.Left != pad || name.Top != top || name.Width != textWidth || name.Height != nameH)
+                name.SetBounds(pad, top, textWidth, nameH);
+            int textTop = Math.Min(Height - textH - 1, top + nameH);
+            if (text.Left != pad || text.Top != textTop || text.Width != textWidth || text.Height != textH)
+                text.SetBounds(pad, textTop, textWidth, textH);
+        } finally { arranging = false; }
     }
     // The control keeps to the right edge, also after the window was scaled for the screen.
-    protected override void OnLayout(LayoutEventArgs e) {
-        base.OnLayout(e);
-        if (side == null) return;
-        var wanted = new Point(Width - side.Width - Height * 18 / 53, (Height - side.Height) / 2);
-        if (side.Location != wanted) side.Location = wanted;
-    }
+    protected override void ScaleControl(SizeF factor, BoundsSpecified specified) { base.ScaleControl(factor, specified); Arrange(); }
+    protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); Arrange(); }
+    protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); Arrange(); }
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Arrange(); }
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);
-        using (var pen = new Pen(Theme.Line)) e.Graphics.DrawLine(pen, 18 * e.Graphics.DpiX / 96f, Height - 1, Width - 18 * e.Graphics.DpiX / 96f, Height - 1);
+        float pad = 18 * Theme.Dpi(this);
+        using (var pen = new Pen(Theme.Line)) e.Graphics.DrawLine(pen, pad, Height - 1, Width - pad, Height - 1);
     }
 }
 }

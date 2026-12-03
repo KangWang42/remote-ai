@@ -111,6 +111,7 @@ internal sealed class DesktopConsole : Form {
         saveBounds = onSaveBounds;
 
         Text = "Remote AI";
+        AutoScaleMode = AutoScaleMode.None;
         Font = Theme.Text();
         BackColor = Theme.Bg;
         ForeColor = Theme.Ink;
@@ -173,10 +174,18 @@ internal sealed class DesktopConsole : Form {
                 PersistWindowGeometry();
             }
         };
+        ClientSizeChanged += (s, e) => {
+            if (!IsDisposed && webView != null && !webView.IsDisposed) webView.Bounds = ClientRectangle;
+        };
         DpiChanged += (s, e) => {
             if (IsDisposed) return;
             Screen cur = Screen.FromControl(this);
             MinimumSize = ScaledMinimumSize(cur.WorkingArea, Math.Max(1f, e.DeviceDpiNew / 96f));
+            PerformLayout();
+            if (webView != null && !webView.IsDisposed) webView.Bounds = ClientRectangle;
+            BeginInvoke(new Action(() => {
+                if (!IsDisposed && webView != null && !webView.IsDisposed) webView.Bounds = ClientRectangle;
+            }));
         };
         // Start initializing WebView2 immediately when the window is created so first paint is instant.
         Shown += async (s, e) => { await EnsureInitializedAsync(); };
@@ -400,7 +409,10 @@ internal sealed class DesktopConsole : Form {
 
             core.NavigationCompleted += (s, args) => {
                 if (IsDisposed) return;
-                if (webView != null) webView.Visible = true;
+                if (webView != null) {
+                    webView.Bounds = ClientRectangle;
+                    webView.Visible = true;
+                }
                 if (loadingLabel != null) loadingLabel.Visible = false;
             };
 

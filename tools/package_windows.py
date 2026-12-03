@@ -60,8 +60,10 @@ def main():
     icon = ROOT / "agent-windows" / "remote-ai.ico"
     if not icon.is_file():
         raise SystemExit("application icon not found: " + str(icon))
+    manifest = ROOT / "agent-windows" / "RemoteCli.manifest"
     setup = dist / ("RemoteCli-Setup-%s.exe" % VERSION)
     subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001", "/win32icon:" + str(icon),
+                    "/win32manifest:" + str(manifest),
                     "/resource:%s,remote-ai.ico" % icon, "/out:" + str(setup),
                     "/resource:%s,payload.zip" % payload, "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll", "/reference:System.IO.Compression.dll",
                     "/reference:System.IO.Compression.FileSystem.dll", str(ROOT / "agent-windows" / "Setup.cs"), str(ROOT / "agent-windows" / "Controls.cs")], check=True)
