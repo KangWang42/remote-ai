@@ -463,6 +463,10 @@ class Pure(unittest.TestCase):
         self.assertEqual(agent.find_file(root, "文件.bin"), {"found": ["子/文件.bin", "另/子/文件.bin"], "more": False})
         self.assertEqual(agent.find_file(root, "另\\子\\文件.BIN")["found"], ["另/子/文件.bin"])
         self.assertEqual(agent.find_file(root, "secret")["found"], [])
+        # a link that never resolves is no file to name, and does not stop the walk of the others
+        os.symlink(root + "/loop", root + "/loop")
+        self.assertEqual(agent.find_file(root, "文件.bin")["found"], ["子/文件.bin", "另/子/文件.bin"])
+        self.assertEqual(agent.find_file(root, "loop")["found"], [])
         for given in ("", "../x", "a//b"):
             with self.assertRaises(agent.OpError, msg=given):
                 agent.find_file(root, given)

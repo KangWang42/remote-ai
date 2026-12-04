@@ -1,17 +1,13 @@
 import { memo } from 'preact/compat';
-import { renderMarkdownBlock, splitMarkdownBlocks } from '../runtime/markdown';
+import { useMemo } from 'preact/hooks';
+import { renderMarkdown } from '../runtime/markdown';
 
 interface Props {
   text: string;
-  streaming?: boolean;
 }
 
-const StaticBlock = memo(function StaticBlock({ html }: { html: string }) {
-  return <div class="md-block" dangerouslySetInnerHTML={{ __html: html }} />;
-});
-
-export const MarkdownView = memo(function MarkdownView({ text, streaming = false }: Props) {
-  const blocks = splitMarkdownBlocks(text || '');
+export const MarkdownView = memo(function MarkdownView({ text }: Props) {
+  const html = useMemo(() => ({ __html: renderMarkdown(text) }), [text]);
 
   const handleClick = (e: MouseEvent) => {
     const target = e.target as HTMLElement | null;
@@ -28,13 +24,5 @@ export const MarkdownView = memo(function MarkdownView({ text, streaming = false
     });
   };
 
-  return (
-    <div class="md-root" onClick={handleClick}>
-      {blocks.map((block, index) => {
-        const isLast = index === blocks.length - 1;
-        const html = renderMarkdownBlock(block, !(streaming && isLast));
-        return <StaticBlock key={`${index}-${block.length}`} html={html} />;
-      })}
-    </div>
-  );
+  return <div class="md-root" onClick={handleClick} dangerouslySetInnerHTML={html} />;
 });

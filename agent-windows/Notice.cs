@@ -27,10 +27,11 @@ public sealed class Notice : Form {
     public void Say(string what, string how, bool offstage) {
         if (Visible && what == title && how == about) return;
         title = what; about = how;
-        float k; using (var g = CreateGraphics()) k = Theme.Dpi(g);
-        Size = new Size((int)(372 * k), (int)(62 * k));
+        if (!IsHandleCreated) CreateHandle();
+        float k = Theme.Dpi(this);
+        Size = new Size((int)Math.Round(372 * k), (int)Math.Round(62 * k));
         var area = Screen.PrimaryScreen.WorkingArea;
-        Location = offstage ? new Point(-30000, -30000) : new Point(area.Right - Width - (int)(16 * k), area.Bottom - Height - (int)(16 * k));
+        Location = offstage ? new Point(-30000, -30000) : new Point(area.Right - Width - (int)Math.Round(16 * k), area.Bottom - Height - (int)Math.Round(16 * k));
         BackColor = Theme.Bg;
         if (!Visible) Show();
         Invalidate();
@@ -39,7 +40,7 @@ public sealed class Notice : Form {
     public void Clear() { if (Visible) Hide(); }
     protected override void OnPaint(PaintEventArgs e) {
         var g = e.Graphics; Theme.Smooth(g);
-        float k = Theme.Dpi(g);
+        float k = Theme.Dpi(this);
         g.Clear(Theme.Bg);
         Theme.Fill(g, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 0, Theme.Panel, Theme.Line);
         using (var mark = new SolidBrush(Theme.Accent)) g.FillRectangle(mark, 0, 0, 4 * k, Height);

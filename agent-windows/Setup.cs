@@ -11,6 +11,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
 [assembly: AssemblyFileVersion(RemoteCli.Setup.Version + ".0")]
 [assembly: AssemblyInformationalVersion(RemoteCli.Setup.Version)]
 
@@ -20,7 +21,7 @@ namespace RemoteCli {
 ///   --quiet            no questions and no start afterwards
 ///   --dir <folder>     where to install (default: the folder of an earlier installation, else %LOCALAPPDATA%\Programs\RemoteCli)
 public static class Setup {
-    internal const string Version = "1.39.0";
+    internal const string Version = "1.39.1";
     const string Name = "Remote AI";
     // The names it had before. Their shortcuts are taken away when this one is installed or removed; the folder, the
     // registry keys and the files keep their names, so that an installation is found and replaced whatever it was called.
@@ -161,12 +162,15 @@ public static class Setup {
     /// The window that asks where to install. Returns the chosen folder, or null when cancelled.
     /// With a file name it only draws itself into that picture, for the documentation.
     static string Ask(string suggested, string picture = null) {
-        using (var form = new Form { Text = "安装 " + Name, ClientSize = new Size(520, 250), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-                                     StartPosition = FormStartPosition.CenterScreen, BackColor = Theme.Bg, ForeColor = Theme.Ink, Font = new Font("Microsoft YaHei UI", 9f), AutoScaleMode = AutoScaleMode.None }) {
+        using (var form = new Form { Text = "安装 " + Name, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+                                     StartPosition = FormStartPosition.CenterScreen, BackColor = Theme.Bg, ForeColor = Theme.Ink, Font = new Font("Microsoft YaHei UI", 9f) }) {
+            form.SuspendLayout();
+            form.AutoScaleMode = AutoScaleMode.None;
+            form.ClientSize = new Size(520, 250);
             Theme.ApplyIcon(form);
             form.HandleCreated += (s, e) => Theme.Title(form.Handle);
             Action<Control, int, int, int, int> place = (control, x, y, w, h) => { control.SetBounds(x, y, w, h); form.Controls.Add(control); };
-            place(new PictureBox { Image = Theme.Mark(96), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Bg }, 24, 22, 48, 48);
+            place(new PictureBox { Image = Theme.Mark(128), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Bg }, 24, 22, 48, 48);
             place(Theme.Label(Name + " " + Version, Theme.Ink, Theme.Bg, 14f, true), 86, 20, 400, 28);
             place(Theme.Label("在手机上使用这台电脑的终端、Claude Code 和 Codex", Theme.Muted, Theme.Bg), 86, 50, 410, 20);
             place(Theme.Label("安装位置", Theme.Muted, Theme.Bg, 0, true), 24, 96, 200, 18);
@@ -180,7 +184,9 @@ public static class Setup {
             place(install, 300, 202, 96, 34); place(cancel, 404, 202, 92, 34);
             form.AcceptButton = install; form.CancelButton = cancel;
             browse.Click += (s, e) => { using (var dialog = new FolderBrowserDialog { Description = "选择安装位置", SelectedPath = Directory.Exists(field.Box.Text) ? field.Box.Text : "" }) if (dialog.ShowDialog(form) == DialogResult.OK) field.Box.Text = Resolve(dialog.SelectedPath); };
-            using (var g = form.CreateGraphics()) { float factor = g.DpiX / 96f; if (factor > 1.01f) form.Scale(new SizeF(factor, factor)); }
+            form.AutoScaleMode = AutoScaleMode.Dpi;
+            form.AutoScaleDimensions = new SizeF(96f, 96f);
+            form.ResumeLayout(true);
             if (picture != null) {
                 // drawn off the screen: nobody at the computer is to take it for the installer
                 form.StartPosition = FormStartPosition.Manual; form.Location = new Point(-30000, -30000); form.ShowInTaskbar = false;

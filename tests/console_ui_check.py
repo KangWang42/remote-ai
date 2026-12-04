@@ -56,7 +56,10 @@ def main():
         (shop / "app.js").write_text("export const total = items => items.reduce((a, b) => a + b.price * b.count, 0);\n", encoding="utf-8")
         homes = Homes(temporary)
         long_thought = "\n".join(f"思考步骤 {i}：核对结算金额舍入与分单位换算边界条件" for i in range(1, 21))
-        homes.claude_saved(shop, SAVED, "结算页金额多一位小数", 0.05, said=("结算页的金额有时多一位小数", "已经改成按分计算。"),
+        reply = ("已经改成按分计算。\n\n### 检查结果\n1. 已核对**“金额与 `total`”**两项。\n   - `total` 已复算\n"
+                 "\n---\n\n> 第一项\n>\n> 第二项\n\n" + r"公式 $r^2$ 和 $r_{i,\Delta}\approx 1$。代码 `$r^2$`，价格 $5 和 $10。"
+                 + "\n\n```md\n### 原样示例\n```")
+        homes.claude_saved(shop, SAVED, "结算页金额多一位小数", 0.05, said=("结算页的金额有时多一位小数", reply),
                            worked=({"type": "thinking", "thinking": long_thought},))
         homes.codex_saved(shop, "019a0000-0000-7000-8000-000000000001", "补充单元测试", 0.1)
         homes.codex_saved(notes, "019a0000-0000-7000-8000-000000000002", "整理周报", 50)
@@ -127,6 +130,7 @@ def main():
             until("!!document.querySelector('.board-page')", "parallel board opened from sidebar nav")
             press(".board-recent button", "加入看板")
             until("document.querySelectorAll('.board-tile').length === 1", "thread pinned onto parallel board")
+            until("!!document.querySelector('.board-tile .role-assistant .md-root hr')", "formatted board reply")
             browser.picture(out / "board.png")
             press(".side-nav .nav-item", "总览")
             until("!!document.querySelector('.home-kpi-strip')", "returned to overview from sidebar nav")
@@ -181,6 +185,17 @@ def main():
             # ---- a saved conversation is gone on with by a message: a chat that runs it, listed once; thought expands without clipping
             value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes('结算页')).click()")
             until("document.querySelectorAll('.tl-item').length === 3 && !!document.querySelector('.thought-card')", "its saved messages with thought")
+            assert value("""(() => {
+              const md = document.querySelector('.msg-assistant .md-root');
+              return md?.querySelector('h3')?.textContent === '检查结果' &&
+                md.querySelector('ol > li strong')?.textContent === '“金额与 total”' &&
+                md.querySelector('ol ul li code')?.textContent === 'total' && !!md.querySelector('hr') &&
+                md.querySelectorAll('blockquote > p').length === 2 &&
+                md.querySelectorAll('math').length === 2 && !!md.querySelector('math msup') &&
+                !!md.querySelector('math msub') && md.querySelector('math msub').textContent.includes('Δ') &&
+                md.textContent.includes('$5 和 $10') && Array.from(md.querySelectorAll('code')).some(c => c.textContent === '$r^2$') &&
+                md.querySelector('pre code')?.textContent.trim() === '### 原样示例' && !!md.querySelector('.md-copy');
+            })()"""), "reply sections, nested list, quotes and literal code example"
             assert value("document.querySelector('.thought-head').getAttribute('aria-expanded')") == "false"
             assert not value("document.querySelector('.thought-body')")
             value("document.querySelector('.thought-head').click()")

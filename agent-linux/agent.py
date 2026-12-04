@@ -608,8 +608,9 @@ FIND_SKIPPED = {"node_modules", "bin", "obj", "dist", "build", "target", "__pyca
 
 def find_file(root, given):
     """The project's paths that end with the name an answer gives a file ('Peers.cs', 'chat/chat.js'), nearest
-    first: walked breadth first past the folders of tools and builds, without following links, within a bound of
-    entries and time. At most FIND_MOST, and `more` where there were others or the walk stopped at its bound."""
+    first: walked breadth first past the folders of tools and builds, without following links or stopping at an
+    entry that cannot be read, within a bound of entries and time. At most FIND_MOST, and `more` where there were
+    others or the walk stopped at its bound."""
     wanted = str(given or "").strip().replace("\\", "/").strip("/")
     parts = wanted.split("/")
     if not wanted or len(wanted) > 300 or any(part in ("", ".", "..") for part in parts):
@@ -631,14 +632,17 @@ def find_file(root, given):
             if seen > FIND_ENTRIES or time.monotonic() - started > FIND_SECONDS:
                 return {"found": found, "more": True}
             path = relative + "/" + entry.name if relative else entry.name
-            if entry.is_dir(follow_symlinks=False):
-                if entry.name in FIND_SKIPPED or (entry.name.startswith(".") and not hidden_wanted):
-                    continue
-                queue.append(path)
-            elif entry.is_file() and (path.lower() == low or ("/" + path.lower()).endswith(tail)):
-                if len(found) == FIND_MOST:
-                    return {"found": found, "more": True}
-                found.append(path)
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name in FIND_SKIPPED or (entry.name.startswith(".") and not hidden_wanted):
+                        continue
+                    queue.append(path)
+                elif entry.is_file() and (path.lower() == low or ("/" + path.lower()).endswith(tail)):
+                    if len(found) == FIND_MOST:
+                        return {"found": found, "more": True}
+                    found.append(path)
+            except OSError:             # a link that cannot be followed (a loop, a folder others own) is no file
+                continue
     return {"found": found, "more": False}
 
 

@@ -18,6 +18,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
 [assembly: System.Reflection.AssemblyFileVersion(RemoteCli.App.Version + ".0")]
 [assembly: System.Reflection.AssemblyInformationalVersion(RemoteCli.App.Version)]
 
@@ -25,7 +26,7 @@ namespace RemoteCli {
 /// The program on the computer: a small window and a tray icon around the relay, the optional tunnel and the
 /// terminal agent. Everything it starts ends when it exits.
 public sealed partial class App : Form {
-    internal const string Version = "1.39.0";
+    internal const string Version = "1.39.1";
     // cloudflared pinned to one release, checked against the sha256 Cloudflare publishes
     // for the artifact (the digest field of the release API, cross-checked 2026-10-12).
     const string TunnelDownload = "https://github.com/cloudflare/cloudflared/releases/download/2026.10.0/cloudflared-windows-amd64.exe";
@@ -51,6 +52,7 @@ public sealed partial class App : Form {
     bool systemEventsHooked;
 
     readonly StatusLine status = new StatusLine(), sideStatus = new StatusLine(), sideAbove = new StatusLine();
+    Font sideSmallFont;
     // What the side of the window says: how the phone's access stands and, when a tool is connected, which.
     string sideLine = "正在启动…", sideTools = ""; Color sideColour = Theme.Busy; DateTime toolsSeen;
     readonly Segmented modePick = new Segmented();
@@ -567,7 +569,7 @@ public sealed partial class App : Form {
     // A short confirmation that fades by itself, e.g. after copying.
     void Toast(string text) {
         toast.Text = text;
-        using (var g = CreateGraphics()) toast.Width = (int)g.MeasureString(text, toast.Font).Width + (int)(36 * g.DpiX / 96f);
+        using (var g = CreateGraphics()) toast.Width = (int)g.MeasureString(text, toast.Font).Width + (int)Math.Round(36 * Theme.Dpi(this));
         toast.Left = pages[0].Left + (pages[0].Width - toast.Width) / 2;
         toast.Visible = true; toast.BringToFront();
         toastTimer.Stop(); toastTimer.Start();
@@ -828,9 +830,21 @@ public sealed partial class App : Form {
     void ShowSide() {
         bool two = sideTools.Length > 0;
         sideAbove.Visible = two;
-        var small = two ? sideAbove.Tag as Font : sideAbove.Font;
-        if (!ReferenceEquals(sideStatus.Font, small)) sideStatus.Font = small;
-        if (two) { sideAbove.Set(sideLine, sideColour); sideStatus.Set(sideTools, Theme.Good); } else sideStatus.Set(sideLine, sideColour);
+        if (two) {
+            float smallSize = sideAbove.Font.Size * (8.25f / 9f);
+            if (sideSmallFont == null || Math.Abs(sideSmallFont.Size - smallSize) > 0.05f) {
+                var old = sideSmallFont;
+                sideSmallFont = new Font(sideAbove.Font.FontFamily, smallSize, FontStyle.Regular);
+                sideStatus.Font = sideSmallFont;
+                if (old != null) old.Dispose();
+            } else if (!ReferenceEquals(sideStatus.Font, sideSmallFont)) {
+                sideStatus.Font = sideSmallFont;
+            }
+            sideAbove.Set(sideLine, sideColour); sideStatus.Set(sideTools, Theme.Good);
+        } else {
+            if (!ReferenceEquals(sideStatus.Font, sideAbove.Font)) sideStatus.Font = sideAbove.Font;
+            sideStatus.Set(sideLine, sideColour);
+        }
     }
     // A window on this computer for the very pages the phone uses. The terminals and collaboration tasks in it are the
     // same ones the phone shows, so everything stays in sync on both devices without handing anything over.
@@ -1012,15 +1026,15 @@ public sealed partial class App : Form {
         KillLeftovers();
         Text = "Remote AI"; Font = Theme.Text();
         SuspendLayout();
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        // Build the entire 96-DPI control tree before enabling DPI scaling so nested containers scale once in ResumeLayout.
+        AutoScaleMode = AutoScaleMode.None;
         ClientSize = new Size(SideWidth + PageWidth, WindowHeight); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
         BackColor = Theme.Bg; ForeColor = Theme.Ink;
         Theme.ApplyIcon(this);
 
         // ---- side bar
         var side = Place(this, new Panel { BackColor = Theme.Side }, 0, 0, SideWidth, WindowHeight);
-        Place(side, new PictureBox { Image = Theme.Mark(88), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Side }, 20, 24, 40, 40);
+        Place(side, new PictureBox { Image = Theme.Mark(128), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Side }, 20, 24, 40, 40);
         Note(side, "Remote AI", 70, 24, 130, 22, Theme.Ink, 11.5f, true);
         Note(side, "v" + Version, 71, 46, 130, 18, Theme.Faint, 8.25f);
         string[] names = { "连接", "项目", "活动", "设置" }, glyphs = { Theme.IconPhone, Theme.IconFolder, Theme.IconPulse, Theme.IconGear };
@@ -1032,7 +1046,7 @@ public sealed partial class App : Form {
         }
         Action(side, "打开桌面总控台", Theme.IconTerminal, ButtonKind.Primary, 12, 290, SideWidth - 24, 38, (s, e) => OpenConsole());
         Place(side, sideAbove, 18, WindowHeight - 106, SideWidth - 30, 22); sideAbove.BackColor = Theme.Side; sideAbove.Visible = false;
-        sideAbove.Font = Theme.Text(); sideAbove.Tag = Theme.Text(8.25f);     // the line of the tools is the longer one, in smaller letters
+        sideAbove.Font = Theme.Text();
         Place(side, sideStatus, 18, WindowHeight - 84, SideWidth - 30, 22); sideStatus.BackColor = Theme.Side; sideStatus.Font = sideAbove.Font; ShowSide();
         Note(side, "关闭窗口后仍在托盘运行", 20, WindowHeight - 58, SideWidth - 30, 18, Theme.Faint, 8.25f);
         Action(side, "退出", Theme.IconPower, ButtonKind.Ghost, 12, WindowHeight - 38, 76, 28, (s, e) => Quit()).BackColor = Theme.Side;
@@ -1221,7 +1235,7 @@ public sealed partial class App : Form {
             new SettingRow("本机端口", "局域网直连和公网隧道使用，被占用时换一个", portBox, 96, 32),
             new SettingRow("外观", "和手机 App 相同的几种配色，默认与 App 一致", skinPick, 170, 32),
             new SettingRow("自动检查更新", "开启后定期检查，有新版本时提示", autoUpdateSwitch, 46, 26),
-            (updateRow = new SettingRow("版本 " + Version, UpdateAbout, updateControls, 298, 32)) };
+            (updateRow = new SettingRow("版本 " + Version, UpdateAbout, updateControls, 300, 32)) };
         for (int i = 0; i < all.Length; i++) Place(rows, all[i], 2, 6 + i * 41, 648, 41);
         Action(settings, "打开数据文件夹", Theme.IconOpen, ButtonKind.Normal, 28, 552, 150, 36, (s, e) => { try { Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dataDir + "\"")); } catch (Exception) { } });
         Action(settings, "项目主页", Theme.IconGlobe, ButtonKind.Ghost, 186, 552, 110, 36, (s, e) => { try { Process.Start(new ProcessStartInfo("https://github.com/KangWang42/remote-ai") { UseShellExecute = true }); } catch (Exception) { } });
@@ -1255,10 +1269,13 @@ public sealed partial class App : Form {
         // now, and the skin chosen in the settings is put on.
         parts = Theme.Parts(this);
         if (Convert.ToString(config["Skin"]) != Theme.Default) Wear(Convert.ToString(config["Skin"]));
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96f, 96f);
         ResumeLayout(true);
-        Action sizeRows = () => { folders.ItemHeight = activity.ItemHeight = LogicalToDeviceUnits(54); };
+        Action sizeRows = () => { folders.ItemHeight = activity.ItemHeight = (int)Math.Round(54 * Theme.Dpi(this)); };
         HandleCreated += (s, e) => sizeRows();
-        DpiChanged += (s, e) => sizeRows();
+        DpiChanged += (s, e) => { sizeRows(); ShowSide(); };
+        Disposed += (s, e) => { if (sideSmallFont != null) { sideSmallFont.Dispose(); sideSmallFont = null; } };
         sizeRows();
         Shown += (s, e) => StartRuntime();
     }
@@ -1462,27 +1479,32 @@ public sealed partial class App : Form {
         using (var dialog = new Form { Text = "Remote AI", FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
                                        MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, Font = Theme.Text(), BackColor = Theme.Bg, ForeColor = Theme.Ink }) {
             dialog.SuspendLayout();
-            dialog.AutoScaleDimensions = new SizeF(96, 96);
-            dialog.AutoScaleMode = AutoScaleMode.Dpi;
+            dialog.AutoScaleMode = AutoScaleMode.None;
             Theme.ApplyIcon(dialog);
             dialog.HandleCreated += (s, e) => Theme.Title(dialog.Handle);
             Place(dialog, Theme.Label(title, Theme.Ink, Theme.Bg, 11.5f, true), 24, 22, 372, 26);
-            Place(dialog, Theme.Label(text, Theme.Muted, Theme.Bg), 24, 52, 372, 40);
+            int measureWidth = Math.Max(372, (int)Math.Round(372 * Theme.Dpi(this)));
+            Size measured = TextRenderer.MeasureText(text ?? "", dialog.Font, new Size(measureWidth, 0), TextFormatFlags.WordBreak);
+            int lines = Math.Max(2, (int)Math.Ceiling((double)measured.Height / Math.Max(1, dialog.Font.Height)));
+            int textH = Math.Max(40, lines * 18 + 6);
+            Place(dialog, Theme.Label(text, Theme.Muted, Theme.Bg), 24, 52, 372, textH);
             var boxes = new List<Field>();
-            int y = 96;
+            int y = 56 + textH;
             for (int i = 0; labels != null && i < labels.Length; i++) {
                 if (labels[i].Length > 0) { Place(dialog, Theme.Label(labels[i], Theme.Muted, Theme.Bg, 8.5f), 24, y, 372, 18); y += 22; }
                 var box = new Field(); box.BackColor = Theme.Bg; box.Box.Text = values != null && i < values.Length ? values[i] ?? "" : "";
                 Place(dialog, box, 24, y, 372, 34); boxes.Add(box);
                 y += 44;
             }
-            y = boxes.Count == 0 ? 108 : y + 6;
+            y = boxes.Count == 0 ? y + 12 : y + 6;
             dialog.ClientSize = new Size(420, y + 50);
             var ok = new RoundButton { Text = yes, Kind = danger ? ButtonKind.Danger : ButtonKind.Primary, DialogResult = DialogResult.OK };
             var cancel = new RoundButton { Text = "取消", DialogResult = DialogResult.Cancel };
             int wide = yes.Length > 4 ? 128 : 96;
             Place(dialog, cancel, 396 - wide - 8 - 96, y, 96, 34); Place(dialog, ok, 396 - wide, y, wide, 34);
             dialog.AcceptButton = ok; dialog.CancelButton = cancel;
+            dialog.AutoScaleMode = AutoScaleMode.Dpi;
+            dialog.AutoScaleDimensions = new SizeF(96f, 96f);
             dialog.ResumeLayout(true);
             if (boxes.Count > 0) dialog.Shown += (s, e) => { boxes[0].Box.Focus(); boxes[0].Box.SelectAll(); };
             IWin32Window owner = Visible

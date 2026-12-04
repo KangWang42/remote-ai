@@ -11,6 +11,7 @@
 | JetBrains Mono (`@fontsource/jetbrains-mono`) | 5.2.5 | OFL-1.1 | `web/terminal/vendor/jetbrains-mono-*.woff2` |
 | highlight.js (`@highlightjs/cdn-assets`) | 11.10.0 | BSD-3-Clause | `web/files/vendor/highlight.min.js` (common languages plus PowerShell, Dockerfile, LaTeX, Julia, Stata, SAS, MATLAB) |
 | marked | 12.0.2 | MIT | `web/files/vendor/marked.min.js` |
+| KaTeX | 0.19.1 | MIT | `web/files/vendor/katex.min.js` (offline MathML rendering in replies) |
 | DOMPurify | 3.1.6 | MPL-2.0 OR Apache-2.0 | `web/files/vendor/purify.min.js` |
 | docx-preview | 0.4.1 | Apache-2.0 | `web/files/vendor/docx-preview.min.js` |
 | JSZip | 3.10.2 | MIT OR GPL-3.0-or-later（按 MIT 使用） | `web/files/vendor/jszip.min.js` |

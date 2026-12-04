@@ -65,20 +65,24 @@ internal static class ToolInstaller {
         return found;
     }
     internal static void Show(Form owner, string dataDir) {
-        using (var dialog = new Form { Text = "安装终端工具（可选）", Width = 510, Height = 355, StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false, FormBorderStyle = FormBorderStyle.FixedDialog }) {
+        using (var dialog = new Form { Text = "安装终端工具（可选）", StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false, FormBorderStyle = FormBorderStyle.FixedDialog, Font = Theme.Text(), BackColor = Theme.Bg, ForeColor = Theme.Ink }) {
+            dialog.SuspendLayout();
+            dialog.AutoScaleMode = AutoScaleMode.None;
+            dialog.ClientSize = new System.Drawing.Size(490, 312);
             Theme.ApplyIcon(dialog);
-            var intro = new Label { Left = 20, Top = 18, Width = 450, Height = 65, Text = "可选安装 Claude Code 和 Codex 终端工具。接受后会联网下载并运行各自的官方安装程序，安装到当前用户目录。安装后需自行登录账号，使用费用由对应服务收取。" };
-            var claude = new CheckBox { Left = 20, Top = 88, Width = 450, Text = "Claude Code（claude.ai）", Checked = TerminalAgent.FindTool("claude") == null };
-            var codex = new CheckBox { Left = 20, Top = 118, Width = 450, Text = "Codex（chatgpt.com）", Checked = TerminalAgent.FindTool("codex") == null };
+            dialog.HandleCreated += (s, e) => Theme.Title(dialog.Handle);
+            var intro = new Label { Left = 20, Top = 18, Width = 450, Height = 64, BackColor = Theme.Bg, ForeColor = Theme.Ink, Text = "可选安装 Claude Code 和 Codex 终端工具。接受后会联网下载并运行各自的官方安装程序，安装到当前用户目录。安装后需自行登录账号，使用费用由对应服务收取。" };
+            var claude = new CheckBox { Left = 20, Top = 88, Width = 450, Height = 26, BackColor = Theme.Bg, ForeColor = Theme.Ink, Text = "Claude Code（claude.ai）", Checked = TerminalAgent.FindTool("claude") == null };
+            var codex = new CheckBox { Left = 20, Top = 120, Width = 450, Height = 26, BackColor = Theme.Bg, ForeColor = Theme.Ink, Text = "Codex（chatgpt.com）", Checked = TerminalAgent.FindTool("codex") == null };
             claude.Enabled = claude.Checked; codex.Enabled = codex.Checked;
             if (!claude.Enabled) claude.Text += " · 已安装";
             if (!codex.Enabled) codex.Text += " · 已安装";
-            var status = new Label { Left = 20, Top = 154, Width = 450, Height = 90, Text = "可以跳过，以后从“设置 → 安装终端工具”进入。" };
-            var install = new Button { Left = 270, Top = 258, Width = 110, Height = 34, Text = "接受并安装" };
+            var status = new Label { Left = 20, Top = 156, Width = 450, Height = 92, BackColor = Theme.Bg, ForeColor = Theme.Muted, Text = "可以跳过，以后从“设置 → 安装终端工具”进入。" };
+            var install = Theme.Button("接受并安装", true); install.SetBounds(270, 260, 112, 34);
             install.Enabled = claude.Checked || codex.Checked;
             if (!install.Enabled) status.Text = "两项终端工具均已安装。首次使用时，在终端中运行 claude 或 codex 并登录账号。";
-            var close = new Button { Left = 390, Top = 258, Width = 80, Height = 34, Text = "跳过", DialogResult = DialogResult.Cancel };
-            var logs = new Button { Left = 20, Top = 258, Width = 115, Height = 34, Text = "打开安装记录" };
+            var close = Theme.Button("跳过"); close.SetBounds(390, 260, 80, 34); close.DialogResult = DialogResult.Cancel;
+            var logs = Theme.Button("打开安装记录"); logs.SetBounds(20, 260, 118, 34);
             string directory = Path.Combine(dataDir, "tool-install");
             logs.Click += (s, e) => { Directory.CreateDirectory(directory); Process.Start(new ProcessStartInfo("explorer.exe", "\"" + directory + "\"") { UseShellExecute = true }); };
             bool busy = false;
@@ -99,6 +103,9 @@ internal static class ToolInstaller {
                 claude.Enabled = TerminalAgent.FindTool("claude") == null; codex.Enabled = TerminalAgent.FindTool("codex") == null;
             };
             dialog.Controls.AddRange(new Control[] { intro, claude, codex, status, install, close, logs }); dialog.CancelButton = close;
+            dialog.AutoScaleMode = AutoScaleMode.Dpi;
+            dialog.AutoScaleDimensions = new System.Drawing.SizeF(96f, 96f);
+            dialog.ResumeLayout(true);
             dialog.ShowDialog(owner);
         }
     }
