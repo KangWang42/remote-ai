@@ -14,7 +14,7 @@
 ## Current Handoff
 
 - Latest: `handoffs/2026-10-25-180849-upstream-merged-sync/HANDOFF.md`
-- Branch: main @ 34b6d1a (upstream v1.39.0 merged)
+- Branch: main @ c4813e1 (upstream v1.39.1 merged)
 - Status: [TODO: 进行中 / 等待决策 / …]
 
 任何 agent 开始工作前，先读上面的 HANDOFF.md。这份指针由 orbital_handoff 维护，手工交接时请同步更新。
