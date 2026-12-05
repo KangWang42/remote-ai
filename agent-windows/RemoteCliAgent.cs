@@ -303,18 +303,29 @@ public sealed class TerminalAgent {
         terminals[id] = live;
     }
     // What a terminal's program gives is kept for the next report, which goes out at once.
-    // PTY terminals also parse OSC 7501 Program Status reports and answer `?` probes directly.
+    // PTY terminals also parse OSC 7501 Program Status and OSC 0/2 window title status via StatusAdjudicator.
     Action<string> Emitted(LiveTerminal live) {
         int generation = live.Generation;
         return text => {
             bool probed = false;
-            string oscStatus = null;
+            StatusAdjudicator.Resolution resolved = null;
             if (live.Chat == null) {
                 lock (live.OscGate) {
                     if (live.StatusScanner == null) live.StatusScanner = new ProgramStatus.Scanner();
+                    if (live.TitleScanner == null) live.TitleScanner = new TerminalTitleStatus.Scanner();
+                    if (live.Adjudicator == null) live.Adjudicator = new StatusAdjudicator(live.Tool);
                     if (live.ReadyScanner == null) live.ReadyScanner = new TuiAdaptation.ComposerReadyScanner(live.Tool);
+                    long nowMs = Milliseconds(DateTime.UtcNow);
+                    string prevOsc = live.StatusScanner.Status;
+                    string prevAsk = live.StatusScanner.Ask;
                     probed = live.StatusScanner.Feed(text);
-                    oscStatus = live.StatusScanner.Status;
+                    if (live.StatusScanner.Status != prevOsc || live.StatusScanner.Ask != prevAsk) {
+                        live.Adjudicator.ObserveOsc7501(live.StatusScanner.Status, live.StatusScanner.Ask, nowMs);
+                    }
+                    if (live.TitleScanner.Feed(text)) {
+                        live.Adjudicator.ObserveTitle(live.TitleScanner.Status, nowMs);
+                    }
+                    resolved = live.Adjudicator.Resolve(nowMs);
                     live.ReadyScanner.Observe(text);
                 }
             }
@@ -322,13 +333,30 @@ public sealed class TerminalAgent {
                 if (live.Generation != generation) return;
                 live.Pending.Append(text);
                 live.Printed = DateTime.UtcNow;
-                if (live.Chat == null && !String.IsNullOrEmpty(oscStatus)) live.Status = oscStatus;
+                if (live.Chat == null && resolved != null) {
+                    if (!String.IsNullOrEmpty(resolved.Status)) live.Status = resolved.Status;
+                    live.StatusStale = resolved.Stale;
+                }
             }
             if (probed && live.Pty != null && !live.Pty.Closed) {
                 try { live.Pty.Write(ProgramStatus.QueryReply); } catch (IOException) { } catch (ObjectDisposedException) { }
             }
             Wake();
         };
+    }
+    static void ObservePtyHookStatus(LiveTerminal live, string status) {
+        if (live == null || live.Chat != null || String.IsNullOrEmpty(status)) return;
+        StatusAdjudicator.Resolution resolved;
+        lock (live.OscGate) {
+            if (live.Adjudicator == null) live.Adjudicator = new StatusAdjudicator(live.Tool);
+            long nowMs = Milliseconds(DateTime.UtcNow);
+            live.Adjudicator.ObserveHook(status, nowMs);
+            resolved = live.Adjudicator.Resolve(nowMs);
+        }
+        if (resolved != null) {
+            live.Status = resolved.Status;
+            live.StatusStale = resolved.Stale;
+        }
     }
     /// What was said in a saved conversation (or its whole handover line) before it is gone on with in a chat.
     /// Returns whether any saved messages were found and emitted.
@@ -461,9 +489,12 @@ public sealed class TerminalAgent {
         public int Generation;
         /// A conversation run through its tool's structured mode (Chats.cs) rather than a screen; null for a screen.
         public Chat Chat { get { return Pty as Chat; } }
-        /// Per-terminal OSC 7501 program-status and composer-readiness scanners (PTY terminals only).
+        /// Per-terminal OSC 7501, OSC 0/2 title, multi-signal adjudicator, and composer-readiness scanners (PTY only).
         public readonly object OscGate = new object();
         public ProgramStatus.Scanner StatusScanner;
+        public TerminalTitleStatus.Scanner TitleScanner;
+        public StatusAdjudicator Adjudicator;
+        public bool StatusStale;
         public TuiAdaptation.ComposerReadyScanner ReadyScanner;
         // A terminal runs in a project (Dir). One that took on a conversation that was open in a folder that is no
         // project runs in that folder instead: it has no project ("") and says the folder.
@@ -1385,7 +1416,7 @@ public sealed class TerminalAgent {
                         owner = running.FirstOrDefault(t => !t.Pty.Closed && t.Pty.Id == at);
                         int parent; if (!parents.TryGetValue(at, out parent) || parent == at || parent == 0) break; at = parent;
                     }
-                    if (owner != null) { owner.Session = session; if (owner.Chat == null) owner.Status = source.Status; }
+                    if (owner != null) { owner.Session = session; ObservePtyHookStatus(owner, source.Status); }
                     else {
                         ClaudeSessions.Owner prior;
                         open[session] = open.TryGetValue(session, out prior) ? ClaudeSessions.Preferred(new[] { prior, source }) : source;
@@ -1525,7 +1556,7 @@ public sealed class TerminalAgent {
                     : null;
                 if (phoneOwner != null) {
                     phoneOwner.Session = item.Id;
-                    if (phoneOwner.Chat == null && item.Status.Length > 0) phoneOwner.Status = item.Status;
+                    ObservePtyHookStatus(phoneOwner, item.Status);
                 }
                 bool external = live && phoneOwner == null;
                 string origin = external ? owner.Origin : "";
@@ -2811,8 +2842,22 @@ public sealed class TerminalAgent {
             ended.RemoveAll(e => e.Session.Length > 0 && (Handovers.GoneOn(e.Tool, e.Session)
                 || terminals.Values.Any(t => (!t.Pty.Closed && t.Tool == e.Tool && String.Equals(t.Session, e.Session, StringComparison.OrdinalIgnoreCase))
                     || (t.HandedFrom != null && t.HandedFrom.Tool == e.Tool && String.Equals(t.HandedFrom.Id, e.Session, StringComparison.OrdinalIgnoreCase)))));
-            // a conversation says itself how it stands and which it is
-            foreach (var t in terminals.Values.Where(t => t.Chat != null)) { t.Status = t.Chat.Status == "ended" ? "" : t.Chat.Status; if (t.Chat.Session.Length > 0) t.Session = t.Chat.Session; }
+            // a conversation says itself how it stands and which it is; PTY terminals re-evaluate silence fallback & staleness
+            long tickMs = Milliseconds(nowUtc);
+            foreach (var t in terminals.Values) {
+                if (t.Chat != null) {
+                    t.Status = t.Chat.Status == "ended" ? "" : t.Chat.Status;
+                    t.StatusStale = false;
+                    if (t.Chat.Session.Length > 0) t.Session = t.Chat.Session;
+                } else if (!t.Pty.Closed && t.Adjudicator != null) {
+                    StatusAdjudicator.Resolution res;
+                    lock (t.OscGate) res = t.Adjudicator.Resolve(tickMs);
+                    if (res != null) {
+                        if (!String.IsNullOrEmpty(res.Status)) t.Status = res.Status;
+                        t.StatusStale = res.Stale;
+                    }
+                }
+            }
             // A conversation another AI continues in-place is linked once its tool assigns a session id.
             foreach (var t in terminals.Values.Where(t => t.HandedFrom != null && t.Session.Length > 0)) {
                 string firstTitle = t.Title.Length > 0 ? t.Title : (Handovers.Title(t.HandedFrom.Tool, t.HandedFrom.Id).Length > 0 ? Handovers.Title(t.HandedFrom.Tool, t.HandedFrom.Id) : t.HandedFrom.Title);
@@ -2848,6 +2893,9 @@ public sealed class TerminalAgent {
                 error = t.Pty.ExitCode.HasValue && t.Pty.ExitCode.Value != 0 ? "程序退出（代码 " + t.Pty.ExitCode.Value + "），请检查终端画面中的原因" : "",
                 tool = t.Tool, dir = t.Dir, folder = t.Folder, created = Milliseconds(t.Started), title = t.Title, completion = CompletionOf(t.Tool, t.Session, t.Status),
                 form = t.Chat != null ? "chat" : "", said = t.Chat != null ? t.Chat.Said : "", ask = t.Chat != null ? t.Chat.Asking : (t.StatusScanner != null ? t.StatusScanner.Ask : ""),
+                outcome = t.Chat != null ? t.Chat.LastOutcome : "",
+                working_mode = t.Chat != null ? t.Chat.WorkingMode : "",
+                stale = t.Chat == null && t.StatusStale,
                 model = t.Model ?? "", effort = t.Effort ?? "", mode = t.Mode ?? "",
                 branch = t.Branch ?? "", worktree = t.WorktreeId ?? "",
                 team = t.Chat != null ? Teams.TeamOf(t.Id, t.Tool, t.Session) : "",

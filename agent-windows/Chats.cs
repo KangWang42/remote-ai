@@ -86,6 +86,10 @@ public abstract class Chat : IRunning {
     public string Session { get; protected set; }
     /// starting, busy (at work), idle, confirm (it asks), ended.
     public string Status { get; private set; }
+    /// Sub-mode while Status == "busy": "monitoring" when the lead turn ended and only background tasks run, else "".
+    public string WorkingMode { get; protected set; }
+    /// Outcome of the most recently completed turn: "done", "stopped", "failed", or "" before any turn ended.
+    public string LastOutcome { get; private set; }
     /// What it said last, one line, for the lists.
     public string Said { get; private set; }
     /// What went wrong in the last failed turn, or "" when it did not fail.
@@ -107,7 +111,7 @@ public abstract class Chat : IRunning {
     }
 
     protected Chat(string tool, string folder, Action<string> emit) {
-        Tool = tool; Folder = folder; this.emit = emit; Status = "starting"; Said = ""; Session = ""; LastError = "";
+        Tool = tool; Folder = folder; this.emit = emit; Status = "starting"; WorkingMode = ""; LastOutcome = ""; Said = ""; Session = ""; LastError = "";
         flusher = new Timer(_ => { lock (gate) Flush(); }, null, 120, 120);
     }
 
@@ -405,10 +409,14 @@ public abstract class Chat : IRunning {
         emit(json.Serialize(new Dictionary<string, object> { { "t", gatherKind }, { "id", gatherId }, { "text", text } }) + "\n");
     }
     protected static long Now() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds; }
-    protected void State(string now) {
-        if (Status == now) return;
+    protected void State(string now, string workingMode = "") {
+        string nextMode = now == "busy" ? (workingMode ?? "") : "";
+        if (Status == now && WorkingMode == nextMode) return;
         Status = now;
-        Event(new Dictionary<string, object> { { "t", "state" }, { "state", now }, { "at", Now() } });
+        WorkingMode = nextMode;
+        var ev = new Dictionary<string, object> { { "t", "state" }, { "state", now }, { "at", Now() } };
+        if (nextMode.Length > 0) ev["working_mode"] = nextMode;
+        Event(ev);
     }
     protected void Known(string session) {
         if (String.IsNullOrEmpty(session) || session == Session) return;
@@ -477,6 +485,7 @@ public abstract class Chat : IRunning {
             if (!String.IsNullOrEmpty(formatted)) shownError = formatted;
         }
         LastError = shownError;
+        LastOutcome = how ?? "";
         var turn = new Dictionary<string, object> { { "t", "turn" }, { "end", how }, { "at", Now() } };
         if (!String.IsNullOrEmpty(shownError)) turn["error"] = shownError;
         if (!String.IsNullOrEmpty(failureKind) && failureKind != "unknown") turn["failure_kind"] = failureKind;
@@ -683,7 +692,7 @@ public sealed class ClaudeChat : Chat {
             blocks.Clear();
             if (ok && backgroundWork && !stopping) {
                 TurnEndedQuiet("done", "");
-                State(asks.Count > 0 ? "confirm" : "busy");
+                State(asks.Count > 0 ? "confirm" : "busy", asks.Count > 0 ? "" : "monitoring");
                 return;
             }
             TurnEnded(stopping && !ok ? "stopped" : ok ? "done" : "failed", ok || stopping ? "" : Text(m, "result").Length > 0 ? Cut(Text(m, "result"), 600) : subtype);

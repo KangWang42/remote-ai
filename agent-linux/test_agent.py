@@ -242,6 +242,23 @@ class Pure(unittest.TestCase):
         live.add_pending("\x1b]7501;state=done\x07")
         self.assertEqual(live.status, "idle")
 
+    def test_osc_title_and_status_adjudicator_on_live(self):
+        live = agent.Live.__new__(agent.Live)
+        live.lock, live.pending, live.pending_bytes, live.tool = threading.Lock(), [], 0, "gemini"
+        live.add_pending("\x1b]0;\u2726 Gemini CLI\x07")
+        self.assertEqual(live.status, "busy")
+        live.add_pending("\x1b]2;\u270b Gemini CLI\x1b\\")
+        self.assertEqual(live.status, "confirm")
+        live.add_pending("\x1b]0;\u25c7 Gemini CLI\x07")
+        self.assertEqual(live.status, "idle")
+        # Hook overrides title; stale decay triggers after 30m silence
+        adj = agent.StatusAdjudicator("agy")
+        adj.observe_hook("busy", 1000)
+        adj.observe_osc7501("confirm", "Run rm", 1500)
+        res = adj.resolve(1500)
+        self.assertEqual((res["status"], res["source"], res["stale"]), ("confirm", "osc7501", False))
+        self.assertTrue(adj.resolve(1500 + agent.STATUS_STALE_AFTER_MS + 1)["stale"])
+
     def test_a_reply_that_is_not_an_object_is_nothing(self):
         self.assertEqual(agent.reply_object(b"[]"), {})
         self.assertEqual(agent.reply_object(b"null"), {})

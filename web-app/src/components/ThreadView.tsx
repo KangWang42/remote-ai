@@ -232,16 +232,22 @@ export function ThreadView(p: Props) {
     if (text) setRecallInsert({ nonce: Date.now(), text, mode: 'return' });
   };
 
+  const workingMode = livePhase?.workingMode || t.terminal?.working_mode || '';
+  const isStale = Boolean(t.terminal?.stale);
   const headState =
     phase === 'confirm'
       ? { label: '等你确认', cls: 'st-bad' }
-      : phase === 'busy' || phase === 'starting'
-        ? { label: '运行中', cls: 'st-busy', pulse: true }
-        : phase === 'failed'
-          ? { label: '出错', cls: 'st-bad' }
-          : t.runtime !== 'idle'
-            ? { label: '已打开', cls: 'st-open' }
-            : { label: '已保存', cls: 'st-idle' };
+      : phase === 'busy' && workingMode === 'monitoring'
+        ? { label: '等待后台任务', cls: 'st-busy', pulse: true }
+        : phase === 'busy' || phase === 'starting'
+          ? { label: '运行中', cls: 'st-busy', pulse: true }
+          : phase === 'failed'
+            ? { label: '出错', cls: 'st-bad' }
+            : isStale
+              ? { label: '久未更新', cls: 'st-idle' }
+              : t.runtime !== 'idle'
+                ? { label: '已打开', cls: 'st-open' }
+                : { label: '已保存', cls: 'st-idle' };
 
   return (
     <main class="thread">
@@ -457,7 +463,7 @@ export function ThreadView(p: Props) {
             </div>
           )}
           <div class="thread-feedback">
-            <RunStatus key={t.terminal?.id || t.key} phase={phase} since={since} />
+            <RunStatus key={t.terminal?.id || t.key} phase={phase} since={since} workingMode={workingMode} stale={isStale} />
             {(pending.length > 0 || queued.length > 0) && (
               <div class="pending-panel" aria-label="待发送消息" aria-live="polite">
                 {waitingPending.length > 0 && (

@@ -111,4 +111,16 @@ assert.equal(msgs[0].preview, 'rm -rf dist…');
 assert.equal(msgs[1].role, 'error');
 assert.equal(msgs[1].failureKind, 'auth');
 
+// 7. ChatTimelineReducer tracks working_mode (monitoring background tasks) on state events
+reducer.append([
+  { seq: 2, data: JSON.stringify({ t: 'state', state: 'busy', working_mode: 'monitoring', at: 2000 }) + '\n' },
+]);
+assert.equal(reducer.phase.state, 'busy');
+assert.equal(reducer.phase.workingMode, 'monitoring');
+reducer.append([
+  { seq: 3, data: JSON.stringify({ t: 'state', state: 'idle', at: 3000 }) + '\n' },
+]);
+assert.equal(reducer.phase.state, 'idle');
+assert.equal(reducer.phase.workingMode, undefined);
+
 console.log('ALL COMPOSER HELPERS & TIMELINE CHECKS PASSED');

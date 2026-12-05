@@ -2503,6 +2503,187 @@ class Osc7501Scanner:
         return probed
 
 
+_TITLE_GEMINI_RE = re.compile(r"(?:^\s*|\s\|\s*|[\"' \t](?=[\u270b\u2726\u23f2\u25c7]  ))([\u270b\u2726\u23f2\u25c7])")
+_TITLE_PERM_RE = re.compile(r"(^|[^\w./\\-])(action required|permission|waiting)(?![\w-])", re.I)
+_TITLE_WORK_RE = re.compile(r"(^|[^\w./\\-])(working|thinking|running)(?![\w-])", re.I)
+_TITLE_IDLE_RE = re.compile(r"(^|[^\w./\\-])(ready|idle|done)(?![\w-])", re.I)
+HOOK_SILENCE_FALLBACK_MS = 2 * 60 * 1000
+STATUS_STALE_AFTER_MS = 30 * 60 * 1000
+
+
+def classify_terminal_title(title):
+    """Classifies an OSC 0/2 terminal title into 'busy', 'confirm', 'idle', or ''."""
+    trimmed = (title or "").strip()
+    if not trimmed:
+        return ""
+    m = _TITLE_GEMINI_RE.search(trimmed)
+    if m:
+        g = m.group(1)
+        return "confirm" if g == "\u270b" else ("idle" if g == "\u25c7" else "busy")
+    has_idle_glyph = False
+    for ch in trimmed:
+        cp = ord(ch)
+        if (0x2800 <= cp <= 0x28FF) or (0x25D0 <= cp <= 0x25D3):
+            return "busy"
+        if cp == 0x2733:
+            has_idle_glyph = True
+    if has_idle_glyph:
+        return "idle"
+    if _TITLE_PERM_RE.search(trimmed):
+        return "confirm"
+    if _TITLE_WORK_RE.search(trimmed):
+        return "busy"
+    if _TITLE_IDLE_RE.search(trimmed):
+        return "idle"
+    return ""
+
+
+class TerminalTitleScanner:
+    """Bounded streaming OSC 0 / OSC 2 window title scanner for PTY terminals."""
+
+    def __init__(self):
+        self._mode = 0
+        self._code = []
+        self._body = []
+        self._overflow = False
+        self.last_title = ""
+        self.status = ""
+
+    def _finish(self):
+        if self._overflow:
+            return False
+        title = "".join(self._body).strip()
+        if not title:
+            return False
+        self.last_title = title
+        cls = classify_terminal_title(title)
+        if not cls:
+            return False
+        self.status = cls
+        return True
+
+    def feed(self, text):
+        if not text or (self._mode == 0 and "\x1b" not in text):
+            return False
+        observed = False
+        for ch in text:
+            if self._mode == 0:
+                if ch == "\x1b":
+                    self._mode = 1
+            elif self._mode == 1:
+                if ch == "]":
+                    self._code.clear()
+                    self._mode = 2
+                elif ch != "\x1b":
+                    self._mode = 0
+            elif self._mode == 2:
+                if ch == ";":
+                    if "".join(self._code) in ("0", "2"):
+                        self._body.clear()
+                        self._overflow = False
+                        self._mode = 3
+                    else:
+                        self._mode = 0
+                elif "0" <= ch <= "9" and len(self._code) < 4:
+                    self._code.append(ch)
+                elif ch == "\x1b":
+                    self._mode = 1
+                else:
+                    self._mode = 0
+            elif self._mode == 3:
+                if ch == "\x07":
+                    if self._finish():
+                        observed = True
+                    self._mode = 0
+                elif ch == "\x1b":
+                    self._mode = 4
+                elif not self._overflow:
+                    if len(self._body) >= 512:
+                        self._overflow = True
+                    else:
+                        self._body.append(ch)
+            elif self._mode == 4:
+                if ch == "\\":
+                    if self._finish():
+                        observed = True
+                    self._mode = 0
+                elif ch == "]":
+                    self._code.clear()
+                    self._mode = 2
+                else:
+                    self._mode = 0
+        return observed
+
+
+class StatusAdjudicator:
+    """Multi-signal PTY status adjudicator: Hook > OSC 7501 > OSC 0/2 Title, with silence fallback & stale decay."""
+
+    def __init__(self, tool=""):
+        self.tool = (tool or "").strip().lower()
+        self._hook_status, self._hook_at, self._hook_done_at = "", 0, 0
+        self._osc_status, self._osc_ask, self._osc_at, self._osc_working_since = "", "", 0, 0
+        self._title_status, self._title_at = "", 0
+
+    @staticmethod
+    def _norm(raw):
+        s = (raw or "").strip().lower()
+        if s == "waiting":
+            return "idle"
+        return s if s in ("busy", "confirm", "idle") else ""
+
+    def observe_hook(self, status, now_ms):
+        norm = self._norm(status)
+        if not norm:
+            return
+        self._hook_status, self._hook_at = norm, now_ms
+        if norm == "idle":
+            self._hook_done_at = now_ms
+
+    def observe_osc7501(self, status, ask, now_ms):
+        norm = self._norm(status)
+        if not norm:
+            self._osc_status, self._osc_ask, self._osc_at, self._osc_working_since = "", "", now_ms, 0
+            return
+        if norm == "busy" and self._osc_status != "busy":
+            self._osc_working_since = now_ms
+        elif norm != "busy":
+            self._osc_working_since = 0
+        self._osc_status, self._osc_ask, self._osc_at = norm, ask or "", now_ms
+
+    def observe_title(self, status, now_ms):
+        norm = self._norm(status)
+        if norm:
+            self._title_status, self._title_at = norm, now_ms
+
+    def resolve(self, now_ms):
+        status, source, ask, observed_at = "", "", "", 0
+        if self._hook_status:
+            status, source, observed_at = self._hook_status, "hook", self._hook_at
+            if self._osc_status and self._osc_status != self._hook_status:
+                yield_to_osc = False
+                if self.tool == "agy" and self._hook_status == "busy" and self._osc_status == "confirm":
+                    yield_to_osc = True
+                elif self._hook_status == "idle":
+                    if self._osc_status == "confirm" and self._osc_at > self._hook_done_at:
+                        yield_to_osc = True
+                    elif (self._osc_status == "busy" and self._osc_working_since > self._hook_done_at
+                          and now_ms - self._hook_at >= HOOK_SILENCE_FALLBACK_MS):
+                        yield_to_osc = True
+                elif self.tool == "opencode":
+                    if self._osc_status == "idle" and now_ms - self._hook_at >= HOOK_SILENCE_FALLBACK_MS:
+                        yield_to_osc = True
+                elif now_ms - self._hook_at >= HOOK_SILENCE_FALLBACK_MS and self._osc_at > self._hook_at:
+                    yield_to_osc = True
+                if yield_to_osc:
+                    status, source, ask, observed_at = self._osc_status, "osc7501", self._osc_ask, self._osc_at
+        elif self._osc_status:
+            status, source, ask, observed_at = self._osc_status, "osc7501", self._osc_ask, self._osc_at
+        elif self._title_status:
+            status, source, observed_at = self._title_status, "title", self._title_at
+        stale = status in ("busy", "confirm") and observed_at > 0 and (now_ms - observed_at > STATUS_STALE_AFTER_MS)
+        return {"status": status, "source": source, "ask": ask if status == "confirm" else "", "stale": stale}
+
+
 class Live:
     """One terminal: the child process, its pty, and the output waiting to be numbered."""
 
@@ -2513,7 +2694,10 @@ class Live:
         self.tool = tool
         self.session = session          # the conversation a tool shows, once it is known
         self.status = ""                # busy, confirm or idle, where the tool or OSC 7501 says so itself
+        self.status_stale = False
         self.osc_status = Osc7501Scanner()
+        self.title_status = TerminalTitleScanner()
+        self.adjudicator = StatusAdjudicator(tool)
         self.created = int(time.time() * 1000)
         self.brackets = False           # whether the program enabled bracketed paste (\x1b[?2004h)
         self.last_out_at = 0.0
@@ -2577,9 +2761,25 @@ class Live:
         if osc is None:
             osc = Osc7501Scanner()
             self.osc_status = osc
+        title_scan = getattr(self, "title_status", None)
+        if title_scan is None:
+            title_scan = TerminalTitleScanner()
+            self.title_status = title_scan
+        adj = getattr(self, "adjudicator", None)
+        if adj is None:
+            adj = StatusAdjudicator(getattr(self, "tool", ""))
+            self.adjudicator = adj
+        now_ms = int(time.time() * 1000)
+        prev_osc, prev_ask = osc.status, osc.ask
         probed = osc.feed(text)
-        if osc.status:
-            self.status = osc.status
+        if osc.status != prev_osc or osc.ask != prev_ask:
+            adj.observe_osc7501(osc.status, osc.ask, now_ms)
+        if title_scan.feed(text):
+            adj.observe_title(title_scan.status, now_ms)
+        res = adj.resolve(now_ms)
+        if res["status"]:
+            self.status = res["status"]
+        self.status_stale = res["stale"]
         self.last_out_at = time.monotonic()
         with self.lock:
             self.pending.append(text)
@@ -4458,6 +4658,7 @@ class Agent:
                                "team": self.teams.team_of(live.id, live.tool, live.session),
                                "parent": self.task_of(live.id, "parent"), "task": self.task_of(live.id, "id"),
                                "status": "" if live.closed or live.status == "ended" else live.status, "exit_code": live.exit_code,
+                               "stale": (not isinstance(live, Chat)) and bool(getattr(live, "status_stale", False)),
                                "error": "程序退出（代码 %d），请检查终端画面中的原因" % live.exit_code
                                         if live.exit_code else ""},
                               # a conversation run through its tool's structured mode: what it said last and what it asks

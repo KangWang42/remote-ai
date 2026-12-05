@@ -108,6 +108,9 @@ export interface TerminalEntry {
   state: 'starting' | 'running' | 'closed' | string;
   phase?: 'starting' | 'busy' | 'confirm' | 'idle' | 'ended' | 'failed' | string;
   status?: string;
+  working_mode?: 'monitoring' | '' | string;
+  outcome?: 'done' | 'stopped' | 'failed' | '' | string;
+  stale?: boolean;
   form?: 'chat' | '' | string;
   session?: string;
   seq: number;

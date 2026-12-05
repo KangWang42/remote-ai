@@ -369,6 +369,59 @@ public static class ClientAdaptersCheck {
         Console.WriteLine("OK TurnFailures & ApprovalDetail");
     }
 
+    static void CheckTerminalTitleAndStatusAdjudicator() {
+        // 1. TerminalTitleStatus: Gemini glyphs, Claude Braille/quarter-circle/idle, word boundaries
+        Require(TerminalTitleStatus.Classify("\u2726 Gemini CLI") == "busy", "gemini working glyph");
+        Require(TerminalTitleStatus.Classify("\u23F2 Gemini CLI") == "busy", "gemini silent working glyph");
+        Require(TerminalTitleStatus.Classify("\u270B Gemini CLI") == "confirm", "gemini permission glyph");
+        Require(TerminalTitleStatus.Classify("\u25C7 Gemini CLI") == "idle", "gemini idle glyph");
+        Require(TerminalTitleStatus.Classify("\u280B Claude Code") == "busy", "claude braille spinner");
+        Require(TerminalTitleStatus.Classify("\u25D1 Claude Code") == "busy", "claude quarter-circle spinner");
+        Require(TerminalTitleStatus.Classify("\u2733 Claude Code") == "idle", "claude idle glyph");
+        Require(TerminalTitleStatus.Classify("Agent - Working") == "busy", "word boundary working");
+        Require(TerminalTitleStatus.Classify("Agent - Action Required") == "confirm", "word boundary action required");
+        Require(TerminalTitleStatus.Classify("~/reworking/permission-check") == "", "path/hyphenated tokens rejected");
+
+        var titleScan = new TerminalTitleStatus.Scanner();
+        Require(!titleScan.Feed("plain text without esc"), "fast path skips plain text");
+        Require(!titleScan.Feed("\x1B]0;\u280B Thinking"), "incomplete osc 0 waits");
+        Require(titleScan.Feed("\x07"), "osc 0 BEL completes");
+        Require(titleScan.Status == "busy", "osc 0 status captured");
+        Require(titleScan.Feed("\x1B]2;\u2733 Ready\x1B\\"), "osc 2 ST completes");
+        Require(titleScan.Status == "idle", "osc 2 status captured");
+
+        // 2. StatusAdjudicator: Hook > OSC 7501 > Title, silence fallback, agy exception, anti-reopen, stale decay
+        var agyAdj = new StatusAdjudicator("agy");
+        agyAdj.ObserveTitle("idle", 1000);
+        Require(agyAdj.Resolve(1000).Status == "idle" && agyAdj.Resolve(1000).Source == "title", "title fallback works");
+        agyAdj.ObserveHook("busy", 2000);
+        Require(agyAdj.Resolve(2500).Status == "busy" && agyAdj.Resolve(2500).Source == "hook", "hook overrides title");
+        agyAdj.ObserveOsc7501("confirm", "Allow tool", 3000);
+        var agyRes = agyAdj.Resolve(3000);
+        Require(agyRes.Status == "confirm" && agyRes.Source == "osc7501" && agyRes.Ask == "Allow tool", "agy confirm overrides hook busy immediately");
+
+        // Standard tool: Hook busy yields to OSC idle only after 2m silence
+        var claudeAdj = new StatusAdjudicator("claude");
+        claudeAdj.ObserveHook("busy", 10000);
+        claudeAdj.ObserveOsc7501("idle", "", 20000);
+        Require(claudeAdj.Resolve(20000).Status == "busy", "hook holds before silence threshold");
+        Require(claudeAdj.Resolve(10000 + StatusAdjudicator.HookSilenceFallbackMs).Status == "idle", "hook yields after 2m silence");
+
+        // Settled hook idle must not be reopened by earlier OSC working
+        var codexAdj = new StatusAdjudicator("codex");
+        codexAdj.ObserveOsc7501("busy", "", 5000);
+        codexAdj.ObserveHook("idle", 10000);
+        Require(codexAdj.Resolve(10000 + StatusAdjudicator.HookSilenceFallbackMs + 5000).Status == "idle", "older osc working cannot reopen settled hook idle");
+
+        // 30-minute stale decay
+        var staleAdj = new StatusAdjudicator("gemini");
+        staleAdj.ObserveTitle("busy", 1000);
+        Require(!staleAdj.Resolve(1000 + StatusAdjudicator.StaleAfterMs - 1).Stale, "not stale before 30m");
+        Require(staleAdj.Resolve(1000 + StatusAdjudicator.StaleAfterMs + 1).Stale, "stale after 30m silence");
+
+        Console.WriteLine("OK TerminalTitleStatus & StatusAdjudicator");
+    }
+
     public static int Main(string[] args) {
         string tempRoot = args[0], acpStandin = args[1], piStandin = args[2], rpcStandin = args[3], dbPath = args[4];
         string workspace = Path.Combine(tempRoot, "ws");
@@ -380,6 +433,7 @@ public static class ClientAdaptersCheck {
         CheckToolsAndTranscripts(tempRoot);
         CheckQuotasAndForeignSqlite(tempRoot, dbPath);
         CheckTurnFailuresAndApprovalDetail();
+        CheckTerminalTitleAndStatusAdjudicator();
         CheckAcpDialectsLive(acpStandin, workspace);
         CheckPiChatLive(piStandin, workspace);
         CheckSharedServerPool(rpcStandin, workspace);

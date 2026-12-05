@@ -29,7 +29,7 @@ function stripHandoverAsk(text: string): string {
  * draws again what changed: what is being written at the end.
  */
 export class ChatTimelineReducer {
-  phase: { state: string; at: number } | null = null;
+  phase: { state: string; at: number; workingMode?: string } | null = null;
   private turnStarted = 0;
   private items: ChatMessageItem[] = [];
   private index = new Map<string, number>();
@@ -103,9 +103,10 @@ export class ChatTimelineReducer {
     switch (ev.t) {
       case 'state': {
         const state = String(ev.state), at = Number(ev.at) || 0;
+        const workingMode = state === 'busy' && typeof ev.working_mode === 'string' && ev.working_mode ? ev.working_mode : undefined;
         if (state === 'busy' && !this.turnStarted) this.turnStarted = at;
         if (state === 'idle' || state === 'ended') this.turnStarted = 0;
-        this.phase = { state, at: this.turnStarted || at };
+        this.phase = { state, at: this.turnStarted || at, ...(workingMode ? { workingMode } : {}) };
         return;
       }
       case 'history':

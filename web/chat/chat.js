@@ -156,7 +156,7 @@
   const draft = new RemoteConversation.Draft(location.pathname + ':' + new URLSearchParams(location.search).get('id'));
   const pendingStore = new RemoteConversation.Draft(draft.key + ':delivery');
   let terminal = null, device = { online: true }, rest = '', items = new Map(), asks = new Map();
-  let state = 'starting', since = 0, lastEnd = '', writing = '', lastError = '', drawn = false;
+  let state = 'starting', workingMode = '', since = 0, lastEnd = '', writing = '', lastError = '', drawn = false;
   const mine = new Map();        // what was written here and not given back yet, by the number it was sent under
   try {
     const pending = JSON.parse(pendingStore.get() || '[]');
@@ -408,7 +408,7 @@
   }
   function apply(e) {
     switch (e.t) {
-      case 'state': state = e.state; since = e.at || Date.now(); if (state !== 'busy' && state !== 'confirm') write(''); break;
+      case 'state': state = e.state; workingMode = state === 'busy' && e.working_mode ? String(e.working_mode) : ''; since = e.at || Date.now(); if (state !== 'busy' && state !== 'confirm') write(''); break;
       case 'history': earlier(e.messages, e.more); break;
       case 'item': add(e); break;
       case 'more': { const item = found(e.id, 'text'); item.text += e.text; if (writing !== e.id) write(e.id); later(item); break; }
@@ -482,7 +482,9 @@
     const ended = terminal && terminal.state === 'closed', line = $('stands');
     const kind = ended ? 'ended' : !device.online ? 'off' : terminal && terminal.state === 'starting' ? 'starting' : state;
     line.className = kind;
-    $('standing').textContent = { ended: '对话已结束', off: '电脑离线', starting: '正在启动', busy: '已工作', confirm: '等你确认', idle: idleLabel() }[kind] || '';
+    $('standing').textContent = (kind === 'busy' && workingMode === 'monitoring')
+      ? '等待后台任务'
+      : ({ ended: '对话已结束', off: '电脑离线', starting: '正在启动', busy: '已工作', confirm: '等你确认', idle: idleLabel() }[kind] || '');
     $('clock').textContent = kind === 'busy' && since ? worked(Date.now() - since) : '';
     // the round button at the end: a stop while it works and nothing is written, the arrow otherwise
     const working = kind === 'busy' || kind === 'confirm', typed = !!$('box').value.trim() || !!(picker && picker.count);

@@ -211,10 +211,12 @@ Each terminal also says what it is doing:
 | `phase` | Meaning |
 | --- | --- |
 | `starting` | not running yet |
-| `busy` | the program is working: it says so itself (Claude Code), or it has written output in the last 4 seconds |
-| `confirm` | it has been quiet for 1.5 seconds with a yes/no question at the end of its screen. This is read from the text on the screen and can be wrong |
-| `idle` | it waits for the next message; `done: true` when it worked before that |
+| `busy` | the program is working: reported by structured mode, CLI hooks, OSC 7501, OSC 0/2 window title glyphs (Claude Braille/quarter-circle spinners, Gemini `✦`/`⏲`), or output written in the last 4 seconds |
+| `confirm` | reported directly by structured mode, CLI hooks, OSC 7501 (`blocked`), or OSC 0/2 title (`✋`/permission keywords), or quiet for 1.5 seconds with a yes/no prompt at the bottom of the screen |
+| `idle` | waiting for the next message; `done: true` only when a turn genuinely finished (never set on intentional `outcome: "stopped"`, `session_boundary: true`, or `stale: true` decay) |
 | `ended`, `failed` | it has ended; `failed` with an exit code other than 0 |
+
+PTY status adjudication (`StatusAdjudicator`) follows authority precedence **Structured Chat > CLI Hook > OSC 7501 > OSC 0/2 Window Title > 4s output silence**, with a 2-minute hook silence fallback to OSC 7501 (immediate `confirm` override for `agy`), settled-turn anti-reopen protection (earlier OSC `working` cannot reopen a hook-settled `idle`), and 30-minute staleness decay (`stale: true`, surfacing as `idle` without claiming `done: true`). Structured chats may also report optional `outcome` (`"done"`, `"stopped"`, `"failed"`) and `working_mode: "monitoring"` (on both terminal listings and `state` events when the main turn ended while background commands are still running).
 
 `asks` is given for a terminal whose phase is `confirm`: up to 14 lines from the bottom of its screen, the question
 it waits on, so that a viewer can show it where it offers to answer (`input` with `\r` for yes, `\x1b` for no).

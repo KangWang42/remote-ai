@@ -368,11 +368,14 @@ def _phase(term, now):
     if term.get("form") == "chat":
         # a conversation run through its tool's structured mode says itself how it stands
         return term.get("status") if term.get("status") in ("starting", "busy", "confirm") else "idle"
+    # Non-structured PTY whose status evidence went stale (e.g. > 30m silence) decays out of busy/confirm without claiming done.
+    if term.get("stale") is True:
+        return "idle"
     quiet = now - term.get("out_at", 0)
-    # Program Status Protocol (OSC 7501) reports `confirm` directly when blocked on permission/question/auth.
+    # Program Status Protocol (OSC 7501) or OSC 0/2 title reports `confirm` directly when blocked.
     if term.get("status") == "confirm":
         return "confirm"
-    # Claude Code / OSC 7501 say whether the tool is working; for others, fresh output means work.
+    # Hooks / OSC 7501 / OSC 0/2 title say whether the tool is working; for others, fresh output means work.
     working = term.get("status") == "busy" if term.get("status") else quiet < ACTIVE_SECONDS
     if quiet >= QUIET_SECONDS and (working or not term.get("status")) and _asks(term):
         return "confirm"
@@ -385,7 +388,13 @@ def _track(term, now):
     if phase == term.get("phase"):
         return False
     if phase == "idle":
-        term["done"] = term.get("phase") in ("busy", "confirm")      # it finished something, as opposed to never having started
+        # Intentional stops, session boundaries, and stale decay do not raise an unread completion dot.
+        unclean_or_silent = (
+            term.get("outcome") == "stopped"
+            or term.get("session_boundary") is True
+            or term.get("stale") is True
+        )
+        term["done"] = (not unclean_or_silent) and (term.get("phase") in ("busy", "confirm"))
     else:
         term["done"] = False
     term["phase"], term["phase_at"] = phase, int(now * 1000)
@@ -2124,11 +2133,25 @@ class Relay:
                     if isinstance(session, str) and session_id_ok(term["tool"], session) and session != term.get("session"):
                         term["session"] = session
                         dirty = True
-                    status = item.get("status") if item.get("status") in (("idle", "busy", "confirm", "starting") if term.get("form") == "chat" else ("idle", "busy")) and term["state"] == "running" else ""
+                    status = item.get("status") if item.get("status") in (("idle", "busy", "confirm", "starting") if term.get("form") == "chat" else ("idle", "busy", "confirm")) and term["state"] == "running" else ""
                     if status != term.get("status"):
                         wrote = True
                         list_dirty = True
                     term["status"] = status
+                    outcome = item.get("outcome") if item.get("outcome") in ("", "done", "stopped", "failed") else ""
+                    if outcome != term.get("outcome", ""):
+                        term["outcome"] = outcome
+                        list_dirty = True
+                    working_mode = item.get("working_mode") if item.get("working_mode") in ("", "monitoring") and status == "busy" else ""
+                    if working_mode != term.get("working_mode", ""):
+                        term["working_mode"] = working_mode
+                        list_dirty = True
+                    stale = item.get("stale") is True and term.get("form") != "chat" and term["state"] == "running"
+                    if stale != bool(term.get("stale", False)):
+                        term["stale"] = stale
+                        list_dirty = True
+                    if "session_boundary" in item:
+                        term["session_boundary"] = item.get("session_boundary") is True
                     term["completion"] = str(item.get("completion") or "")[:200]
                     # the collaboration task the computer lists it under; kept with the terminal for its history
                     team = _team(item.get("team"))
