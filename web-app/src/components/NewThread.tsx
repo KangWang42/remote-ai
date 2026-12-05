@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { fetchTeamModels, opId, workAction } from '../runtime/api';
+import { isChatTool } from '../runtime/threads';
 import { TOOL_CATALOG, toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type ToolModelOption } from '../runtime/types';
 import { SelectPopover } from './SelectPopover';
 
@@ -16,7 +17,6 @@ interface Props {
 
 type TeamMode = 'lead' | 'review' | 'compare';
 const ADD = '\u0000add';
-const CHAT_TOOLS = ['claude', 'codex', 'agy'];
 
 /**
  * Begins a conversation: what to do is the main thing on the page; where (project), with which AI and how widely
@@ -27,7 +27,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
   const features = device?.features || [];
   const workspaces = device?.workspaces || [];
   const tools = (device?.tools || []).filter((t) => t !== 'shell');
-  const chatTools = tools.filter((t) => CHAT_TOOLS.includes(t) && features.includes('chat') && (t !== 'agy' || features.includes('chat-agy')));
+  const chatTools = tools.filter((t) => isChatTool(t, features));
   const flaggedTeamTools = tools.filter((t) => features.includes(`${t}-team`));
   const teamTools = flaggedTeamTools.length > 0 ? flaggedTeamTools : chatTools;
   const params = features.includes('chat-params');

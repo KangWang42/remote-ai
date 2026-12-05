@@ -202,6 +202,39 @@ public static class Transcripts {
         }
     }
 
+    static void ParsePi(Collector c, Dictionary<string, object> row, string type) {
+        if (type != "message") return;
+        var msg = At(row, "message") as Dictionary<string, object>;
+        if (msg == null) return;
+        string role = Get(msg, "role");
+        if (role != "user" && role != "assistant") return;
+        object content = At(msg, "content");
+        if (content is string) { c.Add(role, (string)content); if (role == "user") c.Stamped(row); return; }
+        var parts = content as IEnumerable;
+        if (parts == null) return;
+        foreach (object item in parts) {
+            var part = item as Dictionary<string, object>;
+            string kind = Get(part, "type");
+            if (kind == "text") { c.Add(role, Get(part, "text")); if (role == "user") c.Stamped(row); }
+            else if (kind == "thinking" && role == "assistant") c.Add("thought", Get(part, "thinking"));
+            else if (kind == "toolCall" && role == "assistant") c.Step(Collector.Brief(At(part, "name"), At(part, "arguments")), Get(At(part, "arguments") as Dictionary<string, object>, "command"));
+        }
+    }
+
+    static void ParseCopilot(Collector c, Dictionary<string, object> row, string type) {
+        var data = At(row, "data") as Dictionary<string, object>;
+        if (data == null) return;
+        if (type == "user.message") {
+            string text = Get(data, "content");
+            if (text.Length > 0) { c.Add("user", text); c.Stamped(row); }
+        } else if (type == "assistant.message") {
+            string text = Get(data, "content");
+            if (text.Length > 0) c.Add("assistant", text);
+        } else if (type == "tool.execution_start") {
+            c.Step(Collector.Brief(At(data, "toolName"), At(data, "arguments")), Get(At(data, "arguments") as Dictionary<string, object>, "command"));
+        }
+    }
+
     static void ParseCodex(Collector c, Dictionary<string, object> row, string type, bool itemized) {
         var payload = At(row, "payload") as Dictionary<string, object>;
         if (payload == null) return;
@@ -271,7 +304,9 @@ public static class Transcripts {
             try { row = reader.Deserialize<Dictionary<string, object>>(line); } catch (Exception) { continue; }
             string type = At(row, "type") as string;
             if (tool == "agy") ParseAgy(c, row, type);
-            else if (tool == "claude") ParseClaude(c, row, type);
+            else if (tool == "claude" || tool == "qoder") ParseClaude(c, row, type);
+            else if (tool == "pi") ParsePi(c, row, type);
+            else if (tool == "copilot") ParseCopilot(c, row, type);
             else ParseCodex(c, row, type, itemized);
         }
         var file = new FileInfo(path);

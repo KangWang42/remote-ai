@@ -73,7 +73,7 @@ public sealed class Reach : IDisposable {
     // Claude emits a completion hook after a permission prompt has been answered in its own window.  Listening to
     // it closes a phone card immediately instead of waiting for the next user turn.  Codex has no equivalent hook in
     // its supported contract, so its native channel remains the source of truth.
-    public static string[] EventsOf(string tool) { return tool == "claude" ? Events.Concat(new[] { Step, "PostToolUse", "PostToolUseFailure", "StopFailure" }).ToArray() : tool == "agy" ? AgyEvents : Events; }
+    public static string[] EventsOf(string tool) { return tool == "claude" || tool == "qoder" ? Events.Concat(new[] { Step, "PostToolUse", "PostToolUseFailure", "StopFailure" }).ToArray() : tool == "agy" ? AgyEvents : Events; }
     /// Antigravity CLI tells of other moments (tried on agy 1.5.12, in its print mode): before each call of its model
     /// (`PreInvocation`) what the phone said is handed to it as its user's message, so it takes it at once, in the
     /// turn that runs; after each call (`PostInvocation`) it can be ended (`terminationBehavior: terminate`; given
@@ -650,8 +650,15 @@ public sealed class Reach : IDisposable {
         }
     }
 
+    static readonly string[] ForeignClaudeHookVars = { "CLAUDE_JOB_DIR", "GROK_HOOK_EVENT", "DEVIN_PROJECT_DIR" };
+
     public static int Hook(string tool, string pipeName) {
         try {
+            if (tool == "claude") {
+                foreach (string foreign in ForeignClaudeHookVars) {
+                    if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable(foreign))) return 0;
+                }
+            }
             byte[] hooked;
             using (var input = Console.OpenStandardInput()) hooked = ReadHookStdin(input);
             string text = Encoding.UTF8.GetString(hooked).Trim().TrimStart('﻿');
@@ -697,6 +704,7 @@ public static class ReachHooks {
     public static string FileOf(string tool) {
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (tool == "claude") return Path.Combine(Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? Path.Combine(home, ".claude"), "settings.json");
+        if (tool == "qoder") return Path.Combine(home, ".qoder", "settings.json");
         if (tool == "codex") return Path.Combine(CodexSessions.Home, "hooks.json");
         // Antigravity CLI reads its user's hooks from .gemini/config/hooks.json (not from its own settings.json);
         // where its home is named elsewhere (AGY_HOME, as a check does), beside that.
@@ -727,8 +735,8 @@ public static class ReachHooks {
     }
     static Dictionary<string, object> Entry(string tool, string name, string program, string pipe) {
         var hook = new Dictionary<string, object> { { "type", "command" } };
-        // Claude Code starts a program with its arguments as they are given; Codex takes one line for a shell.
-        if (tool == "claude") { hook["command"] = program; hook["args"] = new object[] { "--hook", "claude", pipe }; }
+        // Claude Code (and Qoder's Claude-compatible hooks) start a program with explicit args; Codex uses a shell line.
+        if (tool == "claude" || tool == "qoder") { hook["command"] = program; hook["args"] = new object[] { "--hook", tool, pipe }; }
         else hook["command"] = Plain(program) + " --hook codex " + pipe;
         // Only approvals and stops can wait for the phone. SessionEnd must also fit Codex's three-second cap
         // and Claude Code's shutdown budget; the other events only report state.

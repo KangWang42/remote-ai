@@ -192,7 +192,7 @@ FILE_ACTIONS = ("file_list", "file_read", "file_find") + UPLOAD_ACTIONS
 FILE_PIECE = 737280     # bytes of a file in one answer, as the Windows agent cuts them
 FILE_ENTRIES = 3000     # entries of a folder in one answer
 TOOL_LABELS = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "qoder": "Qoder", "cline": "Cline", "pi": "Pi"}
-FEATURES = ["terminal-exit", "files", "file-upload", "file-find", "tasks", "attachments", "file-attachments", "peek", "marks", "delete", "work", "chat", "chains", "brief", "schedule-days", "handover", "reopen", "teams", "teams-v2", "teams-grouped",
+FEATURES = ["terminal-exit", "files", "file-upload", "file-find", "tasks", "attachments", "file-attachments", "peek", "marks", "delete", "work", "chat", "osc-7501", "chains", "brief", "schedule-days", "handover", "reopen", "teams", "teams-v2", "teams-grouped",
             "teams-roster"]
 # A roster picks which tools fill the roles here. Model and thinking-effort
 # choices are not wired into these tools' command lines, so those flags stay
@@ -2378,6 +2378,129 @@ class Http:
             raise last
 
 
+OSC7501_QUERY_REPLY = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
+_OSC7501_STATES = frozenset(("idle", "working", "done", "blocked", "error", "clear"))
+_OSC7501_KINDS = frozenset(("permission", "question", "auth"))
+_OSC7501_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+class Osc7501Scanner:
+    """Bounded streaming parser for OSC 7501 Program Status Protocol sequences in PTY output."""
+
+    def __init__(self):
+        self._mode = 0          # 0=normal, 1=esc, 2=intro, 3=body, 4=body_esc
+        self._intro = []
+        self._body = []
+        self._overflow = False
+        self.status = ""
+        self.ask = ""
+
+    @staticmethod
+    def _decode_b64(value, max_bytes):
+        if not value or len(value) > max_bytes * 2 or not re.fullmatch(r"[A-Za-z0-9+/]*={0,2}", value):
+            return None
+        unpadded = value.rstrip("=")
+        if len(unpadded) % 4 == 1:
+            return None
+        try:
+            raw = base64.b64decode(unpadded + "=" * ((4 - len(unpadded) % 4) % 4), validate=True)
+            if len(raw) > max_bytes:
+                return None
+            text = raw.decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return None if _OSC7501_CONTROL.search(text) else text
+
+    def _finish(self):
+        if self._overflow:
+            return False
+        body = "".join(self._body)
+        if len(body.encode("utf-8")) > 4087:
+            return False
+        if body.strip() == "?":
+            return True
+        pairs, msg, title = {}, "", ""
+        for item in body.split(":"):
+            if "=" not in item:
+                continue
+            key, val = (part.strip() for part in item.split("=", 1))
+            if not re.fullmatch(r"[a-z]{1,16}", key) or not re.fullmatch(r"[A-Za-z0-9_.,+/=-]*", val):
+                continue
+            if key in ("msg", "title"):
+                decoded = self._decode_b64(val, 2048 if key == "msg" else 192)
+                if decoded is None:
+                    return False
+                if key == "msg":
+                    msg = decoded
+                else:
+                    title = decoded
+            else:
+                pairs[key] = val
+        state = pairs.get("state")
+        if state not in _OSC7501_STATES or pairs.get("id"):
+            return False
+        if state == "clear":
+            self.status, self.ask = "", ""
+        elif state == "working":
+            self.status, self.ask = "busy", ""
+        elif state == "blocked":
+            self.status = "confirm"
+            self.ask = msg or title
+        else:
+            self.status, self.ask = "idle", ""
+        return False
+
+    def feed(self, text):
+        probed = False
+        for ch in text:
+            if self._mode == 0:
+                if ch == "\x1b":
+                    self._mode = 1
+            elif self._mode == 1:
+                if ch == "]":
+                    self._intro.clear()
+                    self._mode = 2
+                elif ch != "\x1b":
+                    self._mode = 0
+            elif self._mode == 2:
+                if ch == ";":
+                    if "".join(self._intro) == "7501":
+                        self._body.clear()
+                        self._overflow = False
+                        self._mode = 3
+                    else:
+                        self._mode = 0
+                elif "0" <= ch <= "9" and len(self._intro) < 6:
+                    self._intro.append(ch)
+                elif ch == "\x1b":
+                    self._mode = 1
+                else:
+                    self._mode = 0
+            elif self._mode == 3:
+                if ch == "\x07":
+                    if self._finish():
+                        probed = True
+                    self._mode = 0
+                elif ch == "\x1b":
+                    self._mode = 4
+                elif not self._overflow:
+                    if len(self._body) >= 4087:
+                        self._overflow = True
+                    else:
+                        self._body.append(ch)
+            elif self._mode == 4:
+                if ch == "\\":
+                    if self._finish():
+                        probed = True
+                    self._mode = 0
+                elif ch == "]":
+                    self._intro.clear()
+                    self._mode = 2
+                else:
+                    self._mode = 0
+        return probed
+
+
 class Live:
     """One terminal: the child process, its pty, and the output waiting to be numbered."""
 
@@ -2387,7 +2510,8 @@ class Live:
         self.dir = cwd                  # its folder on this computer
         self.tool = tool
         self.session = session          # the conversation a tool shows, once it is known
-        self.status = ""                # busy or idle, where the tool says so itself
+        self.status = ""                # busy, confirm or idle, where the tool or OSC 7501 says so itself
+        self.osc_status = Osc7501Scanner()
         self.created = int(time.time() * 1000)
         self.brackets = False           # whether the program enabled bracketed paste (\x1b[?2004h)
         self.last_out_at = 0.0
@@ -2447,6 +2571,9 @@ class Live:
         on, off = text.rfind("\x1b[?2004h"), text.rfind("\x1b[?2004l")
         if on >= 0 or off >= 0:
             self.brackets = on > off
+        probed = self.osc_status.feed(text)
+        if self.osc_status.status:
+            self.status = self.osc_status.status
         self.last_out_at = time.monotonic()
         with self.lock:
             self.pending.append(text)
@@ -2454,6 +2581,11 @@ class Live:
             while self.pending_bytes > PENDING_BYTES and len(self.pending) > 1:
                 self.pending_bytes -= len(self.pending[0])
                 del self.pending[0]
+        if probed:
+            try:
+                self.write(OSC7501_QUERY_REPLY)
+            except (OpError, OSError):
+                pass
 
     def take_sweep(self):
         """The report loop takes the request once, to do the /proc work outside its lock."""

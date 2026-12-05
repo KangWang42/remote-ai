@@ -282,6 +282,7 @@ public sealed class TerminalAgent {
             live.Model = Models.Valid(model) ? model : "";
             live.Effort = Models.CleanEffort(Get(kept, "effort"));
             live.Pty = Chat.Open(tool, launcher, where, session, true, Get(prefs, "RemoteMaxMode"), Emitted(live), Quotas, Peers.Offer(tool, where, live.Id, live.Dir), live.Model, live.Effort);
+            live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             // Recall saved transcript messages before the update note so returned chats keep full history
             // (and automatically heal chats whose relay buffer was wiped by an earlier update).
@@ -302,10 +303,30 @@ public sealed class TerminalAgent {
         terminals[id] = live;
     }
     // What a terminal's program gives is kept for the next report, which goes out at once.
+    // PTY terminals also parse OSC 7501 Program Status reports and answer `?` probes directly.
     Action<string> Emitted(LiveTerminal live) {
         int generation = live.Generation;
         return text => {
-            lock (gate) { if (live.Generation != generation) return; live.Pending.Append(text); live.Printed = DateTime.UtcNow; }
+            bool probed = false;
+            string oscStatus = null;
+            if (live.Chat == null) {
+                lock (live.OscGate) {
+                    if (live.StatusScanner == null) live.StatusScanner = new ProgramStatus.Scanner();
+                    if (live.ReadyScanner == null) live.ReadyScanner = new TuiAdaptation.ComposerReadyScanner(live.Tool);
+                    probed = live.StatusScanner.Feed(text);
+                    oscStatus = live.StatusScanner.Status;
+                    live.ReadyScanner.Observe(text);
+                }
+            }
+            lock (gate) {
+                if (live.Generation != generation) return;
+                live.Pending.Append(text);
+                live.Printed = DateTime.UtcNow;
+                if (live.Chat == null && !String.IsNullOrEmpty(oscStatus)) live.Status = oscStatus;
+            }
+            if (probed && live.Pty != null && !live.Pty.Closed) {
+                try { live.Pty.Write(ProgramStatus.QueryReply); } catch (IOException) { } catch (ObjectDisposedException) { }
+            }
             Wake();
         };
     }
@@ -440,6 +461,10 @@ public sealed class TerminalAgent {
         public int Generation;
         /// A conversation run through its tool's structured mode (Chats.cs) rather than a screen; null for a screen.
         public Chat Chat { get { return Pty as Chat; } }
+        /// Per-terminal OSC 7501 program-status and composer-readiness scanners (PTY terminals only).
+        public readonly object OscGate = new object();
+        public ProgramStatus.Scanner StatusScanner;
+        public TuiAdaptation.ComposerReadyScanner ReadyScanner;
         // A terminal runs in a project (Dir). One that took on a conversation that was open in a folder that is no
         // project runs in that folder instead: it has no project ("") and says the folder.
         public string Folder = "";
@@ -919,7 +944,7 @@ public sealed class TerminalAgent {
         Wake();
         return new Peers.CollabStarted { TeamId = team.Id, Prompt = prompt };
     }
-    string[] AvailableChatTools() { return new[] { "claude", "codex", "agy" }.Where(t => Tool.Named(t).Chats && FindTool(t) != null).ToArray(); }
+    string[] AvailableChatTools() { return Tool.All.Where(t => t.Chats && FindTool(t.Name) != null).Select(t => t.Name).ToArray(); }
     readonly Queue<string[]> rested = new Queue<string[]>();       // conversations that have just stopped by themselves: tool, number
     static readonly string[] WorkActions = { "work_stats", "work_schedules", "work_schedule_set", "work_schedule_remove", "work_handoff", "work_brief", "work_chains", "work_chain_set", "work_chain_remove",
         "work_teams", "work_team_start", "work_team_stop", "work_team_resume", "work_team_remove", "work_team_say", "work_team_pick", "work_team_swap", "work_team_models" };
@@ -1902,9 +1927,9 @@ public sealed class TerminalAgent {
     /// This program's own processes, which a takeover never ends: the phone's terminals and itself.
     int[] OwnRoots() { return terminals.Values.Select(t => t.Pty.Id).Concat(new[] { Process.GetCurrentProcess().Id }).ToArray(); }
     public static string Command(string tool, string launcher, string session, bool history, string mode, bool fork = false, bool noDaemon = false, bool fresh = false, string model = "", string effort = "") {
-        Tool.Named(tool);
+        Tool kind = Tool.Named(tool);
         if (launcher == null || launcher.IndexOfAny(new[] { '"', '%', '\r', '\n' }) >= 0) throw new ArgumentException("工具路径无效");
-        if (!String.IsNullOrEmpty(session) && !Regex.IsMatch(session, @"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z")) throw new ArgumentException("历史会话编号无效");
+        if (!String.IsNullOrEmpty(session) && !kind.ValidSession(session)) throw new ArgumentException("历史会话编号无效");
         string args = Arguments(tool, session, history, mode, fork, noDaemon, fresh, model, effort);
         return LaunchCommand(launcher, args);
     }
@@ -2536,6 +2561,7 @@ public sealed class TerminalAgent {
                         }
                     }
                     live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort);
+                    live.Chat.ModelsObserved = Models.RecordLive;
                     Heard(live);
                     if (handedRuns != null) { handedRuns.Pty.Dispose(); terminals.Remove(handedRuns.Id); }
                     if (handed != null) {
@@ -2573,7 +2599,9 @@ public sealed class TerminalAgent {
                     if (live.Model.Length > 0 && !Models.Valid(live.Model)) throw new ArgumentException("模型名称无效");
                     if (Get(op, "effort").Trim().Length > 0 && live.Effort.Length == 0) throw new ArgumentException("思考深度无效");
                     live.Mode = ClampMode(requestedMode, maxMode);
-                    live.Pty = new PseudoTerminal(Command(tool, launcher, session, Get(op, "history") == "True", live.Mode, fork, kind.SupportsStandalone && SupportsStandalone(launcher), fresh, live.Model, live.Effort), Place(live, dirs), 80, 24, Emitted(live));
+                    string ptyPlace = Place(live, dirs);
+                    WorkspaceTrust.EnsureTrusted(tool, ptyPlace);
+                    live.Pty = new PseudoTerminal(Command(tool, launcher, session, Get(op, "history") == "True", live.Mode, fork, kind.SupportsStandalone && SupportsStandalone(launcher), fresh, live.Model, live.Effort), ptyPlace, 80, 24, Emitted(live));
                     terminals[terminal] = live;
                 }
             } else {
@@ -2602,7 +2630,7 @@ public sealed class TerminalAgent {
                     else if (action == "close") { live.Pty.Dispose(); Teams.Closed(live.Id); }
                     else throw new ArgumentException("对话不接受这个操作");
                 }
-                else if (action == "input") { lastInput = DateTime.UtcNow; string text = Get(op, "data"); if (text.Length == 0 || text.Length > 16000) throw new ArgumentException("输入无效"); live.Pty.Write(text); }
+                else if (action == "input") { lastInput = DateTime.UtcNow; string text = TuiAdaptation.SanitizeInput(live.Tool, Get(op, "data")); if (text.Length == 0 || text.Length > 16000) throw new ArgumentException("输入无效"); live.Pty.Write(text); }
                 else if (action == "resize") { int cols = Convert.ToInt32(op["cols"]), rows = Convert.ToInt32(op["rows"]); if (cols < 20 || cols > 240 || rows < 6 || rows > 100) throw new ArgumentException("尺寸无效"); live.Pty.Resize(cols, rows); }
                 else if (action == "close") live.Pty.Dispose();
                 else throw new ArgumentException("操作无效");
@@ -2803,7 +2831,8 @@ public sealed class TerminalAgent {
                 instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools,
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-agy", "chat-params", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
+                    .Concat(Tool.All.Where(t => t.Chats && t.Name != "claude" && t.Name != "codex").Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])
                     .Concat(UpdateRequested != null ? new[] { "update" } : new string[0])
@@ -2818,7 +2847,7 @@ public sealed class TerminalAgent {
                 id = t.Id, state = t.Pty.Closed ? "closed" : "running", cols = t.Pty.Cols, rows = t.Pty.Rows, session = t.Session, status = t.Status, exit_code = t.Pty.ExitCode,
                 error = t.Pty.ExitCode.HasValue && t.Pty.ExitCode.Value != 0 ? "程序退出（代码 " + t.Pty.ExitCode.Value + "），请检查终端画面中的原因" : "",
                 tool = t.Tool, dir = t.Dir, folder = t.Folder, created = Milliseconds(t.Started), title = t.Title, completion = CompletionOf(t.Tool, t.Session, t.Status),
-                form = t.Chat != null ? "chat" : "", said = t.Chat != null ? t.Chat.Said : "", ask = t.Chat != null ? t.Chat.Asking : "",
+                form = t.Chat != null ? "chat" : "", said = t.Chat != null ? t.Chat.Said : "", ask = t.Chat != null ? t.Chat.Asking : (t.StatusScanner != null ? t.StatusScanner.Ask : ""),
                 model = t.Model ?? "", effort = t.Effort ?? "", mode = t.Mode ?? "",
                 branch = t.Branch ?? "", worktree = t.WorktreeId ?? "",
                 team = t.Chat != null ? Teams.TeamOf(t.Id, t.Tool, t.Session) : "",

@@ -104,13 +104,16 @@ def _words(text, most=8000, allow_empty=False):
     return text
 
 
+QUOTA_TOOLS = ("claude", "codex", "agy", "gemini", "copilot", "cursor", "opencode")
+
+
 def _quotas(items):
     """How much of each tool's usage limits the computer's owner has used, as the computer read it from the tools
     (agent-windows/Quotas.cs): per tool, each window's share used (0..100) and when it starts anew; or why it is not
     known. Codex may also report its billing mode and credits."""
     kept = []
-    for item in items[:4] if isinstance(items, list) else []:
-        if not isinstance(item, dict) or item.get("tool") not in ("claude", "codex", "agy") or type(item.get("at")) is not int:
+    for item in items[:8] if isinstance(items, list) else []:
+        if not isinstance(item, dict) or item.get("tool") not in QUOTA_TOOLS or type(item.get("at")) is not int:
             continue
         windows = []
         for w in (item.get("windows") if isinstance(item.get("windows"), list) else [])[:8]:
@@ -366,7 +369,10 @@ def _phase(term, now):
         # a conversation run through its tool's structured mode says itself how it stands
         return term.get("status") if term.get("status") in ("starting", "busy", "confirm") else "idle"
     quiet = now - term.get("out_at", 0)
-    # Claude Code says itself whether it is working; for the others, fresh output means work.
+    # Program Status Protocol (OSC 7501) reports `confirm` directly when blocked on permission/question/auth.
+    if term.get("status") == "confirm":
+        return "confirm"
+    # Claude Code / OSC 7501 say whether the tool is working; for others, fresh output means work.
     working = term.get("status") == "busy" if term.get("status") else quiet < ACTIVE_SECONDS
     if quiet >= QUIET_SECONDS and (working or not term.get("status")) and _asks(term):
         return "confirm"
@@ -481,11 +487,20 @@ WORK_ACTIONS = ("stats", "schedules", "schedule_set", "schedule_remove", "handof
 REACH = ("say", "answer", "stop")
 # What is done to a terminal that runs a conversation through its tool's structured mode (form "chat"; docs/PROTOCOL.md,
 # "Chats"): what is said, a stop, an answer to what it asks, ending it. It has no screen to type into or size.
-CHAT_TOOLS = ("claude", "codex", "agy")
+CHAT_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "cline", "kiro", "copilot", "pi")
 # Tools that can participate as collaboration members (chat-capable tools, plus Linux PTY tools when advertised via `<tool>-team`).
-TEAM_TOOLS = ("claude", "codex", "agy", "opencode", "qoder", "cline", "pi")
-# a tool beyond the first two runs as a conversation only where the computer says it can (Antigravity CLI: by ACP)
-CHAT_FEATURES = {"agy": "chat-agy"}
+TEAM_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "kiro", "copilot")
+# a tool beyond the first two runs as a conversation only where the computer says it can (ACP / Pi RPC)
+CHAT_FEATURES = {
+    "agy": "chat-agy",
+    "gemini": "chat-gemini",
+    "opencode": "chat-opencode",
+    "cursor": "chat-cursor",
+    "cline": "chat-cline",
+    "kiro": "chat-kiro",
+    "copilot": "chat-copilot",
+    "pi": "chat-pi",
+}
 CHAT_ACTIONS = ("say", "stop", "answer", "close", "rename")
 CHAT_DECISIONS = re.compile(r"^(allow|always|deny|choice:[0-9]{1,2})$")
 ATTACHMENT_PATH = re.compile(r'^\.remote-ai/attachments/[0-9]{8}-[0-9]{6}-[0-9a-f]{6}(?:\.(?:png|jpg|jpeg|webp|gif)|-[^<>:"/\\|?*\x00-\x1f\x7f-\x9f\u2028\u2029]{1,60}(?<![. ]))$')
@@ -2018,7 +2033,7 @@ class Relay:
             self._device.update(seen=now, instance=instance, enabled=info.get("enabled") is True,
                            version=str(info.get("version") or "")[:20], newer=str(info.get("newer") or "")[:20], shell=_shell(info.get("shell")),
                            max_mode=info.get("max_mode") if info.get("max_mode") in ("full", "edit", "read") else "",
-                           features=[x for x in info.get("features", []) if x in ("codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes", "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-agy", "chat-params", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "file-find", "tasks") + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS) + tuple(tool + "-team" for tool in TEAM_TOOLS)],
+                           features=[x for x in info.get("features", []) if x in ("codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes", "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "file-find", "tasks") + tuple(CHAT_FEATURES.values()) + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS) + tuple(tool + "-team" for tool in TEAM_TOOLS)],
                            tools=[x for x in info.get("tools", []) if isinstance(x, str) and x in LABELS],
                            agy_external=[x for x in info["agy_external"][:16] if type(x) is int and 0 < x < 8640000000000000]
                            if info.get("enabled") is True and isinstance(info.get("agy_external"), list) else [],

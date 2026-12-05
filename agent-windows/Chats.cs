@@ -57,6 +57,9 @@ public abstract class Chat : IRunning {
     protected string model = "";
     /// The reasoning effort tier it is started with (Models.cs), "" for its tool's own default.
     protected string effort = "";
+    /// Optional callback invoked when a live chat discovers its tool's offered models, so `InSession` tools
+    /// populate the model catalog without spawning throwaway listing sessions.
+    public Action<string, Models.Choice[]> ModelsObserved;
     /// Started only to read which models its tool offers (`Models`): it opens no conversation where it need not.
     protected bool listing;
     Models.Choice[] offered;
@@ -130,16 +133,56 @@ public abstract class Chat : IRunning {
         return chat;
     }
     /// The models a chat tool offers, as it lists them itself: started in `folder` read only, asked, and ended. Null
-    /// where it said nothing within `ms`.
+    /// where it said nothing within `ms`. Respects ACP model-discovery policy (command / isolated / in-session).
     public static Models.Choice[] ListModels(string tool, string launcher, string folder, int ms) {
         Tool kind = RemoteCli.Tool.Of(tool);
         if (kind == null || !kind.Chats) throw new ArgumentException("这个工具不支持对话");
+        var spec = AcpSpecs.Of(tool);
+        if (spec != null) {
+            if (spec.ModelDiscovery == AcpModelDiscovery.InSession) return new Models.Choice[0];
+            if (spec.ModelDiscovery == AcpModelDiscovery.Command && !String.IsNullOrEmpty(spec.ModelListArgs) && spec.ParseModelList != null) {
+                return ListModelsByCommand(launcher, spec.ModelListArgs, folder, spec.ExtraEnv, spec.ScrubEnv, spec.ParseModelList, ms);
+            }
+        }
         Chat chat = kind.CreateChat(folder, _ => { });
         chat.listing = true;
         try {
             chat.Begin(launcher, "", false, "read");
             return chat.offeredSeen.WaitOne(ms) ? chat.offered : null;
         } finally { chat.Dispose(); }
+    }
+    static Models.Choice[] ListModelsByCommand(string launcher, string args, string folder, IDictionary<string, string> extraEnv, IEnumerable<string> scrubEnv, Func<string, Models.Choice[]> parse, int ms) {
+        var info = new ProcessStartInfo {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            WorkingDirectory = folder, StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false)
+        };
+        if (launcher.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || launcher.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)) {
+            info.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            info.Arguments = "/d /s /c \"\"" + launcher + "\" " + args + "\"";
+        } else { info.FileName = launcher; info.Arguments = args; }
+        foreach (string key in new[] { "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT" }) info.EnvironmentVariables.Remove(key);
+        if (scrubEnv != null) foreach (string key in scrubEnv) info.EnvironmentVariables.Remove(key);
+        if (extraEnv != null) foreach (var pair in extraEnv) info.EnvironmentVariables[pair.Key] = pair.Value;
+        using (var proc = Process.Start(info)) {
+            try {
+                proc.StandardInput.Close();
+                var stdout = proc.StandardOutput.ReadToEndAsync();
+                proc.ErrorDataReceived += (s, e) => { };
+                proc.BeginErrorReadLine();
+                if (!proc.WaitForExit(Math.Max(1000, ms)) || proc.ExitCode != 0 || !stdout.Wait(2000)) return null;
+                return parse(stdout.Result);
+            } finally {
+                if (!proc.HasExited) try { proc.Kill(); } catch (InvalidOperationException) { }
+            }
+        }
+    }
+    /// Reports models learned during a live session so callers can cache them without extra probes.
+    protected void NotifyModelsObserved(IEnumerable<Models.Choice> choices) {
+        var cb = ModelsObserved;
+        if (cb == null || choices == null) return;
+        var list = choices.ToArray();
+        if (list.Length == 0) return;
+        ThreadPool.QueueUserWorkItem(_ => { try { cb(Tool, list); } catch (Exception) { } });
     }
     /// What its tool said it offers (once; a tool that lists none gives an empty list).
     protected void Offer(IEnumerable<Models.Choice> choices) {
@@ -245,14 +288,15 @@ public abstract class Chat : IRunning {
     }
 
     // ---- the tool's program
-    protected void Run(string launcher, string args, IDictionary<string, string> extraEnv = null) {
+    protected void Run(string launcher, string args, IDictionary<string, string> extraEnv = null, IEnumerable<string> scrubEnv = null) {
         var info = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Folder, StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false) };
-        if (launcher.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)) {
+        if (launcher.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || launcher.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)) {
             info.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
             info.Arguments = "/d /s /c \"\"" + launcher + "\" " + args + "\"";
         } else { info.FileName = launcher; info.Arguments = args; }
         // the owner's setup, but never a coding session this program itself may have been started from
         foreach (string key in new[] { "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT" }) info.EnvironmentVariables.Remove(key);
+        if (scrubEnv != null) foreach (string key in scrubEnv) info.EnvironmentVariables.Remove(key);
         if (extraEnv != null) foreach (var pair in extraEnv) info.EnvironmentVariables[pair.Key] = pair.Value;
         // In .NET Framework 4.x under a UTF-8 console (CP 65001), Process.Start creates StandardInput with
         // Console.InputEncoding (which carries a 3-byte UTF-8 BOM) and flushes that BOM onto stdin before our first
@@ -268,9 +312,12 @@ public abstract class Chat : IRunning {
         Task.Run(() => { try { string line; var last = new Queue<string>(); while ((line = process.StandardError.ReadLine()) != null) { last.Enqueue(line); if (last.Count > 6) last.Dequeue(); } lock (gate) lastErrors = String.Join("\n", last); } catch { } });
     }
     string lastErrors = "";
+    protected virtual void OnMalformedLine(string line) { }
     void Take(string line) {
         Dictionary<string, object> message;
-        try { message = json.Deserialize<Dictionary<string, object>>(line); } catch (ArgumentException) { return; } catch (InvalidOperationException) { return; }
+        try { message = json.Deserialize<Dictionary<string, object>>(line); }
+        catch (ArgumentException) { try { lock (gate) OnMalformedLine(line); } catch { } return; }
+        catch (InvalidOperationException) { try { lock (gate) OnMalformedLine(line); } catch { } return; }
         if (message == null) return;
         // a message of a shape not known here is passed over, not the end of the conversation
         try { lock (gate) Received(message); }

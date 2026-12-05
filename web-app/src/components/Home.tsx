@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import { workAction } from '../runtime/api';
 import { formatExactTime, formatRelativeTime, getRecencyTier, isToday } from '../runtime/time';
-import { canArchive, canEnd, canStop, runtimeLabel, type Thread, type ThreadModel } from '../runtime/threads';
+import { canArchive, canEnd, canStop, isChatTool, runtimeLabel, type Thread, type ThreadModel } from '../runtime/threads';
 import {
   toolBadgeStyle,
   toolLabel,
@@ -137,7 +137,7 @@ export function Home({
   const hasChains = features.includes('chains');
   const tools = (device?.tools || []).filter((t) => t !== 'shell');
   const flaggedTeamTools = tools.filter((t) => features.includes(`${t}-team`));
-  const chatTools = tools.filter((t) => ['claude', 'codex', 'agy'].includes(t) && features.includes('chat'));
+  const chatTools = tools.filter((t) => isChatTool(t, features));
   const canTeam = features.includes('teams') && (flaggedTeamTools.length >= 2 || chatTools.length >= 2);
   const teamCards = device?.team_cards || [];
 

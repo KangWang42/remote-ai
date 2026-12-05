@@ -4,6 +4,7 @@ import {
   canArchive,
   canEnd,
   canStop,
+  isChatTool,
   isOpenIdleThread,
   isRunningThread,
   runtimeLabel,
@@ -81,7 +82,7 @@ export function Sidebar(p: Props) {
   const hasChains = features.includes('chains');
   const tools = (p.device?.tools || []).filter((t) => t !== 'shell');
   const flaggedTeamTools = tools.filter((t) => features.includes(`${t}-team`));
-  const chatTools = tools.filter((t) => ['claude', 'codex', 'agy'].includes(t) && features.includes('chat'));
+  const chatTools = tools.filter((t) => isChatTool(t, features));
   const canTeam = features.includes('teams') && (flaggedTeamTools.length >= 2 || chatTools.length >= 2);
   const teamCards = p.device?.team_cards || [];
   const activeTeamCount = useMemo(

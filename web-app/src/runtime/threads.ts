@@ -12,6 +12,24 @@ import { toolShort, type DeviceInfo, type SessionEntry, type TeamCardEntry, type
  */
 export const DONE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+export const CHAT_TOOL_FEATURES: Record<string, string> = {
+  claude: 'chat',
+  codex: 'chat',
+  agy: 'chat-agy',
+  gemini: 'chat-gemini',
+  opencode: 'chat-opencode',
+  cursor: 'chat-cursor',
+  cline: 'chat-cline',
+  kiro: 'chat-kiro',
+  copilot: 'chat-copilot',
+  pi: 'chat-pi',
+};
+
+export function isChatTool(tool: string, features: readonly string[]): boolean {
+  const req = CHAT_TOOL_FEATURES[tool];
+  return Boolean(req && features.includes('chat') && features.includes(req));
+}
+
 export type Runtime = 'chat' | 'screen' | 'elsewhere' | 'idle';
 export type Needs = 'confirm' | 'failed' | 'done' | null;
 export type ThreadBucket = 'attention' | 'running' | 'open' | 'saved';

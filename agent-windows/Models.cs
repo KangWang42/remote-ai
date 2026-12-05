@@ -16,7 +16,15 @@ public sealed class Models {
         public string[] Efforts = new string[0];
         public bool IsDefault;
     }
-    public static readonly string[] Tools = { "codex", "claude", "agy" };
+    public static string[] Tools {
+        get {
+            var ordered = new List<string> { "codex", "claude", "agy" };
+            foreach (var one in Tool.All) {
+                if (one.Chats && !ordered.Contains(one.Name)) ordered.Add(one.Name);
+            }
+            return ordered.ToArray();
+        }
+    }
     public const int Most = 40, MostEfforts = 16;
     static readonly TimeSpan Fresh = TimeSpan.FromMinutes(10), Retry = TimeSpan.FromMinutes(1);
     const int Patience = 15000;     // (a phone's request is held about 25 s by the relay)
@@ -50,6 +58,17 @@ public sealed class Models {
     readonly Dictionary<string, Task> reading = new Dictionary<string, Task>();
 
     public Models(Func<string, string> find, Func<string, string, int, Choice[]> read) { this.find = find; this.read = read; }
+
+    /// Records models learned from a live conversation (especially `InSession` ACP tools that keep every session).
+    public void RecordLive(string tool, IEnumerable<Choice> choices) {
+        if (String.IsNullOrEmpty(tool) || choices == null) return;
+        var cleaned = Clean(choices);
+        if (cleaned.Length == 0) return;
+        lock (gate) {
+            kept[tool] = cleaned;
+            asked[tool] = DateTime.UtcNow;
+        }
+    }
 
     /// Each installed chat tool's models (`team_models`): those known, read again where they are old, waiting for
     /// a reading at most `wait` milliseconds. A tool that is not installed is not listed.

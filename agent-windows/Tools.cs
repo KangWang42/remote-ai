@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace RemoteCli {
 /// What differs between the programs a terminal of the phone's can run: how each is started, where it keeps a
@@ -54,6 +55,8 @@ public abstract class Tool {
         throw new InvalidOperationException(Label + " 不支持唤醒闲置对话");
     }
 
+    /// Whether `session` is a syntactically valid conversation ID for this tool.
+    public virtual bool ValidSession(string session) { return SessionLocks.IsUuid(session); }
     /// What follows the program's path on its command line.
     public abstract string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "");
     /// The file it keeps a conversation in, as far as it can say without the reading of the lists; null where none.
@@ -203,9 +206,11 @@ sealed class AgyTool : Tool {
 sealed class GeminiTool : Tool {
     public override string Name { get { return "gemini"; } }
     public override string Label { get { return "Gemini CLI"; } }
-    public override bool Converses { get { return false; } }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Gemini.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
     public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
-        return (history ? " --resume" : "")
+        return (session.Length > 0 ? " --resume " + session : history ? " --resume" : "")
             + (mode == "read" ? " --approval-mode plan" : mode == "edit" ? " --approval-mode auto_edit" : "")
             + (!String.IsNullOrEmpty(model) ? " -m " + model : "");
     }
@@ -214,9 +219,12 @@ sealed class GeminiTool : Tool {
 sealed class OpenCodeTool : Tool {
     public override string Name { get { return "opencode"; } }
     public override string Label { get { return "OpenCode"; } }
-    public override bool Converses { get { return false; } }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.OpenCode.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
     public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
-        return (!String.IsNullOrEmpty(model) ? " -m " + model : "");
+        return (session.Length > 0 ? " --session " + session : "")
+            + (!String.IsNullOrEmpty(model) ? " -m " + model : "");
     }
 }
 
@@ -224,9 +232,12 @@ sealed class CursorTool : Tool {
     public override string Name { get { return "cursor"; } }
     public override string Label { get { return "Cursor Agent"; } }
     public override string[] Binaries { get { return new[] { "cursor-agent", "agent" }; } }
-    public override bool Converses { get { return false; } }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Cursor.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
     public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
-        return (!String.IsNullOrEmpty(model) ? " --model " + model : "");
+        return (session.Length > 0 ? " --resume " + session : "")
+            + (!String.IsNullOrEmpty(model) ? " --model " + model : "");
     }
 }
 
@@ -234,41 +245,79 @@ sealed class QoderTool : Tool {
     public override string Name { get { return "qoder"; } }
     public override string Label { get { return "Qoder"; } }
     public override string[] Binaries { get { return new[] { "qodercli", "qoder" }; } }
-    public override bool Converses { get { return false; } }
     public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
-        return (mode == "read" ? " --permission-mode plan" : mode == "edit" ? " --permission-mode accept_edits" : "");
+        return (session.Length > 0 ? " --resume " + session : "")
+            + (mode == "read" ? " --permission-mode plan" : mode == "edit" ? " --permission-mode accept_edits" : "");
+    }
+    public override string Transcript(string session, string root) {
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string file = Path.Combine(home, ".qoder", "projects", TerminalAgent.ProjectFolder(root), session + ".jsonl");
+        return File.Exists(file) ? file : null;
     }
 }
 
 sealed class ClineTool : Tool {
     public override string Name { get { return "cline"; } }
     public override string Label { get { return "Cline"; } }
-    public override bool Converses { get { return false; } }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Cline.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
     public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
-        return mode == "read" ? " --plan" : "";
+        return (session.Length > 0 ? " --id " + session : "")
+            + (mode == "read" ? " --plan" : "");
     }
 }
 
 sealed class PiTool : Tool {
+    static readonly Regex SafeId = new Regex(@"\A[A-Za-z0-9][A-Za-z0-9._:-]{3,95}\z");
     public override string Name { get { return "pi"; } }
     public override string Label { get { return "Pi"; } }
-    public override bool Converses { get { return false; } }
-    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") { return ""; }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return SessionLocks.IsUuid(session) || SafeId.IsMatch(session ?? ""); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return new PiChat(folder, emit); }
+    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
+        return (session.Length > 0 ? " --session " + session : "")
+            + (!String.IsNullOrEmpty(model) ? " --model " + model : "")
+            + (!String.IsNullOrEmpty(effort) ? " --thinking " + effort : "");
+    }
+    public override string Transcript(string session, string root) {
+        string dir = Environment.GetEnvironmentVariable("PI_CODING_AGENT_DIR");
+        if (String.IsNullOrWhiteSpace(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pi", "agent");
+        string slug = "--" + Regex.Replace(Regex.Replace(root ?? "", @"^[/\\]", ""), @"[/\\:]", "-") + "--";
+        string folder = Path.Combine(dir, "sessions", slug);
+        if (!Directory.Exists(folder)) return null;
+        return Directory.GetFiles(folder, "*" + session + "*.jsonl").FirstOrDefault();
+    }
 }
 
 sealed class KiroTool : Tool {
     public override string Name { get { return "kiro"; } }
     public override string Label { get { return "Kiro CLI"; } }
     public override string[] Binaries { get { return new[] { "kiro-cli", "kiro" }; } }
-    public override bool Converses { get { return false; } }
-    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") { return ""; }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Kiro.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
+    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
+        return " chat --tui" + (session.Length > 0 ? " --resume-id " + session : history ? " --resume" : "");
+    }
 }
 
 sealed class CopilotTool : Tool {
     public override string Name { get { return "copilot"; } }
     public override string Label { get { return "Copilot CLI"; } }
-    public override bool Converses { get { return false; } }
-    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") { return ""; }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Copilot.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
+    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
+        return (session.Length > 0 ? " --resume=" + session : history ? " --continue" : "")
+            + (!String.IsNullOrEmpty(model) ? " --model " + model : "");
+    }
+    public override string Transcript(string session, string root) {
+        string copilotHome = Environment.GetEnvironmentVariable("COPILOT_HOME");
+        if (String.IsNullOrWhiteSpace(copilotHome)) copilotHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".copilot");
+        string file = Path.Combine(copilotHome, "session-state", session, "events.jsonl");
+        return File.Exists(file) ? file : null;
+    }
 }
 
 sealed class ShellTool : Tool {
