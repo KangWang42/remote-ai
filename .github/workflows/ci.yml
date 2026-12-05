@@ -41,6 +41,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: relay unit tests
         run: python -m unittest discover -s relay -p "test_*.py"
+      - name: embedded page bundle unit tests
+        run: python -m unittest discover -s tests -p "test_*.py"
       - name: tunnel download integrity
         run: python tests/tunnel_download_check.py
       - name: build the Rust agent
