@@ -988,8 +988,11 @@ class Pure(unittest.TestCase):
         sessions = agent.Sessions(marks)
         sessions.home = home
         # which conversations a program has open is read from /proc; here it is said
-        sessions._claude_open = lambda terminals: {outside: apart, silent: apart, scratch: passing, inside: project}
-        sessions._codex_open = lambda root: {files[codex_out]: 4000000}
+        open_claude = {outside: (apart, 4000001), silent: (apart, 4000002),
+                       scratch: (passing, 4000003), inside: (project, 4000004)}
+        sessions._claude_open = lambda terminals: {session: {"folder": folder, "pid": pid, "holders": [pid]}
+                                                   for session, (folder, pid) in open_claude.items()}
+        sessions._codex_open = lambda root: {files[codex_out]: [4000005]}
         sessions.exists = lambda folder: folder != gone
         before = os.environ.pop("CODEX_HOME", None)
         try:

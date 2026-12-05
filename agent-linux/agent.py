@@ -56,6 +56,7 @@ from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
 import claude_permissions
 import delegations as delegations_mod
+import ownership
 import peers as peers_mod
 import quotas as quotas_store
 import teams
@@ -192,7 +193,7 @@ FILE_ACTIONS = ("file_list", "file_read", "file_find") + UPLOAD_ACTIONS
 FILE_PIECE = 737280     # bytes of a file in one answer, as the Windows agent cuts them
 FILE_ENTRIES = 3000     # entries of a folder in one answer
 TOOL_LABELS = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "qoder": "Qoder", "cline": "Cline", "pi": "Pi"}
-FEATURES = ["terminal-exit", "files", "file-upload", "file-find", "tasks", "attachments", "file-attachments", "peek", "marks", "delete", "work", "chat", "osc-7501", "chains", "brief", "schedule-days", "handover", "reopen", "teams", "teams-v2", "teams-grouped",
+FEATURES = ["terminal-exit", "files", "file-upload", "file-find", "tasks", "attachments", "file-attachments", "peek", "marks", "delete", "end", "work", "chat", "osc-7501", "chains", "brief", "schedule-days", "handover", "reopen", "teams", "teams-v2", "teams-grouped",
             "teams-roster"]
 # A roster picks which tools fill the roles here. Model and thinking-effort
 # choices are not wired into these tools' command lines, so those flags stay
@@ -1510,6 +1511,8 @@ class Sessions:
         self.names = (None, {})         # codex's own index of names, by its mtime
         self.found = []
         self.version = 0                # the list changed: the phone is told it anew
+        self.procs = {}                 # the processes of the last scan, by pid
+        self.owners = {}                # "tool\nsession" -> the process this scan verified for a live conversation
 
     def claude_home(self):
         """Where Claude Code keeps its conversations: its folder in the person's home, or the
@@ -1819,6 +1822,10 @@ class Sessions:
         reader sees a whole list, or the one before it — never one half read."""
         found = []
         offers = {}
+        # One look at /proc for the whole scan: which process holds what, and whether it
+        # can be ended safely (ownership.verdict), is decided from the same reading.
+        procs = ownership.processes()
+        self.procs, self.owners = procs, {}
         if len(self.folders) > 3000 or len(self.spoken) > 500:
             # (what the folders are used by is read with the folders, and forgotten with them)
             self.folders.clear(), self.spoken.clear(), self.used.clear()
@@ -1892,7 +1899,9 @@ class Sessions:
 
     def _claude_open(self, terminals):
         """Conversations Claude Code has open in a program that is not one of our terminals,
-        as conversation -> the folder it works in."""
+        as conversation -> {"folder", "pid", "holders"}: the program's own note names the
+        process, and every note that names the same conversation is kept to prove that only
+        one program holds it."""
         taken = {}
         for path in glob.glob(os.path.join(self.claude_home(), "sessions", "*.json")):
             try:
@@ -1909,7 +1918,11 @@ class Sessions:
                 continue                # the program has left; its note stayed behind
             owner = owner_of(pid, terminals)
             if owner is None:
-                taken[session] = str(record.get("cwd") or "")
+                held = taken.setdefault(session, {"folder": str(record.get("cwd") or ""), "pid": pid, "holders": []})
+                if pid not in held["holders"]:
+                    held["holders"].append(pid)
+                if not held["folder"]:
+                    held["folder"] = str(record.get("cwd") or "")
             elif owner.tool == "claude":
                 owner.session = session
                 owner.status = record.get("status") if record.get("status") in ("idle", "busy") else ""
@@ -1932,12 +1945,14 @@ class Sessions:
                 if not UUID_RE.match(session) or (at >= 15 and session not in taken):
                     continue
                 title = self._title(path, info)
+                held = taken.get(session)
                 if title:
-                    found.append(self._entry(session, "claude", name, title, info, session in taken, kind=self._claude_kind(path)))
-                    self._offer(offers, dirs, folder, "claude", info.st_mtime, session in taken, self._claude_kind(path))
+                    found.append(self._entry(session, "claude", name, title, info, held is not None,
+                                             kind=self._claude_kind(path), owner=self._owner(held, "record")))
+                    self._offer(offers, dirs, folder, "claude", info.st_mtime, held is not None, self._claude_kind(path))
         listed = {entry["id"] for entry in found}
-        for session, folder in taken.items():
-            folder = os.path.normpath(folder) if folder else ""
+        for session, held in taken.items():
+            folder = os.path.normpath(held["folder"]) if held["folder"] else ""
             if session in listed or not elsewhere(folder) or folder in dirs.values():
                 continue
             self._offer(offers, dirs, folder, "claude", time.time(), True, "终端")
@@ -1948,7 +1963,8 @@ class Sessions:
                 continue                # nothing has been said in it yet
             title = self._title(path, info)
             if title:
-                found.append(self._entry(session, "claude", "", title, info, True, folder, self._claude_kind(path)))
+                found.append(self._entry(session, "claude", "", title, info, True, folder,
+                                         kind=self._claude_kind(path), owner=self._owner(held, "record")))
         return found
 
     def _codex(self, dirs, terminals, offers):
@@ -1992,9 +2008,11 @@ class Sessions:
                 self.used[path] = self.used_by(told["source"], told["originator"])
             folder = self.folders[path]
             name = next((n for n, p in dirs.items() if folder and os.path.normpath(folder) == p), None)
-            pid = open_now.get(path)
-            owner = owner_of(pid, terminals) if pid else None
-            live = pid is not None and owner is None
+            pids = open_now.get(path) or []
+            outside = [p for p in pids if owner_of(p, terminals) is None]
+            live = bool(outside)
+            owner = owner_of(pids[0], terminals) if pids else None
+            held = self._owner({"pid": outside[0], "holders": pids, "path": path} if live else None, "fd", folder)
             if folder:
                 self._offer(offers, dirs, folder, "codex", info.st_mtime, live, self.used.get(path, "终端"))
             if name is None:
@@ -2002,7 +2020,8 @@ class Sessions:
                 if live and elsewhere(os.path.normpath(folder) if folder else ""):
                     title = tidy(str(self.names[1].get(session) or "")) \
                         or "Codex 对话 " + time.strftime("%m-%d %H:%M", time.localtime(info.st_mtime))
-                    found.append(self._entry(session, "codex", "", title, info, True, os.path.normpath(folder), self.used.get(path, "终端")))
+                    found.append(self._entry(session, "codex", "", title, info, True, os.path.normpath(folder),
+                                             kind=self.used.get(path, "终端"), owner=held))
                 continue
             if owner is not None and owner.tool == "codex" and not owner.session:
                 owner.session = session
@@ -2012,11 +2031,13 @@ class Sessions:
                 counts[name] = counts.get(name, 0) + 1
             title = tidy(str(self.names[1].get(session) or "")) \
                 or "Codex 对话 " + time.strftime("%m-%d %H:%M", time.localtime(info.st_mtime))
-            found.append(self._entry(session, "codex", name, title, info, live, kind=self.used.get(path, "终端")))
+            found.append(self._entry(session, "codex", name, title, info, live,
+                                     kind=self.used.get(path, "终端"), owner=held))
         return found
 
     def _codex_open(self, root):
-        """Conversation files a Codex of this user holds open, as path -> process."""
+        """Conversation files a Codex of this user holds open, as path -> the processes
+        holding it (more than one proves the conversation is shared, which is not ended)."""
         held = {}
         for comm in glob.glob("/proc/[0-9]*/comm"):
             try:
@@ -2024,10 +2045,12 @@ class Sessions:
                     if not stream.read().strip().startswith(("codex", "node")):
                         continue
                 folder = os.path.dirname(comm)
+                pid = int(os.path.basename(folder))
                 for fd in os.listdir(os.path.join(folder, "fd")):
                     target = os.readlink(os.path.join(folder, "fd", fd))
                     if target.startswith(root + "/") and target.endswith(".jsonl"):
-                        held[target] = int(os.path.basename(folder))
+                        if pid not in held.setdefault(target, []):
+                            held[target].append(pid)
             except (OSError, ValueError):
                 continue                # another user's process, or one that has just left
         return held
@@ -2045,9 +2068,16 @@ class Sessions:
             if b"opencode" not in parts[0]:
                 continue
             args = [p.decode("utf-8", "replace") for p in parts if p]
+            pid = int(os.path.basename(os.path.dirname(cmd)))
             for at, arg in enumerate(args):
                 if arg in ("-s", "--session") and at + 1 < len(args):
-                    held[args[at + 1]] = int(os.path.basename(os.path.dirname(cmd)))
+                    them = held.setdefault(args[at + 1], [])
+                    if pid not in them:
+                        them.append(pid)
+                elif arg.startswith("--session="):
+                    them = held.setdefault(arg.split("=", 1)[1], [])
+                    if pid not in them:
+                        them.append(pid)
         db = opencode_db()
         if not os.path.exists(db):
             return []
@@ -2069,11 +2099,12 @@ class Sessions:
             name = next((n for n, p in dirs.items() if folder and os.path.normpath(folder) == p), None)
             if name is None:
                 continue
-            pid = held.get(session)
-            owner = owner_of(pid, terminals) if pid else None
+            pids = held.get(session) or []
+            outside = [p for p in pids if owner_of(p, terminals) is None]
+            owner = owner_of(pids[0], terminals) if pids else None
             if owner is not None and owner.tool == "opencode" and not owner.session:
                 owner.session = session
-            live = pid is not None and owner is None
+            live = bool(outside)
             if not live and counts.get(name, 0) >= 15:
                 continue
             if not live:
@@ -2081,7 +2112,8 @@ class Sessions:
             title = tidy(str(title or "")) \
                 or "Opencode 对话 " + time.strftime("%m-%d %H:%M", time.localtime((updated or 0) / 1000))
             found.append(self._entry(session, "opencode", name, title,
-                                     SimpleNamespace(st_mtime=(updated or 0) / 1000.0), live, folder))
+                                     SimpleNamespace(st_mtime=(updated or 0) / 1000.0), live, folder,
+                                     owner=self._owner({"pid": outside[0], "holders": pids} if live else None, "arg", folder)))
         return found
 
     def _qoder(self, dirs, terminals):
@@ -2098,9 +2130,17 @@ class Sessions:
             if b"qoder" not in parts[0]:
                 continue
             args = [p.decode("utf-8", "replace") for p in parts if p]
+            pid = int(os.path.basename(os.path.dirname(cmd)))
             for at, arg in enumerate(args):
+                named = ""
                 if arg in ("--resume", "-r", "--session-id") and at + 1 < len(args):
-                    held[args[at + 1]] = int(os.path.basename(os.path.dirname(cmd)))
+                    named = args[at + 1]
+                elif arg.startswith(("--resume=", "--session-id=")):
+                    named = arg.split("=", 1)[1]
+                if named:
+                    them = held.setdefault(named, [])
+                    if pid not in them:
+                        them.append(pid)
         root = os.path.join(self.qoder_home(), "projects")
         found, counts = [], {}
         for name, folder in dirs.items():
@@ -2130,16 +2170,18 @@ class Sessions:
                     title = "Qoder 对话 " + time.strftime("%m-%d %H:%M", time.localtime(info.st_mtime))
                 if not UUID_RE.match(session):
                     continue
-                pid = held.get(session)
-                owner = owner_of(pid, terminals) if pid else None
+                pids = held.get(session) or []
+                outside = [p for p in pids if owner_of(p, terminals) is None]
+                owner = owner_of(pids[0], terminals) if pids else None
                 if owner is not None and owner.tool == "qoder" and not owner.session:
                     owner.session = session
-                live = pid is not None and owner is None
+                live = bool(outside)
                 if not live and counts.get(name, 0) >= 15:
                     continue
                 if not live:
                     counts[name] = counts.get(name, 0) + 1
-                found.append(self._entry(session, "qoder", name, title, info, live, folder))
+                found.append(self._entry(session, "qoder", name, title, info, live, folder,
+                                         owner=self._owner({"pid": outside[0], "holders": pids} if live else None, "arg", folder)))
         return found
 
     def _qoder_title(self, path):
@@ -2186,7 +2228,9 @@ class Sessions:
                      and UUID_RE.match(args[at + 1])]
             if named:
                 for session in named:
-                    held_ids[session] = pid
+                    them = held_ids.setdefault(session, [])
+                    if pid not in them:
+                        them.append(pid)
             else:
                 # where it names no conversation, its own start tells which one it took up:
                 # the bare pi that opened a phone conversation later than it started is not it
@@ -2210,22 +2254,28 @@ class Sessions:
                 session = os.path.basename(path)[:-6].rsplit("_", 1)[-1]
                 if not UUID_RE.match(session):
                     continue
-                pid = held_ids.get(session)
-                if pid is None and rank == 0:
+                pids = held_ids.get(session) or []
+                evidence = "arg"
+                if not pids and rank == 0:
                     bare = held_dir.get(os.path.basename(saved))
                     if bare and info.st_mtime >= bare[1] - 2.0:
-                        pid = bare[0]
-                owner = owner_of(pid, terminals) if pid else None
+                        # a bare pi only says it works in this folder, not which conversation:
+                        # it is shown in use, but ending it from the phone would risk another
+                        pids, evidence = [bare[0]], "bare"
+                outside = [p for p in pids if owner_of(p, terminals) is None]
+                owner = owner_of(pids[0], terminals) if pids else None
                 if owner is not None and owner.tool == "pi" and not owner.session:
                     owner.session = session
-                live = pid is not None and owner is None
+                live = bool(outside)
                 if not live and counts.get(name, 0) >= 15:
                     continue
                 if not live:
                     counts[name] = counts.get(name, 0) + 1
                 title = self._pi_title(path) \
                     or "Pi 对话 " + time.strftime("%m-%d %H:%M", time.localtime(info.st_mtime))
-                found.append(self._entry(session, "pi", name, title, info, live, folder))
+                found.append(self._entry(session, "pi", name, title, info, live, folder,
+                                         owner=self._owner({"pid": outside[0], "holders": pids} if live else None,
+                                                           evidence, folder)))
         return found
 
     def _pi_title(self, path):
@@ -2257,9 +2307,17 @@ class Sessions:
             if b"cline" not in parts[0]:
                 continue
             args = [p.decode("utf-8", "replace") for p in parts if p]
+            pid = int(os.path.basename(os.path.dirname(cmd)))
             for at, arg in enumerate(args):
+                named = ""
                 if arg == "--id" and at + 1 < len(args):
-                    held[args[at + 1]] = int(os.path.basename(os.path.dirname(cmd)))
+                    named = args[at + 1]
+                elif arg.startswith("--id="):
+                    named = arg.split("=", 1)[1]
+                if named:
+                    them = held.setdefault(named, [])
+                    if pid not in them:
+                        them.append(pid)
         search = cline_db("session-search.db")
         if not os.path.exists(search):
             return []
@@ -2290,14 +2348,19 @@ class Sessions:
         for session, folder, title, started in rows:
             if not session_id_ok("cline", session):
                 continue
-            pid = held.get(session, pids.get(session))
-            owner = owner_of(pid, terminals) if pid else None
+            # its own store has the process of a conversation it runs; one that says its id
+            # on its command line says so without the store
+            holders, evidence = held.get(session, []), "arg"
+            if not holders and pids.get(session):
+                holders, evidence = [pids[session]], "db"
+            outside = [p for p in holders if owner_of(p, terminals) is None]
+            owner = owner_of(holders[0], terminals) if holders else None
             if owner is not None and owner.tool == "cline" and not owner.session:
                 owner.session = session
             name = next((n for n, p in dirs.items() if folder and os.path.normpath(folder) == p), None)
             if name is None:
                 continue
-            live = pid is not None and owner is None
+            live = bool(outside)
             if not live and counts.get(name, 0) >= 15:
                 continue
             if not live:
@@ -2305,15 +2368,118 @@ class Sessions:
             title = tidy(str(title or "")) \
                 or "Cline 对话 " + time.strftime("%m-%d %H:%M", time.localtime(iso_ms(started) / 1000))
             found.append(self._entry(session, "cline", name, title,
-                                     SimpleNamespace(st_mtime=iso_ms(started) / 1000.0), live, folder))
+                                     SimpleNamespace(st_mtime=iso_ms(started) / 1000.0), live, folder,
+                                     owner=self._owner({"pid": outside[0], "holders": holders} if live else None,
+                                                       evidence, folder)))
         return found
 
-    @staticmethod
-    def _entry(session, tool, name, title, info, live, folder="", kind=""):
-        return {"id": session, "tool": tool, "dir": name, "folder": folder, "kind": kind, "title": title, "updated": int(info.st_mtime * 1000),
-                "live": live, "now": live,      # what a program has open here is a command line: open is in use
-                "host": "cli" if live else "", "status": "", "can_takeover": False,
-                "ownership_known": True, "takeover_reason": "请先在电脑上结束正在使用这个对话的程序" if live else ""}
+    def _owner(self, held, evidence, folder=""):
+        """What is written down about the program this scan saw holding a conversation, so
+        that ending it later checks that the same process — its start time, its folder, its
+        command line — still holds it. None where the process has left in between."""
+        if not held or not isinstance(held.get("pid"), int):
+            return None
+        pid = held["pid"]
+        seen = self.procs.get(pid)
+        if seen is None:
+            return None
+        return {"pid": pid, "start": seen.start, "evidence": evidence,
+                "folder": str(held.get("folder") or folder or ""),
+                "path": str(held.get("path") or ""),
+                "holders": [one for one in (held.get("holders") or [pid]) if isinstance(one, int)] or [pid]}
+
+    def _entry(self, session, tool, name, title, info, live, folder="", kind="", owner=None):
+        entry = {"id": session, "tool": tool, "dir": name, "folder": folder, "kind": kind, "title": title,
+                 "updated": int(info.st_mtime * 1000),
+                 "live": live, "now": live,      # what a program has open here is a command line: open is in use
+                 "host": "cli" if live else "", "status": "",
+                 "can_takeover": False, "ownership_known": True, "takeover_reason": "",
+                 "ways": None, "why": None}
+        if not live:
+            return entry
+        seen = ownership.verdict(self.procs, tool, session, owner["folder"] if owner else folder,
+                                 owner["pid"] if owner else 0, owner["evidence"] if owner else "",
+                                 owner["holders"] if owner else (), os.getpid())
+        entry["can_takeover"] = seen["can_takeover"]
+        entry["ownership_known"] = seen["ownership_known"]
+        entry["takeover_reason"] = seen["takeover_reason"]
+        entry["ways"] = {"say": "", "stop": "", "answer": "", "end": "process" if seen["can_takeover"] else ""}
+        entry["why"] = {"end": seen["takeover_reason"]} if seen["takeover_reason"] else None
+        if seen["can_takeover"]:
+            self.owners[tool + "\n" + session.lower()] = dict(owner, pid=seen["pid"], start=seen["start"])
+        return entry
+
+    def _holders_now(self, tool, session, held, procs):
+        """Every program that holds this conversation now: the ones the scan saw, and any
+        that took it up since — a command line naming it, Claude Code's own record, Codex's
+        open file, Cline's store. More than one independent holder is never ended."""
+        found = {held.get("pid")} | set(held.get("holders") or ())
+        for one in procs.values():
+            if session.lower() in [name.lower() for name in ownership.names(one.argv)]:
+                found.add(one.pid)
+        if tool == "claude":
+            for path in glob.glob(os.path.join(self.claude_home(), "sessions", "*.json")):
+                try:
+                    with open(path, encoding="utf-8") as stream:
+                        record = json.load(stream)
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                pid = record.get("pid")
+                if record.get("sessionId") == session and isinstance(pid, int) and not isinstance(pid, bool):
+                    found.add(pid)
+        if tool == "codex" and held.get("path"):
+            for fd in glob.glob("/proc/[0-9]*/fd/*"):
+                try:
+                    if os.readlink(fd) != held["path"]:
+                        continue
+                except OSError:
+                    continue
+                found.add(int(fd.split("/")[2]))
+        if tool == "cline":
+            runs = cline_db("sessions.db")
+            if os.path.exists(runs):
+                try:
+                    con = sqlite3.connect("file:%s?mode=ro" % runs, uri=True)
+                    try:
+                        con.execute("pragma busy_timeout=1000")
+                        for (pid,) in con.execute("select pid from sessions where session_id = ? "
+                                                   "and ended_at is null", (session,)):
+                            if isinstance(pid, int) and cline_alive(pid):
+                                found.add(pid)
+                    finally:
+                        con.close()
+                except sqlite3.Error:
+                    pass
+        return sorted(pid for pid in found if isinstance(pid, int) and not isinstance(pid, bool))
+
+    def end_external(self, tool, session):
+        """Ends a conversation a program outside this agent holds open. It looks at /proc
+        again and ends the program only if it is still the one this scan verified — the same
+        process (start time), the same folder, the same tool, this conversation named — and
+        only after asking it first with SIGTERM. Everything else is refused with words for
+        the phone; nothing is ever killed by its name alone."""
+        key = tool + "\n" + session.lower()
+        held = self.owners.get(key)
+        if held is None:
+            raise OpError("请先刷新对话列表，再结束这段对话")
+        procs = ownership.processes()
+        holders = self._holders_now(tool, session, held, procs)
+        now = ownership.verdict(procs, tool, session, held.get("folder") or "", held["pid"],
+                                held.get("evidence") or "", holders, os.getpid())
+        if not now["can_takeover"]:
+            self.owners.pop(key, None)
+            raise OpError(now["takeover_reason"] or "无法确认这段对话的归属，请稍后重试")
+        ok, why = ownership.end(procs, now["pid"], now["start"])
+        self.owners.pop(key, None)
+        if not ok:
+            raise OpError(why or "程序没有退出，请稍后重试")
+        for entry in self.found:
+            if entry["id"] == session and entry["tool"] == tool:
+                entry.update(live=False, now=False, host="", can_takeover=False, takeover_reason="",
+                             ways=None, why=None)
+        return True
 
 
 def check_op(op, need_terminal=True):
@@ -4746,7 +4912,7 @@ class Agent:
         the held pull; the same id is never carried out twice."""
         try:
             op_id, terminal = check_op(op, need_terminal=op.get("action") not in
-                                       PROJECT_ACTIONS + FILE_ACTIONS + WORK_ACTIONS + ("session_read", "session_mark", "session_delete"))
+                                       PROJECT_ACTIONS + FILE_ACTIONS + WORK_ACTIONS + ("session_read", "session_mark", "session_delete", "session_end"))
         except OpError as error:
             say("拒绝操作：%s" % error)
             return
@@ -4785,6 +4951,14 @@ class Agent:
                 result = {}
             elif action == "session_delete":
                 self.sessions.delete(str(op.get("session") or ""), str(op.get("tool") or ""), dirs, list(self.terminals.values()))
+                self.scan_wake.set()
+                result = {}
+            elif action == "session_end":
+                # the program that has this conversation is ended, after the same checks a takeover makes
+                session, tool = str(op.get("session") or ""), str(op.get("tool") or "")
+                if not any(s["id"] == session and s["tool"] == tool and s["live"] for s in self.sessions.found):
+                    raise OpError("这段对话没有开着，请刷新后重试")
+                self.sessions.end_external(tool, session)
                 self.scan_wake.set()
                 result = {}
             elif action == "work_stats":
@@ -5361,10 +5535,11 @@ class Agent:
         if tool == "shell":
             argv = [self.shell(cfg)]
         else:
-            # Ending a program that runs elsewhere on this computer, or copying its
-            # conversation, needs proof of who owns it; this agent does not do either.
-            if op.get("takeover") is True or op.get("fork") is True:
-                raise OpError("这台电脑不支持接管或副本，请先在电脑上结束原来的程序")
+            # A copy of a conversation is not made here; taking one over ends the program
+            # that has it only after its ownership is verified (Sessions.end_external).
+            takeover = op.get("takeover") is True
+            if op.get("fork") is True:
+                raise OpError("这台电脑不支持副本，请先在电脑上结束原来的程序")
             launcher = find_tool(tool)
             if launcher is None:
                 raise OpError("电脑没有这个工具")
@@ -5379,8 +5554,15 @@ class Agent:
                 saved = self.known_now(session, tool, name)
                 if saved is None:
                     raise OpError("电脑上没有找到这个对话，请刷新后重试")
-                if saved["live"] or any(t.session == session and not t.closed for t in self.terminals.values()):
-                    raise OpError("这个对话正在被使用，请先结束使用它的程序")
+                if any(t.session == session and not t.closed for t in self.terminals.values()):
+                    raise OpError("这个对话已经在手机终端里打开")
+                if saved["live"]:
+                    if not takeover:
+                        raise OpError("这个对话正在被使用，请先结束使用它的程序，或选择接管")
+                    if not saved.get("can_takeover"):
+                        raise OpError(saved.get("takeover_reason") or "无法安全接管这段对话，请先在电脑上结束它")
+                    self.sessions.end_external(tool, session)
+                    self.scan_wake.set()
             elif handed is not None and op.get("form") == "chat":
                 candidate = self.handovers.previous_session(handed["tool"], handed["id"], tool)
                 if (candidate and session_id_ok(tool, candidate)
