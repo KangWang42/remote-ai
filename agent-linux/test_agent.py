@@ -1969,6 +1969,188 @@ class Chats(unittest.TestCase):
                     chat.dispose()
 
 
+class ChatEventChecks(unittest.TestCase):
+    """An ask says whether what it asks is dangerous and never shows a long prompt whole; a failed
+    turn says what kind of failure it was and never passes a token or a terminal escape on; the
+    outcome of the last turn and the busy sub-mode go out as the Windows program names them."""
+
+    def events(self, chat):
+        with chat.lock:
+            text = "".join(chat.pending)
+        return [json.loads(line) for line in text.split("\n") if line.strip()]
+
+    def last(self, chat, kind):
+        return [e for e in self.events(chat) if e["t"] == kind][-1]
+
+    def claude(self):
+        class Stub(agent.ClaudeChat):
+            def start(self, launcher, session, resume, mode):
+                self.message, self.streamed, self.blocks, self.steps, self.said_here, self.requests = "", set(), {}, {}, [], 0
+                self.status = "idle"
+
+            def send(self, message):
+                self.sent = getattr(self, "sent", []) + [message]
+
+        return Stub("c" * 32, "demo", "/tmp/demo", "claude", "/usr/bin/claude", lambda: None, "", False, "full")
+
+    def codex(self):
+        class Stub(agent.CodexChat):
+            def start(self, launcher, session, resume, mode):
+                self.next, self.waiting, self.turn, self.early, self.thoughts = 0, {}, "", [], set()
+                self.status = "idle"
+
+            def send(self, message):
+                self.sent = getattr(self, "sent", []) + [message]
+
+        return Stub("d" * 32, "demo", "/tmp/demo", "codex", "/usr/bin/codex", lambda: None, "", False, "full")
+
+    def tool_ask(self, chat, name, given):
+        chat.received({"type": "control_request", "request_id": secrets.token_hex(4),
+                       "request": {"subtype": "can_use_tool", "tool_name": name, "input": given}})
+        return self.last(chat, "ask")
+
+    def test_a_dangerous_command_is_marked_and_a_plain_one_is_not(self):
+        chat = self.claude()
+        ask = self.tool_ask(chat, "Bash", {"command": "rm -rf build"})
+        self.assertEqual((ask["risk"], ask["risk_reason"], ask["command"]), ("high", "包含强制递归删除命令", "rm -rf build"))
+        self.assertNotIn("preview", ask)                        # it fits: nothing to trim
+        self.assertEqual(ask["text"], "rm -rf build")
+        self.assertIn("rm -rf build", chat.asking)
+
+        plain = self.tool_ask(chat, "Bash", {"command": "npm test"})
+        self.assertEqual(plain["command"], "npm test")
+        for absent in ("risk", "risk_reason", "preview"):
+            self.assertNotIn(absent, plain)
+
+    def test_an_edit_ask_carries_no_command_or_risk(self):
+        chat = self.claude()
+        ask = self.tool_ask(chat, "Edit", {"file_path": "src/main.py", "old_string": "a", "new_string": "b"})
+        self.assertEqual(ask["kind"], "tool")
+        self.assertEqual(ask["text"], "src/main.py")
+        for absent in ("risk", "risk_reason", "command", "preview"):
+            self.assertNotIn(absent, ask)
+
+    def test_a_long_command_says_it_is_cut_before_it_is_expanded(self):
+        chat = self.claude()
+        command = "\n".join("echo %d" % n for n in range(6))
+        ask = self.tool_ask(chat, "Bash", {"command": command})
+        self.assertEqual(ask["text"], command)
+        self.assertEqual(ask["preview"], "\n".join("echo %d" % n for n in range(4)) + "…")
+        self.assertNotIn("risk", ask)
+
+    def test_a_failed_turn_is_classified_and_its_token_never_passes(self):
+        chat = self.claude()
+        token = "sk-abcdefghijklmnop1234"
+        chat.received({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                       "result": "\x1b[31minvalid api key\x1b[0m " + token})
+        turn = self.last(chat, "turn")
+        self.assertEqual((turn["end"], turn["failure_kind"]), ("failed", "auth"))
+        self.assertIn("登录凭据已失效或未认证", turn["error"])
+        self.assertIn("[REDACTED]", turn["error"])
+        self.assertTrue(turn["error"].endswith("（请在电脑端重新登录该工具后再试）"))
+        self.assertNotIn("\x1b", turn["error"])
+        self.assertNotIn(token, json.dumps(self.events(chat), ensure_ascii=False))
+        self.assertEqual(chat.outcome, "failed")
+
+    def test_an_unknown_failure_keeps_its_error_but_no_kind(self):
+        chat = self.claude()
+        chat.received({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                       "result": "something odd happened"})
+        turn = self.last(chat, "turn")
+        self.assertEqual((turn["end"], turn["error"]), ("failed", "something odd happened"))
+        self.assertNotIn("failure_kind", turn)
+
+    def test_a_done_turn_has_no_failure_kind(self):
+        chat = self.claude()
+        chat.received({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
+        turn = self.last(chat, "turn")
+        self.assertEqual(turn["end"], "done")
+        self.assertNotIn("failure_kind", turn)
+        self.assertNotIn("error", turn)
+        self.assertEqual(chat.outcome, "done")
+
+    def test_a_stopped_turn_says_so(self):
+        chat = self.claude()
+        chat.halting = True
+        chat.received({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                       "result": "interrupted"})
+        turn = self.last(chat, "turn")
+        self.assertEqual(turn["end"], "stopped")
+        self.assertNotIn("failure_kind", turn)
+        self.assertNotIn("error", turn)
+        self.assertEqual(chat.outcome, "stopped")
+
+    def test_a_turn_cut_short_by_an_exit_names_its_code(self):
+        chat = self.claude()
+        chat.turn_ended("failed", "", 9)
+        turn = self.last(chat, "turn")
+        self.assertEqual((turn["end"], turn["failure_kind"]), ("failed", "process_crash"))
+        self.assertEqual(turn["error"], "工具进程意外退出（代码 9）（可以重试或重新打开对话）")
+        self.assertEqual(chat.outcome, "failed")
+
+    def test_background_work_says_monitoring_until_it_is_over(self):
+        chat = self.claude()
+        chat.received({"type": "result", "subtype": "success", "is_error": False, "result": "lead done"})
+        self.assertEqual(chat.outcome, "done")
+        self.assertEqual(chat.working_mode, "")
+        chat.received({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "tests"}]})
+        chat.received({"type": "result", "subtype": "success", "is_error": False, "result": "lead done"})
+        state = self.last(chat, "state")
+        self.assertEqual((state["state"], state["working_mode"]), ("busy", "monitoring"))
+        self.assertEqual(chat.working_mode, "monitoring")
+        chat.received({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"ambient": True}]})
+        chat.received({"type": "result", "subtype": "success", "is_error": False})
+        self.assertEqual((chat.status, chat.working_mode, chat.outcome), ("idle", "", "done"))
+        self.assertNotIn("working_mode", self.last(chat, "state"))
+
+    def test_codex_turns_are_done_stopped_or_failed_and_never_monitor(self):
+        chat = self.codex()
+        chat.received({"method": "turn/started", "params": {"turn": {"id": "turn-1"}}})
+        self.assertEqual((chat.status, chat.working_mode), ("busy", ""))
+        self.assertNotIn("working_mode", self.last(chat, "state"))
+        chat.received({"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+        turn = self.last(chat, "turn")
+        self.assertEqual((turn["end"], chat.outcome), ("done", "done"))
+        chat.received({"method": "turn/started", "params": {"turn": {"id": "turn-2"}}})
+        chat.received({"method": "turn/completed", "params": {"turn": {"id": "turn-2", "status": "interrupted"}}})
+        self.assertEqual(self.last(chat, "turn")["end"], "stopped")
+        self.assertEqual(chat.outcome, "stopped")
+        chat.received({"method": "turn/started", "params": {"turn": {"id": "turn-3"}}})
+        chat.received({"method": "turn/completed", "params": {"turn": {"id": "turn-3", "status": "failed",
+                                                                     "error": {"message": "model not found: gpt-99"}}}})
+        turn = self.last(chat, "turn")
+        self.assertEqual((turn["end"], turn["failure_kind"]), ("failed", "model_unavailable"))
+        self.assertEqual(chat.outcome, "failed")
+
+    def test_the_report_carries_outcome_and_working_mode_for_a_conversation_only(self):
+        chat = self.claude()
+        self.assertEqual(agent.chat_fields(chat),
+                         {"form": "chat", "said": "", "ask": "", "outcome": "", "working_mode": ""})
+        chat.ask("r", "command", "运行命令", "ls", False)
+        chat.turn_ended("done")
+        fields = agent.chat_fields(chat)
+        self.assertEqual((fields["outcome"], fields["working_mode"]), ("done", ""))
+        self.assertIn("ls", fields["ask"])
+        self.assertEqual(agent.chat_fields(object()), {})        # a plain terminal adds none
+
+
+class InstallerTests(unittest.TestCase):
+    def test_the_installer_copies_every_module_the_agent_imports(self):
+        """An installed agent has no repository around it: a module imported but not copied would
+        stop it at its first line. Every .py beside agent.py that it imports must be copied."""
+        with open(os.path.abspath(agent.__file__), encoding="utf-8") as stream:
+            source = stream.read()
+        with open(os.path.join(HERE, "install.sh"), encoding="utf-8") as stream:
+            script = stream.read()
+        imported = re.findall(r"^import ([A-Za-z_]\w*)(?: as \w+)?$", source, re.M)
+        local = sorted(name for name in imported if os.path.exists(os.path.join(HERE, name + ".py")))
+        self.assertIn("chat_checks", local)
+        self.assertIn("ownership", local)
+        for name in local:
+            with self.subTest(module=name):
+                self.assertIn('cp "$repo/agent-linux/%s.py" "$share/%s.py"' % (name, name), script)
+
+
 class SingletonLock(unittest.TestCase):
     """A second agent on the same data directory must refuse to start (exit 3)."""
 

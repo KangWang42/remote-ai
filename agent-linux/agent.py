@@ -54,6 +54,7 @@ import time
 import uuid
 from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
+import chat_checks
 import claude_permissions
 import delegations as delegations_mod
 import ownership
@@ -3251,6 +3252,9 @@ class Chat(Live):
         self.stopping, self.fd, self.tty, self.cols, self.rows = False, -1, None, 80, 24
         self.said_last, self.gate = "", threading.RLock()
         self.asks, self.printed, self.gather, self.halting, self.errors = {}, {}, ["", "", ""], False, []
+        # how the last turn ended, and whether only background work is left of it: both reported to the
+        # phone under the Windows program's names (outcome, working_mode) so a stop is not shown as done
+        self.outcome, self.working_mode = "", ""
         # what has been said in the turn at hand, who hears when the turn ends (teams / peers),
         # who keeps what the tool says of its usage limits, and the MCP server offered to the chat
         self.turn_words, self.turn_words_id, self.turned = "", "", None
@@ -3301,12 +3305,12 @@ class Chat(Live):
             for ask in list(self.asks):
                 self.event(t="answered", id=ask, decision="gone")
             self.asks.clear()
-            exit_note = "工具已退出（代码 %d）%s" % (code, "：" + "\n".join(self.errors[-6:]) if self.errors else "")
+            tail = "\n".join(self.errors[-6:])
             if code and not self.stopping and not self.closing_at:
-                self.note(exit_note)
+                self.note(chat_checks.format_error(tail, code))
             if was_working:
                 how = "stopped" if (self.stopping or self.closing_at) else "failed"
-                self.turn_ended(how, "" if how == "stopped" else (exit_note if code else "对话已意外退出"))
+                self.turn_ended(how, "" if how == "stopped" else (tail or "对话已意外退出"), code)
             self.state("ended")
             self.flush()
         with self.lock:
@@ -3378,10 +3382,15 @@ class Chat(Live):
         lines = [one.strip() for one in (text or "").split("\n") if one.strip()]
         self.said_last = lines[-1][:200] if lines else self.said_last
 
-    def state(self, now):
-        if self.status != now:
-            self.status = now
-            self.event(t="state", state=now, at=int(time.time() * 1000))
+    def state(self, now, working=""):
+        """The conversation's state; `working` is its sub-mode while busy ("monitoring" when the lead
+        turn ended and only background tasks run), reported under the Windows program's name."""
+        working = working if now == "busy" else ""
+        if self.status == now and self.working_mode == working:
+            return
+        self.status, self.working_mode = now, working
+        more = {"working_mode": working} if working else {}
+        self.event(t="state", state=now, at=int(time.time() * 1000), **more)
 
     def known(self, session):
         if session and session != self.session:
@@ -3415,38 +3424,60 @@ class Chat(Live):
         if self.quotas_note and windows:
             self.quotas_note(tool, windows)
 
-    def turn_ended(self, how, error=""):
-        more = {"error": error} if error else {}
+    def turn_ended(self, how, error="", exit_code=None):
+        """The turn is over, as `how`: what the phone keeps as its outcome, an error stripped of
+        escapes and credentials, and of a failed turn why it failed (failure_kind, when known)."""
+        self.outcome = how
+        kind, shown = "", error
+        crashed = isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0
+        if how == "failed" and (error or crashed):
+            kind = chat_checks.classify(error, exit_code)["kind"]
+            shown = chat_checks.format_error(error, exit_code)
+        more = {"error": shown} if shown else {}
+        if kind and kind != "unknown":
+            more["failure_kind"] = kind
         self.event(t="turn", end=how, at=int(time.time() * 1000), **more)
         self.halting = False
         said = self.turn_words
         self.turn_words, self.turn_words_id = "", ""
-        if how == "failed" and error:
+        if how == "failed" and shown:
             if not said.strip():
-                said = error
-            elif error.lower() not in said.lower():
-                said = said + "\n" + error
+                said = shown
+            elif shown.lower() not in said.lower():
+                said = said + "\n" + shown
         heard = self.turned
         if heard:
             threading.Thread(target=heard, args=(how, said), daemon=True).start()
 
     def ask(self, request, kind, title, text, always, choices=None, read_only=False):
+        # the prompt as the phone should see it: the command alone where it came as JSON, and, when it
+        # is dangerous or long, a risk mark and a bounded preview (chat_checks, as the Windows program)
+        detail = chat_checks.inspect(kind, title, text)
+        body = (title + ("\n" + detail["full"] if detail["full"] else "")).strip()
         if self.auto_ask:
             decision = "allow" if (read_only or kind in ("read", "search")) else "deny"
-            asked = {"request": request, "text": (title + ("\n" + text if text else "")).strip(),
-                     "always": always, "choices": list(choices or [])}
+            asked = {"request": request, "text": body, "always": always, "choices": list(choices or [])}
             self.reply(asked, decision)
             return
         ask = secrets.token_hex(8)
-        self.asks[ask] = {"request": request, "text": (title + ("\n" + text if text else "")).strip(), "always": always, "choices": list(choices or [])}
+        self.asks[ask] = {"request": request, "text": body, "always": always, "choices": list(choices or [])}
         options = [{"id": "choice:%d" % n, "label": label} for n, label in enumerate(choices)] if choices else \
             [{"id": "allow", "label": "允许"}] + ([{"id": "always", "label": "总是允许"}] if always else [])
         options.append({"id": "deny", "label": "不回答" if choices else "拒绝"})
-        self.event(t="ask", id=ask, kind=kind, title=title, text=text[:4000], options=options)
+        more = {}
+        if detail["risk"] == "high":
+            more["risk"] = "high"
+            if detail["risk_reason"]:
+                more["risk_reason"] = detail["risk_reason"]
+        if detail["command"]:
+            more["command"] = detail["command"]
+        if detail["preview"]:
+            more["preview"] = detail["preview"]
+        self.event(t="ask", id=ask, kind=kind, title=title, text=detail["full"][:4000], options=options, **more)
         self.state("confirm")
         heard = self.on_ask
         if heard:
-            threading.Thread(target=heard, args=(ask, kind, title, text, list(choices or [])), daemon=True).start()
+            threading.Thread(target=heard, args=(ask, kind, title, detail["full"], list(choices or [])), daemon=True).start()
 
     def before(self, messages, more):
         """What was said before, where a saved conversation is gone on with."""
@@ -3587,8 +3618,10 @@ class ClaudeChat(Chat):
             ok = m.get("subtype") == "success" and not m.get("is_error")
             self.blocks = {}
             if ok and self.background_work and not self.halting:
+                # the lead turn is done and only its background tasks run: busy, and saying so
+                self.outcome = "done"
                 self.event(t="turn", end="done", at=int(time.time() * 1000))
-                self.state("confirm" if self.asks else "busy")
+                self.state("confirm" if self.asks else "busy", "" if self.asks else "monitoring")
                 return
             how = "stopped" if self.halting and not ok else "done" if ok else "failed"
             self.turn_ended(how, "" if ok or how == "stopped" else str(m.get("result") or m.get("subtype") or "")[:600])
@@ -3956,6 +3989,17 @@ def open_chat(terminal_id, project, cwd, tool, launcher, wake, session, resume, 
     if kind is None:
         raise OpError("这个工具不支持对话")
     return kind(terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp)
+
+
+def chat_fields(live):
+    """What a terminal's report says of a conversation: what it said last, what it asks, and how its
+    last turn ended (outcome) and whether only background work is left of it (working_mode) — the
+    names the Windows program reports, so a stop is not shown as a done turn. A plain terminal
+    adds none of them."""
+    if not isinstance(live, Chat):
+        return {}
+    return {"form": "chat", "said": live.said_last, "ask": live.asking,
+            "outcome": live.outcome, "working_mode": live.working_mode}
 
 
 class Projects:
@@ -4834,8 +4878,9 @@ class Agent:
                                "stale": (not isinstance(live, Chat)) and bool(getattr(live, "status_stale", False)),
                                "error": "程序退出（代码 %d），请检查终端画面中的原因" % live.exit_code
                                         if live.exit_code else ""},
-                              # a conversation run through its tool's structured mode: what it said last and what it asks
-                              **({"form": "chat", "said": live.said_last, "ask": live.asking} if isinstance(live, Chat) else {}))
+                              # a conversation run through its tool's structured mode: what it said last, what it asks,
+                              # and how its last turn ended
+                              **chat_fields(live))
                                for live in self.terminals.values()],
                 "output": output, "acks": acks}
             # A program may end while this report travels: it is forgotten only after a
