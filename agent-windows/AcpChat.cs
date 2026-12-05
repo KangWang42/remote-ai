@@ -1,29 +1,28 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace RemoteCli {
 /// A conversation run through the Agent Client Protocol (ACP, agentclientprotocol.com): JSON-RPC 2.0, one message a
-/// line, over the program's standard streams. Any tool that serves it is driven the same way; what differs is only
-/// how its program is started (`args`). Tried on Antigravity CLI 1.5.12 (`agy acp`, docs/PROTOCOL.md, "Chats"):
+/// line, over the program's standard streams. Any tool that serves it is driven the same way; per-tool launch flags,
+/// environment rules and protocol extensions live in AcpSpecs / IAcpDialect (AcpDialects.cs).
 /// - `initialize`, then `session/new` (cwd) or `session/load` (an id the tool knows; it replays what was said, which
 ///   is passed over here: the phone is shown that from the tool's own record, TerminalAgent.Recall);
 /// - `session/prompt` runs a turn and is answered when it ends, with its `stopReason`; meanwhile `session/update`
 ///   notifications tell what is written (agent_message_chunk, agent_thought_chunk) and each step (tool_call,
 ///   tool_call_update);
 /// - `session/cancel` (a notification) ends the turn that runs: the prompt is answered `cancelled`;
-/// - `session/request_permission` asks this program whether a step may run, with the tool's own options;
-/// - the models a session offers come with `session/new` (`configOptions` of category `model`, or the earlier
-///   `models.availableModels`); one asked for is chosen before the first prompt (`session/set_config_option`, or
-///   `session/set_model`), and a session that cannot take it runs nothing (Remote AI does not fall back to another);
-/// - the thinking levels come the same way (`configOptions` of category `thought_level`, agy 1.5.13: low, medium, high,
-///   xhigh; the same for each of its models): one asked for is chosen after the model, before the first prompt. A
-///   level the session does not offer is refused like a model; a tool that has no levels at all runs at its own.
-/// The conversation's id is the tool's own: it is listed with the tool's other conversations and can be gone on with
-/// in a terminal. ACP has no way to add words to a turn that runs: what is said meanwhile waits for its end.
+/// - `session/request_permission`, `elicitation/create` and dialect requests ask the user via Remote AI cards;
+/// - models and thinking levels come with `session/new` (`configOptions` of category `model`/`thought_level`, or
+///   `models.availableModels`); chosen before the first prompt (`session/set_config_option` / `session/set_model`).
+/// ACP has no way to add words to a turn that runs: what is said meanwhile waits for its end.
 public class AcpChat : JsonRpcChat {
+    readonly AcpSpec spec;
     readonly string args;
+    string isolatedListingDir;
+    string requestedMode = "";
     sealed class Queued {
         public string Text, Id;
         public IList<Attachment> Attachments;
@@ -35,33 +34,65 @@ public class AcpChat : JsonRpcChat {
     string writing = "", thinking = "";
     readonly HashSet<string> steps = new HashSet<string>();
 
-    public AcpChat(string tool, string folder, Action<string> emit, string args) : base(tool, folder, emit) { this.args = args; }
+    public AcpChat(string tool, string folder, Action<string> emit, string args)
+        : this(AcpSpecs.Of(tool) ?? new AcpSpec { Tool = tool, Args = args ?? "acp" }, folder, emit, args) { }
+
+    public AcpChat(AcpSpec spec, string folder, Action<string> emit, string argsOverride = null)
+        : base(spec.Tool, folder, emit) {
+        this.spec = spec;
+        this.args = !String.IsNullOrEmpty(argsOverride) ? argsOverride : spec.Args;
+    }
+
+    public static AcpChat ForTool(string tool, string folder, Action<string> emit) {
+        var found = AcpSpecs.Of(tool);
+        if (found == null) throw new ArgumentException("这个工具不支持 ACP 对话");
+        return new AcpChat(found, folder, emit);
+    }
+
     protected override bool UseJsonRpcVersion { get { return true; } }
 
     protected override void Begin(string launcher, string session, bool resume, string mode) {
+        requestedMode = (mode ?? "").Trim().ToLowerInvariant();
         if (!resume) session = "";
-        if (session.Length > 0 && !SessionLocks.IsUuid(session)) throw new ArgumentException("对话编号无效");
-        Run(launcher, args);
+        Func<string, bool> validSession = spec.ValidSession ?? SessionLocks.IsUuid;
+        if (session.Length > 0 && !validSession(session)) throw new ArgumentException("对话编号无效");
+
+        string launchArgs = args;
+        if (listing && spec.ModelDiscovery == AcpModelDiscovery.IsolatedSession && spec.IsolatedListingArgs != null) {
+            try {
+                isolatedListingDir = Path.Combine(Path.GetTempPath(), "remote-ai-acp-list-" + Guid.NewGuid().ToString("N").Substring(0, 10));
+                Directory.CreateDirectory(isolatedListingDir);
+                launchArgs = spec.IsolatedListingArgs(isolatedListingDir);
+            } catch (IOException) { isolatedListingDir = null; }
+            catch (UnauthorizedAccessException) { isolatedListingDir = null; }
+        }
+        Run(launcher, launchArgs, spec.ExtraEnv, spec.ScrubEnv);
         // nothing of this computer's files or terminals is offered: the tool works in its folder as it would alone
-        object[] servers = mcp != null && !String.IsNullOrEmpty(mcp.Command)
+        object[] servers = spec.SupportsMcp && mcp != null && !String.IsNullOrEmpty(mcp.Command)
             ? new object[] { new Dictionary<string, object> { { "name", mcp.Name }, { "command", mcp.Command }, { "args", mcp.Args }, { "env", new object[0] } } }
             : new object[0];
         var given = new Dictionary<string, object> { { "cwd", Folder }, { "mcpServers", servers } };
         if (session.Length > 0) given["sessionId"] = session;
+        var clientCaps = new Dictionary<string, object> {
+            { "fs", new Dictionary<string, object> { { "readTextFile", false }, { "writeTextFile", false } } },
+            { "terminal", false }
+        };
+        if (spec.Dialect != null) spec.Dialect.ApplyClientCapabilities(clientCaps);
         Call("initialize", new Dictionary<string, object> {
             { "protocolVersion", 1 },
-            { "clientCapabilities", new Dictionary<string, object> { { "fs", new Dictionary<string, object> { { "readTextFile", false }, { "writeTextFile", false } } }, { "terminal", false } } },
+            { "clientCapabilities", clientCaps },
             { "clientInfo", new Dictionary<string, object> { { "name", "remote-ai" }, { "title", "Remote AI" }, { "version", "1" } } } }, initAnswer => {
             if (At(initAnswer, "error") != null) { Unopened(Label + " 初始化失败：" + Text(At(initAnswer, "error"), "message"), queued.Count > 0); queued.Clear(); return; }
-            nativeImages = true.Equals(At(At(At(At(initAnswer, "result"), "agentCapabilities"), "promptCapabilities"), "image"));
+            nativeImages = spec.SupportsNativeImages && true.Equals(At(At(At(At(initAnswer, "result"), "agentCapabilities"), "promptCapabilities"), "image"));
             if (session.Length > 0) loading = true;
             Call(session.Length > 0 ? "session/load" : "session/new", given, answer => {
                 loading = false;
                 string id = session.Length > 0 && At(answer, "error") == null ? session : Text(At(answer, "result"), "sessionId");
                 if (id.Length == 0) { Unopened(Label + " 没有打开这段对话：" + Text(At(answer, "error"), "message"), queued.Count > 0); queued.Clear(); return; }
-                if (listing) { Offer(Offered(At(answer, "result"))); return; }
+                var openedModels = Offered(At(answer, "result"));
+                if (listing) { Offer(openedModels); return; }
+                if (openedModels.Count > 0) NotifyModelsObserved(openedModels);
                 Known(id);
-                if (model.Length == 0 && effort.Length == 0) { Ready(); return; }
                 Configure(At(answer, "result"), refused => {
                     if (refused == null) { Ready(); return; }
                     // not begun with another model than the one asked for: what waits for it fails, and so does what follows
@@ -72,6 +103,14 @@ public class AcpChat : JsonRpcChat {
                 });
             });
         });
+    }
+    protected override void OnEnded() {
+        base.OnEnded();
+        string dir = isolatedListingDir;
+        isolatedListingDir = null;
+        if (!String.IsNullOrEmpty(dir)) {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
     void Ready() { if (queued.Count > 0) Prompt(); else State("idle"); }
     string Label { get { return RemoteCli.Tool.LabelOf(Tool); } }
@@ -91,10 +130,33 @@ public class AcpChat : JsonRpcChat {
     }
     static object Option(object result, string category) { return Many(result, "configOptions").FirstOrDefault(one => Text(one, "category") == category); }
     static object ModelOption(object result) { return Option(result, "model"); }
-    /// The model asked for, then the thinking level; `then` is given null once both are chosen, or why one was not.
+    /// The model asked for, then the thinking level, then any dialect permission mode; `then` receives null or error.
     void Configure(object opened, Action<string> then) {
-        if (model.Length == 0) { Think(opened, then); return; }
-        Choose(opened, (refused, latest) => { if (refused != null) then(refused); else Think(At(latest, "configOptions") != null ? latest : opened, then); });
+        Action<string> afterModelAndEffort = refused => {
+            if (refused != null) { then(refused); return; }
+            ApplyPermissionMode(opened, then);
+        };
+        if (model.Length == 0) { Think(opened, afterModelAndEffort); return; }
+        Choose(opened, (refused, latest) => {
+            if (refused != null) then(refused);
+            else Think(At(latest, "configOptions") != null ? latest : opened, afterModelAndEffort);
+        });
+    }
+    void ApplyPermissionMode(object opened, Action<string> then) {
+        if (String.IsNullOrEmpty(requestedMode) || String.IsNullOrEmpty(spec.PermissionConfigCategory) || spec.PermissionModeValues == null) {
+            then(null); return;
+        }
+        string targetValue;
+        if (!spec.PermissionModeValues.TryGetValue(requestedMode, out targetValue) || String.IsNullOrEmpty(targetValue)) {
+            then(null); return;
+        }
+        var permOpt = Option(opened, spec.PermissionConfigCategory);
+        if (permOpt == null) { then(null); return; }
+        if (!Values(permOpt).Any(one => one.Id == targetValue)) { then(null); return; }
+        string configId = Text(permOpt, "id");
+        if (configId.Length == 0) configId = spec.PermissionConfigId;
+        if (configId.Length == 0 || Text(permOpt, "currentValue") == targetValue) { then(null); return; }
+        Call("session/set_config_option", new Dictionary<string, object> { { "sessionId", Session }, { "configId", configId }, { "value", targetValue } }, _ => then(null));
     }
     void Think(object result, Action<string> then) {
         if (effort.Length == 0) { then(null); return; }
@@ -168,7 +230,10 @@ public class AcpChat : JsonRpcChat {
             var error = At(answer, "error");
             string reason = Text(At(answer, "result"), "stopReason");
             string how = error != null ? "failed" : reason == "cancelled" ? "stopped" : reason == "end_turn" ? "done" : reason == "refusal" ? "failed" : "done";
-            string errText = error != null ? Text(error, "message") : reason == "max_tokens" || reason == "max_turn_requests" ? "这一轮达到了长度上限" : reason == "refusal" ? "工具拒绝了这个请求" : "";
+            string errText = error != null
+                ? (spec.Dialect != null ? spec.Dialect.ClassifyPromptError(error, Text(error, "message")) : Text(error, "message"))
+                : reason == "max_tokens" || reason == "max_turn_requests" ? "这一轮达到了长度上限"
+                : reason == "refusal" ? "工具拒绝了这个请求" : "";
             if (how == "stopped" && queued.Count > 0) {
                 TurnEndedQuiet("stopped", "");
                 Prompt();
@@ -187,7 +252,7 @@ public class AcpChat : JsonRpcChat {
             queued.Clear();
             Notify("session/cancel", new Dictionary<string, object> { { "sessionId", Session } });
         }
-        CancelConfirmations();
+        WithdrawPendingAsks();
     }
 
     protected override void Notified(string method, object p) {
@@ -213,7 +278,9 @@ public class AcpChat : JsonRpcChat {
         }
     }
     // A step, as it starts and as it goes on; once it is over, how it ended and what it gave back.
-    void Step(object u) {
+    void Step(object rawUpdate) {
+        var uDict = rawUpdate as Dictionary<string, object>;
+        object u = spec.Dialect != null && uDict != null ? (object)spec.Dialect.NormalizeToolUpdate(uDict) : rawUpdate;
         string id = Text(u, "toolCallId"), status = Text(u, "status");
         if (id.Length == 0) return;
         writing = thinking = "";
@@ -283,10 +350,9 @@ public class AcpChat : JsonRpcChat {
     }
     protected override void Requested(object id, string method, object p) {
         if (method == "session/request_permission") {
-            var request = new Dictionary<string, object> { { "id", id }, { "params", p } };
-            var call = At(p, "toolCall"); string kind = Text(call, "kind"), command = Command(call), title = Text(call, "title"), rawName = Text(call, "name");
+            var call = At(p, "toolCall"); string rawName = Text(call, "name"), title = Text(call, "title");
             var callInput = At(call, "rawInput") ?? At(call, "args");
-            if (mcp != null && OwnTool(rawName, title, callInput).Length > 0) {
+            if (spec.SupportsMcp && mcp != null && OwnTool(rawName, title, callInput).Length > 0) {
                 var options = Many(p, "options").ToList();
                 var allow = options.FirstOrDefault(one => Text(one, "kind") == "allow_once") ?? options.FirstOrDefault(one => Text(one, "kind").StartsWith("allow", StringComparison.Ordinal));
                 if (allow != null) {
@@ -294,6 +360,20 @@ public class AcpChat : JsonRpcChat {
                     return;
                 }
             }
+        }
+        if (spec.Dialect != null) {
+            var handled = spec.Dialect.HandleRequest(id, method, p);
+            if (handled != null && handled.Handled) {
+                if (!String.IsNullOrEmpty(handled.NoteText)) Note(handled.NoteText);
+                if (handled.HasImmediateReply) { RespondResult(id, handled.ImmediateReply); return; }
+                var req = new Dictionary<string, object> { { "id", id }, { "builder", handled.ReplyBuilder } };
+                Ask(req, handled.AskKind, handled.AskTitle, handled.AskText, handled.AskAlways, handled.AskChoices);
+                return;
+            }
+        }
+        if (method == "session/request_permission") {
+            var request = new Dictionary<string, object> { { "id", id }, { "params", p } };
+            var call = At(p, "toolCall"); string kind = Text(call, "kind"), command = Command(call), title = Text(call, "title");
             bool always = Many(p, "options").Any(one => Text(one, "kind") == "allow_always");
             string heading = kind == "execute" ? "运行命令" : kind == "edit" || kind == "delete" || kind == "move" ? "修改文件" : kind == "read" ? "读取文件" : kind == "search" ? "搜索" : "使用工具";
             Ask(request, kind == "execute" ? "command" : kind == "edit" || kind == "delete" || kind == "move" ? "edit" : "tool",
@@ -305,20 +385,18 @@ public class AcpChat : JsonRpcChat {
     }
     protected override void Reply(Asked asked, string decision) {
         var request = (Dictionary<string, object>)asked.Request;
+        object builderObj;
+        if (request.TryGetValue("builder", out builderObj) && builderObj is Func<string, object>) {
+            RespondResult(At(request, "id"), ((Func<string, object>)builderObj)(decision));
+            return;
+        }
         var options = Many(At(request, "params"), "options").ToList();
-        string wanted = decision == "always" ? "allow_always" : decision == "allow" ? "allow_once" : "reject_once";
-        var chosen = options.FirstOrDefault(one => Text(one, "kind") == wanted)
-            ?? options.FirstOrDefault(one => Text(one, "kind").StartsWith(decision == "deny" ? "reject" : "allow", StringComparison.Ordinal));
-        object outcome = chosen == null
-            ? (object)new Dictionary<string, object> { { "outcome", "cancelled" } }
-            : new Dictionary<string, object> { { "outcome", "selected" }, { "optionId", Text(chosen, "optionId") } };
-        RespondResult(At(request, "id"), new Dictionary<string, object> { { "outcome", outcome } });
+        RespondResult(At(request, "id"), AgyAcpDialect.StandardPermissionReply(options, decision));
     }
 }
 
-/// Antigravity CLI's conversation, run by `agy acp`. Its own way of working stays (as in its terminals): it asks
-/// where its permission settings say it asks.
+/// Antigravity CLI's conversation, run by `agy acp`.
 public sealed class AgyChat : AcpChat {
-    public AgyChat(string folder, Action<string> emit) : base("agy", folder, emit, "acp") { }
+    public AgyChat(string folder, Action<string> emit) : base(AcpSpecs.Agy, folder, emit) { }
 }
 }

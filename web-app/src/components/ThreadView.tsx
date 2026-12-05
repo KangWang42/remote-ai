@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { terminalEmbedUrl } from '../runtime/api';
 import { chatOutbox, usePending } from '../runtime/chatOutbox';
+import { buildConversationOutline } from '../runtime/composerHelpers';
 import { normalizeMs } from '../runtime/time';
-import { canReopen, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
+import { canAutoTakeOver, canReopen, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
 import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo } from '../runtime/types';
 import { BranchMenu } from './BranchMenu';
@@ -19,7 +20,7 @@ interface Props {
   device: DeviceInfo | null;
   inspectorOpen: boolean;
   terminalOpen: boolean;
-  insert?: { nonce: number; text: string } | null;
+  insert?: { nonce: number; text: string; mode?: 'cite' | 'return' } | null;
   split?: boolean;
   onMenu: (e: MouseEvent) => void;
   onReopen: (to: 'chat' | 'screen') => Promise<void>;
@@ -48,6 +49,7 @@ export function ThreadView(p: Props) {
   const since = normalizeMs(t.runtime === 'elsewhere' ? conv.asked : livePhase?.at || t.terminal?.phase_at);
   const working = phase === 'busy';
   const [searching, setSearching] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const [jump, setJump] = useState<{ index: number; nonce: number } | null>(null);
@@ -55,7 +57,7 @@ export function ThreadView(p: Props) {
   const [problem, setProblem] = useState('');
   const [stoppingNow, setStoppingNow] = useState(false);
   const [flushingNow, setFlushingNow] = useState(false);
-  const [recallInsert, setRecallInsert] = useState<{ nonce: number; text: string } | null>(null);
+  const [recallInsert, setRecallInsert] = useState<{ nonce: number; text: string; mode?: 'cite' | 'return' } | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
   const searchBox = useRef<HTMLInputElement | null>(null);
 
@@ -70,6 +72,7 @@ export function ThreadView(p: Props) {
 
   useEffect(() => {
     setSearching(false);
+    setOutlineOpen(false);
     setQuery('');
     setProblem('');
     setStoppingNow(false);
@@ -108,6 +111,8 @@ export function ThreadView(p: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, [t.key, t.runtime, p.split]);
 
+  const outline = useMemo(() => buildConversationOutline(conv.messages), [conv.messages]);
+
   const hits = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [] as number[];
@@ -136,6 +141,7 @@ export function ThreadView(p: Props) {
   const say = canSay(t);
   const stop = canStop(t);
   const takeOver = canTakeOver(t);
+  const autoTakeOver = canAutoTakeOver(t, p.features);
   const meta = toolMeta(t.tool);
 
   const switchTo = async (to: 'chat' | 'screen') => {
@@ -179,7 +185,7 @@ export function ThreadView(p: Props) {
       </div>
     ) : null;
 
-  const composerDisabled = !say.ok ? say.why : '';
+  const composerDisabled = !say.ok && !autoTakeOver ? say.why : '';
   const canStopChat = stop.ok || t.runtime === 'chat';
   const queueMode = t.runtime === 'chat' && (working || phase === 'starting') && !stoppingNow;
 
@@ -224,19 +230,25 @@ export function ThreadView(p: Props) {
 
   const editPendingItem = (id: string, text: string) => {
     chatOutbox.remove(new Set([id]));
-    if (text) setRecallInsert({ nonce: Date.now(), text });
+    if (text) setRecallInsert({ nonce: Date.now(), text, mode: 'return' });
   };
 
+  const workingMode = livePhase?.workingMode || t.terminal?.working_mode || '';
+  const isStale = Boolean(t.terminal?.stale);
   const headState =
     phase === 'confirm'
       ? { label: '等你确认', cls: 'st-bad' }
-      : phase === 'busy' || phase === 'starting'
-        ? { label: '运行中', cls: 'st-busy', pulse: true }
-        : phase === 'failed'
-          ? { label: '出错', cls: 'st-bad' }
-          : t.runtime !== 'idle'
-            ? { label: '已打开', cls: 'st-open' }
-            : { label: '已保存', cls: 'st-idle' };
+      : phase === 'busy' && workingMode === 'monitoring'
+        ? { label: '等待后台任务', cls: 'st-busy', pulse: true }
+        : phase === 'busy' || phase === 'starting'
+          ? { label: '运行中', cls: 'st-busy', pulse: true }
+          : phase === 'failed'
+            ? { label: '出错', cls: 'st-bad' }
+            : isStale
+              ? { label: '久未更新', cls: 'st-idle' }
+              : t.runtime !== 'idle'
+                ? { label: '已打开', cls: 'st-open' }
+                : { label: '已保存', cls: 'st-idle' };
 
   return (
     <main class="thread">
@@ -270,6 +282,47 @@ export function ThreadView(p: Props) {
             </button>
           ) : (
             <>
+              {t.runtime !== 'screen' && outline.length >= 2 && (
+                <div class="outline-wrap">
+                  <button
+                    type="button"
+                    class={`btn quiet small${outlineOpen ? ' on' : ''}`}
+                    onClick={() => setOutlineOpen((v) => !v)}
+                    title={`对话大纲（共 ${outline.length} 轮提问）`}
+                  >
+                    大纲 {outline.length}
+                  </button>
+                  {outlineOpen && (
+                    <div class="outline-pop" role="menu" aria-label="对话大纲">
+                      <div class="outline-pop-head">
+                        <span>对话大纲 · {outline.length} 轮</span>
+                        <button type="button" class="link-btn" onClick={() => setOutlineOpen(false)}>
+                          关闭
+                        </button>
+                      </div>
+                      <div class="outline-pop-list">
+                        {outline.map((entry, idx) => (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            class="outline-item"
+                            onClick={() => {
+                              setJump({ index: entry.index, nonce: Date.now() });
+                              setOutlineOpen(false);
+                            }}
+                          >
+                            <span class="outline-idx">{idx + 1}</span>
+                            <span class="outline-body">
+                              <span class="outline-q">{entry.preview}</span>
+                              {entry.reply && <span class="outline-a">{entry.reply}</span>}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               {t.runtime !== 'screen' && (
                 <button
                   type="button"
@@ -402,7 +455,7 @@ export function ThreadView(p: Props) {
               }
             }}
           />
-          {t.runtime === 'elsewhere' && !say.ok && takeOver.ok && (
+          {t.runtime === 'elsewhere' && !say.ok && takeOver.ok && !autoTakeOver && (
             <div class="banner">
               <span>{say.why}</span>
               <button type="button" class="btn quiet small" onClick={() => p.onTakeOver().catch((e) => setProblem(e?.message || '接管失败'))}>
@@ -411,7 +464,7 @@ export function ThreadView(p: Props) {
             </div>
           )}
           <div class="thread-feedback">
-            <RunStatus key={t.terminal?.id || t.key} phase={phase} since={since} />
+            <RunStatus key={t.terminal?.id || t.key} phase={phase} since={since} workingMode={workingMode} stale={isStale} />
             {(pending.length > 0 || queued.length > 0) && (
               <div class="pending-panel" aria-label="待发送消息" aria-live="polite">
                 {waitingPending.length > 0 && (
@@ -573,16 +626,19 @@ export function ThreadView(p: Props) {
           )}
           <Composer
             draftKey={`rcli-draft:${t.key}`}
+            project={t.project}
             placeholder={
               pendingSwitch
                 ? `输入消息，发送后由 ${toolLabel(pendingSwitch.tool)} 继续`
-                : t.runtime === 'idle'
-                  ? `接着这段对话说点什么，${toolLabel(t.tool)} 会在这里继续`
-                  : stoppingNow
-                    ? '输入新指令，发送后会立即执行'
-                    : working
-                      ? '补充要求（可多条累计，或点“停止并发送”立即执行）'
-                      : '说点什么'
+                : autoTakeOver
+                  ? `直接输入并发送，将自动接管电脑上的空闲 ${toolLabel(t.tool)} 会话继续`
+                  : t.runtime === 'idle'
+                    ? `接着这段对话说点什么，${toolLabel(t.tool)} 会在这里继续`
+                    : stoppingNow
+                      ? '输入新指令，发送后会立即执行'
+                      : working
+                        ? '补充要求（可多条累计，或点“停止并发送”立即执行）'
+                        : '说点什么'
             }
             key={t.key}
             allowFiles={p.features.includes('file-attachments')}
@@ -612,6 +668,12 @@ export function ThreadView(p: Props) {
                 const nextTerm = await act.handover(t, pendingSwitch.tool, text, pendingSwitch.model, pendingSwitch.effort);
                 setPendingSwitch(null);
                 p.onHandedTo(nextTerm);
+                return;
+              }
+              if (autoTakeOver) {
+                if (pictures.length > 0) throw new Error('首次接管发送暂不支持附件，请先发文字');
+                await p.onTakeOver(text);
+                p.onChanged();
                 return;
               }
               if (t.runtime === 'chat' && t.terminal) {

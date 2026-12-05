@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { fetchTeamModels } from '../runtime/api';
-import type { Thread } from '../runtime/threads';
+import { isChatTool, type Thread } from '../runtime/threads';
 import { toolBadgeStyle, toolLabel, toolMeta, toolShort, type DeviceInfo, type ToolModelOption } from '../runtime/types';
 
-const NEW_TOOLS = ['claude', 'codex', 'agy'];
 // The models each tool offers, asked of the computer once a page (again after a failure).
 let catalogAsked: Promise<Record<string, ToolModelOption[]>> | null = null;
 const catalog = () => (catalogAsked ||= fetchTeamModels().catch((err) => { catalogAsked = null; throw err; }));
@@ -64,7 +63,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     };
   }, [open]);
 
-  if (!NEW_TOOLS.includes(thread.tool)) return null;
+  if (!isChatTool(thread.tool, features)) return null;
   const canModel = ['chat', 'idle'].includes(thread.runtime);
   const supported = features.includes('teams-models') && (thread.runtime === 'idle' || !!thread.team || features.includes('chat-model'));
   const modelReason = !canModel ? '请在运行这段对话的窗口切换模型' : !supported ? '请更新电脑端和中转后再选择模型' :
@@ -72,7 +71,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
 
   const canSwitchAi = Boolean(thread.project && features.includes('chat') && (features.includes('handover') || features.includes('brief')));
   const availableTools = canSwitchAi
-    ? NEW_TOOLS.filter((tool) => tool === thread.tool || ((device?.tools || []).includes(tool) && (tool !== 'agy' || features.includes('chat-agy'))))
+    ? (device?.tools || []).filter((tool) => tool === thread.tool || isChatTool(tool, features))
     : [thread.tool];
   const activeTool = availableTools.includes(viewTool) ? viewTool : thread.tool;
   const isCurrentTool = activeTool === thread.tool;

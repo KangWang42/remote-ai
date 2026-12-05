@@ -65,6 +65,7 @@ public sealed class SessionOrigin {
         if (name.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase) || name.Equals("Codex", StringComparison.Ordinal)) return "Codex 桌面版";
         if (name.Equals("Claude", StringComparison.Ordinal)) return "Claude 桌面版";
         if (name.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)) return "Antigravity 桌面版";
+        if (name.Equals("Orca", StringComparison.OrdinalIgnoreCase) || name.Equals("orcad", StringComparison.OrdinalIgnoreCase)) return "Orca";
         if (name.Equals("Positron", StringComparison.OrdinalIgnoreCase)) return "Positron";
         if (name.Equals("Code", StringComparison.OrdinalIgnoreCase) || name.Equals("Code - Insiders", StringComparison.OrdinalIgnoreCase)) return "VS Code";
         if (name.Equals("Cursor", StringComparison.OrdinalIgnoreCase)) return "Cursor";

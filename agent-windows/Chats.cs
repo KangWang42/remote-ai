@@ -57,6 +57,9 @@ public abstract class Chat : IRunning {
     protected string model = "";
     /// The reasoning effort tier it is started with (Models.cs), "" for its tool's own default.
     protected string effort = "";
+    /// Optional callback invoked when a live chat discovers its tool's offered models, so `InSession` tools
+    /// populate the model catalog without spawning throwaway listing sessions.
+    public Action<string, Models.Choice[]> ModelsObserved;
     /// Started only to read which models its tool offers (`Models`): it opens no conversation where it need not.
     protected bool listing;
     Models.Choice[] offered;
@@ -83,6 +86,10 @@ public abstract class Chat : IRunning {
     public string Session { get; protected set; }
     /// starting, busy (at work), idle, confirm (it asks), ended.
     public string Status { get; private set; }
+    /// Sub-mode while Status == "busy": "monitoring" when the lead turn ended and only background tasks run, else "".
+    public string WorkingMode { get; protected set; }
+    /// Outcome of the most recently completed turn: "done", "stopped", "failed", or "" before any turn ended.
+    public string LastOutcome { get; private set; }
     /// What it said last, one line, for the lists.
     public string Said { get; private set; }
     /// What went wrong in the last failed turn, or "" when it did not fail.
@@ -104,7 +111,7 @@ public abstract class Chat : IRunning {
     }
 
     protected Chat(string tool, string folder, Action<string> emit) {
-        Tool = tool; Folder = folder; this.emit = emit; Status = "starting"; Said = ""; Session = ""; LastError = "";
+        Tool = tool; Folder = folder; this.emit = emit; Status = "starting"; WorkingMode = ""; LastOutcome = ""; Said = ""; Session = ""; LastError = "";
         flusher = new Timer(_ => { lock (gate) Flush(); }, null, 120, 120);
     }
 
@@ -130,16 +137,56 @@ public abstract class Chat : IRunning {
         return chat;
     }
     /// The models a chat tool offers, as it lists them itself: started in `folder` read only, asked, and ended. Null
-    /// where it said nothing within `ms`.
+    /// where it said nothing within `ms`. Respects ACP model-discovery policy (command / isolated / in-session).
     public static Models.Choice[] ListModels(string tool, string launcher, string folder, int ms) {
         Tool kind = RemoteCli.Tool.Of(tool);
         if (kind == null || !kind.Chats) throw new ArgumentException("这个工具不支持对话");
+        var spec = AcpSpecs.Of(tool);
+        if (spec != null) {
+            if (spec.ModelDiscovery == AcpModelDiscovery.InSession) return new Models.Choice[0];
+            if (spec.ModelDiscovery == AcpModelDiscovery.Command && !String.IsNullOrEmpty(spec.ModelListArgs) && spec.ParseModelList != null) {
+                return ListModelsByCommand(launcher, spec.ModelListArgs, folder, spec.ExtraEnv, spec.ScrubEnv, spec.ParseModelList, ms);
+            }
+        }
         Chat chat = kind.CreateChat(folder, _ => { });
         chat.listing = true;
         try {
             chat.Begin(launcher, "", false, "read");
             return chat.offeredSeen.WaitOne(ms) ? chat.offered : null;
         } finally { chat.Dispose(); }
+    }
+    static Models.Choice[] ListModelsByCommand(string launcher, string args, string folder, IDictionary<string, string> extraEnv, IEnumerable<string> scrubEnv, Func<string, Models.Choice[]> parse, int ms) {
+        var info = new ProcessStartInfo {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            WorkingDirectory = folder, StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false)
+        };
+        if (launcher.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || launcher.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)) {
+            info.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            info.Arguments = "/d /s /c \"\"" + launcher + "\" " + args + "\"";
+        } else { info.FileName = launcher; info.Arguments = args; }
+        foreach (string key in new[] { "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT" }) info.EnvironmentVariables.Remove(key);
+        if (scrubEnv != null) foreach (string key in scrubEnv) info.EnvironmentVariables.Remove(key);
+        if (extraEnv != null) foreach (var pair in extraEnv) info.EnvironmentVariables[pair.Key] = pair.Value;
+        using (var proc = Process.Start(info)) {
+            try {
+                proc.StandardInput.Close();
+                var stdout = proc.StandardOutput.ReadToEndAsync();
+                proc.ErrorDataReceived += (s, e) => { };
+                proc.BeginErrorReadLine();
+                if (!proc.WaitForExit(Math.Max(1000, ms)) || proc.ExitCode != 0 || !stdout.Wait(2000)) return null;
+                return parse(stdout.Result);
+            } finally {
+                if (!proc.HasExited) try { proc.Kill(); } catch (InvalidOperationException) { }
+            }
+        }
+    }
+    /// Reports models learned during a live session so callers can cache them without extra probes.
+    protected void NotifyModelsObserved(IEnumerable<Models.Choice> choices) {
+        var cb = ModelsObserved;
+        if (cb == null || choices == null) return;
+        var list = choices.ToArray();
+        if (list.Length == 0) return;
+        ThreadPool.QueueUserWorkItem(_ => { try { cb(Tool, list); } catch (Exception) { } });
     }
     /// What its tool said it offers (once; a tool that lists none gives an empty list).
     protected void Offer(IEnumerable<Models.Choice> choices) {
@@ -243,16 +290,31 @@ public abstract class Chat : IRunning {
         }
         foreach (var cb in callbacks) try { cb("gone"); } catch (Exception) { }
     }
+    /// Withdraws every pending ask (both tool permission prompts and internal confirmations) when a turn is
+    /// cancelled, so an interrupted conversation never remains stuck in `confirm`.
+    protected void WithdrawPendingAsks() {
+        var callbacks = new List<Action<string>>();
+        lock (gate) {
+            foreach (var one in asks.Values.ToArray()) {
+                asks.Remove(one.Id);
+                Event(new Dictionary<string, object> { { "t", "answered" }, { "id", one.Id }, { "decision", "gone" } });
+                if (one.OnReply != null) callbacks.Add(one.OnReply);
+            }
+            if (asks.Count == 0 && Status == "confirm") State("busy");
+        }
+        foreach (var cb in callbacks) try { cb("gone"); } catch (Exception) { }
+    }
 
     // ---- the tool's program
-    protected void Run(string launcher, string args, IDictionary<string, string> extraEnv = null) {
+    protected void Run(string launcher, string args, IDictionary<string, string> extraEnv = null, IEnumerable<string> scrubEnv = null) {
         var info = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Folder, StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false) };
-        if (launcher.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)) {
+        if (launcher.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || launcher.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)) {
             info.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
             info.Arguments = "/d /s /c \"\"" + launcher + "\" " + args + "\"";
         } else { info.FileName = launcher; info.Arguments = args; }
         // the owner's setup, but never a coding session this program itself may have been started from
         foreach (string key in new[] { "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT" }) info.EnvironmentVariables.Remove(key);
+        if (scrubEnv != null) foreach (string key in scrubEnv) info.EnvironmentVariables.Remove(key);
         if (extraEnv != null) foreach (var pair in extraEnv) info.EnvironmentVariables[pair.Key] = pair.Value;
         // In .NET Framework 4.x under a UTF-8 console (CP 65001), Process.Start creates StandardInput with
         // Console.InputEncoding (which carries a 3-byte UTF-8 BOM) and flushes that BOM onto stdin before our first
@@ -268,9 +330,12 @@ public abstract class Chat : IRunning {
         Task.Run(() => { try { string line; var last = new Queue<string>(); while ((line = process.StandardError.ReadLine()) != null) { last.Enqueue(line); if (last.Count > 6) last.Dequeue(); } lock (gate) lastErrors = String.Join("\n", last); } catch { } });
     }
     string lastErrors = "";
+    protected virtual void OnMalformedLine(string line) { }
     void Take(string line) {
         Dictionary<string, object> message;
-        try { message = json.Deserialize<Dictionary<string, object>>(line); } catch (ArgumentException) { return; } catch (InvalidOperationException) { return; }
+        try { message = json.Deserialize<Dictionary<string, object>>(line); }
+        catch (ArgumentException) { try { lock (gate) OnMalformedLine(line); } catch { } return; }
+        catch (InvalidOperationException) { try { lock (gate) OnMalformedLine(line); } catch { } return; }
         if (message == null) return;
         // a message of a shape not known here is passed over, not the end of the conversation
         try { lock (gate) Received(message); }
@@ -299,7 +364,8 @@ public abstract class Chat : IRunning {
             asks.Clear();
             bool midTurn = !disposed && (Status == "busy" || Status == "confirm");
             if (!disposed && exit.HasValue && exit.Value != 0) {
-                string err = "工具已退出（代码 " + exit.Value + "）" + (lastErrors.Length > 0 ? "：" + lastErrors : "");
+                string err = TurnFailures.FormatTurnError(lastErrors, exit.Value);
+                if (String.IsNullOrEmpty(err)) err = "工具已退出（代码 " + exit.Value + "）";
                 LastError = err;
                 Note(err);
             }
@@ -343,10 +409,14 @@ public abstract class Chat : IRunning {
         emit(json.Serialize(new Dictionary<string, object> { { "t", gatherKind }, { "id", gatherId }, { "text", text } }) + "\n");
     }
     protected static long Now() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds; }
-    protected void State(string now) {
-        if (Status == now) return;
+    protected void State(string now, string workingMode = "") {
+        string nextMode = now == "busy" ? (workingMode ?? "") : "";
+        if (Status == now && WorkingMode == nextMode) return;
         Status = now;
-        Event(new Dictionary<string, object> { { "t", "state" }, { "state", now }, { "at", Now() } });
+        WorkingMode = nextMode;
+        var ev = new Dictionary<string, object> { { "t", "state" }, { "state", now }, { "at", Now() } };
+        if (nextMode.Length > 0) ev["working_mode"] = nextMode;
+        Event(ev);
     }
     protected void Known(string session) {
         if (String.IsNullOrEmpty(session) || session == Session) return;
@@ -406,9 +476,19 @@ public abstract class Chat : IRunning {
     public event Action<string, string, string, string> AskedFor;
     protected void Note(string text) { Event(new Dictionary<string, object> { { "t", "note" }, { "text", text }, { "at", Now() } }); }
     protected void TurnEndedQuiet(string how, string error) {
-        LastError = error ?? "";
+        string shownError = error ?? "";
+        string failureKind = "";
+        if (how == "failed" && !String.IsNullOrEmpty(shownError)) {
+            var info = TurnFailures.Classify(shownError);
+            failureKind = info.Kind ?? "";
+            string formatted = TurnFailures.FormatTurnError(shownError);
+            if (!String.IsNullOrEmpty(formatted)) shownError = formatted;
+        }
+        LastError = shownError;
+        LastOutcome = how ?? "";
         var turn = new Dictionary<string, object> { { "t", "turn" }, { "end", how }, { "at", Now() } };
-        if (!String.IsNullOrEmpty(error)) turn["error"] = error;
+        if (!String.IsNullOrEmpty(shownError)) turn["error"] = shownError;
+        if (!String.IsNullOrEmpty(failureKind) && failureKind != "unknown") turn["failure_kind"] = failureKind;
         Event(turn);
         stopping = false;
     }
@@ -425,7 +505,9 @@ public abstract class Chat : IRunning {
         }
     }
     protected string Ask(object request, string kind, string title, string text, bool always, IList<string> choices = null, Action<string> onReply = null) {
-        var asked = new Asked { Id = Guid.NewGuid().ToString("N").Substring(0, 16), Request = request, Kind = kind, Text = (title + (text.Length > 0 ? "\n" + text : "")).Trim(), Always = always, OnReply = onReply };
+        var detail = ApprovalDetail.Inspect(kind, title, text);
+        string body = detail.Full;
+        var asked = new Asked { Id = Guid.NewGuid().ToString("N").Substring(0, 16), Request = request, Kind = kind, Text = (title + (body.Length > 0 ? "\n" + body : "")).Trim(), Always = always, OnReply = onReply };
         var options = new List<object>();
         if (choices != null && choices.Count > 0) {
             asked.Choices.AddRange(choices);
@@ -436,10 +518,17 @@ public abstract class Chat : IRunning {
         }
         options.Add(new Dictionary<string, object> { { "id", "deny" }, { "label", choices != null && choices.Count > 0 ? "不回答" : "拒绝" } });
         asks[asked.Id] = asked;
-        Event(new Dictionary<string, object> { { "t", "ask" }, { "id", asked.Id }, { "kind", kind }, { "title", title }, { "text", Cut(text, 4000) }, { "options", options } });
+        var ev = new Dictionary<string, object> { { "t", "ask" }, { "id", asked.Id }, { "kind", kind }, { "title", title }, { "text", Cut(body, 4000) }, { "options", options } };
+        if (detail.Risk == "high") {
+            ev["risk"] = "high";
+            if (!String.IsNullOrEmpty(detail.RiskReason)) ev["risk_reason"] = detail.RiskReason;
+        }
+        if (!String.IsNullOrEmpty(detail.Command)) ev["command"] = detail.Command;
+        if (!String.IsNullOrEmpty(detail.Preview)) ev["preview"] = detail.Preview;
+        Event(ev);
         State("confirm");
         var askedFor = AskedFor;
-        if (askedFor != null) { string aid = asked.Id, ak = kind ?? "", at = title ?? "", ax = text ?? ""; ThreadPool.QueueUserWorkItem(_ => { try { askedFor(aid, ak, at, ax); } catch (Exception) { } }); }
+        if (askedFor != null) { string aid = asked.Id, ak = kind ?? "", at = title ?? "", ax = body ?? ""; ThreadPool.QueueUserWorkItem(_ => { try { askedFor(aid, ak, at, ax); } catch (Exception) { } }); }
         return asked.Id;
     }
     void Spoken(string whole, string more = null) {
@@ -603,7 +692,7 @@ public sealed class ClaudeChat : Chat {
             blocks.Clear();
             if (ok && backgroundWork && !stopping) {
                 TurnEndedQuiet("done", "");
-                State(asks.Count > 0 ? "confirm" : "busy");
+                State(asks.Count > 0 ? "confirm" : "busy", asks.Count > 0 ? "" : "monitoring");
                 return;
             }
             TurnEnded(stopping && !ok ? "stopped" : ok ? "done" : "failed", ok || stopping ? "" : Text(m, "result").Length > 0 ? Cut(Text(m, "result"), 600) : subtype);

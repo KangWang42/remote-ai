@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { workAction } from '../runtime/api';
-import { canSay, type Thread } from '../runtime/threads';
+import { canSay, isChatTool, type Thread } from '../runtime/threads';
 import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo } from '../runtime/types';
 import { Dialog } from './Dialog';
 
@@ -31,8 +31,6 @@ interface Membership {
 }
 
 const NOTES = ['接着完成剩下的工作', '先检查已做的改动，再继续', '只总结进展和下一步，不改代码'];
-const NEW_TOOLS = ['claude', 'codex', 'agy'];
-
 /** Gives a conversation's work to another AI: a new conversation that begins with a summary of it, or one that is open. */
 export function HandoffDialog({ from, device, threads, onClose, onStarted, onDone }: Props) {
   const features = device?.features || [];
@@ -67,9 +65,7 @@ export function HandoffDialog({ from, device, threads, onClose, onStarted, onDon
 
   const offers = useMemo<Offer[]>(() => {
     const allTools = device?.tools || [];
-    const tools = allTools.filter(
-      (tool) => NEW_TOOLS.includes(tool) && features.includes('chat') && (tool !== 'agy' || features.includes('chat-agy')),
-    );
+    const tools = allTools.filter((tool) => isChatTool(tool, features));
     const flaggedTeam = allTools.filter((tool) => features.includes(`${tool}-team`));
     const teamTools = flaggedTeam.length > 0 ? flaggedTeam : tools;
     if (member) {

@@ -2068,6 +2068,64 @@ class TerminalRelayTests(unittest.TestCase):
         self.assertFalse(updated.get("unchanged"))
         self.assertGreater(updated["rev"], rev_before)
 
+    def test_seen_action_clears_done_guards_newer_turns_and_persists(self):
+        info = dict(self.info, features=["chat"])
+        self.relay.agent({"info": info, "terminals": []}, now=1000)
+        t1 = self.relay.command({"action": "start", "id": "1" * 32, "tool": "claude", "dir": "demo", "form": "chat"}, now=1001)["terminal"]
+        t2 = self.relay.command({"action": "start", "id": "2" * 32, "tool": "codex", "dir": "demo", "form": "chat"}, now=1002)["terminal"]
+        self.relay.agent({"info": info, "acks": [{"id": "1" * 32}, {"id": "2" * 32}],
+                          "terminals": [{"id": t1, "state": "running", "form": "chat", "tool": "claude", "dir": "demo", "status": "busy"},
+                                        {"id": t2, "state": "running", "form": "chat", "tool": "codex", "dir": "demo", "status": "busy"}]}, now=1003)
+        self.relay.agent({"info": info,
+                          "terminals": [{"id": t1, "state": "running", "form": "chat", "tool": "claude", "dir": "demo", "status": "idle"},
+                                        {"id": t2, "state": "running", "form": "chat", "tool": "codex", "dir": "demo", "status": "idle"}]}, now=1010)
+        by_id = lambda now: {t["id"]: t for t in self.relay.overview(now=now)["terminals"]}
+        snap = by_id(1011)
+        self.assertTrue(snap[t1]["done"])
+        self.assertTrue(snap[t2]["done"])
+        first_at = snap[t1]["phase_at"]
+        # A stale `at` older than phase_at must not wipe a newer completion.
+        self.relay.command({"action": "seen", "id": "3" * 32, "terminal": t1, "at": first_at - 1}, now=1012)
+        self.assertTrue(by_id(1012)[t1]["done"])
+        # Matching `at` clears done, advances seen_at, and bumps overview rev.
+        rev_before = self.relay.overview(now=1012)["rev"]
+        res = self.relay.command({"action": "seen", "id": "4" * 32, "terminal": t1, "at": first_at}, now=1013)
+        self.assertEqual(res["state"], "done")
+        after = self.relay.overview(now=1013)
+        self.assertGreater(after["rev"], rev_before)
+        t1_after = {t["id"]: t for t in after["terminals"]}[t1]
+        self.assertFalse(t1_after["done"])
+        self.assertEqual(t1_after["seen_at"], first_at)
+        # Works even when the computer is offline, and supports batch `terminals` while ignoring unknown ids.
+        self.relay.command({"action": "seen", "id": "5" * 32, "terminals": [t2, "f" * 32]}, now=2000)
+        t2_after = by_id(2000)[t2]
+        self.assertFalse(t2_after["done"])
+        self.assertEqual(t2_after["seen_at"], snap[t2]["phase_at"])
+        # Leaving idle clears done immediately; finishing a new turn marks done again with a newer phase_at.
+        self.relay.agent({"info": info,
+                          "terminals": [{"id": t1, "state": "running", "form": "chat", "tool": "claude", "dir": "demo", "status": "busy"},
+                                        {"id": t2, "state": "running", "form": "chat", "tool": "codex", "dir": "demo", "status": "idle"}]}, now=2005)
+        self.assertFalse(by_id(2005)[t1]["done"])
+        self.relay.agent({"info": info,
+                          "terminals": [{"id": t1, "state": "running", "form": "chat", "tool": "claude", "dir": "demo", "status": "idle"},
+                                        {"id": t2, "state": "running", "form": "chat", "tool": "codex", "dir": "demo", "status": "idle"}]}, now=2010)
+        t1_second = by_id(2010)[t1]
+        self.assertTrue(t1_second["done"])
+        self.assertGreater(t1_second["phase_at"], t1_second["seen_at"])
+        # Sending a new message to a done terminal acknowledges the prior completion right away.
+        self.relay.command({"action": "say", "id": "6" * 32, "terminal": t1, "text": "继续"}, now=2011)
+        self.assertFalse(by_id(2011)[t1]["done"])
+        # Persists cleared done and seen_at across relay reload.
+        reloaded = tr.Relay(self.path)
+        reloaded_by_id = {t["id"]: t for t in reloaded.overview(now=2012)["terminals"]}
+        self.assertFalse(reloaded_by_id[t2]["done"])
+        self.assertEqual(reloaded_by_id[t2]["seen_at"], snap[t2]["phase_at"])
+        # Invalid inputs are refused.
+        for bad in ({"action": "seen"}, {"action": "seen", "terminal": "bad"}, {"action": "seen", "terminals": ["bad"]},
+                    {"action": "seen", "terminal": t1, "at": -1}, {"action": "seen", "terminal": t1, "extra": 1}):
+            with self.assertRaises(RemoteError):
+                self.relay.command(dict(bad, id="7" * 32), now=2013)
+
 
 if __name__ == "__main__":
     unittest.main()

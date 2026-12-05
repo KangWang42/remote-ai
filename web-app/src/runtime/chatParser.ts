@@ -29,7 +29,7 @@ function stripHandoverAsk(text: string): string {
  * draws again what changed: what is being written at the end.
  */
 export class ChatTimelineReducer {
-  phase: { state: string; at: number } | null = null;
+  phase: { state: string; at: number; workingMode?: string } | null = null;
   private turnStarted = 0;
   private items: ChatMessageItem[] = [];
   private index = new Map<string, number>();
@@ -103,9 +103,10 @@ export class ChatTimelineReducer {
     switch (ev.t) {
       case 'state': {
         const state = String(ev.state), at = Number(ev.at) || 0;
+        const workingMode = state === 'busy' && typeof ev.working_mode === 'string' && ev.working_mode ? ev.working_mode : undefined;
         if (state === 'busy' && !this.turnStarted) this.turnStarted = at;
         if (state === 'idle' || state === 'ended') this.turnStarted = 0;
-        this.phase = { state, at: this.turnStarted || at };
+        this.phase = { state, at: this.turnStarted || at, ...(workingMode ? { workingMode } : {}) };
         return;
       }
       case 'history':
@@ -160,6 +161,10 @@ export class ChatTimelineReducer {
           askId: String(ev.id || ''),
           title: String(ev.title || '需要确认'),
           text: String(ev.text || ''),
+          risk: ev.risk === 'high' ? 'high' : undefined,
+          riskReason: typeof ev.risk_reason === 'string' && ev.risk_reason ? ev.risk_reason : undefined,
+          command: typeof ev.command === 'string' && ev.command ? ev.command : undefined,
+          preview: typeof ev.preview === 'string' && ev.preview ? ev.preview : undefined,
           options: Array.isArray(ev.options) ? ev.options.map((o: any) => ({ id: String(o.id), label: String(o.label || o.id) })) : [],
           at: ev.at,
         });
@@ -169,7 +174,14 @@ export class ChatTimelineReducer {
         return;
       case 'turn':
         this.turnStarted = 0;
-        if (ev.end === 'failed') this.add({ id: key, role: 'error', text: String(ev.error || '这一轮出错了'), at: ev.at });
+        if (ev.end === 'failed')
+          this.add({
+            id: key,
+            role: 'error',
+            text: String(ev.error || '这一轮出错了'),
+            failureKind: typeof ev.failure_kind === 'string' && ev.failure_kind ? ev.failure_kind : undefined,
+            at: ev.at,
+          });
         else if (ev.end === 'stopped') this.add({ id: key, role: 'note', text: '已停止', at: ev.at });
         return;
       case 'note':

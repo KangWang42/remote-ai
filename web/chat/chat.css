@@ -197,4 +197,9 @@ main > .attach-tray { margin: 4px 12px 0; padding-left: 4px; }
 #box:focus, #box:focus-visible { outline: none; }
 
 #toast { position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 20; max-width: min(88vw, 480px); padding: 10px 18px; border-radius: 999px; background: var(--ink); color: var(--bg); font-size: .88rem; font-weight: 600; box-shadow: 0 10px 30px rgba(14, 17, 22, .28); text-align: center; }
+.ask.is-risk { border-color: color-mix(in srgb, var(--bad) 55%, var(--line)); }
+.ask-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ask-risk { padding: 2px 7px; border-radius: 999px; background: var(--bad-soft); color: var(--bad); font-size: .74rem; font-weight: 700; }
+.ask-risk-note { margin: 4px 0 0; font-size: .82rem; color: var(--bad); }
+.ask-more { margin-top: 6px; padding: 2px 0; font-size: .8rem; font-weight: 600; color: var(--accent); background: transparent; border: 0; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

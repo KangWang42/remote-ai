@@ -282,6 +282,7 @@ public sealed class TerminalAgent {
             live.Model = Models.Valid(model) ? model : "";
             live.Effort = Models.CleanEffort(Get(kept, "effort"));
             live.Pty = Chat.Open(tool, launcher, where, session, true, Get(prefs, "RemoteMaxMode"), Emitted(live), Quotas, Peers.Offer(tool, where, live.Id, live.Dir), live.Model, live.Effort);
+            live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             // Recall saved transcript messages before the update note so returned chats keep full history
             // (and automatically heal chats whose relay buffer was wiped by an earlier update).
@@ -302,12 +303,60 @@ public sealed class TerminalAgent {
         terminals[id] = live;
     }
     // What a terminal's program gives is kept for the next report, which goes out at once.
+    // PTY terminals also parse OSC 7501 Program Status and OSC 0/2 window title status via StatusAdjudicator.
     Action<string> Emitted(LiveTerminal live) {
         int generation = live.Generation;
         return text => {
-            lock (gate) { if (live.Generation != generation) return; live.Pending.Append(text); live.Printed = DateTime.UtcNow; }
+            bool probed = false;
+            StatusAdjudicator.Resolution resolved = null;
+            if (live.Chat == null) {
+                lock (live.OscGate) {
+                    if (live.StatusScanner == null) live.StatusScanner = new ProgramStatus.Scanner();
+                    if (live.TitleScanner == null) live.TitleScanner = new TerminalTitleStatus.Scanner();
+                    if (live.Adjudicator == null) live.Adjudicator = new StatusAdjudicator(live.Tool);
+                    if (live.ReadyScanner == null) live.ReadyScanner = new TuiAdaptation.ComposerReadyScanner(live.Tool);
+                    long nowMs = Milliseconds(DateTime.UtcNow);
+                    string prevOsc = live.StatusScanner.Status;
+                    string prevAsk = live.StatusScanner.Ask;
+                    probed = live.StatusScanner.Feed(text);
+                    if (live.StatusScanner.Status != prevOsc || live.StatusScanner.Ask != prevAsk) {
+                        live.Adjudicator.ObserveOsc7501(live.StatusScanner.Status, live.StatusScanner.Ask, nowMs);
+                    }
+                    if (live.TitleScanner.Feed(text)) {
+                        live.Adjudicator.ObserveTitle(live.TitleScanner.Status, nowMs);
+                    }
+                    resolved = live.Adjudicator.Resolve(nowMs);
+                    live.ReadyScanner.Observe(text);
+                }
+            }
+            lock (gate) {
+                if (live.Generation != generation) return;
+                live.Pending.Append(text);
+                live.Printed = DateTime.UtcNow;
+                if (live.Chat == null && resolved != null) {
+                    if (!String.IsNullOrEmpty(resolved.Status)) live.Status = resolved.Status;
+                    live.StatusStale = resolved.Stale;
+                }
+            }
+            if (probed && live.Pty != null && !live.Pty.Closed) {
+                try { live.Pty.Write(ProgramStatus.QueryReply); } catch (IOException) { } catch (ObjectDisposedException) { }
+            }
             Wake();
         };
+    }
+    static void ObservePtyHookStatus(LiveTerminal live, string status) {
+        if (live == null || live.Chat != null || String.IsNullOrEmpty(status)) return;
+        StatusAdjudicator.Resolution resolved;
+        lock (live.OscGate) {
+            if (live.Adjudicator == null) live.Adjudicator = new StatusAdjudicator(live.Tool);
+            long nowMs = Milliseconds(DateTime.UtcNow);
+            live.Adjudicator.ObserveHook(status, nowMs);
+            resolved = live.Adjudicator.Resolve(nowMs);
+        }
+        if (resolved != null) {
+            live.Status = resolved.Status;
+            live.StatusStale = resolved.Stale;
+        }
     }
     /// What was said in a saved conversation (or its whole handover line) before it is gone on with in a chat.
     /// Returns whether any saved messages were found and emitted.
@@ -342,15 +391,21 @@ public sealed class TerminalAgent {
             var empty = new List<List<Dictionary<string, object>>>();
             for (int k = 0; k < kv.Value; k++) empty.Add(new List<Dictionary<string, object>>());
             try {
-                string file = ConversationFile(t, s, root);
-                if (file == null) { visitsByKey[kv.Key] = empty; moreByKey[kv.Key] = false; continue; }
-                var said = Said(file, t);
+                Dictionary<string, object> said;
+                if (t == "opencode") {
+                    said = externalSessions.ReadOpenCodeTranscript(s, "");
+                } else {
+                    string file = ConversationFile(t, s, root);
+                    if (file == null) { visitsByKey[kv.Key] = empty; moreByKey[kv.Key] = false; continue; }
+                    said = Said(file, t);
+                }
                 var raw = (List<Dictionary<string, object>>)said["messages"];
                 bool rawMore = (bool)said["more"];
                 visitsByKey[kv.Key] = RemoteCli.Handovers.SplitVisits(raw, kv.Value, firstAt[kv.Key] > 0, rawMore);
                 moreByKey[kv.Key] = rawMore;
             } catch (IOException) { visitsByKey[kv.Key] = empty; moreByKey[kv.Key] = false; }
             catch (UnauthorizedAccessException) { visitsByKey[kv.Key] = empty; moreByKey[kv.Key] = false; }
+            catch (ArgumentException) { visitsByKey[kv.Key] = empty; moreByKey[kv.Key] = false; }
         }
         var sliced = new List<List<Dictionary<string, object>>>(turns.Count);
         for (int i = 0; i < turns.Count; i++) {
@@ -440,6 +495,13 @@ public sealed class TerminalAgent {
         public int Generation;
         /// A conversation run through its tool's structured mode (Chats.cs) rather than a screen; null for a screen.
         public Chat Chat { get { return Pty as Chat; } }
+        /// Per-terminal OSC 7501, OSC 0/2 title, multi-signal adjudicator, and composer-readiness scanners (PTY only).
+        public readonly object OscGate = new object();
+        public ProgramStatus.Scanner StatusScanner;
+        public TerminalTitleStatus.Scanner TitleScanner;
+        public StatusAdjudicator Adjudicator;
+        public bool StatusStale;
+        public TuiAdaptation.ComposerReadyScanner ReadyScanner;
         // A terminal runs in a project (Dir). One that took on a conversation that was open in a folder that is no
         // project runs in that folder instead: it has no project ("") and says the folder.
         public string Folder = "";
@@ -919,7 +981,7 @@ public sealed class TerminalAgent {
         Wake();
         return new Peers.CollabStarted { TeamId = team.Id, Prompt = prompt };
     }
-    string[] AvailableChatTools() { return new[] { "claude", "codex", "agy" }.Where(t => Tool.Named(t).Chats && FindTool(t) != null).ToArray(); }
+    string[] AvailableChatTools() { return Tool.All.Where(t => t.Chats && FindTool(t.Name) != null).Select(t => t.Name).ToArray(); }
     readonly Queue<string[]> rested = new Queue<string[]>();       // conversations that have just stopped by themselves: tool, number
     static readonly string[] WorkActions = { "work_stats", "work_schedules", "work_schedule_set", "work_schedule_remove", "work_handoff", "work_brief", "work_chains", "work_chain_set", "work_chain_remove",
         "work_teams", "work_team_start", "work_team_stop", "work_team_resume", "work_team_remove", "work_team_say", "work_team_pick", "work_team_swap", "work_team_models" };
@@ -1199,6 +1261,7 @@ public sealed class TerminalAgent {
     readonly Dictionary<string, TitleCache> titles = new Dictionary<string, TitleCache>();
     readonly CodexSessions codexSessions = new CodexSessions();
     readonly AgySessions agySessions = new AgySessions();
+    readonly ExternalSessions externalSessions = new ExternalSessions();
     readonly Dictionary<string, string> codexFolders = new Dictionary<string, string>();
     Dictionary<string, string> codexNames = new Dictionary<string, string>();
     long codexNamesStamp;
@@ -1317,10 +1380,15 @@ public sealed class TerminalAgent {
         ScanClaude(dirs, running, parents, found, ownerCounts, note);
         ScanCodex(dirs, running, parents, found, note);
         ScanAgy(dirs, running, parents, found, note);
+        ScanExternal(dirs, running, parents, found, note);
         foreach (SessionInfo held in found.Where(s => s.Live)) {
-            int count;
-            held.MultipleOwners = held.Tool == "claude" && ownerCounts.TryGetValue(held.Id, out count) && count > 1;
-            if (held.MultipleOwners) { held.CanTakeover = false; held.TakeoverReason = ClaudeSessions.MultipleReason; }
+            if (held.Tool == "claude") {
+                int count;
+                held.MultipleOwners = ownerCounts.TryGetValue(held.Id, out count) && count > 1;
+                if (held.MultipleOwners) { held.CanTakeover = false; held.TakeoverReason = ClaudeSessions.MultipleReason; }
+            } else if (held.MultipleOwners) {
+                held.CanTakeover = false;
+            }
             held.Now = InUse(held.Host, held.Origin, ObservedStatus(held, Reach.Of(held.Tool, held.Id)), null, held.Updated, DateTime.UtcNow);
         }
         // Associate a phone terminal only with the verified writer process in its own process tree.
@@ -1360,7 +1428,7 @@ public sealed class TerminalAgent {
                         owner = running.FirstOrDefault(t => !t.Pty.Closed && t.Pty.Id == at);
                         int parent; if (!parents.TryGetValue(at, out parent) || parent == at || parent == 0) break; at = parent;
                     }
-                    if (owner != null) { owner.Session = session; if (owner.Chat == null) owner.Status = source.Status; }
+                    if (owner != null) { owner.Session = session; ObservePtyHookStatus(owner, source.Status); }
                     else {
                         ClaudeSessions.Owner prior;
                         open[session] = open.TryGetValue(session, out prior) ? ClaudeSessions.Preferred(new[] { prior, source }) : source;
@@ -1500,7 +1568,7 @@ public sealed class TerminalAgent {
                     : null;
                 if (phoneOwner != null) {
                     phoneOwner.Session = item.Id;
-                    if (phoneOwner.Chat == null && item.Status.Length > 0) phoneOwner.Status = item.Status;
+                    ObservePtyHookStatus(phoneOwner, item.Status);
                 }
                 bool external = live && phoneOwner == null;
                 string origin = external ? owner.Origin : "";
@@ -1543,6 +1611,49 @@ public sealed class TerminalAgent {
                 Named = item.Named, Created = item.Created, Updated = item.Updated, Live = live, Host = live ? "shared" : "",
                 OwnershipKnown = true, Status = live ? state.Status : "", TakeoverReason = "请在 Antigravity 桌面版关闭这段对话" });
         }
+    }
+    void ScanExternal(Dictionary<string, string> dirs, LiveTerminal[] running, Dictionary<int, int> parents, List<SessionInfo> found, Action<string, string, DateTime, bool, string> note) {
+        try {
+            foreach (var item in externalSessions.Scan(dirs, parents)) {
+                var owner = item.Owner;
+                bool live = owner != null && owner.Live;
+                LiveTerminal phoneOwner = live && owner.Pid > 0
+                    ? running.FirstOrDefault(t => !t.Pty.Closed && SessionOrigin.Descends(owner.Pid, new[] { t.Pty.Id }, parents))
+                    : null;
+                if (phoneOwner != null) {
+                    if (phoneOwner.Session.Length == 0) phoneOwner.Session = item.Id;
+                    if (!String.IsNullOrEmpty(owner.Status)) ObservePtyHookStatus(phoneOwner, owner.Status);
+                }
+                bool external = live && phoneOwner == null;
+                string origin = external ? owner.Origin : "";
+                string kind = external ? Folders.Held(origin, Folders.Terminal) : Folders.Terminal;
+                string folder = ExternalSessions.NormalizeFolder(item.Folder);
+                string dir = folder.Length > 0 ? dirs.Where(d => SamePath(d.Value, folder)).Select(d => d.Key).FirstOrDefault() : null;
+                if (folder.Length > 0) note(folder, item.Tool, item.Created, external, kind);
+                if (dir == null) {
+                    bool taken = running.Any(t => t.Tool == item.Tool && String.Equals(t.Session, item.Id, StringComparison.OrdinalIgnoreCase) && t.Folder.Length > 0 && !t.Pty.Closed);
+                    if ((external || taken) && Elsewhere(folder)) {
+                        found.Add(new SessionInfo {
+                            Id = item.Id, Tool = item.Tool, Dir = "", Folder = folder, Kind = kind,
+                            Title = item.Title, Named = item.Named, Updated = item.Updated, Created = item.Created,
+                            Live = external, Host = external ? owner.Host : "", Origin = origin,
+                            Status = external ? owner.Status : "", OwnershipKnown = owner == null || owner.Known,
+                            CanTakeover = external && owner.CanTakeover, MultipleOwners = external && owner.MultipleOwners,
+                            TakeoverReason = external ? owner.Reason : "", Same = ""
+                        });
+                    }
+                    continue;
+                }
+                found.Add(new SessionInfo {
+                    Id = item.Id, Tool = item.Tool, Dir = dir, Kind = kind,
+                    Title = item.Title, Named = item.Named, Updated = item.Updated, Created = item.Created,
+                    Live = external, Host = external ? owner.Host : "", Origin = origin,
+                    Status = external ? owner.Status : "", OwnershipKnown = owner == null || owner.Known,
+                    CanTakeover = external && owner.CanTakeover, MultipleOwners = external && owner.MultipleOwners,
+                    TakeoverReason = external ? owner.Reason : "", Same = item.Same
+                });
+            }
+        } catch { }
     }
     // A program says once that it draws on the alternate screen, reads the mouse or takes pasted text in brackets.
     // When the output that said so is dropped from the history kept here, the switch is remembered, in the order
@@ -1790,6 +1901,12 @@ public sealed class TerminalAgent {
                 if (!read.ContainsKey("ask")) read["ask"] = AgyAsk(AgyState(saved));
                 return read;
             }
+            if (tool == "opencode") {
+                var read = externalSessions.ReadOpenCodeTranscript(session, Get(op, "since"));
+                read["title"] = title;
+                read["status"] = ObservedStatus(saved, Reach.Of(tool, session));
+                return read;
+            }
             string file = ConversationFile(tool, session, root);
             if (file == null && !Tool.Named(tool).Converses) {
                 return new Dictionary<string, object> {
@@ -1798,7 +1915,9 @@ public sealed class TerminalAgent {
                     { "unsupported", true }
                 };
             }
-            if (file == null && tool == "claude" && saved.Live && ClaudeSessions.LiveSessions().Any(owner => owner.Session == session && SamePath(root, owner.Dir)))
+            if (file == null && saved.Live && (
+                (tool == "claude" && ClaudeSessions.LiveSessions().Any(owner => owner.Session == session && SamePath(root, owner.Dir)))
+                || (tool != "claude" && Tool.Named(tool).Open(session))))
                 return new Dictionary<string, object> { { "messages", new object[0] }, { "more", false }, { "stamp", "0.0" },
                     { "title", title }, { "status", WaysOf(saved, Reach.Of(tool, session)).Status } };
             if (file == null) throw new FileNotFoundException();
@@ -1902,9 +2021,9 @@ public sealed class TerminalAgent {
     /// This program's own processes, which a takeover never ends: the phone's terminals and itself.
     int[] OwnRoots() { return terminals.Values.Select(t => t.Pty.Id).Concat(new[] { Process.GetCurrentProcess().Id }).ToArray(); }
     public static string Command(string tool, string launcher, string session, bool history, string mode, bool fork = false, bool noDaemon = false, bool fresh = false, string model = "", string effort = "") {
-        Tool.Named(tool);
+        Tool kind = Tool.Named(tool);
         if (launcher == null || launcher.IndexOfAny(new[] { '"', '%', '\r', '\n' }) >= 0) throw new ArgumentException("工具路径无效");
-        if (!String.IsNullOrEmpty(session) && !Regex.IsMatch(session, @"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z")) throw new ArgumentException("历史会话编号无效");
+        if (!String.IsNullOrEmpty(session) && !kind.ValidSession(session)) throw new ArgumentException("历史会话编号无效");
         string args = Arguments(tool, session, history, mode, fork, noDaemon, fresh, model, effort);
         return LaunchCommand(launcher, args);
     }
@@ -2336,16 +2455,17 @@ public sealed class TerminalAgent {
                 // Put away (Removal.cs): only one this computer listed, of a project, that no program has open and no
                 // terminal of the phone's runs. What its owner said of it (pinned, hidden) goes with it.
                 string session = Get(op, "session"), tool = Get(op, "tool"), root;
-                var gone = sessions.FirstOrDefault(s => s.Id == session && s.Tool == tool);
-                if (gone == null || !Regex.IsMatch(session, Uuid) || !AllDirs(prefs).TryGetValue(gone.Dir, out root)) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
-                if (gone.Live || terminals.Values.Any(t => t.Session == session && !t.Pty.Closed)) throw new InvalidOperationException("这段对话正开着，请先结束它再删除");
+                var gone = sessions.FirstOrDefault(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool);
+                Tool deleteKind = Tool.Of(tool);
+                if (gone == null || deleteKind == null || !deleteKind.ValidSession(session) || !AllDirs(prefs).TryGetValue(gone.Dir, out root)) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
+                if (gone.Live || terminals.Values.Any(t => String.Equals(t.Session, session, StringComparison.OrdinalIgnoreCase) && !t.Pty.Closed)) throw new InvalidOperationException("这段对话正开着，请先结束它再删除");
                 try {
-                    Tool.Named(tool).Remove(session, root, FindTool(tool));
+                    deleteKind.Remove(session, root, FindTool(tool));
                 }
                 catch (FileNotFoundException) { throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试"); }
                 catch (UnauthorizedAccessException) { throw new InvalidOperationException("没有权限移走这段对话的文件"); }
                 foreach (string kind in Marks.Kinds) Marks.Set(kind, tool, session, false);
-                sessions = sessions.Where(s => !(s.Id == session && s.Tool == tool)).ToList();
+                sessions = sessions.Where(s => !(String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool)).ToList();
                 sessionsDirty = true;
                 nextScan = DateTime.MinValue;
                 result = new Dictionary<string, object>();
@@ -2355,11 +2475,12 @@ public sealed class TerminalAgent {
                 // at, and is no longer open anywhere. Its record stays, to be gone on with. Only one this computer
                 // listed as open, whose program is known for certain and is not one of this program's own.
                 string session = Get(op, "session"), tool = Get(op, "tool");
-                var open = sessions.FirstOrDefault(s => s.Id == session && s.Tool == tool && s.Live);
-                if (open == null || !Regex.IsMatch(session, Uuid)) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
+                var open = sessions.FirstOrDefault(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool && s.Live);
+                Tool endKind = Tool.Of(tool);
+                if (open == null || endKind == null || !endKind.ValidSession(session)) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
                 var ways = WaysOf(open, Reach.Of(tool, session));
                 if (ways.End != Ways.Process) throw new InvalidOperationException(ways.Why["end"]);
-                Tool.Named(tool).End(session, OwnRoots(), Parents());
+                endKind.End(session, OwnRoots(), Parents());
                 nextScan = DateTime.MinValue;
                 result = new Dictionary<string, object>();
             }
@@ -2536,6 +2657,7 @@ public sealed class TerminalAgent {
                         }
                     }
                     live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort);
+                    live.Chat.ModelsObserved = Models.RecordLive;
                     Heard(live);
                     if (handedRuns != null) { handedRuns.Pty.Dispose(); terminals.Remove(handedRuns.Id); }
                     if (handed != null) {
@@ -2573,7 +2695,9 @@ public sealed class TerminalAgent {
                     if (live.Model.Length > 0 && !Models.Valid(live.Model)) throw new ArgumentException("模型名称无效");
                     if (Get(op, "effort").Trim().Length > 0 && live.Effort.Length == 0) throw new ArgumentException("思考深度无效");
                     live.Mode = ClampMode(requestedMode, maxMode);
-                    live.Pty = new PseudoTerminal(Command(tool, launcher, session, Get(op, "history") == "True", live.Mode, fork, kind.SupportsStandalone && SupportsStandalone(launcher), fresh, live.Model, live.Effort), Place(live, dirs), 80, 24, Emitted(live));
+                    string ptyPlace = Place(live, dirs);
+                    WorkspaceTrust.EnsureTrusted(tool, ptyPlace);
+                    live.Pty = new PseudoTerminal(Command(tool, launcher, session, Get(op, "history") == "True", live.Mode, fork, kind.SupportsStandalone && SupportsStandalone(launcher), fresh, live.Model, live.Effort), ptyPlace, 80, 24, Emitted(live));
                     terminals[terminal] = live;
                 }
             } else {
@@ -2602,7 +2726,7 @@ public sealed class TerminalAgent {
                     else if (action == "close") { live.Pty.Dispose(); Teams.Closed(live.Id); }
                     else throw new ArgumentException("对话不接受这个操作");
                 }
-                else if (action == "input") { lastInput = DateTime.UtcNow; string text = Get(op, "data"); if (text.Length == 0 || text.Length > 16000) throw new ArgumentException("输入无效"); live.Pty.Write(text); }
+                else if (action == "input") { lastInput = DateTime.UtcNow; string text = TuiAdaptation.SanitizeInput(live.Tool, Get(op, "data")); if (text.Length == 0 || text.Length > 16000) throw new ArgumentException("输入无效"); live.Pty.Write(text); }
                 else if (action == "resize") { int cols = Convert.ToInt32(op["cols"]), rows = Convert.ToInt32(op["rows"]); if (cols < 20 || cols > 240 || rows < 6 || rows > 100) throw new ArgumentException("尺寸无效"); live.Pty.Resize(cols, rows); }
                 else if (action == "close") live.Pty.Dispose();
                 else throw new ArgumentException("操作无效");
@@ -2783,8 +2907,22 @@ public sealed class TerminalAgent {
             ended.RemoveAll(e => e.Session.Length > 0 && (Handovers.GoneOn(e.Tool, e.Session)
                 || terminals.Values.Any(t => (!t.Pty.Closed && t.Tool == e.Tool && String.Equals(t.Session, e.Session, StringComparison.OrdinalIgnoreCase))
                     || (t.HandedFrom != null && t.HandedFrom.Tool == e.Tool && String.Equals(t.HandedFrom.Id, e.Session, StringComparison.OrdinalIgnoreCase)))));
-            // a conversation says itself how it stands and which it is
-            foreach (var t in terminals.Values.Where(t => t.Chat != null)) { t.Status = t.Chat.Status == "ended" ? "" : t.Chat.Status; if (t.Chat.Session.Length > 0) t.Session = t.Chat.Session; }
+            // a conversation says itself how it stands and which it is; PTY terminals re-evaluate silence fallback & staleness
+            long tickMs = Milliseconds(nowUtc);
+            foreach (var t in terminals.Values) {
+                if (t.Chat != null) {
+                    t.Status = t.Chat.Status == "ended" ? "" : t.Chat.Status;
+                    t.StatusStale = false;
+                    if (t.Chat.Session.Length > 0) t.Session = t.Chat.Session;
+                } else if (!t.Pty.Closed && t.Adjudicator != null) {
+                    StatusAdjudicator.Resolution res;
+                    lock (t.OscGate) res = t.Adjudicator.Resolve(tickMs);
+                    if (res != null) {
+                        if (!String.IsNullOrEmpty(res.Status)) t.Status = res.Status;
+                        t.StatusStale = res.Stale;
+                    }
+                }
+            }
             // A conversation another AI continues in-place is linked once its tool assigns a session id.
             foreach (var t in terminals.Values.Where(t => t.HandedFrom != null && t.Session.Length > 0)) {
                 string firstTitle = t.Title.Length > 0 ? t.Title : (Handovers.Title(t.HandedFrom.Tool, t.HandedFrom.Id).Length > 0 ? Handovers.Title(t.HandedFrom.Tool, t.HandedFrom.Id) : t.HandedFrom.Title);
@@ -2803,7 +2941,8 @@ public sealed class TerminalAgent {
                 instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools,
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-agy", "chat-params", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
+                    .Concat(Tool.All.Where(t => t.Chats && t.Name != "claude" && t.Name != "codex").Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])
                     .Concat(UpdateRequested != null ? new[] { "update" } : new string[0])
@@ -2818,7 +2957,10 @@ public sealed class TerminalAgent {
                 id = t.Id, state = t.Pty.Closed ? "closed" : "running", cols = t.Pty.Cols, rows = t.Pty.Rows, session = t.Session, status = t.Status, exit_code = t.Pty.ExitCode,
                 error = t.Pty.ExitCode.HasValue && t.Pty.ExitCode.Value != 0 ? "程序退出（代码 " + t.Pty.ExitCode.Value + "），请检查终端画面中的原因" : "",
                 tool = t.Tool, dir = t.Dir, folder = t.Folder, created = Milliseconds(t.Started), title = t.Title, completion = CompletionOf(t.Tool, t.Session, t.Status),
-                form = t.Chat != null ? "chat" : "", said = t.Chat != null ? t.Chat.Said : "", ask = t.Chat != null ? t.Chat.Asking : "",
+                form = t.Chat != null ? "chat" : "", said = t.Chat != null ? t.Chat.Said : "", ask = t.Chat != null ? t.Chat.Asking : (t.StatusScanner != null ? t.StatusScanner.Ask : ""),
+                outcome = t.Chat != null ? t.Chat.LastOutcome : "",
+                working_mode = t.Chat != null ? t.Chat.WorkingMode : "",
+                stale = t.Chat == null && t.StatusStale,
                 model = t.Model ?? "", effort = t.Effort ?? "", mode = t.Mode ?? "",
                 branch = t.Branch ?? "", worktree = t.WorktreeId ?? "",
                 team = t.Chat != null ? Teams.TeamOf(t.Id, t.Tool, t.Session) : "",

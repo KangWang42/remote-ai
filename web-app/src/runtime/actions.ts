@@ -1,5 +1,5 @@
 import { conversationAction, terminalOp, workAction } from './api';
-import type { Thread } from './threads';
+import { isChatTool, type Thread } from './threads';
 
 /**
  * What can be done to a conversation, one function each, whichever way it runs (threads.ts). Each resolves when the
@@ -123,7 +123,7 @@ export async function resume(t: Thread, as: 'chat' | 'screen', text = ''): Promi
 }
 
 /** Ends the computer's own program that has it open and goes on with it here as a chat. */
-export async function takeOver(t: Thread, text = ''): Promise<string> {
+export async function takeOver(t: Thread, text = '', features?: string[]): Promise<string> {
   const started = await terminalOp({
     action: 'start',
     tool: t.tool,
@@ -131,7 +131,7 @@ export async function takeOver(t: Thread, text = ''): Promise<string> {
     ...(t.project === '' && t.folder ? { folder: t.folder } : {}),
     session: t.session,
     takeover: true,
-    ...(['claude', 'codex', 'agy'].includes(t.tool) ? { form: 'chat' } : {}),
+    ...(isChatTool(t.tool, features) ? { form: 'chat' } : {}),
     ...(text ? { text } : {}),
   });
   return started.terminal;

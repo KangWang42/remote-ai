@@ -238,6 +238,7 @@ final class ComputerStore: ObservableObject {
         states.removeValue(forKey: record.id)
         KeychainStore.delete(forKey: "pw:\(record.id)")
         KeychainStore.delete(forKey: "local:\(record.id)")
+        UserDefaults.standard.removeObject(forKey: "rcli.seen.\(record.id)")
         save()
     }
 

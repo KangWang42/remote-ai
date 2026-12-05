@@ -68,11 +68,13 @@ public sealed class Quotas {
             if (File.Exists(FileOf(tool))) File.Replace(fresh, FileOf(tool), null); else File.Move(fresh, FileOf(tool));
         } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
+    public static readonly string[] ReportedTools = { "claude", "codex", "agy", "gemini", "copilot", "cursor", "opencode" };
+
     /// What is known, for the computer's report: one entry for each tool, as it was last told; a window whose time
     /// is over is left out (it has started anew, and how much of it is used is not known).
     public object[] Report() {
         var all = new List<object>();
-        foreach (string tool in new[] { "claude", "codex", "agy" }) {
+        foreach (string tool in ReportedTools) {
             var reading = Kept(tool);
             if (reading != null) all.Add(reading);
         }
@@ -245,6 +247,71 @@ public sealed class Quotas {
                 string wname = AgyWindowName(id, kind, isPrimary, taken);
                 windows.Add(new Window { Name = wname, Group = groupLabel, Used = (1.0 - Math.Max(0, Math.Min(1, remaining))) * 100.0, Resets = Seconds(At(b, "reset_time")) });
             }
+        }
+        return windows;
+    }
+
+    /// Parses Gemini CLI quota bucket JSON (`buckets: [{ modelId, remainingFraction, resetTime }]`).
+    public static List<Window> FromGemini(object given) {
+        var windows = new List<Window>();
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var one in (At(given, "buckets") as System.Collections.IEnumerable ?? new object[0]).Cast<object>().OfType<Dictionary<string, object>>()) {
+            double rem;
+            if (!Number(At(one, "remainingFraction"), out rem) && !Number(At(one, "remaining_fraction"), out rem)) continue;
+            if (rem < 0 || rem > 1) continue;
+            string modelId = Convert.ToString(At(one, "modelId") ?? At(one, "model_id") ?? "").Trim();
+            string name = Slug(modelId);
+            if (name.Length == 0) name = "quota";
+            if (name.Length > 32) name = name.Substring(0, 32).TrimEnd('_');
+            if (!taken.Add(name)) continue;
+            windows.Add(new Window { Name = name, Used = (1.0 - rem) * 100.0, Resets = Seconds(At(one, "resetTime") ?? At(one, "reset_time")) });
+        }
+        return windows;
+    }
+
+    /// Parses GitHub Copilot entitlement quota snapshots (`quota_snapshots.premium_interactions` / `chat`).
+    public static List<Window> FromCopilot(object given) {
+        var windows = new List<Window>();
+        var snaps = At(given, "quota_snapshots") as Dictionary<string, object>;
+        if (snaps == null) return windows;
+        long reset = Seconds(At(given, "quota_reset_date_utc") ?? At(given, "quota_reset_date"));
+        foreach (var pair in new[] { Tuple.Create("premium_interactions", "premium"), Tuple.Create("chat", "chat") }) {
+            var item = At(snaps, pair.Item1);
+            if (item == null || Object.Equals(At(item, "unlimited"), true)) continue;
+            double remPct;
+            if (!Number(At(item, "percent_remaining"), out remPct) || remPct < 0 || remPct > 100) continue;
+            windows.Add(new Window { Name = pair.Item2, Used = 100.0 - remPct, Resets = reset });
+        }
+        return windows;
+    }
+
+    /// Parses Cursor usage summary (`individualUsage.plan: { used, limit }`, `billingCycleEnd`).
+    public static List<Window> FromCursor(object given) {
+        var windows = new List<Window>();
+        var plan = At(At(given, "individualUsage"), "plan");
+        double used, limit;
+        if (plan != null && Number(At(plan, "used"), out used) && Number(At(plan, "limit"), out limit) && limit > 0) {
+            double pct = Math.Max(0, Math.Min(100, (used / limit) * 100.0));
+            windows.Add(new Window { Name = "monthly", Used = pct, Resets = Seconds(At(given, "billingCycleEnd")) });
+        }
+        return windows;
+    }
+
+    /// Parses OpenCode Go usage response (`rollingUsage`, `weeklyUsage`, `monthlyUsage` with `usagePercent`, `resetInSec`).
+    public static List<Window> FromOpenCode(object given, DateTimeOffset? nowOverride = null) {
+        var windows = new List<Window>();
+        long nowSec = (long)((nowOverride ?? DateTimeOffset.UtcNow) - Epoch).TotalSeconds;
+        foreach (var spec in new[] {
+            Tuple.Create("rollingUsage", "five_hour"),
+            Tuple.Create("weeklyUsage", "seven_day"),
+            Tuple.Create("monthlyUsage", "monthly")
+        }) {
+            var item = At(given, spec.Item1);
+            double pct;
+            if (item == null || !Number(At(item, "usagePercent"), out pct) || pct < 0 || pct > 100) continue;
+            double resetIn;
+            long resets = Number(At(item, "resetInSec"), out resetIn) && resetIn > 0 ? nowSec + (long)resetIn : 0;
+            windows.Add(new Window { Name = spec.Item2, Used = pct, Resets = resets });
         }
         return windows;
     }

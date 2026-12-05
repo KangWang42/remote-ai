@@ -7,13 +7,14 @@ import WebKit
 struct ConsoleWebView: UIViewRepresentable {
     let origin: String
     let path: String
+    let computerId: String
     let computerName: String
     let password: String
     let onHome: () -> Void
     let onThemeColor: (UIColor) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(computerName: computerName, onHome: onHome, onThemeColor: onThemeColor)
+        Coordinator(computerId: computerId, computerName: computerName, onHome: onHome, onThemeColor: onThemeColor)
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -28,9 +29,11 @@ struct ConsoleWebView: UIViewRepresentable {
         let initialSkin = UserDefaults.standard.string(forKey: "rcli.pref.skin") ?? "auto"
         let escapedName = computerName.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
         let escapedSkin = initialSkin.replacingOccurrences(of: "'", with: "")
+        let initialSeenJson = Self.safeSeenJson(forKey: Self.seenDefaultsKey(computerId))
         let shim = """
         (function() {
           var prefs = { skin: '\(escapedSkin)' };
+          var seenMap = \(initialSeenJson);
           try {
             var stored = localStorage.getItem('rcli-skin');
             if (!prefs.skin && stored) prefs.skin = stored;
@@ -47,6 +50,25 @@ struct ConsoleWebView: UIViewRepresentable {
             openUrl: function(url) { send('openUrl', { url: url || '' }); },
             pref: function(key) { return prefs[key] || ''; },
             setPref: function(key, value) { prefs[key] = String(value || ''); send('setPref', { key: key, value: String(value || '') }); },
+            seenMap: function() { try { return JSON.stringify(seenMap); } catch (e) { return '{}'; } },
+            saveSeenMap: function(json) {
+              try {
+                var parsed = JSON.parse(String(json || '{}'));
+                if (parsed && typeof parsed === 'object') {
+                  seenMap = parsed;
+                  send('saveSeenMap', { json: JSON.stringify(seenMap) });
+                }
+              } catch (e) {}
+            },
+            seen: function(terminal, at) {
+              var id = String(terminal || '');
+              var n = Number(at) || Date.now();
+              if (!id || !(n > 0)) return;
+              if ((seenMap[id] || 0) < n) seenMap[id] = n;
+              var tk = 't:' + id;
+              if ((seenMap[tk] || 0) < n) seenMap[tk] = n;
+              send('seen', { terminal: id, at: String(Math.floor(n)) });
+            },
             version: function() { return '1.23.0'; },
             canUploadFiles: function() { return true; },
             canDictate: function() { return false; }
@@ -84,12 +106,63 @@ struct ConsoleWebView: UIViewRepresentable {
         }
     }
 
+    private static func seenDefaultsKey(_ computerId: String) -> String {
+        "rcli.seen.\(computerId.isEmpty ? "default" : computerId)"
+    }
+
+    private static func sanitizeSeen(_ raw: [String: Any]) -> [String: Double] {
+        var clean: [String: Double] = [:]
+        for (key, value) in raw {
+            guard !key.isEmpty, key.count <= 128 else { continue }
+            let num: Double?
+            if let d = value as? Double { num = d }
+            else if let i = value as? Int { num = Double(i) }
+            else if let n = value as? NSNumber { num = n.doubleValue }
+            else if let s = value as? String { num = Double(s) }
+            else { num = nil }
+            if let v = num, v.isFinite, v > 0 {
+                clean[key] = max(clean[key] ?? 0, v)
+            }
+        }
+        if clean.count > 400 {
+            let kept = clean.sorted { $0.value > $1.value }.prefix(300)
+            clean = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+        }
+        return clean
+    }
+
+    private static func encodeSeen(_ map: [String: Double]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: map, options: []),
+              let text = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return text
+            .replacingOccurrences(of: "</", with: "<\\/")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    private static func loadSeenDict(forKey key: String) -> [String: Double] {
+        guard let raw = UserDefaults.standard.string(forKey: key),
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        return sanitizeSeen(obj)
+    }
+
+    private static func safeSeenJson(forKey key: String) -> String {
+        encodeSeen(loadSeenDict(forKey: key))
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        let computerId: String
         let computerName: String
         var onHome: () -> Void
         var onThemeColor: (UIColor) -> Void
 
-        init(computerName: String, onHome: @escaping () -> Void, onThemeColor: @escaping (UIColor) -> Void) {
+        init(computerId: String, computerName: String, onHome: @escaping () -> Void, onThemeColor: @escaping (UIColor) -> Void) {
+            self.computerId = computerId
             self.computerName = computerName
             self.onHome = onHome
             self.onThemeColor = onThemeColor
@@ -108,6 +181,28 @@ struct ConsoleWebView: UIViewRepresentable {
             case "setPref":
                 if let key = body["key"] as? String, let val = body["value"] as? String, !key.isEmpty {
                     UserDefaults.standard.set(val, forKey: "rcli.pref.\(key)")
+                }
+            case "saveSeenMap":
+                if let raw = body["json"] as? String, raw.utf8.count <= 65536,
+                   let data = raw.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    let defaultsKey = ConsoleWebView.seenDefaultsKey(computerId)
+                    var merged = ConsoleWebView.loadSeenDict(forKey: defaultsKey)
+                    for (k, v) in ConsoleWebView.sanitizeSeen(obj) {
+                        merged[k] = max(merged[k] ?? 0, v)
+                    }
+                    let encoded = ConsoleWebView.encodeSeen(ConsoleWebView.sanitizeSeen(merged))
+                    UserDefaults.standard.set(encoded, forKey: defaultsKey)
+                }
+            case "seen":
+                if let terminal = body["terminal"] as? String, !terminal.isEmpty, terminal.count <= 64,
+                   let atRaw = body["at"] as? String, let at = Double(atRaw), at.isFinite, at > 0 {
+                    let defaultsKey = ConsoleWebView.seenDefaultsKey(computerId)
+                    var merged = ConsoleWebView.loadSeenDict(forKey: defaultsKey)
+                    merged[terminal] = max(merged[terminal] ?? 0, at)
+                    merged["t:\(terminal)"] = max(merged["t:\(terminal)"] ?? 0, at)
+                    let encoded = ConsoleWebView.encodeSeen(ConsoleWebView.sanitizeSeen(merged))
+                    UserDefaults.standard.set(encoded, forKey: defaultsKey)
                 }
             case "chrome":
                 if let hex = body["color"] as? String, let color = UIColor(hexString: hex) {

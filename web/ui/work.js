@@ -10,11 +10,12 @@
 (() => {
   'use strict';
   const { ui } = window.RemoteSheet, { el } = ui;
-  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', opencode: 'OpenCode', qoder: 'Qoder', cline: 'Cline', pi: 'Pi', shell: '终端' };
-  const NEW_TOOLS = ['claude', 'codex', 'agy'];
+  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro CLI', copilot: 'GitHub Copilot', pi: 'Pi', qoder: 'Qoder', shell: '终端' };
+  const NEW_TOOLS = ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi'];
   // a tool's mark and colour in the sheet: its own where it has one
   const mark = tool => ['claude', 'codex', 'agy'].includes(tool) ? tool : 'chat';
   const tint = tool => ['claude', 'agy'].includes(tool) ? tool : 'codex';
+  const chatCapable = (work, tool) => work.has('chat') && (tool === 'claude' || tool === 'codex' || work.has('chat-' + tool));
   const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
   const two = n => String(n).padStart(2, '0');
   const WEEK = ['一', '二', '三', '四', '五', '六', '日'];       // 1 Monday … 7 Sunday, as the computer counts them
@@ -126,7 +127,7 @@
       const device = (this.data || {}).device || {};
       const feats = device.features || [];
       const flagged = (device.tools || []).filter(tool => feats.includes(tool + '-team'));
-      return flagged.length ? flagged : NEW_TOOLS.filter(tool => (device.tools || []).includes(tool) && this.has('chat') && (tool !== 'agy' || this.has('chat-agy')));
+      return flagged.length ? flagged : NEW_TOOLS.filter(tool => (device.tools || []).includes(tool) && chatCapable(this, tool));
     }
 
     // ================= handing a conversation over to another AI
@@ -194,7 +195,7 @@
     // The tools a new conversation can be begun with in the conversation's project, the hand-over its first message.
     freshTools(from) {
       const device = (this.data || {}).device || {};
-      return from.dir && this.has('chat') ? NEW_TOOLS.filter(tool => (device.tools || []).includes(tool) && (tool !== 'agy' || this.has('chat-agy'))) : [];
+      return from.dir && this.has('chat') ? NEW_TOOLS.filter(tool => (device.tools || []).includes(tool) && chatCapable(this, tool)) : [];
     }
     // How much of its limits a tool has left in percent, where the computer knows it (primary pool first), or null.
     quotaLeft(tool) {
@@ -232,7 +233,7 @@
           const next = done.team && done.team.members ? done.team.members[role] || done.team.members[state.to] : '';
           p.sheet.close(null, true);
           work.toast('已在协作中交给 ' + TOOLS[state.to]);
-          const isChat = NEW_TOOLS.includes(state.to) && work.has('chat') && (state.to !== 'agy' || work.has('chat-agy'));
+          const isChat = NEW_TOOLS.includes(state.to) && chatCapable(work, state.to);
           if (next) location.replace(work.base + (isChat ? 'chat/' : 'terminal/') + '?id=' + encodeURIComponent(next) + '&team=' + encodeURIComponent(team.id));
         }, { busy: '正在交接…', id: 'handoff-go' });
         p.foot.append(...go.nodes);

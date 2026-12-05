@@ -108,11 +108,15 @@ export interface TerminalEntry {
   state: 'starting' | 'running' | 'closed' | string;
   phase?: 'starting' | 'busy' | 'confirm' | 'idle' | 'ended' | 'failed' | string;
   status?: string;
+  working_mode?: 'monitoring' | '' | string;
+  outcome?: 'done' | 'stopped' | 'failed' | '' | string;
+  stale?: boolean;
   form?: 'chat' | '' | string;
   session?: string;
   seq: number;
   created: number;
   phase_at?: number;
+  seen_at?: number;
   done?: boolean;
   said?: string;
   ask?: string;
@@ -195,6 +199,11 @@ export interface ChatMessageItem {
   status?: string;
   at?: number;
   askId?: string;
+  risk?: 'high' | 'normal';
+  riskReason?: string;
+  command?: string;
+  preview?: string;
+  failureKind?: string;
   options?: Array<{ id: string; label: string; detail?: string }>;
 }
 

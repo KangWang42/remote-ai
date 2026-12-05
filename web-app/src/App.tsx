@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as act from './runtime/actions';
-import { bootstrapAuthFromHash, checkSession, fetchOverview, loginWithPassword, postDesktopMessage, terminalOp } from './runtime/api';
+import { bootstrapAuthFromHash, checkSession, fetchOverview, loginWithPassword, markTerminalsSeen, postDesktopMessage, terminalOp } from './runtime/api';
 import { chatOutbox } from './runtime/chatOutbox';
+import { normalizeMs } from './runtime/time';
 import {
   buildThreads,
   canArchive,
@@ -84,7 +85,7 @@ export function App() {
   const [browse, setBrowse] = useState('');
   const [termOpen, setTermOpen] = useState(false);
   const [termFocus, setTermFocus] = useState('');
-  const [insert, setInsert] = useState<{ nonce: number; text: string } | null>(null);
+  const [insert, setInsert] = useState<{ nonce: number; text: string; mode?: 'cite' | 'return' } | null>(null);
 
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [handoff, setHandoff] = useState('');
@@ -99,6 +100,7 @@ export function App() {
 
   const rev = useRef(0);
   const wake = useRef<() => void>(() => {});
+  const ackedRef = useRef<Map<string, number>>(new Map());
   const refresh = useCallback(() => wake.current(), []);
 
   // ---- appearance
@@ -172,6 +174,23 @@ export function App() {
     };
   }, [signedIn]);
 
+  const envId = device?.environment_id || '';
+  useEffect(() => {
+    if (!envId) return;
+    const hydrated = loadSeen(envId);
+    setSeen((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [k, v] of Object.entries(hydrated)) {
+        if (v > (next[k] || 0)) {
+          next[k] = v;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [envId]);
+
   const model = useMemo(() => buildThreads(device, terminals, records, seen, pinned), [device, terminals, records, seen, pinned]);
   const features = device?.features || [];
 
@@ -214,19 +233,75 @@ export function App() {
     '';
 
   // ---- seen
-  const markSeen = (list: Thread[]) => {
-    if (!list.length) return;
-    const now = Date.now();
-    setSeen((prev) => {
-      const next = { ...prev };
+  const markSeen = useCallback(
+    (list: Thread[]) => {
+      if (!list.length) return;
+      const now = Date.now();
+      const remoteTargets: Array<{ id: string; at?: number }> = [];
+      setSeen((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const t of list) {
+          const phaseAt = normalizeMs(t.terminal?.phase_at);
+          const stamp = Math.max(t.at || 0, phaseAt, now);
+          if (stamp > (next[t.key] || 0)) {
+            next[t.key] = stamp;
+            changed = true;
+          }
+          if (t.terminal) {
+            const tKey = `t:${t.terminal.id}`;
+            if (stamp > (next[tKey] || 0)) {
+              next[tKey] = stamp;
+              changed = true;
+            }
+            (window as any).RemoteCliNative?.seen?.(t.terminal.id, String(stamp));
+          }
+        }
+        if (changed) saveSeen(next, envId);
+        return changed ? next : prev;
+      });
       for (const t of list) {
-        next[t.key] = Math.max(t.at || 0, now);
-        if (t.terminal) (window as any).RemoteCliNative?.seen?.(t.terminal.id, String(next[t.key]));
+        if (!t.terminal) continue;
+        const phaseAt = normalizeMs(t.terminal.phase_at);
+        const needsAck =
+          t.needs === 'done' ||
+          t.needs === 'failed' ||
+          Boolean(t.terminal.done) ||
+          t.terminal.phase === 'done';
+        if (!needsAck) continue;
+        const ackStamp = phaseAt || normalizeMs(t.terminal.created) || 1;
+        if ((ackedRef.current.get(t.terminal.id) || 0) >= ackStamp) continue;
+        ackedRef.current.set(t.terminal.id, ackStamp);
+        remoteTargets.push({ id: t.terminal.id, at: phaseAt || undefined });
       }
-      saveSeen(next);
-      return next;
-    });
-  };
+      if (remoteTargets.length > 0) markTerminalsSeen(remoteTargets);
+    },
+    [envId],
+  );
+
+  // Automatically acknowledge completions/errors on threads currently visible on screen.
+  useEffect(() => {
+    const ackVisible = () => {
+      if (document.hidden || center.kind !== 'thread') return;
+      const narrow = window.innerWidth <= 720;
+      if (narrow && narrowList) return;
+      const targets: Thread[] = [];
+      for (const t of narrow ? [current] : [current, splitThread]) {
+        if (!t) continue;
+        if (
+          t.needs === 'done' ||
+          t.needs === 'failed' ||
+          (t.terminal && !t.busy && (t.terminal.done || t.terminal.phase === 'done'))
+        ) {
+          targets.push(t);
+        }
+      }
+      if (targets.length) markSeen(targets);
+    };
+    ackVisible();
+    document.addEventListener('visibilitychange', ackVisible);
+    return () => document.removeEventListener('visibilitychange', ackVisible);
+  }, [center.kind, narrowList, current, splitThread, markSeen]);
 
   const say = (text: string, bad = false) => {
     setToast({ text, bad });
@@ -604,7 +679,10 @@ export function App() {
   }, []);
 
   // ---- keys
-  const activePool = useMemo(() => [...model.attention, ...model.running, ...model.open], [model.attention, model.running, model.open]);
+  const activePool = useMemo(
+    () => [...model.urgent, ...model.running, ...model.done, ...model.open],
+    [model.urgent, model.running, model.done, model.open],
+  );
 
   const stepActiveThread = (delta: number) => {
     if (activePool.length === 0) return;
@@ -711,7 +789,7 @@ export function App() {
       split={isSplit}
       onMenu={(e) => showMenu(threadMenu(t), e)}
       onReopen={(to) => reopenThread(t, to)}
-      onTakeOver={async (text) => openTerminal(await act.takeOver(t, text))}
+      onTakeOver={async (text) => openTerminal(await act.takeOver(t, text, features))}
       onHandOff={() => setHandoff(t.key)}
       onHandedTo={(terminal) => {
         openTerminal(terminal);
@@ -763,7 +841,22 @@ export function App() {
       />
     );
   } else if (center.kind === 'diff') {
-    middle = <DiffView target={center.target} onClose={() => setCenter(current ? { kind: 'thread' } : { kind: 'home' })} />;
+    const returnThread = current || findThread(sel.key, sel.terminal);
+    middle = (
+      <DiffView
+        target={center.target}
+        onClose={() => setCenter(returnThread ? { kind: 'thread' } : { kind: 'home' })}
+        onSendReview={
+          returnThread
+            ? (formatted) => {
+                setInsert({ nonce: Date.now(), text: formatted, mode: 'return' });
+                setCenter({ kind: 'thread' });
+                say('已将审查批注填入输入框');
+              }
+            : undefined
+        }
+      />
+    );
   } else if (center.kind === 'file') {
     middle = (
       <main class="file-view">
@@ -809,7 +902,7 @@ export function App() {
         onNewTeam={newTeam}
         onAddProject={addProject}
         onSettings={() => setSettings(true)}
-        onSeenAll={() => markSeen(model.attention.filter((t) => t.needs === 'done' || t.needs === 'failed'))}
+        onSeenAll={() => markSeen([...model.done, ...model.urgent.filter((t) => t.needs === 'failed')])}
         onToast={say}
         onChanged={refresh}
       />
@@ -864,7 +957,7 @@ export function App() {
           onNew={newThread}
           onNewTeam={newTeam}
           onAddProject={addProject}
-          onSeenAll={() => markSeen(model.attention.filter((t) => t.needs === 'done' || t.needs === 'failed'))}
+          onSeenAll={() => markSeen([...model.done, ...model.urgent.filter((t) => t.needs === 'failed')])}
           onSettings={() => setSettings(true)}
           onHome={goHome}
           onOpenBoard={openBoard}

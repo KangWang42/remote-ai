@@ -67,12 +67,23 @@ _terminal = re.compile(r"^[a-f0-9]{32}$")
 _model = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")
 _effort = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _session = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
-_session_re = {"opencode": re.compile(r"^ses_[A-Za-z0-9]{10,40}$"),
-               "cline": re.compile(r"^[0-9]{10,16}_[A-Za-z0-9]{4,10}$")}
+_safe_session = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{3,95}$")
+_session_re = {
+    "opencode": re.compile(r"^(?:ses_[A-Za-z0-9]{10,48}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$"),
+    "cline": re.compile(r"^(?:[0-9]{10,16}_[A-Za-z0-9]{4,16}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$"),
+    "gemini": _safe_session,
+    "cursor": _safe_session,
+    "pi": _safe_session,
+    "kiro": _safe_session,
+    "copilot": _safe_session,
+}
+SESSION_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "kiro", "copilot")
 
 
 def session_id_ok(tool, session):
-    """A conversation id in this tool's own shape; claude, codex, agy, qoder and pi name a UUID."""
+    """A conversation id in this tool's own shape (aligned with agent-windows/Tools.cs & AcpDialects.cs)."""
+    if not isinstance(session, str) or ".." in session:
+        return False
     return bool(_session_re.get(tool, _session).fullmatch(session))
 _word = re.compile(r"^[a-z0-9_]{1,40}$")
 PROJECT_ACTIONS = ("project_add", "project_remove", "project_rename")
@@ -104,13 +115,16 @@ def _words(text, most=8000, allow_empty=False):
     return text
 
 
+QUOTA_TOOLS = ("claude", "codex", "agy", "gemini", "copilot", "cursor", "opencode")
+
+
 def _quotas(items):
     """How much of each tool's usage limits the computer's owner has used, as the computer read it from the tools
     (agent-windows/Quotas.cs): per tool, each window's share used (0..100) and when it starts anew; or why it is not
     known. Codex may also report its billing mode and credits."""
     kept = []
-    for item in items[:4] if isinstance(items, list) else []:
-        if not isinstance(item, dict) or item.get("tool") not in ("claude", "codex", "agy") or type(item.get("at")) is not int:
+    for item in items[:8] if isinstance(items, list) else []:
+        if not isinstance(item, dict) or item.get("tool") not in QUOTA_TOOLS or type(item.get("at")) is not int:
             continue
         windows = []
         for w in (item.get("windows") if isinstance(item.get("windows"), list) else [])[:8]:
@@ -365,8 +379,14 @@ def _phase(term, now):
     if term.get("form") == "chat":
         # a conversation run through its tool's structured mode says itself how it stands
         return term.get("status") if term.get("status") in ("starting", "busy", "confirm") else "idle"
+    # Non-structured PTY whose status evidence went stale (e.g. > 30m silence) decays out of busy/confirm without claiming done.
+    if term.get("stale") is True:
+        return "idle"
     quiet = now - term.get("out_at", 0)
-    # Claude Code says itself whether it is working; for the others, fresh output means work.
+    # Program Status Protocol (OSC 7501) or OSC 0/2 title reports `confirm` directly when blocked.
+    if term.get("status") == "confirm":
+        return "confirm"
+    # Hooks / OSC 7501 / OSC 0/2 title say whether the tool is working; for others, fresh output means work.
     working = term.get("status") == "busy" if term.get("status") else quiet < ACTIVE_SECONDS
     if quiet >= QUIET_SECONDS and (working or not term.get("status")) and _asks(term):
         return "confirm"
@@ -379,9 +399,34 @@ def _track(term, now):
     if phase == term.get("phase"):
         return False
     if phase == "idle":
-        term["done"] = term.get("phase") in ("busy", "confirm")      # it finished something, as opposed to never having started
+        # Intentional stops, session boundaries, and stale decay do not raise an unread completion dot.
+        unclean_or_silent = (
+            term.get("outcome") == "stopped"
+            or term.get("session_boundary") is True
+            or term.get("stale") is True
+        )
+        term["done"] = (not unclean_or_silent) and (term.get("phase") in ("busy", "confirm"))
+    else:
+        term["done"] = False
     term["phase"], term["phase_at"] = phase, int(now * 1000)
     return True
+
+
+def _mark_seen(term, at=None):
+    """Clears an unread completion when the viewer has seen up to the terminal's latest phase change."""
+    phase_at = term.get("phase_at") if type(term.get("phase_at")) is int else 0
+    if at is not None and at > 0 and phase_at > at:
+        return False
+    target = max(phase_at, term.get("created") if type(term.get("created")) is int else 0)
+    prev_seen = term.get("seen_at") if type(term.get("seen_at")) is int else 0
+    changed = False
+    if term.get("done"):
+        term["done"] = False
+        changed = True
+    if target > prev_seen:
+        term["seen_at"] = target
+        changed = True
+    return changed
 
 
 def _shell(value):
@@ -462,11 +507,20 @@ WORK_ACTIONS = ("stats", "schedules", "schedule_set", "schedule_remove", "handof
 REACH = ("say", "answer", "stop")
 # What is done to a terminal that runs a conversation through its tool's structured mode (form "chat"; docs/PROTOCOL.md,
 # "Chats"): what is said, a stop, an answer to what it asks, ending it. It has no screen to type into or size.
-CHAT_TOOLS = ("claude", "codex", "agy")
+CHAT_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "cline", "kiro", "copilot", "pi")
 # Tools that can participate as collaboration members (chat-capable tools, plus Linux PTY tools when advertised via `<tool>-team`).
-TEAM_TOOLS = ("claude", "codex", "agy", "opencode", "qoder", "cline", "pi")
-# a tool beyond the first two runs as a conversation only where the computer says it can (Antigravity CLI: by ACP)
-CHAT_FEATURES = {"agy": "chat-agy"}
+TEAM_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "kiro", "copilot")
+# a tool beyond the first two runs as a conversation only where the computer says it can (ACP / Pi RPC)
+CHAT_FEATURES = {
+    "agy": "chat-agy",
+    "gemini": "chat-gemini",
+    "opencode": "chat-opencode",
+    "cursor": "chat-cursor",
+    "cline": "chat-cline",
+    "kiro": "chat-kiro",
+    "copilot": "chat-copilot",
+    "pi": "chat-pi",
+}
 CHAT_ACTIONS = ("say", "stop", "answer", "close", "rename")
 CHAT_DECISIONS = re.compile(r"^(allow|always|deny|choice:[0-9]{1,2})$")
 ATTACHMENT_PATH = re.compile(r'^\.remote-ai/attachments/[0-9]{8}-[0-9]{6}-[0-9a-f]{6}(?:\.(?:png|jpg|jpeg|webp|gif)|-[^<>:"/\\|?*\x00-\x1f\x7f-\x9f\u2028\u2029]{1,60}(?<![. ]))$')
@@ -990,6 +1044,34 @@ class Relay:
                     raise RemoteError("操作编号已被其它操作使用")
                 return {k: old[k] for k in ("id", "terminal", "state", "error", "result") if k in old}
             state = self._state()
+            if action == "seen":
+                if set(payload) - {"id", "action", "terminal", "terminals", "at"}:
+                    raise RemoteError("已读标记参数无效")
+                at = payload.get("at")
+                if at is not None and (type(at) is not int or at < 0):
+                    raise RemoteError("已读时间戳无效")
+                ids = []
+                if "terminal" in payload:
+                    one = payload.get("terminal")
+                    if not isinstance(one, str) or not _terminal.fullmatch(one):
+                        raise RemoteError("终端编号无效")
+                    ids.append(one)
+                if "terminals" in payload:
+                    many = payload.get("terminals")
+                    if not isinstance(many, list) or len(many) > 200 or any(not isinstance(x, str) or not _terminal.fullmatch(x) for x in many):
+                        raise RemoteError("终端列表无效")
+                    ids.extend(many)
+                if not ids:
+                    raise RemoteError("请指定要标为已读的终端")
+                changed = False
+                for tid in dict.fromkeys(ids):
+                    term = state["threads"].get(tid)
+                    if term and _mark_seen(term, at):
+                        changed = True
+                if changed:
+                    self._wake()
+                    self._save(state)
+                return {"id": op_id, "terminal": ids[0] if len(ids) == 1 else "", "state": "done", "error": ""}
             if not self._view(now)["online"] or not self._device["enabled"]:
                 raise RemoteError("电脑未连接或远控已关闭，请等待电脑上线后重试")
             terminal, asked = payload.get("terminal", ""), None
@@ -1150,6 +1232,8 @@ class Relay:
                         text = _words(payload.get("text"), allow_empty=bool(attachments))
                         if text is None:
                             raise RemoteError("内容为空、超过 8000 字或含有控制字符")
+                        if _mark_seen(term):
+                            self._wake()
                         asked, payload = payload, {"id": op_id, "action": "say", "terminal": terminal, "text": text}
                         if attachments is not None:
                             payload["attachments"] = attachments
@@ -1176,6 +1260,8 @@ class Relay:
                     if not isinstance(data, str) or not data or len(data) > 16000:
                         raise RemoteError("输入为空或超过 16000 字")
                     term["touched"] = True
+                    if _mark_seen(term):
+                        self._wake()
                     if "\r" not in data and "\n" not in data:
                         term["calm_until"] = max(term.get("calm_until", 0), now + ECHO_SECONDS)
                 elif action == "resize":
@@ -1278,7 +1364,7 @@ class Relay:
         op_id, session, action = payload.get("id"), payload.get("session"), payload.get("action", "read")
         if not isinstance(op_id, str) or not _id.fullmatch(op_id):
             raise RemoteError("操作编号无效")
-        if not isinstance(session, str) or not any(session_id_ok(tool, session) for tool in ("claude", "opencode", "cline")):
+        if not isinstance(session, str) or not any(session_id_ok(tool, session) for tool in SESSION_TOOLS):
             raise RemoteError("对话编号无效")
         more = {}
         if action == "say":
@@ -1957,7 +2043,7 @@ class Relay:
                      "team": _team(s.get("team")),
                      **({"organize": _organize(s.get("organize"))} if isinstance(s.get("organize"), dict) else {})}
                     for s in payload["sessions"][:120]
-                    if isinstance(s, dict) and isinstance(s.get("id"), str) and session_id_ok(s.get("tool"), s["id"]) and s.get("tool") in ("claude", "codex", "agy", "opencode", "qoder", "cline", "pi")
+                    if isinstance(s, dict) and isinstance(s.get("id"), str) and session_id_ok(s.get("tool"), s["id"]) and s.get("tool") in SESSION_TOOLS
                     and _placed(s) and isinstance(s.get("title"), str) and s["title"].strip() and type(s.get("updated")) is int]
             env_id = info.get("environment_id")
             if isinstance(env_id, str) and _terminal.fullmatch(env_id):
@@ -1967,7 +2053,7 @@ class Relay:
             self._device.update(seen=now, instance=instance, enabled=info.get("enabled") is True,
                            version=str(info.get("version") or "")[:20], newer=str(info.get("newer") or "")[:20], shell=_shell(info.get("shell")),
                            max_mode=info.get("max_mode") if info.get("max_mode") in ("full", "edit", "read") else "",
-                           features=[x for x in info.get("features", []) if x in ("codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes", "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-agy", "chat-params", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "file-find", "tasks") + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS) + tuple(tool + "-team" for tool in TEAM_TOOLS)],
+                           features=[x for x in info.get("features", []) if x in ("codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes", "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "file-find", "tasks") + tuple(CHAT_FEATURES.values()) + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS) + tuple(tool + "-team" for tool in TEAM_TOOLS)],
                            tools=[x for x in info.get("tools", []) if isinstance(x, str) and x in LABELS],
                            agy_external=[x for x in info["agy_external"][:16] if type(x) is int and 0 < x < 8640000000000000]
                            if info.get("enabled") is True and isinstance(info.get("agy_external"), list) else [],
@@ -2058,11 +2144,25 @@ class Relay:
                     if isinstance(session, str) and session_id_ok(term["tool"], session) and session != term.get("session"):
                         term["session"] = session
                         dirty = True
-                    status = item.get("status") if item.get("status") in (("idle", "busy", "confirm", "starting") if term.get("form") == "chat" else ("idle", "busy")) and term["state"] == "running" else ""
+                    status = item.get("status") if item.get("status") in (("idle", "busy", "confirm", "starting") if term.get("form") == "chat" else ("idle", "busy", "confirm")) and term["state"] == "running" else ""
                     if status != term.get("status"):
                         wrote = True
                         list_dirty = True
                     term["status"] = status
+                    outcome = item.get("outcome") if item.get("outcome") in ("", "done", "stopped", "failed") else ""
+                    if outcome != term.get("outcome", ""):
+                        term["outcome"] = outcome
+                        list_dirty = True
+                    working_mode = item.get("working_mode") if item.get("working_mode") in ("", "monitoring") and status == "busy" else ""
+                    if working_mode != term.get("working_mode", ""):
+                        term["working_mode"] = working_mode
+                        list_dirty = True
+                    stale = item.get("stale") is True and term.get("form") != "chat" and term["state"] == "running"
+                    if stale != bool(term.get("stale", False)):
+                        term["stale"] = stale
+                        list_dirty = True
+                    if "session_boundary" in item:
+                        term["session_boundary"] = item.get("session_boundary") is True
                     term["completion"] = str(item.get("completion") or "")[:200]
                     # the collaboration task the computer lists it under; kept with the terminal for its history
                     team = _team(item.get("team"))

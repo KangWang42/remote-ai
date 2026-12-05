@@ -70,8 +70,22 @@ public final class AggregateSessionsCheck {
         require("done".equals(finished.kind(looked)), "A newer phase change must be marked again");
         looked.put(TERMINAL, 42L);
         require("idle".equals(finished.kind(looked)), "Work that was looked at must fall back to waiting");
-        require(AggregateSessions.rank("confirm") < AggregateSessions.rank("done") && AggregateSessions.rank("done") < AggregateSessions.rank("busy")
-            && AggregateSessions.rank("idle") < AggregateSessions.rank("pc-busy"), "Attention order must match the pages");
+        looked.put(TERMINAL, 100L);
+        require("idle".equals(finished.kind(looked)), "A later seen timestamp must keep finished work acknowledged");
+        AggregateSessions.Entry serverSeen = new AggregateSessions.Entry(true, TERMINAL, "项目", "", "claude", "running", "idle", "", false, "", "", "", true, 42L);
+        serverSeen.seenAt = 42L;
+        require("idle".equals(serverSeen.kind(Collections.<String, Long>emptyMap())), "Server-side seen_at must clear done even on a fresh login");
+        long nowMs = 1_750_000_000_000L;
+        AggregateSessions.Entry staleDone = new AggregateSessions.Entry(true, TERMINAL, "项目", "", "claude", "running", "idle", "", false, "", "", "", true, nowMs - 25L * 3600_000L);
+        require("idle".equals(staleDone.kind(Collections.<String, Long>emptyMap(), nowMs)), "Old finished terminals (>24h) must not flood unread completions");
+        AggregateSessions.Entry zeroAtDone = new AggregateSessions.Entry(true, TERMINAL, "项目", "", "claude", "running", "idle", "", false, "", "", "", true, 0L);
+        require("done".equals(zeroAtDone.kind(Collections.<String, Long>emptyMap(), nowMs)), "Unread completion without timestamp starts as done");
+        require("idle".equals(zeroAtDone.kind(Collections.singletonMap(TERMINAL, 1L), nowMs)), "Acknowledging a completion without timestamp must clear it");
+        require(AggregateSessions.rank("confirm") < AggregateSessions.rank("busy")
+            && AggregateSessions.rank("busy") < AggregateSessions.rank("waiting")
+            && AggregateSessions.rank("waiting") < AggregateSessions.rank("done")
+            && AggregateSessions.rank("done") < AggregateSessions.rank("idle")
+            && AggregateSessions.rank("idle") < AggregateSessions.rank("pc-busy"), "Running work must rank ahead of waiting and finished items");
         int[] counts = AggregateSessions.counts(groups, null);
         require(Arrays.equals(counts, new int[]{1, 2, 2, 5}), "confirmation, opened, running, total");
         List<AggregateSessions.Project> one = AggregateSessions.projects(Collections.singletonList("项目"), Collections.singletonList(finished));
@@ -112,9 +126,9 @@ public final class AggregateSessionsCheck {
         AggregateSessions.Entry works = new AggregateSessions.Entry(false, "c", "桌面", "做", "codex", "", "", "busy", true, "shared", "", "");
         asks.reached = waits.reached = works.reached = true;
         List<AggregateSessions.Project> desk = AggregateSessions.projects(Collections.singletonList("桌面"), Arrays.asList(works, held, waits, asks));
-        require(desk.get(0).active.size() == 4 && desk.get(0).history.isEmpty() && "a".equals(desk.get(0).active.get(0).id) && "b".equals(desk.get(0).active.get(1).id), "all open conversations remain in their project");
+        require(desk.get(0).active.size() == 4 && desk.get(0).history.isEmpty() && "a".equals(desk.get(0).active.get(0).id) && "c".equals(desk.get(0).active.get(1).id) && "b".equals(desk.get(0).active.get(2).id), "all open conversations remain in their project with running work ahead of waiting");
         require(Arrays.equals(AggregateSessions.counts(desk, null), new int[]{1, 2, 1, 4}), "a retained lock is opened, not executing");
-        require(AggregateSessions.rank("waiting") < AggregateSessions.rank("busy") && AggregateSessions.rank("stopped") > AggregateSessions.rank("idle"), "one that waits for a message stands before those at work, one that has stopped after those that wait for input");
+        require(AggregateSessions.rank("busy") < AggregateSessions.rank("waiting") && AggregateSessions.rank("stopped") > AggregateSessions.rank("idle"), "running work stands before waiting replies, and stopped after idle");
         // A retained conversation remains opened, even after it is no longer recently used.
         AggregateSessions.Entry kept = new AggregateSessions.Entry(false, "kept", "桌面", "桌面版加载过的", "claude", "", "", "idle", true, "cli", "", "");
         kept.now = false; kept.reached = true;

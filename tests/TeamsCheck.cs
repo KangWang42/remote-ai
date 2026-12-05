@@ -766,7 +766,7 @@ public static class TeamsCheck {
         Require(clean.Length == 2 && clean[0].Label == "GPT-5" && clean[0].IsDefault && clean[0].Efforts.SequenceEqual(new[] { "low", "high", "ultra" }) && clean[0].DefaultEffort == "" && clean[1].Label == "o3" && !clean[1].IsDefault && clean[1].DefaultEffort == "high", "each once, safe names and efforts only, named by its id where it has no name");
 
         int asked = 0;
-        var listing = new Models(tool => tool == "agy" ? null : "C:\\" + tool + ".exe", (tool, launcher, ms) => {
+        var listing = new Models(tool => (tool == "codex" || tool == "claude") ? "C:\\" + tool + ".exe" : null, (tool, launcher, ms) => {
             asked++;
             return tool == "codex" ? new[] { new Models.Choice { Id = "gpt-5.1-codex", Label = "GPT-5.1 Codex", Efforts = new[] { "low", "medium", "high" }, DefaultEffort = "medium", IsDefault = true }, new Models.Choice { Id = "x y" } } : null;
         });

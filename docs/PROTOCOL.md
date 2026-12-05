@@ -211,10 +211,12 @@ Each terminal also says what it is doing:
 | `phase` | Meaning |
 | --- | --- |
 | `starting` | not running yet |
-| `busy` | the program is working: it says so itself (Claude Code), or it has written output in the last 4 seconds |
-| `confirm` | it has been quiet for 1.5 seconds with a yes/no question at the end of its screen. This is read from the text on the screen and can be wrong |
-| `idle` | it waits for the next message; `done: true` when it worked before that |
+| `busy` | the program is working: reported by structured mode, CLI hooks, OSC 7501, OSC 0/2 window title glyphs (Claude Braille/quarter-circle spinners, Gemini `✦`/`⏲`), or output written in the last 4 seconds |
+| `confirm` | reported directly by structured mode, CLI hooks, OSC 7501 (`blocked`), or OSC 0/2 title (`✋`/permission keywords), or quiet for 1.5 seconds with a yes/no prompt at the bottom of the screen |
+| `idle` | waiting for the next message; `done: true` only when a turn genuinely finished (never set on intentional `outcome: "stopped"`, `session_boundary: true`, or `stale: true` decay) |
 | `ended`, `failed` | it has ended; `failed` with an exit code other than 0 |
+
+PTY status adjudication (`StatusAdjudicator`) follows authority precedence **Structured Chat > CLI Hook > OSC 7501 > OSC 0/2 Window Title > 4s output silence**, with a 2-minute hook silence fallback to OSC 7501 (immediate `confirm` override for `agy`), settled-turn anti-reopen protection (earlier OSC `working` cannot reopen a hook-settled `idle`), and 30-minute staleness decay (`stale: true`, surfacing as `idle` without claiming `done: true`). Structured chats may also report optional `outcome` (`"done"`, `"stopped"`, `"failed"`) and `working_mode: "monitoring"` (on both terminal listings and `state` events when the main turn ended while background commands are still running).
 
 `asks` is given for a terminal whose phase is `confirm`: up to 14 lines from the bottom of its screen, the question
 it waits on, so that a viewer can show it where it offers to answer (`input` with `\r` for yes, `\x1b` for no).
@@ -224,7 +226,7 @@ is titled with it. It is empty from a computer that does not say.
 
 `said` is one line of what a running terminal's program last said or did, read from the screen the relay keeps for it; it is empty for a terminal that is not running and is only part of the list of all terminals.
 
-`phase_at` is when the phase last changed (milliseconds since 1970). A viewer can keep the `phase_at` it last showed for a terminal to tell "finished, not looked at yet" from "waiting".
+`phase_at` is when the phase last changed (milliseconds since 1970). `seen_at` (optional, milliseconds since 1970) records the latest `phase_at` (or creation time) acknowledged by any viewer through `action: "seen"` or new user input. A viewer compares its monotonic read timestamp (`max(local_seen, seen_at) < phase_at`) to tell "finished, not looked at yet" from "waiting". Leaving `idle` clears `done` to `false`.
 
 ### Output
 
@@ -293,6 +295,7 @@ to held requests. Switching to the background cancels the active reader; returni
 | `stop` | `terminal` of a chat: stop what it is at now (see "Chats"). Refused while its phase is not `busy` or `confirm` |
 | `answer` | `terminal` of a chat, `ask` (the id of what it asks), `decision`: `allow`, `always`, `deny`, or `choice:<n>` for a question with choices |
 | `rename` | `terminal`, `title` |
+| `seen` | `terminal` (32-hex) and/or `terminals` (list of up to 200 32-hex IDs), optional `at` (non-negative integer ms). Handled directly by the relay without requiring the computer to be online: for each matching terminal where `phase_at <= at` (when `at > 0`), clears `done` to `false`, advances `seen_at` monotonically, persists state and wakes overview readers |
 | `close` | `terminal` |
 | `project_add` | `path`, optional `name`, `create` |
 | `project_rename` | `name`, `to` |
@@ -963,6 +966,14 @@ a follow-up turn, so it does not hold the result either. The chat stays `busy` b
 `result` and the result of the follow-up turn. A requested Windows chat closure reports a normal exit,
 while an independent process exit retains the tool's exit code.
 
+Structured `ask` events may include optional metadata fields computed by `ApprovalDetail.Inspect`:
+- `risk`: `"high"` when the command requests disabling sandbox protection or matches high-risk shell patterns (recursive force delete, force Git push/reset, remote-script pipe execution, privileged/disk operations, or `DROP TABLE`/`DROP DATABASE`);
+- `risk_reason`: concise Chinese explanation shown alongside the high-risk badge;
+- `command`: extracted command text when the tool input is structured JSON;
+- `preview`: surrogate-safe bounded preview (at most 4 lines / 512 characters) when the full `text` is longer, allowing clients to collapse verbose prompts behind an expand toggle.
+
+Failed `turn` events (`end: "failed"`) sanitize ANSI escape sequences and redact leaked bearer/API tokens via `TurnFailures.FormatTurnError`, and may carry optional `failure_kind` (`auth`, `quota`, `rate_limit`, `context_limit`, `model_unavailable`, `network`, `not_found`, `process_crash`) alongside an actionable Chinese recovery hint in `error`.
+
 On Windows (`agent-windows/Peers.cs`), a chat can consult another installed chat-capable AI in the same project
 mid-turn through a per-conversation local MCP server (`remote_ai`, tool `ask_ai(tool, question, fresh?)`) bridged by
 `RemoteCliAgent.exe --mcp <pipe> <token>` over a named pipe (`RemoteCli.peers.<hash>`). For standalone project chats
@@ -1580,3 +1591,30 @@ Windows agents auto-detect installed CLI tools across `claude`, `codex`, `agy`, 
 - **Collaboration (`teams`, `teams-v2`, `teams-grouped`, `<tool>-team`)**: `agent-linux/teams.py` and `agent-linux/worktrees.py` run `review`, `lead`, and `compare` tasks on Linux (`teams.json`, mode `0600`), report `device.team_cards` and per-terminal / per-session `team` links, refuse `reopen` for active collaboration members, and close task-owned terminals when a task is removed. Claude Code and Codex members run in structured chat mode and report turn completion directly; OpenCode, Qoder, Cline and Pi members run in PTY terminals and complete a turn when their conversation record goes quiet after growing (`45` seconds), including inside temporary `compare` worktrees. Viewers fall back to the chat trio when no `<tool>-team` flag is advertised.
 - **Usage limits (`quotas`)**: `agent-linux/quotas.py` persists readings in `quotas/<tool>.json` (mode `0600`) from Claude Code `rate_limit_event`, Codex `account/rateLimits/read` and `account/rateLimits/updated` (ignoring empty API-key updates), and `agy -p /usage --output-format json` (with `AGY_CLI_DISABLE_AUTO_UPDATE=true`), forwarding them in `info.quotas` and feeding primary-pool headroom into leader prompts and failover.
 - **Read-only peer consultation (`ask_ai`)**: `agent-linux/peers.py` offers a local `remote_ai` MCP server to structured chats (`ClaudeChat` via `--mcp-config --strict-mcp-config`, `CodexChat` via `mcp_servers.remote_ai.*` overrides) over an owner-only Unix-domain socket bridged by `python3 agent.py --mcp <socket> <token>`. Peer consultations open a read-only structured chat with no MCP server of its own, automatically allow read/search inspection while denying edits/commands, serialize follow-ups per peer, and clean up all peer chats, config files and sockets on exit.
+
+## Multi-client structured adapters, OSC 7501 and Windows TUI adaptation
+
+### Expanded structured chat features (`chat-<tool>`)
+
+In addition to `chat` (Claude Code `stream-json` and Codex `app-server`) and `chat-agy`, Windows agents advertise per-tool structured chat features for every chat-capable tool: `chat-gemini`, `chat-opencode`, `chat-cursor`, `chat-cline`, `chat-kiro`, `chat-copilot`, and `chat-pi`. Viewers and relays gate `form: "chat"` on both `chat` and the tool's `chat-<tool>` feature flag.
+
+- **ACP dialect engine (`agent-windows/AcpDialects.cs`, `AcpChat.cs`)**: shares one JSON-RPC 2.0 ACP lifecycle across `agy`, `gemini` (`--acp --approval-mode default`, `NO_BROWSER=true`), `opencode` (`acp`, `OPENCODE_CLIENT=acp`, `OPENCODE_ENABLE_QUESTION_TOOL=false`), `cursor` (`--disable-auto-update acp`), `cline` (`--acp`, `CLINE_SESSION_BACKEND_MODE=local`), `kiro` (`acp --agent-engine v3 --auth-method cli`), and `copilot` (`--acp`, scrubbing `COPILOT_ALLOW_ALL` and `COPILOT_ASSISTED_APPROVAL`).
+  - Dialects selectively advertise `elicitation.form` (`agy`, `opencode`, `copilot`) and `_meta.kiro.hooks` (`kiro`), translate `elicitation/create` forms and custom requests (`cursor/ask_question`, `cursor/create_plan`, `agy` `interaction_*` questions, `agy.security.warning`) into Remote AI confirmation/choice cards, normalize tool inputs/outputs/exit codes, and map permission config options (`copilot` `allow_all`: `off`/`auto`/`on`).
+  - Model discovery follows per-tool policy: read-only CLI command (`opencode models`), isolated temporary `--gemini-dir` session (`agy`, removed after exit so user history is not polluted), or live-session observation (`gemini`, `cursor`, `cline`, `kiro`, `copilot`, calling `Models.RecordLive` without spawning throwaway sessions).
+- **Pi JSONL-RPC (`agent-windows/PiChat.cs`)**: drives `pi --mode rpc`, supporting streaming text/thinking deltas, tool execution lifecycle, in-turn `steer`, `abort`, `extension_ui_request` (`confirm`/`select`) dialogs, and prefix-based lifecycle recovery on oversized JSONL frames.
+- **Session IDs & resume arguments (`agent-windows/Tools.cs`, `Transcripts.cs`, `Reach.cs`)**: each `Tool` validates its native session ID format (including `ses_...` for OpenCode, `<ts>_<id>` for Cline, `sess_...` for Kiro, and safe alphanumeric IDs for Gemini, Cursor, Pi, and Copilot, matching `relay/relay.py` `SESSION_TOOLS` and `session_id_ok`) and supplies tool-specific resume flags (`--session`, `--id`, `--resume=`, `chat --tui --resume-id`, `--resume`). `qoder` reuses Claude-compatible hooks (`~/.qoder/settings.json`) and transcript parsing; `pi`, `copilot` (`events.jsonl`), `gemini` (JSON/JSONL), `cursor` (`agent-transcripts`), and `opencode` (SQLite `message`/`part` tables via `ForeignSqlite`) transcripts are parsed natively.
+- **Multi-tool external session discovery & verified takeover (`agent-windows/ExternalSessions.cs`, `CodexSessions.cs`)**: extends `ScanAll`, `session_end`, and `takeover` beyond `claude`/`codex`/`agy` to `qoder`, `opencode`, `pi`, `copilot`, `gemini`, `cursor`, `cline`, and `kiro`, and recognizes `Orca`/`orcad` in `SessionOrigin.HostOf`. Ownership is verified without name-based kills: Qoder `~/.qoder/sessions/*.json` (`pid` + exact UTC `procStart`), Copilot `inuse.<pid>.lock`, Restart Manager single-holder probes on locked transcripts, and single-owner CLI command-line session flags (collapsing wrapper parent-child pairs while refusing multiple independent owners, shared `acp`/`app-server`/`mcp-server`/`--mode rpc` daemons, and Remote AI descendants). Takeover double-checks PID, exact UTC `FILETIME`, and single-owner status immediately before `Process.Kill()` and waits for process exit and lock release.
+- **Shared JSON-RPC server pool (`agent-windows/SharedServerPool.cs`)**: multi-instance launch-keyed pool multiplexing JSON-RPC requests/notifications over a reusable stdio server process with reference-counted leases, idle eviction and graceful retirement.
+
+### Program Status Protocol (`osc-7501`)
+
+Agents advertising `osc-7501` (`agent-windows/ProgramStatus.cs`, `agent-linux/agent.py`) scan PTY output for bounded `OSC 7501` sequences (`ESC ] 7501 ; ... ST`, max 4,087 body bytes) and answer `?` probes with `\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\`. Root reports map `working` → `busy`, `blocked` → `confirm` (carrying decoded `msg`/`title` in `ask`), and `idle`/`done`/`error` → `idle`; child `id` records do not overwrite root status. `relay/relay.py` promotes PTY `status: "confirm"` directly to phase `confirm`.
+
+### Windows TUI preflight trust & ConPTY adaptation
+
+- `agent-windows/WorkspaceTrust.cs`: atomically pre-writes workspace trust records (`agy`, `cursor`, `copilot`, `kimi`, `codex`, `claude`) for user-authorized project folders before PTY launch without altering approval or sandbox policies.
+- `agent-windows/TuiAdaptation.cs`: declarative per-tool Windows ConPTY input adaptation (Codex `alt-enter` newline substitution and input-record pacing, Claude bracketed paste and 50 ms post-paste submit separation, Antigravity 45 ms/line settle and OSC 10/11 color-reply stripping, anchored composer-readiness scanners).
+
+### Expanded usage quotas
+
+`Quotas.cs` and `relay/relay.py` accept up to 8 tool readings across `claude`, `codex`, `agy`, `gemini`, `copilot`, `cursor`, and `opencode`, normalizing all providers into the existing `windows: [{name, used, resets, group?}]` contract. Account identities and credentials remain strictly on the computer.

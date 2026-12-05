@@ -53,7 +53,7 @@
     const device = (page.data && page.data.device) || {};
     const feats = device.features || [];
     const flagged = (device.tools || []).filter(tool => feats.includes(tool + '-team'));
-    return flagged.length ? flagged : ['claude', 'codex', 'agy'].filter(tool => page.chatOk(tool));
+    return flagged.length ? flagged : ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi'].filter(tool => page.chatOk(tool));
   };
   const PHASE_LABELS = new Map([['discuss', '讨论方案'], ['decision', '领队处理中'], ['verify', '领队验收']]);
   const phaseLabel = phase => PHASE_LABELS.get(phase) || '';

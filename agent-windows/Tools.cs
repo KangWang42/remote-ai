@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace RemoteCli {
 /// What differs between the programs a terminal of the phone's can run: how each is started, where it keeps a
@@ -54,6 +55,8 @@ public abstract class Tool {
         throw new InvalidOperationException(Label + " 不支持唤醒闲置对话");
     }
 
+    /// Whether `session` is a syntactically valid conversation ID for this tool.
+    public virtual bool ValidSession(string session) { return SessionLocks.IsUuid(session); }
     /// What follows the program's path on its command line.
     public abstract string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "");
     /// The file it keeps a conversation in, as far as it can say without the reading of the lists; null where none.
@@ -200,75 +203,159 @@ sealed class AgyTool : Tool {
     public override void End(string session, int[] roots, Dictionary<int, int> parents) { AgySessions.Takeover(session, roots, parents); }
 }
 
-sealed class GeminiTool : Tool {
+abstract class ExternalCliTool : Tool {
+    public override bool Open(string session) {
+        return new ExternalSessions().Inspect(Name, session, Transcript(session, "")).Live;
+    }
+    public override bool HeldUnder(string session, int root, Dictionary<int, int> parents) {
+        var owner = new ExternalSessions().Inspect(Name, session, Transcript(session, ""), parents);
+        return owner.Live && owner.Pid > 0 && SessionOrigin.Descends(owner.Pid, new[] { root }, parents);
+    }
+    public override void Exclusive(string session, bool takeover, int[] roots, Dictionary<int, int> parents, string held) {
+        var ext = new ExternalSessions();
+        string path = Transcript(session, "");
+        if (takeover) ext.Takeover(Name, session, path, roots, parents);
+        var owner = ext.Inspect(Name, session, path, parents);
+        if (!owner.Known || owner.Live)
+            throw new InvalidOperationException(held ?? (String.IsNullOrEmpty(owner.Reason) ? "原 " + Label + " 对话仍被占用，请选择接管原对话，或在原终端结束后重试" : owner.Reason));
+    }
+    public override void End(string session, int[] roots, Dictionary<int, int> parents) {
+        new ExternalSessions().Takeover(Name, session, Transcript(session, ""), roots, parents);
+    }
+}
+
+sealed class GeminiTool : ExternalCliTool {
     public override string Name { get { return "gemini"; } }
     public override string Label { get { return "Gemini CLI"; } }
-    public override bool Converses { get { return false; } }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Gemini.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
     public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
-        return (history ? " --resume" : "")
+        return (session.Length > 0 ? " --resume " + session : history ? " --resume" : "")
             + (mode == "read" ? " --approval-mode plan" : mode == "edit" ? " --approval-mode auto_edit" : "")
+            + (!String.IsNullOrEmpty(model) ? " -m " + model : "");
+    }
+    public override string Transcript(string session, string root) {
+        return ExternalSessions.GeminiTranscriptPath(session, root);
+    }
+}
+
+sealed class OpenCodeTool : ExternalCliTool {
+    public override string Name { get { return "opencode"; } }
+    public override string Label { get { return "OpenCode"; } }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.OpenCode.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
+    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
+        return (session.Length > 0 ? " --session " + session : "")
             + (!String.IsNullOrEmpty(model) ? " -m " + model : "");
     }
 }
 
-sealed class OpenCodeTool : Tool {
-    public override string Name { get { return "opencode"; } }
-    public override string Label { get { return "OpenCode"; } }
-    public override bool Converses { get { return false; } }
-    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
-        return (!String.IsNullOrEmpty(model) ? " -m " + model : "");
-    }
-}
-
-sealed class CursorTool : Tool {
+sealed class CursorTool : ExternalCliTool {
     public override string Name { get { return "cursor"; } }
     public override string Label { get { return "Cursor Agent"; } }
     public override string[] Binaries { get { return new[] { "cursor-agent", "agent" }; } }
-    public override bool Converses { get { return false; } }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Cursor.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
     public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
-        return (!String.IsNullOrEmpty(model) ? " --model " + model : "");
+        return (session.Length > 0 ? " --resume " + session : "")
+            + (!String.IsNullOrEmpty(model) ? " --model " + model : "");
+    }
+    public override string Transcript(string session, string root) {
+        if (String.IsNullOrEmpty(session) || String.IsNullOrEmpty(root)) return null;
+        string projects = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cursor", "projects");
+        foreach (string slug in new[] { TerminalAgent.ProjectFolder(root), Regex.Replace(root, "[^a-zA-Z0-9]+", "-").Trim('-') }) {
+            string bucket = Path.Combine(projects, slug, "agent-transcripts");
+            string flat = Path.Combine(bucket, session + ".jsonl");
+            if (File.Exists(flat)) return flat;
+            string nested = Path.Combine(bucket, session, session + ".jsonl");
+            if (File.Exists(nested)) return nested;
+        }
+        return null;
     }
 }
 
-sealed class QoderTool : Tool {
+sealed class QoderTool : ExternalCliTool {
     public override string Name { get { return "qoder"; } }
     public override string Label { get { return "Qoder"; } }
     public override string[] Binaries { get { return new[] { "qodercli", "qoder" }; } }
-    public override bool Converses { get { return false; } }
     public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
-        return (mode == "read" ? " --permission-mode plan" : mode == "edit" ? " --permission-mode accept_edits" : "");
+        return (session.Length > 0 ? " --resume " + session : "")
+            + (mode == "read" ? " --permission-mode plan" : mode == "edit" ? " --permission-mode accept_edits" : "");
+    }
+    public override string Transcript(string session, string root) {
+        if (String.IsNullOrEmpty(root)) return null;
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string file = Path.Combine(home, ".qoder", "projects", TerminalAgent.ProjectFolder(root), session + ".jsonl");
+        return File.Exists(file) ? file : null;
     }
 }
 
-sealed class ClineTool : Tool {
+sealed class ClineTool : ExternalCliTool {
     public override string Name { get { return "cline"; } }
     public override string Label { get { return "Cline"; } }
-    public override bool Converses { get { return false; } }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Cline.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
     public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
-        return mode == "read" ? " --plan" : "";
+        return (session.Length > 0 ? " --id " + session : "")
+            + (mode == "read" ? " --plan" : "");
     }
 }
 
-sealed class PiTool : Tool {
+sealed class PiTool : ExternalCliTool {
+    static readonly Regex SafeId = new Regex(@"\A[A-Za-z0-9][A-Za-z0-9._:-]{3,95}\z");
     public override string Name { get { return "pi"; } }
     public override string Label { get { return "Pi"; } }
-    public override bool Converses { get { return false; } }
-    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") { return ""; }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return SessionLocks.IsUuid(session) || SafeId.IsMatch(session ?? ""); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return new PiChat(folder, emit); }
+    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
+        return (session.Length > 0 ? " --session " + session : "")
+            + (!String.IsNullOrEmpty(model) ? " --model " + model : "")
+            + (!String.IsNullOrEmpty(effort) ? " --thinking " + effort : "");
+    }
+    public override string Transcript(string session, string root) {
+        if (String.IsNullOrEmpty(root)) return null;
+        string dir = Environment.GetEnvironmentVariable("PI_CODING_AGENT_DIR");
+        if (String.IsNullOrWhiteSpace(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pi", "agent");
+        string slug = ExternalSessions.PiProjectSlug(root);
+        string folder = Path.Combine(dir, "sessions", slug);
+        if (!Directory.Exists(folder)) return null;
+        return Directory.GetFiles(folder, "*" + session + "*.jsonl").FirstOrDefault();
+    }
 }
 
-sealed class KiroTool : Tool {
+sealed class KiroTool : ExternalCliTool {
     public override string Name { get { return "kiro"; } }
     public override string Label { get { return "Kiro CLI"; } }
     public override string[] Binaries { get { return new[] { "kiro-cli", "kiro" }; } }
-    public override bool Converses { get { return false; } }
-    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") { return ""; }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Kiro.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
+    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
+        return " chat --tui" + (session.Length > 0 ? " --resume-id " + session : history ? " --resume" : "");
+    }
 }
 
-sealed class CopilotTool : Tool {
+sealed class CopilotTool : ExternalCliTool {
     public override string Name { get { return "copilot"; } }
     public override string Label { get { return "Copilot CLI"; } }
-    public override bool Converses { get { return false; } }
-    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") { return ""; }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Copilot.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
+    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
+        return (session.Length > 0 ? " --resume=" + session : history ? " --continue" : "")
+            + (!String.IsNullOrEmpty(model) ? " --model " + model : "");
+    }
+    public override string Transcript(string session, string root) {
+        string copilotHome = Environment.GetEnvironmentVariable("COPILOT_HOME");
+        if (String.IsNullOrWhiteSpace(copilotHome)) copilotHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".copilot");
+        string file = Path.Combine(copilotHome, "session-state", session, "events.jsonl");
+        return File.Exists(file) ? file : null;
+    }
 }
 
 sealed class ShellTool : Tool {

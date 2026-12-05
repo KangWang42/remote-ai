@@ -61,6 +61,16 @@ export function useConversation(t: Thread | null): Conversation {
       const terminal = source.slice(5);
       const reducer = kept?.reducer || new ChatTimelineReducer();
       let after = kept?.after || 0;
+      let deferred: ChatMessageItem[] | null = null;
+      const flushVisible = () => {
+        if (!alive || document.hidden || !deferred) return;
+        const snap = deferred;
+        deferred = null;
+        setPhase(reducer.phase);
+        setMessages(snap);
+        setLoading(false);
+      };
+      document.addEventListener('visibilitychange', flushVisible);
       (async () => {
         while (alive) {
           try {
@@ -73,9 +83,21 @@ export function useConversation(t: Thread | null): Conversation {
                 : reducer.snapshot();
             after = reply.after || after;
             cache.upsert(source, { after, reducer, messages: next });
-            setPhase(reducer.phase);
-            setMessages(next);
-            setLoading(false);
+            const urgent =
+              reply.reset ||
+              reply.terminal?.state === 'closed' ||
+              reducer.phase?.state === 'confirm' ||
+              reducer.phase?.state === 'ended' ||
+              reducer.phase?.state === 'failed';
+            if (document.hidden && !urgent) {
+              deferred = next;
+              setPhase(reducer.phase);
+            } else {
+              deferred = null;
+              setPhase(reducer.phase);
+              setMessages(next);
+              setLoading(false);
+            }
             if (reply.terminal?.state === 'closed') return;
           } catch (err: any) {
             if (!alive || err?.name === 'AbortError') return;
@@ -84,6 +106,11 @@ export function useConversation(t: Thread | null): Conversation {
           }
         }
       })();
+      return () => {
+        alive = false;
+        stop.abort();
+        document.removeEventListener('visibilitychange', flushVisible);
+      };
     } else {
       const read = async () => {
         const now = thread.current;

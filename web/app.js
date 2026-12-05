@@ -239,15 +239,64 @@
 
   // ---- what a task is doing
   // A terminal you have looked at since it finished is "waiting"; one you have not is "done".
-  function seen() { try { return JSON.parse(saved('seen', '{}')) || {}; } catch (error) { return {}; } }
+  const DONE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  function seen() {
+    let map = {};
+    try { const parsed = JSON.parse(saved('seen', '{}')); if (parsed && typeof parsed === 'object') map = Object.assign({}, parsed); } catch (error) { /* ignore */ }
+    if (native && native.seenMap) {
+      try {
+        const extra = JSON.parse(native.seenMap() || '{}');
+        if (extra && typeof extra === 'object') {
+          Object.keys(extra).forEach(k => {
+            const v = Number(extra[k]);
+            if (Number.isFinite(v) && v > 0) map[k] = Math.max(Number(map[k]) || 0, v);
+          });
+        }
+      } catch (error) { /* ignore */ }
+    }
+    return map;
+  }
+  function saveSeen(map) {
+    const entries = Object.entries(map).filter(([, v]) => Number.isFinite(Number(v)) && Number(v) > 0)
+      .map(([k, v]) => [k, Number(v)]);
+    const trimmed = entries.length > 400 ? Object.fromEntries(entries.sort((a, b) => a[1] - b[1]).slice(-300)) : Object.fromEntries(entries);
+    keep('seen', JSON.stringify(trimmed));
+  }
+  function markTerminalsSeen(list) {
+    const targets = (list || []).filter(t => t && typeof t.id === 'string' && /^[a-f0-9]{16,32}$/.test(t.id));
+    if (!targets.length) return;
+    const map = seen(), now = Date.now(), ids = [];
+    let changed = false;
+    targets.forEach(t => {
+      const phaseAt = Number(t.phase_at) || 0;
+      const stamp = Math.max(phaseAt, Number(t.created) || 0, now);
+      if (stamp > (Number(map[t.id]) || 0)) { map[t.id] = stamp; changed = true; }
+      if (native && native.seen) native.seen(t.id, String(Math.floor(stamp)));
+      if (t.done || t.phase === 'done') {
+        t.done = false;
+        t.seen_at = Math.max(Number(t.seen_at) || 0, phaseAt || Number(t.created) || 0);
+      }
+      ids.push(t.id);
+    });
+    if (changed) saveSeen(map);
+    const body = targets.length === 1
+      ? Object.assign({ id: newId(), action: 'seen', terminal: targets[0].id }, Number(targets[0].phase_at) > 0 ? { at: Math.floor(Number(targets[0].phase_at)) } : {})
+      : { id: newId(), action: 'seen', terminals: ids.slice(0, 200) };
+    fetch('api/terminal', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive: true }).catch(() => {});
+  }
   function phaseOf(t) {
     // A terminal that has ended is never shown as working, whatever phase it was last recorded in.
     if (t.state !== 'running' && t.state !== 'starting') return t.phase === 'failed' ? 'failed' : 'ended';
     const phase = t.phase || (t.state === 'starting' ? 'starting' : t.status === 'busy' ? 'busy' : 'idle');
-    if (phase === 'idle' && t.done && seen()[t.id] !== t.phase_at) return 'done';
+    if ((phase === 'idle' && t.done) || phase === 'done') {
+      const at = Number(t.phase_at) || 0;
+      const ack = Math.max(Number(seen()[t.id]) || 0, Number(t.seen_at) || 0);
+      const fresh = at <= 1e12 || (Date.now() - at) <= DONE_MAX_AGE_MS;
+      return fresh && (at > 0 ? ack < at : ack <= 0) ? 'done' : 'idle';
+    }
     return phase;
   }
-  const PHASE = { confirm: ['等你确认', 0], done: ['已完成', 1], waiting: ['等你的消息', 1], busy: ['正在执行', 2], starting: ['正在启动', 3], idle: ['等待输入', 4], stopped: ['已停下', 5], ended: ['已结束', 8], failed: ['异常退出', 7] };
+  const PHASE = { confirm: ['等你确认', 0], busy: ['正在执行', 1], starting: ['正在启动', 2], waiting: ['等你的消息', 3], done: ['已完成', 4], idle: ['等待输入', 5], stopped: ['已停下', 6], failed: ['异常退出', 7], ended: ['已结束', 8] };
   // A conversation that a program on the computer has open, where its tool tells of it (docs/PROTOCOL.md, `reach`):
   // it stands in the lists like a terminal, by how it stands. '' for one whose tool tells nothing.
   const reachPhase = s => !Array.isArray(s.reach) ? '' : s.status === 'confirm' ? 'confirm' : s.status === 'waiting' ? 'waiting' : s.status === 'busy' ? 'busy' : 'stopped';
@@ -343,6 +392,8 @@
   let wantedTeam = startParams.get('do') === 'team' && /^[a-f0-9]{16,32}$/.test(startParams.get('item') || '') ? startParams.get('item') : '';
   // A terminal's page; for one that runs a conversation through its tool's structured mode, the conversation's (chat/).
   function open(terminal, form, extra) {
+    const found = data && (data.terminals || []).find(t => t.id === terminal);
+    markTerminalsSeen([found || { id: terminal }]);
     let url = (form === 'chat' ? 'chat/' : 'terminal/') + '?id=' + encodeURIComponent(terminal) + (fromBench ? '&from=bench' : '');
     if (extra && extra.team) {
       url += '&team=' + encodeURIComponent(extra.team);
@@ -397,13 +448,18 @@
   // A conversation that the computer runs through its tool's structured mode, shown on the phone as a conversation
   // (web/chat/): a new one, or a saved one gone on with (`session`). The computer says whether it can (`chat`).
   // the tools the computer runs as a conversation, and what it says of itself where it does (Antigravity CLI: by ACP)
-  const CHAT_TOOLS = { claude: 'chat', codex: 'chat', agy: 'chat-agy' };
+  const CHAT_TOOLS = {
+    claude: 'chat', codex: 'chat', agy: 'chat-agy',
+    gemini: 'chat-gemini', opencode: 'chat-opencode', cursor: 'chat-cursor',
+    cline: 'chat-cline', kiro: 'chat-kiro', copilot: 'chat-copilot', pi: 'chat-pi',
+  };
   const chatOk = tool => !!data && (data.device.features || []).includes('chat') && !!CHAT_TOOLS[tool] && (data.device.features || []).includes(CHAT_TOOLS[tool]) && (data.device.tools || []).includes(tool);
   async function chat(tool, dir, session, takeover, extra, params) {
     const payload = { action: 'start', tool, dir, history: false, form: 'chat' };
     if (session) Object.assign(payload, { session, takeover: !!takeover });
     if (!session) applyParams(payload, tool, params);
-    const result = await run(payload, '正在电脑上启动 ' + TOOLS[tool] + '…');
+    else if (params && params.text) payload.text = params.text;
+    const result = await run(payload, takeover && params && params.text ? '正在接管并发送…' : '正在电脑上启动 ' + TOOLS[tool] + '…');
     if (result) open(result.terminal, 'chat', extra);
     return !!result;
   }
@@ -922,12 +978,20 @@
         box.style.height = Math.min(144, box.scrollHeight + 2) + 'px';
         if (prevScroll && box.scrollTop !== prevScroll) box.scrollTop = prevScroll;
       });
+      const canAutoTakeOver = s => !!s && s.live && !can(s, 'say') && !s.ask && reachPhase(s) !== 'busy' && s.status !== 'busy' && s.can_takeover === true && chatOk(s.tool);
       const send = el('button', { type: 'button', className: 'solid', textContent: '发送', onclick: async () => {
         const original = box.value, text = original.trim();
         const active = mergeCurrent(now());
-        if (send.disabled || !usable() || !can(active, 'say') || active.ask) return;
+        const directSay = can(active, 'say');
+        const autoTake = !directSay && canAutoTakeOver(active);
+        if (send.disabled || !usable() || (!directSay && !autoTake) || active.ask) return;
         if (!text) return box.focus();
         stopSays('');
+        if (autoTake) {
+          sending = true; send.disabled = true;
+          finish({ value: 'chat-close', session: active, text, draftKey: pendingKey(session), original });
+          return;
+        }
         // what is written stands in the window at once, as what the user said, while it is on its way
         const mine = { text, before: same(record, text) + pending.filter(p => p.text === text).length, sent: false, createdAt: Date.now(), payload: { id: newId(), session: session.id, action: 'say', text } };
         const sayWay = wayOf(active, 'say');
@@ -953,9 +1017,13 @@
         syncNote.textContent = readError || (String(current.last || '').startsWith('Claude Code 本次执行失败：') ? current.last : '');
         syncNote.hidden = !syncNote.textContent;
         const mode = controlMode(current);
+        const sayableNow = can(current, 'say') && !current.ask;
+        const autoTake = !sayableNow && canAutoTakeOver(current);
         control.className = 'control-mode ' + mode;
         // (where it can only be read, the computer's own words why it cannot be told anything)
-        control.textContent = mode === 'read' ? whyNot(current, 'say', controlCopy.read) : controlCopy[mode] + (mode === 'shared' && current.can_takeover === true ? ' 需要完整终端时，可选择“接管”。' : '');
+        control.textContent = mode === 'read'
+          ? (autoTake ? '发消息时会自动结束电脑上的空闲原窗口，并在手机对话继续同一段历史。' : whyNot(current, 'say', controlCopy.read))
+          : controlCopy[mode] + (mode === 'shared' && current.can_takeover === true ? ' 需要完整终端时，可选择“接管”。' : '');
         const signature = JSON.stringify([current.live, current.status, current.reach, current.ways, current.why, current.queued, current.wake, current.ask, current.host, current.now, current.dir, current.transport, current.turn]);
         follow(listed);
         // the line of how it stands: its clock goes on between the computer's words
@@ -976,7 +1044,7 @@
         if (kind === 'busy' && !stoppable && !stopAttempt && !stopping.disabled) {
           stopSays(whyNot(current, 'stop', '当前对话不支持从手机单独中断本轮回答，请在电脑上停止'));
         }
-        goOn.hidden = !(can(current, 'say') && !current.ask && (kind === 'stopped' || kind === 'waiting') && record.length > 0);
+        goOn.hidden = !((sayableNow || autoTake) && !current.ask && (kind === 'stopped' || kind === 'waiting') && record.length > 0);
         if (signature === shown) return;
         shown = signature;
         waiting();
@@ -991,14 +1059,15 @@
         }
         // The box stands wherever something can be said, and also where it will be once the conversation has done
         // what it is at (its application takes nothing meanwhile): the next thing can be written there already.
-        const sayable = can(current, 'say') && !current.ask, later = !sayable && !current.ask && current.live && isNativeApp(current.transport);
-        write.hidden = !sayable && !later;
-        send.disabled = sending || !sayable; box.placeholder = sayable ? '发消息' : '先写草稿，稍后发送';
+        const sayable = sayableNow, later = !sayable && !autoTake && !current.ask && current.live && isNativeApp(current.transport);
+        write.hidden = !sayable && !autoTake && !later;
+        send.disabled = sending || (!sayable && !autoTake);
+        box.placeholder = sayable ? '发消息' : autoTake ? '发消息（发送时自动接管电脑空闲会话）' : '先写草稿，稍后发送';
         below.textContent = '';
         // why nothing can be said to it now, where that is not said above already
-        if (!sayable && !later && !current.ask && current.live && mode !== 'read' && whyNot(current, 'say', '')) below.append(el('p', { className: 'quiet', textContent: whyNot(current, 'say', '') }));
+        if (!sayable && !autoTake && !later && !current.ask && current.live && mode !== 'read' && whyNot(current, 'say', '')) below.append(el('p', { className: 'quiet', textContent: whyNot(current, 'say', '') }));
         // where it cannot be told anything from here, it can still be taken into a terminal: the one thing left to do
-        if (!sayable && !current.ask) {
+        if (!sayable && !autoTake && !current.ask) {
           const taken = current.live ? ways(current) : current.dir ? (chatOk(current.tool) ? [{ label: '在手机上继续', value: 'chat' }] : []).concat([{ label: '在手机终端继续', value: 'resume' }]) : [];
           taken.forEach(c => below.append(el('button', { type: 'button', className: 'choice', onclick: () => finish({ value: c.value, session: current }) }, el('span', { textContent: c.label }))));
         }
@@ -1016,12 +1085,15 @@
     clearInterval(watch);
     if (readingView) readingView.dispose();
     if (choice && choice.handoff) { await views.together.handoff(choice.handoff); return false; }
-    return choice ? into(choice.session, choice.value, extra) : false;
+    if (!choice) return false;
+    const ok = await into(choice.session, choice.value, extra, choice.text);
+    if (ok && choice.draftKey) new RemoteConversation.Draft(choice.draftKey).clear(choice.original);
+    return ok;
   }
   // Into a terminal of the phone's: by taking the conversation from the program that has it, by a copy, or, for one
   // that nothing has open, simply by going on with it.
-  function into(session, how, extra) {
-    if (how === 'chat' || how === 'chat-close') return chat(session.tool, session.dir, session.id, how === 'chat-close', extra);
+  function into(session, how, extra, text) {
+    if (how === 'chat' || how === 'chat-close') return chat(session.tool, session.dir, session.id, how === 'chat-close', extra, text ? { text } : null);
     return start(session.tool, session.dir, session.id, how === 'close', how === 'copy', extra);
   }
   // A new conversation is begun by begin.js: for one project on its page, for any of them from 任务 and from the
@@ -1614,6 +1686,10 @@
         show($('replies').querySelector('ul'), replies, tick);
         $('unseen').hidden = !unseen.length;
         show($('unseen').querySelector('ul'), unseen, tick);
+        if ($('unseen-clear')) {
+          $('unseen-clear').hidden = !unseen.length;
+          $('unseen-clear').onclick = () => { markTerminalsSeen(unseen.map(x => x.t).filter(Boolean)); draw(); };
+        }
         $('pinned').hidden = !pinned.length;
         show($('pinned-list'), pinned, tick);
         $('pinned-summary').textContent = pinned.length + ' 个';
