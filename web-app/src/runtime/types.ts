@@ -113,6 +113,7 @@ export interface TerminalEntry {
   seq: number;
   created: number;
   phase_at?: number;
+  seen_at?: number;
   done?: boolean;
   said?: string;
   ask?: string;

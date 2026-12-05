@@ -380,8 +380,27 @@ def _track(term, now):
         return False
     if phase == "idle":
         term["done"] = term.get("phase") in ("busy", "confirm")      # it finished something, as opposed to never having started
+    else:
+        term["done"] = False
     term["phase"], term["phase_at"] = phase, int(now * 1000)
     return True
+
+
+def _mark_seen(term, at=None):
+    """Clears an unread completion when the viewer has seen up to the terminal's latest phase change."""
+    phase_at = term.get("phase_at") if type(term.get("phase_at")) is int else 0
+    if at is not None and at > 0 and phase_at > at:
+        return False
+    target = max(phase_at, term.get("created") if type(term.get("created")) is int else 0)
+    prev_seen = term.get("seen_at") if type(term.get("seen_at")) is int else 0
+    changed = False
+    if term.get("done"):
+        term["done"] = False
+        changed = True
+    if target > prev_seen:
+        term["seen_at"] = target
+        changed = True
+    return changed
 
 
 def _shell(value):
@@ -990,6 +1009,34 @@ class Relay:
                     raise RemoteError("操作编号已被其它操作使用")
                 return {k: old[k] for k in ("id", "terminal", "state", "error", "result") if k in old}
             state = self._state()
+            if action == "seen":
+                if set(payload) - {"id", "action", "terminal", "terminals", "at"}:
+                    raise RemoteError("已读标记参数无效")
+                at = payload.get("at")
+                if at is not None and (type(at) is not int or at < 0):
+                    raise RemoteError("已读时间戳无效")
+                ids = []
+                if "terminal" in payload:
+                    one = payload.get("terminal")
+                    if not isinstance(one, str) or not _terminal.fullmatch(one):
+                        raise RemoteError("终端编号无效")
+                    ids.append(one)
+                if "terminals" in payload:
+                    many = payload.get("terminals")
+                    if not isinstance(many, list) or len(many) > 200 or any(not isinstance(x, str) or not _terminal.fullmatch(x) for x in many):
+                        raise RemoteError("终端列表无效")
+                    ids.extend(many)
+                if not ids:
+                    raise RemoteError("请指定要标为已读的终端")
+                changed = False
+                for tid in dict.fromkeys(ids):
+                    term = state["threads"].get(tid)
+                    if term and _mark_seen(term, at):
+                        changed = True
+                if changed:
+                    self._wake()
+                    self._save(state)
+                return {"id": op_id, "terminal": ids[0] if len(ids) == 1 else "", "state": "done", "error": ""}
             if not self._view(now)["online"] or not self._device["enabled"]:
                 raise RemoteError("电脑未连接或远控已关闭，请等待电脑上线后重试")
             terminal, asked = payload.get("terminal", ""), None
@@ -1150,6 +1197,8 @@ class Relay:
                         text = _words(payload.get("text"), allow_empty=bool(attachments))
                         if text is None:
                             raise RemoteError("内容为空、超过 8000 字或含有控制字符")
+                        if _mark_seen(term):
+                            self._wake()
                         asked, payload = payload, {"id": op_id, "action": "say", "terminal": terminal, "text": text}
                         if attachments is not None:
                             payload["attachments"] = attachments
@@ -1176,6 +1225,8 @@ class Relay:
                     if not isinstance(data, str) or not data or len(data) > 16000:
                         raise RemoteError("输入为空或超过 16000 字")
                     term["touched"] = True
+                    if _mark_seen(term):
+                        self._wake()
                     if "\r" not in data and "\n" not in data:
                         term["calm_until"] = max(term.get("calm_until", 0), now + ECHO_SECONDS)
                 elif action == "resize":

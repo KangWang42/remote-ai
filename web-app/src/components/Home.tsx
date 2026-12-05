@@ -168,6 +168,8 @@ export function Home({
     loadAutomations();
   }, [loadAutomations]);
 
+  const urgent = model.urgent;
+  const doneThreads = model.done;
   const attention = model.attention;
   const running = model.running;
   const openThreads = model.open;
@@ -190,9 +192,9 @@ export function Home({
     if (view === 'running') return running;
     if (view === 'open') return openThreads;
     if (view === 'today') return todayAll;
-    if (view === 'all') return [...attention, ...running, ...openThreads, ...todayIdle.slice(0, 6), ...earlier];
+    if (view === 'all') return [...urgent, ...running, ...doneThreads, ...openThreads, ...todayIdle.slice(0, 6), ...earlier];
     return [];
-  }, [view, attention, running, openThreads, todayAll, todayIdle, earlier]);
+  }, [view, attention, urgent, running, doneThreads, openThreads, todayAll, todayIdle, earlier]);
 
   const toggleView = (next: HomeView) => onView(view === next ? 'all' : next);
 
@@ -579,8 +581,9 @@ export function Home({
 
   const empty = model.all.length === 0 && teamCards.length === 0 && schedules.length === 0 && chains.length === 0;
   const subSummary = [
-    attention.length > 0 ? `${attention.length} 项待处理` : '',
+    urgent.length > 0 ? `${urgent.length} 项待处理` : '',
     running.length > 0 ? `${running.length} 段运行中` : '',
+    doneThreads.length > 0 ? `${doneThreads.length} 段刚完成` : '',
     openThreads.length > 0 ? `${openThreads.length} 段已打开` : '',
     teamCards.length > 0 ? `${teamCards.length} 个协作` : '',
     activeSchedules.length > 0 ? `${activeSchedules.length} 个定时` : '',
@@ -672,7 +675,7 @@ export function Home({
                 type="button"
                 role="tab"
                 aria-selected={view === 'attention'}
-                class={`kpi-cell${attention.length > 0 ? ' has-bad' : ''}${view === 'attention' ? ' is-on' : ''}`}
+                class={`kpi-cell${urgent.length > 0 ? ' has-bad' : doneThreads.length > 0 ? ' has-done' : ''}${view === 'attention' ? ' is-on' : ''}`}
                 onClick={() => toggleView('attention')}
               >
                 <span class="kpi-label">
@@ -1033,18 +1036,18 @@ export function Home({
               </section>
             ) : (
               <>
-                {attention.length > 0 && (
+                {urgent.length > 0 && (
                   <section class="home-sec">
                     <div class="home-sec-head">
                       <h2>需要你处理</h2>
-                      <span class="sec-count is-bad">{attention.length}</span>
-                      {onSeenAll && attention.some((t) => t.needs === 'done' || t.needs === 'failed') && (
+                      <span class="sec-count is-bad">{urgent.length}</span>
+                      {onSeenAll && urgent.some((t) => t.needs === 'failed') && (
                         <button type="button" class="link-btn sec-act" onClick={onSeenAll}>
                           全部已读
                         </button>
                       )}
                     </div>
-                    <div class="home-grid">{attention.map(card)}</div>
+                    <div class="home-grid">{urgent.map(card)}</div>
                   </section>
                 )}
 
@@ -1055,6 +1058,21 @@ export function Home({
                       <span class="sec-count is-busy">{running.length}</span>
                     </div>
                     <div class="home-grid">{running.map(card)}</div>
+                  </section>
+                )}
+
+                {doneThreads.length > 0 && (
+                  <section class="home-sec">
+                    <div class="home-sec-head">
+                      <h2>刚完成</h2>
+                      <span class="sec-count is-done">{doneThreads.length}</span>
+                      {onSeenAll && (
+                        <button type="button" class="link-btn sec-act" onClick={onSeenAll}>
+                          全部已读
+                        </button>
+                      )}
+                    </div>
+                    <div class="home-grid">{doneThreads.map(card)}</div>
                   </section>
                 )}
 

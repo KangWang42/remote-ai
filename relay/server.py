@@ -543,7 +543,7 @@ class Handler(BaseHTTPRequestHandler):
                     channel.close(1008)
                     break
                 payload = json.loads(raw)
-                if not isinstance(payload, dict) or payload.get("terminal") != terminal or payload.get("action") not in ("input", "resize", "close", "rename", "say", "stop", "answer"):
+                if not isinstance(payload, dict) or payload.get("terminal") != terminal or payload.get("action") not in ("input", "resize", "close", "rename", "say", "stop", "answer", "seen"):
                     raise relay.RemoteError("终端操作无效")
                 try:
                     result = terminals.command(payload)

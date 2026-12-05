@@ -567,6 +567,33 @@
   $('latest').onclick = () => said.scrollTo({ top: said.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 
   // ---- what the bridge gives: the terminal, and the pieces of its output
+  let lastSeenAck = '';
+  function markSeen() {
+    if (!terminal || !terminal.id || document.hidden) return;
+    const phaseAt = Number(terminal.phase_at) || 0;
+    const stamp = Math.max(phaseAt, Number(terminal.created) || 0, Date.now());
+    try {
+      const map = JSON.parse(localStorage.getItem('rcli-seen') || '{}') || {};
+      if ((Number(map[terminal.id]) || 0) < stamp) {
+        map[terminal.id] = stamp;
+        localStorage.setItem('rcli-seen', JSON.stringify(map));
+      }
+    } catch (error) { /* private window */ }
+    if (native && native.seen) native.seen(terminal.id, String(Math.floor(stamp)));
+    const key = terminal.id + ':' + phaseAt;
+    if ((terminal.done || terminal.phase === 'done') && lastSeenAck !== key) {
+      lastSeenAck = key;
+      fetch('../api/terminal', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ id: newId(), action: 'seen', terminal: terminal.id }, phaseAt > 0 ? { at: Math.floor(phaseAt) } : {})),
+        keepalive: true
+      }).catch(() => {});
+    }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) markSeen(); });
+
   function receive(item) {
     reader.change(() => {
     if (item.device) device = item.device;
@@ -585,7 +612,7 @@
     });
     redraw();
     mine.forEach(p => { if (!p.node) { p.node = bubble(p); said.append(p.node); } });
-    header(); stands();
+    header(); stands(); markSeen();
     if (!drawn && !said.children.length) said.append(el('p', { className: 'empty', textContent: '发一句话开始' }));
     else if (said.children.length > 1) said.querySelectorAll('.empty').forEach(node => node.remove());
     drawn = true;

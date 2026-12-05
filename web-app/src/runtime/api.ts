@@ -142,6 +142,33 @@ export async function terminalOp(payload: Record<string, unknown>): Promise<any>
   return result;
 }
 
+/** Fire-and-forget read acknowledgement persisted on the relay (`action: "seen"`). */
+export function markTerminalsSeen(targets: Array<{ id: string; at?: number }>): void {
+  const valid = targets.filter((t) => /^[a-f0-9]{32}$/.test(t.id));
+  if (!valid.length) return;
+  const payload =
+    valid.length === 1
+      ? {
+          id: opId(),
+          action: 'seen',
+          terminal: valid[0].id,
+          ...(typeof valid[0].at === 'number' && valid[0].at > 0 ? { at: Math.floor(valid[0].at) } : {}),
+        }
+      : {
+          id: opId(),
+          action: 'seen',
+          terminals: valid.slice(0, 200).map((t) => t.id),
+        };
+  fetch(API_BASE + '/api/terminal', {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    keepalive: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
 /** The owner's work on the computer (`/api/work`): hand-overs, collaboration tasks, schedules. */
 export async function workAction<T = any>(action: string, more: Record<string, unknown> = {}): Promise<T> {
   return requestJson('/api/work', {

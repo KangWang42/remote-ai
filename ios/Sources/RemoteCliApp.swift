@@ -131,6 +131,7 @@ struct HomeView: View {
                     ConsoleWebView(
                         origin: target.origin,
                         path: target.path,
+                        computerId: target.computer.id,
                         computerName: target.computer.name,
                         password: target.password,
                         onHome: {

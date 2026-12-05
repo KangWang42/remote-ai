@@ -474,15 +474,17 @@ public final class MainActivity extends Activity {
 
     private void removeComputer(String url) {
         JSONArray now = computers();
+        String removedId = "";
         for (int i = now.length() - 1; i >= 0; i--) {
             JSONObject item = now.optJSONObject(i);
             if (item == null || !url.equals(item.optString("url"))) continue;
-            uuRemote.forget(item.optString("id"));
-            if (routes != null) routes.forget(item.optString("id"));
+            removedId = item.optString("id");
+            uuRemote.forget(removedId);
+            if (routes != null) routes.forget(removedId);
             now.remove(i);
         }
         store(now);
-        bench.forget(url);
+        bench.forget(url, removedId);
         if (url.equals(currentOrigin)) currentOrigin = "";
         home("已从手机移除");
     }
@@ -1034,13 +1036,14 @@ public final class MainActivity extends Activity {
                     JSONArray list = computers(), now = new JSONArray();
                     boolean known = false;
                     for (int i = 0; i < list.length(); i++) known |= movedTo.equals(list.getJSONObject(i).optString("url"));
+                    String discardedId = "";
                     for (int i = 0; i < list.length(); i++) {
                         JSONObject item = list.getJSONObject(i);
                         if (!movedFrom.equals(item.optString("url"))) now.put(item);
                         else if (!known) now.put(item.put("url", movedTo));
-                        else { uuRemote.forget(item.optString("id")); toastMessage("新线路已有电脑记录，原记录的桌面关联已移除，请核对后重新关联。"); }
+                        else { discardedId = item.optString("id"); uuRemote.forget(discardedId); toastMessage("新线路已有电脑记录，原记录的桌面关联已移除，请核对后重新关联。"); }
                     }
-                    store(now); bench.forget(movedFrom);
+                    store(now); bench.forget(movedFrom, discardedId);
                 } catch (Exception ignored) { }
                 movedFrom = movedTo = "";
             });

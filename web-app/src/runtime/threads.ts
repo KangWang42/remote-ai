@@ -10,13 +10,16 @@ import { toolShort, type DeviceInfo, type SessionEntry, type TeamCardEntry, type
  *   idle      nobody has it open: its record, which a message goes on with
  * Shell terminals are not conversations: they belong to a project and are listed apart.
  */
+export const DONE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
 export type Runtime = 'chat' | 'screen' | 'elsewhere' | 'idle';
 export type Needs = 'confirm' | 'failed' | 'done' | null;
 export type ThreadBucket = 'attention' | 'running' | 'open' | 'saved';
 
 export function threadBucket(t: Thread): ThreadBucket {
-  if (t.needs !== null) return 'attention';
+  if (t.needs === 'confirm' || t.needs === 'failed') return 'attention';
   if (t.busy) return 'running';
+  if (t.needs === 'done') return 'attention';
   if (t.runtime !== 'idle') return 'open';
   return 'saved';
 }
@@ -56,6 +59,8 @@ export interface ProjectGroup {
   threads: Thread[];
   teams: TeamCardEntry[];
   pinned: boolean;
+  urgent: number;
+  done: number;
   attention: number;
   busy: number;
   open: number;
@@ -65,8 +70,13 @@ export interface ProjectGroup {
 export interface ThreadModel {
   all: Thread[];
   byKey: Map<string, Thread>;
+  /** Needs immediate decision or action (confirm / recent unread error). */
+  urgent: Thread[];
+  /** Recently finished conversations not yet viewed by the user. */
+  done: Thread[];
+  /** Combined unread/needs list (`urgent` followed by `done`). */
   attention: Thread[];
-  /** Actively running right now (busy / generating / tool executing), excluding attention items. */
+  /** Actively running right now (busy / generating / tool executing), excluding confirm items. */
   running: Thread[];
   /** Opened in chat, terminal, or another desktop window, currently idle waiting for input. */
   open: Thread[];
@@ -101,6 +111,7 @@ export function buildThreads(
   records: SessionEntry[],
   seen: Record<string, number>,
   pinnedProjects: Record<string, boolean>,
+  now = Date.now(),
 ): ThreadModel {
   const byKey = new Map<string, Thread>();
   const shells: TerminalEntry[] = [];
@@ -117,17 +128,19 @@ export function buildThreads(
     }
     const key = threadKey(t.tool, t.session || '', t.id);
     if (byKey.has(key)) continue;
-    byKey.set(key, fromTerminal(key, t, seen[key] || 0));
+    const seenAt = Math.max(seen[key] || 0, seen[`t:${t.id}`] || 0, normalizeMs(t.seen_at));
+    byKey.set(key, fromTerminal(key, t, seenAt, now));
   }
 
   for (const s of records) {
     if (s.hidden) continue;
     const key = threadKey(s.tool, s.id, '');
     const known = byKey.get(key);
+    const seenAt = Math.max(seen[key] || 0, known?.terminal ? seen[`t:${known.terminal.id}`] || 0 : 0);
     if (known) {
       known.record = s;
       known.pinned = Boolean(s.pinned);
-      if (known.runtime === 'idle' || (known.terminal && !LIVE(known.terminal))) applyRecord(known, s, seen[key] || 0);
+      if (known.runtime === 'idle' || (known.terminal && !LIVE(known.terminal))) applyRecord(known, s, seenAt, now);
       if (!known.title || known.title === toolShort(known.tool)) known.title = s.title || known.title;
       continue;
     }
@@ -138,14 +151,16 @@ export function buildThreads(
     thread.folder = s.folder || '';
     thread.pinned = Boolean(s.pinned);
     thread.team = s.team || '';
-    applyRecord(thread, s, seen[key] || 0);
+    applyRecord(thread, s, seenAt, now);
     byKey.set(key, thread);
   }
 
   // (opened from the card; not listed)
   const all = [...byKey.values()].filter((t) => !(t.terminal && givenOut.has(t.terminal.id))).sort(order);
-  const attention = all.filter((t) => t.needs !== null);
-  const running = all.filter((t) => !t.needs && t.busy);
+  const urgent = all.filter((t) => t.needs === 'confirm' || t.needs === 'failed');
+  const running = all.filter((t) => t.needs !== 'confirm' && t.busy);
+  const done = all.filter((t) => t.needs === 'done');
+  const attention = [...urgent, ...done];
   const open = all.filter((t) => !t.needs && !t.busy && t.runtime !== 'idle');
   const saved = all.filter((t) => !t.needs && t.runtime === 'idle');
 
@@ -153,7 +168,7 @@ export function buildThreads(
   const group = (name: string) => {
     let g = groups.get(name);
     if (!g) {
-      g = { name, threads: [], teams: [], pinned: Boolean(pinnedProjects[name]), attention: 0, busy: 0, open: 0, latestAt: 0 };
+      g = { name, threads: [], teams: [], pinned: Boolean(pinnedProjects[name]), urgent: 0, done: 0, attention: 0, busy: 0, open: 0, latestAt: 0 };
       groups.set(name, g);
     }
     return g;
@@ -168,7 +183,13 @@ export function buildThreads(
     }
     const g = group(t.project);
     g.threads.push(t);
-    if (t.needs) g.attention++;
+    if (t.needs === 'confirm' || t.needs === 'failed') {
+      g.urgent++;
+      g.attention++;
+    } else if (t.needs === 'done') {
+      g.done++;
+      g.attention++;
+    }
     if (t.busy) g.busy++;
     else if (t.runtime !== 'idle') g.open++;
     g.latestAt = Math.max(g.latestAt, t.at);
@@ -179,14 +200,15 @@ export function buildThreads(
   const projects = [...groups.values()].sort(
     (a, b) =>
       Number(b.pinned) - Number(a.pinned) ||
-      b.attention - a.attention ||
+      b.urgent - a.urgent ||
       b.busy - a.busy ||
+      b.done - a.done ||
       b.open - a.open ||
       b.latestAt - a.latestAt,
   );
 
   for (const t of all) t.preview = plain(t.preview);
-  return { all, byKey, attention, running, open, saved, projects, loose, shells };
+  return { all, byKey, urgent, done, attention, running, open, saved, projects, loose, shells };
 }
 
 function blank(key: string, tool: string, session: string): Thread {
@@ -212,7 +234,11 @@ function blank(key: string, tool: string, session: string): Thread {
   };
 }
 
-function fromTerminal(key: string, t: TerminalEntry, seenAt: number): Thread {
+function isFresh(at: number, now: number): boolean {
+  return at <= 1e12 || now <= 0 || now - at <= DONE_MAX_AGE_MS;
+}
+
+function fromTerminal(key: string, t: TerminalEntry, seenAt: number, now: number): Thread {
   const thread = blank(key, t.tool, t.session || '');
   thread.terminal = t;
   thread.title = t.title || toolShort(t.tool);
@@ -221,53 +247,75 @@ function fromTerminal(key: string, t: TerminalEntry, seenAt: number): Thread {
   thread.branch = t.branch || '';
   thread.worktree = t.worktree || '';
   thread.team = t.team || '';
-  thread.at = Math.max(normalizeMs(t.phase_at), normalizeMs(t.created));
+  const phaseAt = normalizeMs(t.phase_at);
+  thread.at = Math.max(phaseAt, normalizeMs(t.created));
   const chat = t.form === 'chat';
   if (LIVE(t)) {
     thread.runtime = chat ? 'chat' : 'screen';
     thread.place = chat ? '对话' : '终端';
     const asking = (t.ask || '').trim().length > 0 || t.phase === 'confirm' || t.status === 'confirm';
     thread.busy = !asking && (t.phase === 'busy' || t.status === 'busy' || t.state === 'starting');
+    const finishedAt = phaseAt || thread.at;
+    const unread = isFresh(finishedAt, now) && (finishedAt > 0 ? finishedAt > seenAt : seenAt <= 0);
     if (asking) thread.needs = 'confirm';
-    else if (!thread.busy && (t.phase === 'done' || t.done) && thread.at > seenAt) thread.needs = 'done';
+    else if (!thread.busy && (t.phase === 'done' || t.done) && unread) thread.needs = 'done';
     thread.preview = asking ? (t.ask || '').trim() : (t.said || '').trim();
   } else {
     thread.place = '';
-    const failed = (t.exit_code !== undefined && t.exit_code !== 0) || Boolean(t.error);
-    if (failed && thread.at > seenAt) thread.needs = 'failed';
+    const restartNotice = t.phase === 'ended' && /已重启|重启前/.test(t.error || '');
+    const failed =
+      t.phase === 'failed' ||
+      (t.exit_code !== undefined && t.exit_code !== 0) ||
+      (Boolean(t.error) && !restartNotice);
+    if (failed && isFresh(thread.at, now) && (thread.at > 0 ? thread.at > seenAt : seenAt <= 0)) thread.needs = 'failed';
     thread.preview = failed ? t.error || `程序异常退出（代码 ${t.exit_code}）` : (t.said || '').trim();
   }
   return thread;
 }
 
 /** What the computer's record says of a conversation no terminal of this program runs now. */
-function applyRecord(thread: Thread, s: SessionEntry, seenAt: number) {
+function applyRecord(thread: Thread, s: SessionEntry, seenAt: number, now: number) {
   const at = normalizeMs(s.updated);
+  const prevAt = thread.at;
   thread.at = Math.max(thread.at, at);
   if (s.live) {
     thread.runtime = 'elsewhere';
     thread.place = s.origin || s.kind || '电脑上';
-    const asking = s.status === 'confirm' || Boolean(s.ask);
-    thread.busy = !asking && s.status === 'busy';
-    thread.needs = asking ? 'confirm' : s.status === 'waiting' && at > seenAt ? 'done' : thread.needs;
+    const inUse = s.now !== false;
+    const asking = Boolean(s.ask) || (inUse && s.status === 'confirm');
+    thread.busy = !asking && inUse && s.status === 'busy';
+    // Only a live hook-held conversation actively waiting for a reply (not retained desktop sessions with
+    // now === false or codex-desktop's ready channel status) surfaces as an unread completion.
+    const waitingHook =
+      inUse &&
+      s.status === 'waiting' &&
+      s.transport !== 'codex-desktop' &&
+      Array.isArray(s.reach) &&
+      isFresh(at, now) &&
+      at > seenAt;
+    thread.needs = asking ? 'confirm' : waitingHook ? 'done' : null;
     thread.preview = asking && s.ask?.text ? s.ask.text : (s.last || thread.preview || '').trim();
   } else {
     thread.runtime = 'idle';
     thread.busy = false;
+    if (thread.needs && at > prevAt) thread.needs = null;
     if (!thread.preview) thread.preview = (s.last || '').trim();
   }
 }
 
-const NEED_RANK: Record<string, number> = { confirm: 0, failed: 1, done: 2 };
+function rankOf(t: Thread): number {
+  if (t.needs === 'confirm') return 0;
+  if (t.busy) return 1;
+  if (t.needs === 'failed') return 2;
+  if (t.needs === 'done') return 3;
+  if (t.runtime !== 'idle') return 4;
+  return 5;
+}
 
 function order(a: Thread, b: Thread): number {
-  const na = a.needs ? NEED_RANK[a.needs] : 9;
-  const nb = b.needs ? NEED_RANK[b.needs] : 9;
-  if (na !== nb) return na - nb;
-  if (a.busy !== b.busy) return a.busy ? -1 : 1;
-  const la = a.runtime === 'idle' ? 1 : 0;
-  const lb = b.runtime === 'idle' ? 1 : 0;
-  if (la !== lb) return la - lb;
+  const ra = rankOf(a);
+  const rb = rankOf(b);
+  if (ra !== rb) return ra - rb;
   if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
   return b.at - a.at;
 }
@@ -369,7 +417,56 @@ function saveMap(key: string, map: Record<string, unknown>) {
   }
 }
 
-export const loadSeen = () => loadMap<number>(SEEN_KEY);
-export const saveSeen = (map: Record<string, number>) => saveMap(SEEN_KEY, map);
+function mergeSeenMaps(...sources: Array<Record<string, unknown> | null | undefined>): Record<string, number> {
+  const merged: Record<string, number> = {};
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    for (const [k, raw] of Object.entries(src)) {
+      const n = typeof raw === 'number' ? raw : Number(raw);
+      if (Number.isFinite(n) && n > 0) merged[k] = Math.max(merged[k] || 0, n);
+    }
+  }
+  return merged;
+}
+
+function trimSeenMap(map: Record<string, number>): Record<string, number> {
+  const entries = Object.entries(map).filter(([, v]) => Number.isFinite(v) && v > 0);
+  if (entries.length <= 400) return Object.fromEntries(entries);
+  entries.sort((a, b) => a[1] - b[1]);
+  return Object.fromEntries(entries.slice(-300));
+}
+
+function loadNativeSeen(): Record<string, number> {
+  try {
+    const raw = (globalThis as any).RemoteCliNative?.seenMap?.();
+    if (!raw || typeof raw !== 'string') return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function loadSeen(envId = ''): Record<string, number> {
+  const scoped = envId ? loadMap<number>(`${SEEN_KEY}:${envId}`) : {};
+  return mergeSeenMaps(loadMap<number>(SEEN_KEY), scoped, loadNativeSeen());
+}
+
+export function saveSeen(map: Record<string, number>, envId = '') {
+  const trimmed = trimSeenMap(map);
+  const encoded = JSON.stringify(trimmed);
+  try {
+    localStorage.setItem(SEEN_KEY, encoded);
+    if (envId) localStorage.setItem(`${SEEN_KEY}:${envId}`, encoded);
+  } catch {
+    // storage full or blocked: the marks last as long as the page
+  }
+  try {
+    (globalThis as any).RemoteCliNative?.saveSeenMap?.(encoded);
+  } catch {
+    // optional native bridge
+  }
+}
+
 export const loadPinned = () => loadMap<boolean>(PINNED_KEY);
 export const savePinned = (map: Record<string, boolean>) => saveMap(PINNED_KEY, map);

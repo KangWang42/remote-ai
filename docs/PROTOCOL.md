@@ -224,7 +224,7 @@ is titled with it. It is empty from a computer that does not say.
 
 `said` is one line of what a running terminal's program last said or did, read from the screen the relay keeps for it; it is empty for a terminal that is not running and is only part of the list of all terminals.
 
-`phase_at` is when the phase last changed (milliseconds since 1970). A viewer can keep the `phase_at` it last showed for a terminal to tell "finished, not looked at yet" from "waiting".
+`phase_at` is when the phase last changed (milliseconds since 1970). `seen_at` (optional, milliseconds since 1970) records the latest `phase_at` (or creation time) acknowledged by any viewer through `action: "seen"` or new user input. A viewer compares its monotonic read timestamp (`max(local_seen, seen_at) < phase_at`) to tell "finished, not looked at yet" from "waiting". Leaving `idle` clears `done` to `false`.
 
 ### Output
 
@@ -293,6 +293,7 @@ to held requests. Switching to the background cancels the active reader; returni
 | `stop` | `terminal` of a chat: stop what it is at now (see "Chats"). Refused while its phase is not `busy` or `confirm` |
 | `answer` | `terminal` of a chat, `ask` (the id of what it asks), `decision`: `allow`, `always`, `deny`, or `choice:<n>` for a question with choices |
 | `rename` | `terminal`, `title` |
+| `seen` | `terminal` (32-hex) and/or `terminals` (list of up to 200 32-hex IDs), optional `at` (non-negative integer ms). Handled directly by the relay without requiring the computer to be online: for each matching terminal where `phase_at <= at` (when `at > 0`), clears `done` to `false`, advances `seen_at` monotonically, persists state and wakes overview readers |
 | `close` | `terminal` |
 | `project_add` | `path`, optional `name`, `create` |
 | `project_rename` | `name`, `to` |

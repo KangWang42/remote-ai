@@ -396,13 +396,17 @@ export function Sidebar(p: Props) {
                   今日 {todayInProj}
                 </span>
               ) : null}
-              {g.attention > 0 ? (
-                <span class="proj-count need" title={`${g.attention} 项待处理`}>
-                  {g.attention}
+              {g.urgent > 0 ? (
+                <span class="proj-count need" title={`${g.urgent} 项待处理`}>
+                  {g.urgent}
                 </span>
               ) : g.busy > 0 ? (
                 <span class="proj-count busy" title={`${g.busy} 段正在运行`}>
                   {g.busy}
+                </span>
+              ) : g.done > 0 ? (
+                <span class="proj-count done" title={`${g.done} 段刚完成`}>
+                  {g.done}
                 </span>
               ) : g.open > 0 ? (
                 <span class="proj-count open" title={`${g.open} 段已打开`}>
@@ -454,7 +458,9 @@ export function Sidebar(p: Props) {
     );
   };
 
-  const attention = p.model.attention;
+  const urgent = p.model.urgent;
+  const running = p.model.running;
+  const doneThreads = p.model.done;
   const renderedProjects = p.model.projects.map(group).filter(Boolean);
   const filteredLoose = p.model.loose.filter(matchesFilter);
   const allVisibleFolded = visibleProjectNames.length > 0 && visibleProjectNames.every((name) => isProjectFolded(name));
@@ -480,19 +486,20 @@ export function Sidebar(p: Props) {
   // T3-style lifecycle shelves when groupMode === 'status'
   const statusBuckets = useMemo(() => {
     const filtered = p.model.all.filter(matchesFilter);
-    const att = filtered.filter((t) => t.needs !== null);
-    const run = filtered.filter((t) => !t.needs && t.busy);
+    const urg = filtered.filter((t) => t.needs === 'confirm' || t.needs === 'failed');
+    const run = filtered.filter((t) => t.needs !== 'confirm' && t.busy);
+    const don = filtered.filter((t) => t.needs === 'done');
     const opn = filtered.filter((t) => !t.needs && !t.busy && t.runtime !== 'idle');
     const pin = filtered.filter((t) => !t.needs && t.runtime === 'idle' && t.pinned);
     const sav = filtered.filter((t) => !t.needs && t.runtime === 'idle' && !t.pinned);
-    return { att, run, opn, pin, sav, total: filtered.length };
+    return { urg, run, don, opn, pin, sav, total: filtered.length };
   }, [p.model.all, filter, now]);
 
   const statusShelf = (
     key: string,
     title: string,
     items: Thread[],
-    tone: 'need' | 'busy' | 'open' | 'pin' | 'saved',
+    tone: 'need' | 'busy' | 'done' | 'open' | 'pin' | 'saved',
     opts: { limit?: number; action?: { label: string; danger?: boolean; onClick: () => void } } = {},
   ) => {
     if (items.length === 0) return null;
@@ -512,7 +519,7 @@ export function Sidebar(p: Props) {
             <span class={`fold${isFolded ? '' : ' open'}`} aria-hidden="true" />
             <span class="proj-name">{title}</span>
             <span class="proj-badges">
-              <span class={`proj-count ${tone === 'need' ? 'need' : tone === 'busy' ? 'busy' : tone === 'open' ? 'open' : 'muted'}`}>
+              <span class={`proj-count ${tone === 'need' ? 'need' : tone === 'busy' ? 'busy' : tone === 'done' ? 'done' : tone === 'open' ? 'open' : 'muted'}`}>
                 {items.length}
               </span>
             </span>
@@ -529,7 +536,7 @@ export function Sidebar(p: Props) {
         </div>
         {!isFolded && (
           <div class="proj-body">
-            {shown.map((t) => row(t, { withPreview: tone === 'need' || tone === 'busy', showProject: true }))}
+            {shown.map((t) => row(t, { withPreview: tone === 'need' || tone === 'busy' || tone === 'done', showProject: true }))}
             {hidden > 0 && (
               <button type="button" class="th-more" onClick={() => setMoreStatusSaved(true)}>
                 更早的 {hidden} 个对话
@@ -606,9 +613,13 @@ export function Sidebar(p: Props) {
           >
             <HomeIcon />
             <span class="nav-label">总览</span>
-            {attention.length > 0 ? (
-              <span class="nav-badge is-bad" title={`${attention.length} 项待处理`}>
-                {attention.length}
+            {urgent.length > 0 ? (
+              <span class="nav-badge is-bad" title={`${urgent.length} 项待处理`}>
+                {urgent.length}
+              </span>
+            ) : doneThreads.length > 0 ? (
+              <span class="nav-badge is-good" title={`${doneThreads.length} 段刚完成`}>
+                {doneThreads.length}
               </span>
             ) : null}
           </button>
@@ -872,17 +883,38 @@ export function Sidebar(p: Props) {
           </section>
         ) : (
           <>
-            {p.groupMode === 'project' && filter === 'all' && attention.length > 0 && (
+            {p.groupMode === 'project' && filter === 'all' && urgent.length > 0 && (
               <section class="side-sec need-sec">
                 <div class="side-label">
-                  <span>需要你处理 · {attention.length}</span>
-                  {attention.some((t) => t.needs === 'done' || t.needs === 'failed') && (
+                  <span>需要你处理 · {urgent.length}</span>
+                  {urgent.some((t) => t.needs === 'failed') && (
                     <button type="button" class="link-btn" onClick={p.onSeenAll}>
                       全部已读
                     </button>
                   )}
                 </div>
-                {attention.map((t) => row(t, { withPreview: true }))}
+                {urgent.map((t) => row(t, { withPreview: true, showProject: true }))}
+              </section>
+            )}
+
+            {p.groupMode === 'project' && filter === 'all' && running.length > 0 && (
+              <section class="side-sec run-sec">
+                <div class="side-label">
+                  <span>正在运行 · {running.length}</span>
+                </div>
+                {running.map((t) => row(t, { withPreview: true, showProject: true }))}
+              </section>
+            )}
+
+            {p.groupMode === 'project' && filter === 'all' && doneThreads.length > 0 && (
+              <section class="side-sec done-sec">
+                <div class="side-label">
+                  <span>刚完成 · {doneThreads.length}</span>
+                  <button type="button" class="link-btn" onClick={p.onSeenAll}>
+                    全部已读
+                  </button>
+                </div>
+                {doneThreads.map((t) => row(t, { withPreview: true, showProject: true }))}
               </section>
             )}
 
@@ -958,8 +990,8 @@ export function Sidebar(p: Props) {
                   </div>
                 ) : (
                   <div class="status-shelves">
-                    {statusShelf('attention', '需要你处理', statusBuckets.att, 'need', {
-                      action: statusBuckets.att.some((t) => t.needs === 'done' || t.needs === 'failed')
+                    {statusShelf('attention', statusBuckets.urg.some((t) => t.needs === 'failed') ? '需要你处理' : '需要确认', statusBuckets.urg, 'need', {
+                      action: statusBuckets.urg.some((t) => t.needs === 'failed')
                         ? { label: '全部已读', onClick: p.onSeenAll }
                         : undefined,
                     })}
@@ -972,6 +1004,9 @@ export function Sidebar(p: Props) {
                               onClick: () => p.onRequestBatchEnd(statusRunEndable, '结束运行中的对话'),
                             }
                           : undefined,
+                    })}
+                    {statusShelf('done', '刚完成', statusBuckets.don, 'done', {
+                      action: { label: '全部已读', onClick: p.onSeenAll },
                     })}
                     {statusShelf('open', '已打开', statusBuckets.opn, 'open', {
                       action:

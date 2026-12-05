@@ -1,0 +1,309 @@
+/* Regression checks for thread categorization, ordering, and read-state transitions across console and classic web. */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import esbuild from '../web-app/node_modules/esbuild/lib/main.js';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const bundled = await esbuild.build({
+  entryPoints: [path.join(root, 'web-app/src/runtime/threads.ts')],
+  bundle: true,
+  format: 'esm',
+  write: false,
+  platform: 'neutral',
+});
+const code = bundled.outputFiles[0].text;
+const mod = await import('data:text/javascript;base64,' + Buffer.from(code, 'utf8').toString('base64'));
+const { buildThreads, loadSeen, saveSeen, DONE_MAX_AGE_MS } = mod;
+
+const NOW = 1_750_000_000_000;
+const device = {
+  online: true,
+  enabled: true,
+  environment_id: '0123456789abcdef0123456789abcdef',
+  workspaces: ['alpha', 'beta'],
+  tools: ['claude', 'codex'],
+};
+
+// 1. Retained idle Codex Desktop sessions (now: false, status: 'waiting') must never flood "已完成" on fresh login.
+{
+  const records = Array.from({ length: 12 }, (_, i) => ({
+    id: `019a0000-0000-7000-8000-0000000000${String(i).padStart(2, '0')}`,
+    tool: 'codex',
+    dir: 'alpha',
+    folder: '',
+    title: `旧桌面对话 ${i}`,
+    updated: NOW - (i + 1) * 3600_000,
+    live: true,
+    now: false,
+    status: 'waiting',
+    origin: 'Codex 桌面版',
+    transport: 'codex-desktop',
+    reach: ['say'],
+  }));
+  const model = buildThreads(device, [], records, {}, {}, NOW);
+  assert.equal(model.done.length, 0, 'retained Codex Desktop idle conversations must not enter done');
+  assert.equal(model.urgent.length, 0, 'retained Codex Desktop idle conversations must not enter urgent');
+  assert.equal(model.running.length, 0, 'retained Codex Desktop idle conversations must not enter running');
+  assert.equal(model.open.length, 12, 'retained Codex Desktop idle conversations belong in open');
+}
+
+// 2. Codex Desktop ready channel (transport === 'codex-desktop', status === 'waiting') does not pretend to be done,
+// while a genuine active hook waiting reply does, and clears once seen.
+{
+  const records = [
+    {
+      id: '11111111-1111-1111-1111-111111111111',
+      tool: 'codex',
+      dir: 'alpha',
+      folder: '',
+      title: '桌面版就绪对话',
+      updated: NOW - 60_000,
+      live: true,
+      now: true,
+      status: 'waiting',
+      origin: 'Codex 桌面版',
+      transport: 'codex-desktop',
+      reach: ['say'],
+    },
+    {
+      id: '22222222-2222-2222-2222-222222222222',
+      tool: 'claude',
+      dir: 'alpha',
+      folder: '',
+      title: '钩子等待回复',
+      updated: NOW - 60_000,
+      live: true,
+      now: true,
+      status: 'waiting',
+      origin: '命令行',
+      transport: 'hook',
+      reach: ['say'],
+    },
+  ];
+  const m1 = buildThreads(device, [], records, {}, {}, NOW);
+  assert.deepEqual(m1.done.map((t) => t.title), ['钩子等待回复']);
+  assert.deepEqual(m1.open.map((t) => t.title), ['桌面版就绪对话']);
+  const m2 = buildThreads(device, [], records, { 'claude:22222222-2222-2222-2222-222222222222': NOW }, {}, NOW);
+  assert.equal(m2.done.length, 0, 'marking hook waiting thread seen clears done');
+}
+
+// 3. Running tasks always rank above done/failed, and projects with running tasks rank above projects with only done.
+{
+  const terminals = [
+    {
+      id: 'a'.repeat(32),
+      tool: 'claude',
+      dir: 'alpha',
+      folder: '',
+      title: '已完成对话',
+      state: 'running',
+      phase: 'idle',
+      done: true,
+      created: NOW - 5_000,
+      phase_at: NOW - 1_000,
+      seq: 1,
+    },
+    {
+      id: 'b'.repeat(32),
+      tool: 'codex',
+      dir: 'beta',
+      folder: '',
+      title: '进行中对话',
+      state: 'running',
+      phase: 'busy',
+      created: NOW - 10_000,
+      phase_at: NOW - 2_000,
+      seq: 1,
+    },
+    {
+      id: 'c'.repeat(32),
+      tool: 'claude',
+      dir: 'alpha',
+      folder: '',
+      title: '同项目进行中',
+      state: 'running',
+      phase: 'busy',
+      created: NOW - 10_000,
+      phase_at: NOW - 3_000,
+      seq: 1,
+    },
+    {
+      id: 'd'.repeat(32),
+      tool: 'claude',
+      dir: 'beta',
+      folder: '',
+      title: '待确认对话',
+      state: 'running',
+      phase: 'confirm',
+      ask: '允许执行命令？',
+      created: NOW - 10_000,
+      phase_at: NOW - 4_000,
+      seq: 1,
+    },
+  ];
+  const m = buildThreads(device, terminals, [], {}, {}, NOW);
+  assert.deepEqual(
+    m.all.map((t) => t.title),
+    ['待确认对话', '进行中对话', '同项目进行中', '已完成对话'],
+    'confirm -> running -> done order',
+  );
+  // In a single project (alpha), running sorts ahead of done.
+  const alpha = m.projects.find((p) => p.name === 'alpha');
+  assert.deepEqual(alpha.threads.map((t) => t.title), ['同项目进行中', '已完成对话']);
+
+  // Project with running work ranks above project with only done work.
+  const mProj = buildThreads(
+    device,
+    [terminals[0], terminals[1]],
+    [],
+    {},
+    {},
+    NOW,
+  );
+  assert.deepEqual(mProj.projects.map((p) => p.name), ['beta', 'alpha']);
+}
+
+// 4. Read-state durability: key migration t:<id> -> <tool>:<session>, relay seen_at, and 24h staleness cutoff.
+{
+  const tid = 'e'.repeat(32);
+  const sid = '33333333-3333-3333-3333-333333333333';
+  const term = {
+    id: tid,
+    tool: 'claude',
+    dir: 'alpha',
+    folder: '',
+    title: '命名后的对话',
+    state: 'running',
+    phase: 'idle',
+    done: true,
+    session: sid,
+    created: NOW - 20_000,
+    phase_at: NOW - 5_000,
+    seq: 2,
+  };
+  // Seen recorded under old key `t:<tid>` before session was assigned still clears done.
+  const mMigrated = buildThreads(device, [term], [], { [`t:${tid}`]: NOW - 4_000 }, {}, NOW);
+  assert.equal(mMigrated.done.length, 0, 'seen under t:<terminalId> carries over after session id arrives');
+  assert.equal(mMigrated.open.length, 1);
+
+  // Relay seen_at >= phase_at clears done even with empty client seen map.
+  const mServerSeen = buildThreads(device, [{ ...term, seen_at: NOW - 5_000 }], [], {}, {}, NOW);
+  assert.equal(mServerSeen.done.length, 0, 'server seen_at clears done on fresh login');
+  assert.equal(mServerSeen.open.length, 1);
+
+  // Old done terminal (> 24h) does not flood done on fresh login.
+  const mStale = buildThreads(
+    device,
+    [{ ...term, created: NOW - DONE_MAX_AGE_MS - 60_000, phase_at: NOW - DONE_MAX_AGE_MS - 1_000 }],
+    [],
+    {},
+    {},
+    NOW,
+  );
+  assert.equal(mStale.done.length, 0, 'stale done terminal >24h falls back to open');
+  assert.equal(mStale.open.length, 1);
+}
+
+// 5. Routine background-restart closed terminals are not treated as urgent errors, and newer saved records clear old errors.
+{
+  const sid = '44444444-4444-4444-4444-444444444444';
+  const terminals = [
+    {
+      id: '1'.repeat(32),
+      tool: 'claude',
+      dir: 'alpha',
+      folder: '',
+      title: '重启关闭的终端',
+      state: 'closed',
+      phase: 'ended',
+      error: '电脑后台已重启，请从历史对话恢复',
+      created: NOW - 60_000,
+      phase_at: NOW - 30_000,
+      seq: 1,
+    },
+    {
+      id: '2'.repeat(32),
+      tool: 'codex',
+      dir: 'alpha',
+      folder: '',
+      title: '曾经出错但后来继续过',
+      state: 'closed',
+      phase: 'failed',
+      exit_code: 1,
+      session: sid,
+      created: NOW - 120_000,
+      phase_at: NOW - 100_000,
+      seq: 1,
+    },
+    {
+      id: '3'.repeat(32),
+      tool: 'codex',
+      dir: 'alpha',
+      folder: '',
+      title: '刚出错的终端',
+      state: 'closed',
+      phase: 'failed',
+      exit_code: 2,
+      created: NOW - 20_000,
+      phase_at: NOW - 10_000,
+      seq: 1,
+    },
+  ];
+  const records = [
+    {
+      id: sid,
+      tool: 'codex',
+      dir: 'alpha',
+      folder: '',
+      title: '曾经出错但后来继续过',
+      updated: NOW - 10_000,
+      live: false,
+    },
+  ];
+  const m = buildThreads(device, terminals, records, {}, {}, NOW);
+  assert.deepEqual(m.urgent.map((t) => t.title), ['刚出错的终端']);
+  assert.equal(m.done.length, 0);
+}
+
+// 6. saveSeen evicts by lowest timestamp (not insertion order) and merges with native bridge.
+{
+  const store = new Map();
+  let nativeSaved = '';
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  globalThis.RemoteCliNative = {
+    seenMap: () => JSON.stringify({ 't:from-native': NOW }),
+    saveSeenMap: (json) => { nativeSaved = json; },
+  };
+  const big = { 't:hot-old-key': NOW + 999 };
+  for (let i = 0; i < 420; i++) big[`t:item-${i}`] = NOW - 1000 + i;
+  saveSeen(big, device.environment_id);
+  const loaded = loadSeen(device.environment_id);
+  assert.equal(loaded['t:hot-old-key'], NOW + 999, 'recently updated old key must survive eviction');
+  assert.equal(loaded['t:from-native'], NOW, 'native seenMap merges across route origins');
+  assert.ok(nativeSaved.includes('t:hot-old-key'), 'saveSeen syncs back to native bridge');
+  assert.equal(loaded['t:item-0'], undefined, 'oldest timestamp entries are evicted first');
+}
+
+// 7. Classic web ordering and chat seen guards.
+{
+  const html = fs.readFileSync(path.join(root, 'web/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
+  const chatJs = fs.readFileSync(path.join(root, 'web/chat/chat.js'), 'utf8');
+  const companionJs = fs.readFileSync(path.join(root, 'web/terminal/companion.js'), 'utf8');
+  assert.ok(html.indexOf('id="active"') < html.indexOf('id="unseen"'), 'classic web places #active above #unseen');
+  assert.ok(html.indexOf('id="active"') < html.indexOf('id="replies"'), 'classic web places #active above #replies');
+  assert.match(appJs, /markTerminalsSeen\(/, 'classic web marks terminals seen on open and clear-all');
+  assert.doesNotMatch(appJs, /seen\(\)\[t\.id\] !== t\.phase_at/, 'classic web must not use strict != timestamp check');
+  assert.match(chatJs, /function markSeen\(\)/, 'web/chat/chat.js must mark opened chat terminals seen');
+  assert.match(chatJs, /action: 'seen'/, 'web/chat/chat.js must notify relay action=seen');
+  assert.doesNotMatch(companionJs, /seen\[t\.id\] !== t\.phase_at/, 'companion.js must use monotonic seen check');
+}
+
+console.log('console_threads_check: all 7 suites passed');

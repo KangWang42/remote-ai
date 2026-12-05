@@ -4,15 +4,23 @@
   'use strict';
   const id = new URLSearchParams(location.search).get('id') || '';
   const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', opencode: 'OpenCode', qoder: 'Qoder', cline: 'Cline', pi: 'Pi', shell: '终端' };
-  const PHASE = { confirm: ['等你确认', 0], done: ['已完成', 1], busy: ['正在执行', 2], starting: ['正在启动', 3], idle: ['等待输入', 4] };
+  const PHASE = { confirm: ['等你确认', 0], busy: ['正在执行', 1], starting: ['正在启动', 2], done: ['已完成', 3], idle: ['等待输入', 4] };
+  const DONE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
   const load = () => { try { return JSON.parse(localStorage.getItem('rcli-seen') || '{}') || {}; } catch (error) { return {}; } };
   const save = map => { try { localStorage.setItem('rcli-seen', JSON.stringify(map)); } catch (error) { /* private window */ } };
   const native = window.RemoteCliNative || null;
-  let data = null, timer = 0, dismissed = '';
+  let data = null, timer = 0, dismissed = '', lastAck = '';
 
   function phaseOf(t, seen) {
     const phase = t.phase || (t.state === 'starting' ? 'starting' : t.status === 'busy' ? 'busy' : 'idle');
-    return phase === 'idle' && t.done && seen[t.id] !== t.phase_at ? 'done' : phase;
+    if ((phase === 'idle' && t.done) || phase === 'done') {
+      const at = Number(t.phase_at) || 0;
+      const ack = Math.max(Number(seen[t.id]) || 0, Number(t.seen_at) || 0);
+      const fresh = at <= 1e12 || (Date.now() - at) <= DONE_MAX_AGE_MS;
+      return fresh && (at > 0 ? ack < at : ack <= 0) ? 'done' : 'idle';
+    }
+    return phase;
   }
   function others() {
     const seen = load();
@@ -70,12 +78,27 @@
         data = await reply.json();
         // What is on screen now counts as seen: this terminal is no longer "done" in the lists.
         const mine = (data.terminals || []).find(t => t.id === id), seen = load();
-        if (mine && mine.phase_at && seen[id] !== mine.phase_at) {
-          seen[id] = mine.phase_at;
-          if (native && native.seen) native.seen(id, String(mine.phase_at));      // the app's workbench keeps the same record
-          const alive = new Set((data.terminals || []).map(t => t.id));
-          Object.keys(seen).forEach(key => { if (!alive.has(key)) delete seen[key]; });
-          save(seen);
+        if (mine) {
+          const phaseAt = Number(mine.phase_at) || 0;
+          const stamp = Math.max(phaseAt, Number(mine.created) || 0, Date.now());
+          if ((Number(seen[id]) || 0) < stamp) {
+            seen[id] = stamp;
+            if (native && native.seen) native.seen(id, String(Math.floor(stamp)));      // the app's workbench keeps the same record
+            const alive = new Set((data.terminals || []).map(t => t.id));
+            Object.keys(seen).forEach(key => { if (!alive.has(key)) delete seen[key]; });
+            save(seen);
+          }
+          const ackKey = id + ':' + phaseAt;
+          if ((mine.done || mine.phase === 'done') && lastAck !== ackKey) {
+            lastAck = ackKey;
+            fetch('../api/terminal', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(Object.assign({ id: newId(), action: 'seen', terminal: id }, phaseAt > 0 ? { at: Math.floor(phaseAt) } : {})),
+              keepalive: true
+            }).catch(() => {});
+          }
         }
         drawBar();
         count = others().length;

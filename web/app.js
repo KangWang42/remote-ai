@@ -239,15 +239,64 @@
 
   // ---- what a task is doing
   // A terminal you have looked at since it finished is "waiting"; one you have not is "done".
-  function seen() { try { return JSON.parse(saved('seen', '{}')) || {}; } catch (error) { return {}; } }
+  const DONE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  function seen() {
+    let map = {};
+    try { const parsed = JSON.parse(saved('seen', '{}')); if (parsed && typeof parsed === 'object') map = Object.assign({}, parsed); } catch (error) { /* ignore */ }
+    if (native && native.seenMap) {
+      try {
+        const extra = JSON.parse(native.seenMap() || '{}');
+        if (extra && typeof extra === 'object') {
+          Object.keys(extra).forEach(k => {
+            const v = Number(extra[k]);
+            if (Number.isFinite(v) && v > 0) map[k] = Math.max(Number(map[k]) || 0, v);
+          });
+        }
+      } catch (error) { /* ignore */ }
+    }
+    return map;
+  }
+  function saveSeen(map) {
+    const entries = Object.entries(map).filter(([, v]) => Number.isFinite(Number(v)) && Number(v) > 0)
+      .map(([k, v]) => [k, Number(v)]);
+    const trimmed = entries.length > 400 ? Object.fromEntries(entries.sort((a, b) => a[1] - b[1]).slice(-300)) : Object.fromEntries(entries);
+    keep('seen', JSON.stringify(trimmed));
+  }
+  function markTerminalsSeen(list) {
+    const targets = (list || []).filter(t => t && typeof t.id === 'string' && /^[a-f0-9]{16,32}$/.test(t.id));
+    if (!targets.length) return;
+    const map = seen(), now = Date.now(), ids = [];
+    let changed = false;
+    targets.forEach(t => {
+      const phaseAt = Number(t.phase_at) || 0;
+      const stamp = Math.max(phaseAt, Number(t.created) || 0, now);
+      if (stamp > (Number(map[t.id]) || 0)) { map[t.id] = stamp; changed = true; }
+      if (native && native.seen) native.seen(t.id, String(Math.floor(stamp)));
+      if (t.done || t.phase === 'done') {
+        t.done = false;
+        t.seen_at = Math.max(Number(t.seen_at) || 0, phaseAt || Number(t.created) || 0);
+      }
+      ids.push(t.id);
+    });
+    if (changed) saveSeen(map);
+    const body = targets.length === 1
+      ? Object.assign({ id: newId(), action: 'seen', terminal: targets[0].id }, Number(targets[0].phase_at) > 0 ? { at: Math.floor(Number(targets[0].phase_at)) } : {})
+      : { id: newId(), action: 'seen', terminals: ids.slice(0, 200) };
+    fetch('api/terminal', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive: true }).catch(() => {});
+  }
   function phaseOf(t) {
     // A terminal that has ended is never shown as working, whatever phase it was last recorded in.
     if (t.state !== 'running' && t.state !== 'starting') return t.phase === 'failed' ? 'failed' : 'ended';
     const phase = t.phase || (t.state === 'starting' ? 'starting' : t.status === 'busy' ? 'busy' : 'idle');
-    if (phase === 'idle' && t.done && seen()[t.id] !== t.phase_at) return 'done';
+    if ((phase === 'idle' && t.done) || phase === 'done') {
+      const at = Number(t.phase_at) || 0;
+      const ack = Math.max(Number(seen()[t.id]) || 0, Number(t.seen_at) || 0);
+      const fresh = at <= 1e12 || (Date.now() - at) <= DONE_MAX_AGE_MS;
+      return fresh && (at > 0 ? ack < at : ack <= 0) ? 'done' : 'idle';
+    }
     return phase;
   }
-  const PHASE = { confirm: ['等你确认', 0], done: ['已完成', 1], waiting: ['等你的消息', 1], busy: ['正在执行', 2], starting: ['正在启动', 3], idle: ['等待输入', 4], stopped: ['已停下', 5], ended: ['已结束', 8], failed: ['异常退出', 7] };
+  const PHASE = { confirm: ['等你确认', 0], busy: ['正在执行', 1], starting: ['正在启动', 2], waiting: ['等你的消息', 3], done: ['已完成', 4], idle: ['等待输入', 5], stopped: ['已停下', 6], failed: ['异常退出', 7], ended: ['已结束', 8] };
   // A conversation that a program on the computer has open, where its tool tells of it (docs/PROTOCOL.md, `reach`):
   // it stands in the lists like a terminal, by how it stands. '' for one whose tool tells nothing.
   const reachPhase = s => !Array.isArray(s.reach) ? '' : s.status === 'confirm' ? 'confirm' : s.status === 'waiting' ? 'waiting' : s.status === 'busy' ? 'busy' : 'stopped';
@@ -343,6 +392,8 @@
   let wantedTeam = startParams.get('do') === 'team' && /^[a-f0-9]{16,32}$/.test(startParams.get('item') || '') ? startParams.get('item') : '';
   // A terminal's page; for one that runs a conversation through its tool's structured mode, the conversation's (chat/).
   function open(terminal, form, extra) {
+    const found = data && (data.terminals || []).find(t => t.id === terminal);
+    markTerminalsSeen([found || { id: terminal }]);
     let url = (form === 'chat' ? 'chat/' : 'terminal/') + '?id=' + encodeURIComponent(terminal) + (fromBench ? '&from=bench' : '');
     if (extra && extra.team) {
       url += '&team=' + encodeURIComponent(extra.team);
@@ -1614,6 +1665,10 @@
         show($('replies').querySelector('ul'), replies, tick);
         $('unseen').hidden = !unseen.length;
         show($('unseen').querySelector('ul'), unseen, tick);
+        if ($('unseen-clear')) {
+          $('unseen-clear').hidden = !unseen.length;
+          $('unseen-clear').onclick = () => { markTerminalsSeen(unseen.map(x => x.t).filter(Boolean)); draw(); };
+        }
         $('pinned').hidden = !pinned.length;
         show($('pinned-list'), pinned, tick);
         $('pinned-summary').textContent = pinned.length + ' 个';

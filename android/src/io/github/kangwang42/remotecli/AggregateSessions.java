@@ -28,6 +28,7 @@ final class AggregateSessions {
         /** A terminal of the phone's that runs a conversation through its tool's structured mode (form "chat"): a conversation, shown as one. */
         boolean chat;
         final long at;
+        long seenAt;
         final String id, project, title, tool, state, phase, status, host, attached, session;
         String said = "";       // one line of what a running terminal last said; changes often and is left out of signatures
         /**
@@ -134,11 +135,15 @@ final class AggregateSessions {
          * waits for a message from the phone), busy or stopped. seen maps a terminal to the phase change the user has already looked at:
          * finished work is "done" until then, as in the pages.
          */
+        static final long DONE_MAX_AGE_MS = 24L * 60 * 60 * 1000;
         String kind(Map<String, Long> seen) {
+            return kind(seen, System.currentTimeMillis());
+        }
+        String kind(Map<String, Long> seen, long now) {
             if (team) return teamKind(state, teamPhase, teamConfirm);
             if (!terminal) {
                 if (!live) return "history";
-                if (!now) return "held";
+                if (!this.now) return "held";
                 if (reached) return "confirm".equals(status) ? "confirm" : "waiting".equals(status) ? "waiting" : "busy".equals(status) ? "busy" : "stopped";
                 if ("shared".equals(host)) return "locked";
                 if ("remote".equals(host)) return "remote";
@@ -149,9 +154,14 @@ final class AggregateSessions {
             if ("starting".equals(state)) return "starting";
             if (!running()) return "ended";
             String value = phase.isEmpty() ? ("busy".equals(status) ? "busy" : "idle") : phase;
-            if ("confirm".equals(value) || "busy".equals(value) || "done".equals(value) || "starting".equals(value)) return value;
+            if ("confirm".equals(value) || "busy".equals(value) || "starting".equals(value)) return value;
+            boolean finished = done || "done".equals(value);
+            if (!finished) return "idle";
             Long looked = seen == null ? null : seen.get(id);
-            return done && (looked == null || looked != at) ? "done" : "idle";
+            long ack = Math.max(looked == null ? 0L : looked, seenAt);
+            boolean fresh = at <= 1_000_000_000_000L || now <= 0L || (now - at) <= DONE_MAX_AGE_MS;
+            boolean unread = fresh && (at > 0L ? ack < at : ack <= 0L);
+            return unread ? "done" : "idle";
         }
         String label() { return AggregateSessions.label(kind(null)); }
         int rank() { return AggregateSessions.rank(kind(null)); }
@@ -240,10 +250,10 @@ final class AggregateSessions {
     /** What needs the user comes first, in the order the pages use. */
     static int rank(String kind) {
         if ("confirm".equals(kind) || "team-choose".equals(kind)) return 0;
-        if ("done".equals(kind)) return 1;
-        if ("waiting".equals(kind)) return 2;
-        if ("busy".equals(kind) || activeTeam(kind)) return 3;
-        if ("starting".equals(kind)) return 4;
+        if ("busy".equals(kind) || activeTeam(kind)) return 1;
+        if ("starting".equals(kind)) return 2;
+        if ("waiting".equals(kind)) return 3;
+        if ("done".equals(kind)) return 4;
         if ("idle".equals(kind) || "team-paused".equals(kind)) return 5;
         if ("stopped".equals(kind)) return 6;
         if ("pc-busy".equals(kind)) return 7;

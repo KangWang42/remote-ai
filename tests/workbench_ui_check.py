@@ -11,7 +11,8 @@ activity = (ROOT / "android/src/io/github/kangwang42/remotecli/MainActivity.java
 app_pages = (ROOT / "android/src/io/github/kangwang42/remotecli/AppPages.java").read_text(encoding="utf-8")
 
 assert "RECENT = 2" in workbench, "the aggregate recent list must start with two conversations"
-assert 'getBoolean("fold-" + section, true)' in workbench, "active and recent sections must start folded"
+assert 'getBoolean("fold-" + section, !"active".equals(section))' in workbench, "running section starts expanded while opened and recent start folded"
+assert workbench.index('"正在运行"') < workbench.index('"刚完成 · 未看"'), "running tasks must render above unread completions"
 assert "kit.title(entry.shownTitle()" in workbench and "kit.title(project.name" in workbench, "aggregate titles must use the multi-line view"
 assert "view.setMaxLines(2)" in kit, "the title view must retain two lines before ellipsis"
 assert "TALKS = 16" in workbench, "project drawer must show 16 conversations by default"

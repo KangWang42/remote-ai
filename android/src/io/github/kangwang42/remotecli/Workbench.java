@@ -181,41 +181,99 @@ final class Workbench {
         recentOpen = state.getBoolean("recent");
     }
 
-    // ---- which finished work the user has already looked at: {address: {terminal: phase change}}
+    // ---- which finished work the user has already looked at: {record-key: {terminal: phase change}}
     private JSONObject seenAll() {
         if (seen == null) try { seen = new JSONObject(activity.prefs.getString("seen", "{}")); } catch (Exception broken) { seen = new JSONObject(); }
         return seen;
     }
+    /** Stable bucket key for a computer's read marks: record ID survives line/route switches, falling back to URL. */
+    private String seenKey(String url) {
+        JSONArray list = activity.computers();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item == null || !url.equals(item.optString("url"))) continue;
+            String id = item.optString("id");
+            if (!id.isEmpty()) return "id:" + id;
+        }
+        return url;
+    }
     private Map<String, Long> seen(String url) {
         Map<String, Long> map = new HashMap<>();
-        JSONObject one = seenAll().optJSONObject(url);
-        if (one != null) for (java.util.Iterator<String> keys = one.keys(); keys.hasNext(); ) { String key = keys.next(); map.put(key, one.optLong(key)); }
+        String key = seenKey(url);
+        JSONObject all = seenAll();
+        JSONObject one = all.optJSONObject(key);
+        if (one != null) for (java.util.Iterator<String> keys = one.keys(); keys.hasNext(); ) { String k = keys.next(); map.put(k, one.optLong(k)); }
+        if (!key.equals(url)) {
+            JSONObject legacy = all.optJSONObject(url);
+            if (legacy != null) {
+                try {
+                    if (one == null) all.put(key, one = new JSONObject());
+                    for (java.util.Iterator<String> keys = legacy.keys(); keys.hasNext(); ) {
+                        String k = keys.next();
+                        long v = Math.max(one.optLong(k), legacy.optLong(k));
+                        one.put(k, v);
+                        map.put(k, v);
+                    }
+                    all.remove(url);
+                    activity.prefs.edit().putString("seen", all.toString()).apply();
+                } catch (Exception ignored) { }
+            }
+        }
         return map;
     }
-    /** Called when a terminal is opened here, and by the terminal page while it is on screen. */
+    /** Called when a terminal is opened here, and by the terminal/chat page while it is on screen. */
     void markSeen(String url, String id, long at) {
-        if (at <= 0 || id == null || !id.matches("[a-f0-9]{16,32}")) return;
+        if (id == null || !id.matches("[a-f0-9]{16,32}")) return;
+        long effective = at > 0 ? at : System.currentTimeMillis();
+        String key = seenKey(url);
         try {
-            JSONObject one = seenAll().optJSONObject(url);
-            if (one == null) seenAll().put(url, one = new JSONObject());
-            if (one.optLong(id) == at) return;
-            one.put(id, at);
+            JSONObject one = seenAll().optJSONObject(key);
+            if (one == null) seenAll().put(key, one = new JSONObject());
+            if (effective <= one.optLong(id)) return;
+            one.put(id, effective);
             activity.prefs.edit().putString("seen", seenAll().toString()).apply();
         } catch (Exception ignored) { }
     }
+    /** Best-effort server-side read acknowledgement (`action: "seen"`), ignored silently on older relays. */
+    private void syncSeen(String url, List<String> ids, long at) {
+        if (ids == null || ids.isEmpty()) return;
+        final List<String> targets = new ArrayList<>();
+        for (String id : ids) if (id != null && id.matches("[a-f0-9]{32}")) targets.add(id);
+        if (targets.isEmpty()) return;
+        activity.net.execute(() -> {
+            try {
+                JSONObject op = new JSONObject()
+                    .put("id", UUID.randomUUID().toString().replace("-", ""))
+                    .put("action", "seen");
+                if (targets.size() == 1) {
+                    op.put("terminal", targets.get(0));
+                    if (at > 0) op.put("at", at);
+                } else {
+                    JSONArray arr = new JSONArray();
+                    for (int i = 0; i < Math.min(200, targets.size()); i++) arr.put(targets.get(i));
+                    op.put("terminals", arr);
+                }
+                postWithFailover(url, "/api/terminal", op, 6000);
+            } catch (Exception ignored) { }
+        });
+    }
     /** Forgets terminals that no longer exist, and computers that were removed. */
     private void prune(String url, Set<String> alive) {
-        JSONObject one = seenAll().optJSONObject(url);
+        String key = seenKey(url);
+        JSONObject one = seenAll().optJSONObject(key);
         if (one == null) return;
         List<String> gone = new ArrayList<>();
-        for (java.util.Iterator<String> keys = one.keys(); keys.hasNext(); ) { String key = keys.next(); if (!alive.contains(key)) gone.add(key); }
+        for (java.util.Iterator<String> keys = one.keys(); keys.hasNext(); ) { String k = keys.next(); if (!alive.contains(k)) gone.add(k); }
         if (gone.isEmpty()) return;
-        for (String key : gone) one.remove(key);
+        for (String k : gone) one.remove(k);
         activity.prefs.edit().putString("seen", seenAll().toString()).apply();
     }
-    void forget(String url) {
+    void forget(String url) { forget(url, ""); }
+    void forget(String url, String recordId) {
         snapshots.remove(url); expanded.remove(url); collapsed.remove(url);
-        if (seenAll().remove(url) != null) activity.prefs.edit().putString("seen", seenAll().toString()).apply();
+        boolean changed = seenAll().remove(url) != null;
+        if (recordId != null && !recordId.isEmpty() && seenAll().remove("id:" + recordId) != null) changed = true;
+        if (changed) activity.prefs.edit().putString("seen", seenAll().toString()).apply();
     }
 
     // ---- the screens: 任务, or 项目
@@ -479,7 +537,7 @@ final class Workbench {
         return row;
     }
     // A folded section stays folded the next time the app is opened.
-    private boolean folded(String section) { return activity.prefs.getBoolean("fold-" + section, true); }
+    private boolean folded(String section) { return activity.prefs.getBoolean("fold-" + section, !"active".equals(section)); }
     private void fold(String section) { activity.prefs.edit().putBoolean("fold-" + section, !folded(section)).apply(); draw(); }
     private void addComputer() {
         kit.sheet("添加电脑", "", new String[]{"扫码添加", "手动输入地址"}, new String[]{"对准电脑端窗口里的二维码", "填写电脑端窗口里显示的地址和密码"}, -1,
@@ -596,6 +654,7 @@ final class Workbench {
                     entry.optString("phase"), entry.optString("status"), entry.optBoolean("live"),
                     entry.optString("host"), entry.optString("terminal"), entry.optString("session"),
                     entry.optBoolean("done"), entry.optLong("phase_at"));
+                made.seenAt = terminal ? entry.optLong("seen_at") : 0L;
                 made.said = entry.optString(terminal ? "said" : "last");
                 JSONObject organized = entry.optJSONObject("organize");
                 if (organized != null) {
@@ -859,13 +918,15 @@ final class Workbench {
         boolean showOpened = focusState.isEmpty() || "opened".equals(focusState);
         if (showNeeds) {
             heroSection(attention, "等你确认", board.needs.size() + " 个", board.needs, board.needs.size(), several, null);
-            groupedSection(attention, "等你回复", board.replies.size() + " 个", board.replies, board.replies.size(), several, null, null);
-            Object[] clearUnseen = board.unseen.size() > 0 ? new Object[]{"全部标为已读", (Runnable) () -> markAllUnseen(board.unseen)} : null;
-            groupedSection(attention, "刚完成 · 未看", board.unseen.size() + " 个", board.unseen, board.unseen.size(), several, null, clearUnseen);
         }
         if (showActive) {
             heroSection(attention, "正在运行", board.active.size() + " 个", board.active, TASKS, several, "active");
             if (!folded("active") && board.active.size() > TASKS) attention.addView(kit.text("另外 " + (board.active.size() - TASKS) + " 个在各自的项目里。", 12.5f, kit.MUTED), kit.below(8));
+        }
+        if (showNeeds) {
+            groupedSection(attention, "等你回复", board.replies.size() + " 个", board.replies, board.replies.size(), several, null, null);
+            Object[] clearUnseen = board.unseen.size() > 0 ? new Object[]{"全部标为已读", (Runnable) () -> markAllUnseen(board.unseen)} : null;
+            groupedSection(attention, "刚完成 · 未看", board.unseen.size() + " 个", board.unseen, board.unseen.size(), several, null, clearUnseen);
         }
         if (showOpened) {
             groupedSection(attention, "已打开", "等待输入的排在前面", board.opened, TASKS, several, "opened", null);
@@ -1272,6 +1333,7 @@ final class Workbench {
             return;
         }
         markSeen(task.url, entry.id, entry.at);
+        if (entry.done || "done".equals(task.kind)) syncSeen(task.url, Collections.singletonList(entry.id), entry.at);
         activity.openTerminal(task.url, entry.id, entry.chat);
     }
 
@@ -1503,9 +1565,15 @@ final class Workbench {
 
     private void markAllUnseen(List<AggregateSessions.Thing> unseen) {
         if (unseen == null || unseen.isEmpty()) return;
+        Map<String, List<String>> byUrl = new HashMap<>();
         for (AggregateSessions.Thing task : unseen) {
-            if (task.entry.terminal) markSeen(task.url, task.entry.id, task.entry.at > 0 ? task.entry.at : System.currentTimeMillis());
+            if (!task.entry.terminal) continue;
+            markSeen(task.url, task.entry.id, task.entry.at > 0 ? task.entry.at : System.currentTimeMillis());
+            List<String> ids = byUrl.get(task.url);
+            if (ids == null) byUrl.put(task.url, ids = new ArrayList<>());
+            ids.add(task.entry.id);
         }
+        for (Map.Entry<String, List<String>> entry : byUrl.entrySet()) syncSeen(entry.getKey(), entry.getValue(), 0L);
         android.widget.Toast.makeText(activity, "已将 " + unseen.size() + " 个完成提醒标为已读", android.widget.Toast.LENGTH_SHORT).show();
         draw();
     }
@@ -1983,6 +2051,7 @@ final class Workbench {
             if (entry.team) { activity.together(url, "team", entry.id); return; }
             if (!entry.terminal) { activity.openSession(url, entry.project, entry.id); return; }
             markSeen(url, entry.id, entry.at);
+            if (entry.done || "done".equals(kind)) syncSeen(url, Collections.singletonList(entry.id), entry.at);
             activity.openTerminal(url, entry.id, entry.chat);
         });
         return row;

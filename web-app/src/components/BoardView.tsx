@@ -29,14 +29,14 @@ export function BoardView({ model, onOpen, onNew, onChanged, onToast }: Props) {
   const [pickingMore, setPickingMore] = useState(false);
 
   const activeThreads = useMemo(
-    () => [...model.attention, ...model.running, ...model.open],
-    [model.attention, model.running, model.open],
+    () => [...model.urgent, ...model.running, ...model.done, ...model.open],
+    [model.urgent, model.running, model.done, model.open],
   );
 
   const visible = useMemo(() => {
     const base =
       scope === 'working'
-        ? [...model.attention, ...model.running]
+        ? [...model.urgent, ...model.running, ...model.done]
         : scope === 'open'
           ? model.open
           : activeThreads;
@@ -45,7 +45,7 @@ export function BoardView({ model, onOpen, onNew, onChanged, onToast }: Props) {
       .map((k) => model.byKey.get(k))
       .filter((t): t is Thread => Boolean(t && !seen.has(t.key)));
     return [...base, ...extras];
-  }, [scope, activeThreads, model.attention, model.running, model.open, model.byKey, pinnedKeys]);
+  }, [scope, activeThreads, model.urgent, model.running, model.done, model.open, model.byKey, pinnedKeys]);
 
   const recentSaved = useMemo(
     () => model.saved.filter((t) => !pinnedKeys.includes(t.key)).slice(0, 6),
