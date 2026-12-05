@@ -236,7 +236,7 @@ class Pure(unittest.TestCase):
         self.assertEqual(written, [agent.OSC7501_QUERY_REPLY])
         live.add_pending("\x1b]7501;state=working\x1b\\")
         self.assertEqual(live.status, "busy")
-        live.add_pending("\x1b]7501;state=blocked:kind=permission:message=Allow%20rm\x07")
+        live.add_pending("\x1b]7501;state=blocked:kind=permission:msg=QWxsb3cgcm0=\x07")
         self.assertEqual(live.status, "confirm")
         self.assertEqual(live.osc_status.ask, "Allow rm")
         live.add_pending("\x1b]7501;state=done\x07")
