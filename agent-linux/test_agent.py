@@ -227,6 +227,21 @@ class Pure(unittest.TestCase):
         self.assertLessEqual(live.pending_bytes, agent.PENDING_BYTES + 100000)
         self.assertLess(len(live.pending), 40)
 
+    def test_osc_7501_status_and_probe_on_live_pending(self):
+        live = agent.Live.__new__(agent.Live)
+        live.lock, live.pending, live.pending_bytes = threading.Lock(), [], 0
+        written = []
+        live.write = written.append
+        live.add_pending("\x1b]7501;?\x07")
+        self.assertEqual(written, [agent.OSC7501_QUERY_REPLY])
+        live.add_pending("\x1b]7501;state=working\x1b\\")
+        self.assertEqual(live.status, "busy")
+        live.add_pending("\x1b]7501;state=blocked:kind=permission:message=Allow%20rm\x07")
+        self.assertEqual(live.status, "confirm")
+        self.assertEqual(live.osc_status.ask, "Allow rm")
+        live.add_pending("\x1b]7501;state=done\x07")
+        self.assertEqual(live.status, "idle")
+
     def test_a_reply_that_is_not_an_object_is_nothing(self):
         self.assertEqual(agent.reply_object(b"[]"), {})
         self.assertEqual(agent.reply_object(b"null"), {})

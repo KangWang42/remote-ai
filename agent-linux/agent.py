@@ -2451,6 +2451,8 @@ class Osc7501Scanner:
         return False
 
     def feed(self, text):
+        if self._mode == 0 and "\x1b" not in text:
+            return False
         probed = False
         for ch in text:
             if self._mode == 0:
@@ -2571,9 +2573,13 @@ class Live:
         on, off = text.rfind("\x1b[?2004h"), text.rfind("\x1b[?2004l")
         if on >= 0 or off >= 0:
             self.brackets = on > off
-        probed = self.osc_status.feed(text)
-        if self.osc_status.status:
-            self.status = self.osc_status.status
+        osc = getattr(self, "osc_status", None)
+        if osc is None:
+            osc = Osc7501Scanner()
+            self.osc_status = osc
+        probed = osc.feed(text)
+        if osc.status:
+            self.status = osc.status
         self.last_out_at = time.monotonic()
         with self.lock:
             self.pending.append(text)
