@@ -396,6 +396,15 @@ export function canTakeOver(t: Thread): Ability {
   return t.record?.can_takeover ? yes : no(t.record?.takeover_reason || '无法确认是哪个程序打开了它');
 }
 
+/** Whether sending a message can seamlessly take over an idle external CLI into a Remote AI chat. */
+export function canAutoTakeOver(t: Thread, features?: string[]): boolean {
+  if (t.runtime !== 'elsewhere') return false;
+  if (canSay(t).ok) return false;
+  if (t.busy || t.needs === 'confirm') return false;
+  if (!t.record?.can_takeover || t.record?.ask) return false;
+  return isChatTool(t.tool, features);
+}
+
 export function canHandOff(t: Thread, features: string[]): Ability {
   if (!features.includes('work')) return no('电脑端版本较旧，请更新');
   if (!t.session) return no('发一条消息后才能交接');

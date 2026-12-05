@@ -123,7 +123,7 @@ export async function resume(t: Thread, as: 'chat' | 'screen', text = ''): Promi
 }
 
 /** Ends the computer's own program that has it open and goes on with it here as a chat. */
-export async function takeOver(t: Thread, text = ''): Promise<string> {
+export async function takeOver(t: Thread, text = '', features?: string[]): Promise<string> {
   const started = await terminalOp({
     action: 'start',
     tool: t.tool,
@@ -131,7 +131,7 @@ export async function takeOver(t: Thread, text = ''): Promise<string> {
     ...(t.project === '' && t.folder ? { folder: t.folder } : {}),
     session: t.session,
     takeover: true,
-    ...(isChatTool(t.tool) ? { form: 'chat' } : {}),
+    ...(isChatTool(t.tool, features) ? { form: 'chat' } : {}),
     ...(text ? { text } : {}),
   });
   return started.terminal;

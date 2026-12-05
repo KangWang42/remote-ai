@@ -789,7 +789,7 @@ export function App() {
       split={isSplit}
       onMenu={(e) => showMenu(threadMenu(t), e)}
       onReopen={(to) => reopenThread(t, to)}
-      onTakeOver={async (text) => openTerminal(await act.takeOver(t, text))}
+      onTakeOver={async (text) => openTerminal(await act.takeOver(t, text, features))}
       onHandOff={() => setHandoff(t.key)}
       onHandedTo={(terminal) => {
         openTerminal(terminal);

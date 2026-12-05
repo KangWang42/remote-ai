@@ -160,6 +160,28 @@ class RelayClientAdapterTests(unittest.TestCase):
             started = self.r.command({"id": f"f{idx:015x}", "action": "start", "tool": tool, "dir": "demo", "session": sid, "takeover": True}, now=1002)
             self.assertEqual(started["state"], "queued", tool)
 
+        # Atomic send-to-takeover (`form="chat"`, `takeover=True`, `text=...`) works for idle external chat sessions
+        self.r.agent({
+            "info": {"instance": "a" * 32, "enabled": True, "workspaces": ["demo"], "tools": ["agy", "opencode"], "features": ["chat", "chat-agy", "chat-opencode"]},
+            "terminals": [],
+            "sessions": [
+                {"id": "f10723ef-084e-4cc3-82b2-f3f9bf9f7af5", "tool": "agy", "dir": "demo", "title": "LSF task",
+                 "updated": 1700000005000, "live": True, "status": "idle", "can_takeover": True, "ownership_known": True, "host": "cli", "origin": "Positron"},
+                {"id": "ses_outside0123456789", "tool": "opencode", "dir": "", "folder": "E:\\outside\\proj", "title": "Outside task",
+                 "updated": 1700000006000, "live": True, "status": "idle", "can_takeover": True, "ownership_known": True, "host": "cli", "origin": "Orca"},
+            ],
+        }, now=1010)
+        res_agy = self.r.command({
+            "id": "a100000000000001", "action": "start", "tool": "agy", "dir": "demo",
+            "session": "f10723ef-084e-4cc3-82b2-f3f9bf9f7af5", "form": "chat", "takeover": True, "text": "继续分析",
+        }, now=1011)
+        self.assertEqual(res_agy["state"], "queued")
+        res_oc = self.r.command({
+            "id": "a100000000000002", "action": "start", "tool": "opencode", "dir": "",
+            "session": "ses_outside0123456789", "form": "chat", "takeover": True, "text": "继续检查",
+        }, now=1011)
+        self.assertEqual(res_oc["state"], "queued")
+
 
 class LinuxOsc7501Tests(unittest.TestCase):
     def _load_status_classes(self):

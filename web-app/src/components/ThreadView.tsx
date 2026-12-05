@@ -4,7 +4,7 @@ import { terminalEmbedUrl } from '../runtime/api';
 import { chatOutbox, usePending } from '../runtime/chatOutbox';
 import { buildConversationOutline } from '../runtime/composerHelpers';
 import { normalizeMs } from '../runtime/time';
-import { canReopen, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
+import { canAutoTakeOver, canReopen, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
 import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo } from '../runtime/types';
 import { BranchMenu } from './BranchMenu';
@@ -141,6 +141,7 @@ export function ThreadView(p: Props) {
   const say = canSay(t);
   const stop = canStop(t);
   const takeOver = canTakeOver(t);
+  const autoTakeOver = canAutoTakeOver(t, p.features);
   const meta = toolMeta(t.tool);
 
   const switchTo = async (to: 'chat' | 'screen') => {
@@ -184,7 +185,7 @@ export function ThreadView(p: Props) {
       </div>
     ) : null;
 
-  const composerDisabled = !say.ok ? say.why : '';
+  const composerDisabled = !say.ok && !autoTakeOver ? say.why : '';
   const canStopChat = stop.ok || t.runtime === 'chat';
   const queueMode = t.runtime === 'chat' && (working || phase === 'starting') && !stoppingNow;
 
@@ -454,7 +455,7 @@ export function ThreadView(p: Props) {
               }
             }}
           />
-          {t.runtime === 'elsewhere' && !say.ok && takeOver.ok && (
+          {t.runtime === 'elsewhere' && !say.ok && takeOver.ok && !autoTakeOver && (
             <div class="banner">
               <span>{say.why}</span>
               <button type="button" class="btn quiet small" onClick={() => p.onTakeOver().catch((e) => setProblem(e?.message || '接管失败'))}>
@@ -629,13 +630,15 @@ export function ThreadView(p: Props) {
             placeholder={
               pendingSwitch
                 ? `输入消息，发送后由 ${toolLabel(pendingSwitch.tool)} 继续`
-                : t.runtime === 'idle'
-                  ? `接着这段对话说点什么，${toolLabel(t.tool)} 会在这里继续`
-                  : stoppingNow
-                    ? '输入新指令，发送后会立即执行'
-                    : working
-                      ? '补充要求（可多条累计，或点“停止并发送”立即执行）'
-                      : '说点什么'
+                : autoTakeOver
+                  ? `直接输入并发送，将自动接管电脑上的空闲 ${toolLabel(t.tool)} 会话继续`
+                  : t.runtime === 'idle'
+                    ? `接着这段对话说点什么，${toolLabel(t.tool)} 会在这里继续`
+                    : stoppingNow
+                      ? '输入新指令，发送后会立即执行'
+                      : working
+                        ? '补充要求（可多条累计，或点“停止并发送”立即执行）'
+                        : '说点什么'
             }
             key={t.key}
             allowFiles={p.features.includes('file-attachments')}
@@ -665,6 +668,12 @@ export function ThreadView(p: Props) {
                 const nextTerm = await act.handover(t, pendingSwitch.tool, text, pendingSwitch.model, pendingSwitch.effort);
                 setPendingSwitch(null);
                 p.onHandedTo(nextTerm);
+                return;
+              }
+              if (autoTakeOver) {
+                if (pictures.length > 0) throw new Error('首次接管发送暂不支持附件，请先发文字');
+                await p.onTakeOver(text);
+                p.onChanged();
                 return;
               }
               if (t.runtime === 'chat' && t.terminal) {
