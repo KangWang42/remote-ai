@@ -196,6 +196,11 @@ export interface ChatMessageItem {
   status?: string;
   at?: number;
   askId?: string;
+  risk?: 'high' | 'normal';
+  riskReason?: string;
+  command?: string;
+  preview?: string;
+  failureKind?: string;
   options?: Array<{ id: string; label: string; detail?: string }>;
 }
 

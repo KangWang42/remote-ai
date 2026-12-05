@@ -1,5 +1,6 @@
 import { memo } from 'preact/compat';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { approvalDetailPreview } from '../runtime/composerHelpers';
 import type { ChatMessageItem, SessionAsk } from '../runtime/types';
 import { toolBadgeStyle, toolMeta } from '../runtime/types';
 import { MarkdownView } from './MarkdownView';
@@ -78,19 +79,34 @@ const TimelineRow = memo(function TimelineRow({
       </div>
     );
   } else if (item.role === 'ask') {
+    const highRisk = item.risk === 'high';
+    const preview = item.preview || approvalDetailPreview(item.text || '');
+    const hasMore = Boolean(preview && preview !== item.text);
+    const bodyText = hasMore && !expanded ? preview : item.text;
+    const opts = item.options || [];
     content = (
-      <div class="ask-card">
-        <div class="ask-title">{item.title || '等待确认'}</div>
-        <pre class="ask-body">{item.text}</pre>
+      <div class={`ask-card${highRisk ? ' is-risk' : ''}`}>
+        <div class="ask-head">
+          <div class="ask-title">{item.title || '等待确认'}</div>
+          {highRisk && <span class="ask-risk-badge">高风险命令</span>}
+        </div>
+        {highRisk && item.riskReason && <div class="ask-risk-note">{item.riskReason}</div>}
+        {bodyText && <pre class="ask-body">{bodyText}</pre>}
+        {hasMore && (
+          <button type="button" class="link-btn ask-more-btn" onClick={() => onToggleTool(item.id)}>
+            {expanded ? '收起完整内容' : '展开完整内容'}
+          </button>
+        )}
         <div class="ask-actions">
-          {(item.options || []).map((opt) => (
+          {opts.map((opt, optIdx) => (
             <button
               key={opt.id}
               type="button"
               class={opt.id === 'deny' ? 'danger-btn compact' : 'primary-btn compact'}
               onClick={() => onAnswer(item.askId || item.id, opt.id)}
             >
-              {opt.label}
+              <span>{opt.label}</span>
+              <kbd class="ask-kbd">{opt.id === 'deny' ? 'Esc' : optIdx + 1 <= 9 ? String(optIdx + 1) : ''}</kbd>
             </button>
           ))}
         </div>
@@ -299,6 +315,53 @@ export function VirtualTimeline({
     document.addEventListener('selectionchange', onSelectionChange);
     return () => document.removeEventListener('selectionchange', onSelectionChange);
   }, []);
+
+  // Keyboard shortcuts (`1`-`9` & `Esc`) for the latest active unanswered ask card when not typing in an input.
+  useEffect(() => {
+    const activeAsk = [...messages].reverse().find((m) => m.role === 'ask' && (m.options || []).length > 0);
+    if (!activeAsk && !sessionAsk) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (activeAsk) {
+        const opts = activeAsk.options || [];
+        if (e.key === 'Escape') {
+          const deny = opts.find((o) => o.id === 'deny');
+          if (deny) {
+            e.preventDefault();
+            onAnswer(activeAsk.askId || activeAsk.id, deny.id);
+          }
+          return;
+        }
+        if (/^[1-9]$/.test(e.key)) {
+          const idx = Number(e.key) - 1;
+          if (idx < opts.length) {
+            e.preventDefault();
+            onAnswer(activeAsk.askId || activeAsk.id, opts[idx].id);
+          }
+        }
+      } else if (sessionAsk) {
+        if (e.key === '1') {
+          e.preventDefault();
+          onAnswer(sessionAsk.id, 'allow');
+        } else if (e.key === 'Escape' || e.key === '2') {
+          e.preventDefault();
+          onAnswer(sessionAsk.id, 'deny');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [messages, sessionAsk, onAnswer]);
 
   const handleMeasure = useCallback((id: string, h: number) => {
     if (h <= 0) return;

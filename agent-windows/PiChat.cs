@@ -75,7 +75,7 @@ public sealed class PiChat : Chat {
             stopping = true;
             pending.Clear();
         }
-        CancelConfirmations();
+        WithdrawPendingAsks();
         SendCommand("abort", null);
     }
 

@@ -252,7 +252,7 @@ public class AcpChat : JsonRpcChat {
             queued.Clear();
             Notify("session/cancel", new Dictionary<string, object> { { "sessionId", Session } });
         }
-        CancelConfirmations();
+        WithdrawPendingAsks();
     }
 
     protected override void Notified(string method, object p) {

@@ -4,8 +4,8 @@
 (() => {
   'use strict';
   const STORAGE_KEY = 'rcli-team-defaults';
-  const TOOLS_ORDER = ['claude', 'codex', 'agy'];
-  const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI' };
+  const TOOLS_ORDER = ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi'];
+  const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro CLI', copilot: 'GitHub Copilot', pi: 'Pi' };
   const EFFORT_LABELS = {
     none: '无（none）',
     minimal: '极低（minimal）',

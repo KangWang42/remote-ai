@@ -960,6 +960,14 @@ a follow-up turn, so it does not hold the result either. The chat stays `busy` b
 `result` and the result of the follow-up turn. A requested Windows chat closure reports a normal exit,
 while an independent process exit retains the tool's exit code.
 
+Structured `ask` events may include optional metadata fields computed by `ApprovalDetail.Inspect`:
+- `risk`: `"high"` when the command requests disabling sandbox protection or matches high-risk shell patterns (recursive force delete, force Git push/reset, remote-script pipe execution, privileged/disk operations, or `DROP TABLE`/`DROP DATABASE`);
+- `risk_reason`: concise Chinese explanation shown alongside the high-risk badge;
+- `command`: extracted command text when the tool input is structured JSON;
+- `preview`: surrogate-safe bounded preview (at most 4 lines / 512 characters) when the full `text` is longer, allowing clients to collapse verbose prompts behind an expand toggle.
+
+Failed `turn` events (`end: "failed"`) sanitize ANSI escape sequences and redact leaked bearer/API tokens via `TurnFailures.FormatTurnError`, and may carry optional `failure_kind` (`auth`, `quota`, `rate_limit`, `context_limit`, `model_unavailable`, `network`, `not_found`, `process_crash`) alongside an actionable Chinese recovery hint in `error`.
+
 On Windows (`agent-windows/Peers.cs`), a chat can consult another installed chat-capable AI in the same project
 mid-turn through a per-conversation local MCP server (`remote_ai`, tool `ask_ai(tool, question, fresh?)`) bridged by
 `RemoteCliAgent.exe --mcp <pipe> <token>` over a named pipe (`RemoteCli.peers.<hash>`). For standalone project chats

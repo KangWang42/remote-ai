@@ -1,10 +1,49 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
-import { uploadAttachment } from '../runtime/api';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { listFiles, uploadAttachment } from '../runtime/api';
+import {
+  appendReturnedDraftText,
+  applyAutocompleteChoice,
+  deriveComposerAutocomplete,
+  type AutocompleteItem,
+} from '../runtime/composerHelpers';
+
+const projectFilesCache = new Map<string, string[]>();
+
+async function loadShallowProjectFiles(project: string): Promise<string[]> {
+  const cached = projectFilesCache.get(project);
+  if (cached) return cached;
+  const out: string[] = [];
+  const root = await listFiles(project, '');
+  const dirs: string[] = [];
+  for (const e of root.entries) {
+    if (!e.name || e.hidden || e.name === 'node_modules' || e.name === '.git' || e.name === 'dist' || e.name === 'build') continue;
+    if (e.dir) dirs.push(e.name);
+    else out.push(e.name);
+  }
+  const subDirs = dirs.slice(0, 12);
+  await Promise.all(
+    subDirs.map(async (dir) => {
+      try {
+        const sub = await listFiles(project, dir);
+        for (const e of sub.entries) {
+          if (!e.name || e.hidden) continue;
+          if (!e.dir) out.push(`${dir}/${e.name}`);
+        }
+      } catch {
+        // ignore unreadable subdirectory
+      }
+    }),
+  );
+  projectFilesCache.set(project, out);
+  return out;
+}
 
 interface Props {
   /** Drafts are kept per conversation under this key. */
   draftKey: string;
+  /** Project name used for `@` file mention autocomplete. */
+  project?: string;
   placeholder: string;
   /** Project receiving uploaded attachments. Empty when this conversation cannot take files. */
   attachmentDir: string;
@@ -16,8 +55,8 @@ interface Props {
   /** True while a stop request is in flight: new input dispatches right after stop. */
   stopping?: boolean;
   disabled?: string;
-  /** Text to put into the box, e.g. a cited file (changes when `nonce` does). */
-  insert?: { nonce: number; text: string } | null;
+  /** Text to put into the box, e.g. a cited file or recalled queued prompt (changes when `nonce` does). */
+  insert?: { nonce: number; text: string; mode?: 'cite' | 'return' } | null;
   onSend: (text: string, pictures: string[]) => Promise<void>;
   onStop: () => Promise<void>;
   onStopAndSend?: (text: string, pictures: string[]) => Promise<void>;
@@ -30,29 +69,91 @@ const MAX_ATTACHMENTS = 4;
 /** The box a message is written in: the words take the whole width, what is done with them sits under them. */
 export function Composer(p: Props) {
   const [text, setText] = useState('');
+  const [caret, setCaret] = useState(0);
   const [pictures, setPictures] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState('');
+  const [projectFiles, setProjectFiles] = useState<string[]>([]);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const [menuIdx, setMenuIdx] = useState(0);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const picker = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     try {
-      setText(sessionStorage.getItem(p.draftKey) || '');
+      const saved = sessionStorage.getItem(p.draftKey) || '';
+      setText(saved);
+      setCaret(saved.length);
     } catch {
       setText('');
+      setCaret(0);
     }
     setPictures([]);
     setNote('');
+    setDismissedKey(null);
+    setMenuIdx(0);
   }, [p.draftKey]);
+
+  // Lazily index shallow project files when the user types `@` in a project thread.
+  useEffect(() => {
+    if (!p.project) {
+      setProjectFiles([]);
+      return;
+    }
+    const cached = projectFilesCache.get(p.project);
+    if (cached) {
+      setProjectFiles(cached);
+      return;
+    }
+    if (!text.includes('@')) return;
+    let alive = true;
+    loadShallowProjectFiles(p.project)
+      .then((files) => {
+        if (alive) setProjectFiles(files);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [p.project, text.includes('@')]);
 
   useEffect(() => {
     if (!p.insert) return;
-    const next = text ? `${text.trimEnd()} ${p.insert.text} ` : `${p.insert.text} `;
+    const next =
+      p.insert.mode === 'return'
+        ? appendReturnedDraftText(text, p.insert.text)
+        : text
+          ? `${text.trimEnd()} ${p.insert.text} `
+          : `${p.insert.text} `;
     keep(next);
-    window.setTimeout(() => box.current?.focus(), 30);
+    setCaret(next.length);
+    window.setTimeout(() => {
+      box.current?.focus();
+      box.current?.setSelectionRange(next.length, next.length);
+    }, 30);
   }, [p.insert?.nonce]);
+
+  const autocomplete = useMemo(
+    () => deriveComposerAutocomplete(text, caret, projectFiles, dismissedKey),
+    [text, caret, projectFiles, dismissedKey],
+  );
+
+  useEffect(() => {
+    setMenuIdx(0);
+  }, [autocomplete.mode === 'none' ? '' : autocomplete.triggerKey, autocomplete.mode === 'none' ? '' : autocomplete.query]);
+
+  const pickAutocomplete = (item: AutocompleteItem) => {
+    if (autocomplete.mode === 'none') return;
+    const applied = applyAutocompleteChoice(text, caret, autocomplete.triggerStart, item);
+    keep(applied.text);
+    setCaret(applied.caret);
+    setDismissedKey(null);
+    window.setTimeout(() => {
+      box.current?.focus();
+      box.current?.setSelectionRange(applied.caret, applied.caret);
+    }, 10);
+  };
 
   useEffect(() => {
     const el = box.current;
@@ -133,15 +234,18 @@ export function Composer(p: Props) {
   };
 
   const hasDraft = Boolean(text.trim() || pictures.length > 0);
+  const canSteerNow = Boolean(p.busy && p.canStop && p.onStopAndSend && hasDraft);
   const hintText = uploading
     ? '正在上传附件…'
     : p.stopping
       ? '已请求停止 · 现在发送将立即执行新指令'
-      : p.queueMode
-        ? 'Enter 加入待发（本轮结束后合并一次发出）'
-        : p.busy
-          ? '可以继续补充'
-          : 'Enter 发送 · Shift+Enter 换行';
+      : canSteerNow
+        ? 'Enter 加入待发 · Ctrl+Enter 停止并发送'
+        : p.queueMode
+          ? 'Enter 加入待发（本轮结束后合并一次发出）'
+          : p.busy
+            ? '可以继续补充'
+            : 'Enter 发送 · Shift+Enter 换行 · / 命令 · @ 文件';
 
   return (
     <form
@@ -165,14 +269,74 @@ export function Composer(p: Props) {
         </div>
       )}
       <div class="composer-box">
+        {autocomplete.mode !== 'none' && (
+          <div class="composer-ac" role="listbox" aria-label={autocomplete.mode === 'slash' ? '快捷命令' : '引用项目文件'}>
+            <div class="composer-ac-head">
+              <span>{autocomplete.mode === 'slash' ? '命令' : '引用项目文件'}</span>
+              <span>↑↓ 选择 · Tab / Enter 插入 · Esc 关闭</span>
+            </div>
+            {autocomplete.items.map((item, idx) => (
+              <button
+                key={item.key}
+                type="button"
+                role="option"
+                aria-selected={idx === menuIdx}
+                class={`composer-ac-item${idx === menuIdx ? ' is-on' : ''}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pickAutocomplete(item);
+                }}
+              >
+                <span class="composer-ac-label">{item.label}</span>
+                {item.detail && <span class="composer-ac-detail">{item.detail}</span>}
+              </button>
+            ))}
+          </div>
+        )}
         <textarea
           ref={box}
           rows={1}
           value={text}
           placeholder={p.placeholder}
           disabled={Boolean(p.disabled) && !text}
-          onInput={(e) => keep((e.target as HTMLTextAreaElement).value)}
+          onInput={(e) => {
+            const el = e.target as HTMLTextAreaElement;
+            keep(el.value);
+            setCaret(el.selectionStart ?? el.value.length);
+            if (dismissedKey) setDismissedKey(null);
+          }}
+          onSelect={(e) => {
+            const el = e.target as HTMLTextAreaElement;
+            setCaret(el.selectionStart ?? el.value.length);
+          }}
           onKeyDown={(e) => {
+            if (autocomplete.mode !== 'none' && !e.isComposing) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setMenuIdx((i) => (i + 1) % autocomplete.items.length);
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setMenuIdx((i) => (i - 1 + autocomplete.items.length) % autocomplete.items.length);
+                return;
+              }
+              if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+                e.preventDefault();
+                pickAutocomplete(autocomplete.items[Math.min(menuIdx, autocomplete.items.length - 1)]);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setDismissedKey(autocomplete.triggerKey);
+                return;
+              }
+            }
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || e.altKey) && !e.isComposing && canSteerNow) {
+              e.preventDefault();
+              stopAndSend();
+              return;
+            }
             // (Enter that ends an input method's composition is the method's, not a send)
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
               e.preventDefault();

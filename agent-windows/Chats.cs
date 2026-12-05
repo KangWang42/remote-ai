@@ -286,6 +286,20 @@ public abstract class Chat : IRunning {
         }
         foreach (var cb in callbacks) try { cb("gone"); } catch (Exception) { }
     }
+    /// Withdraws every pending ask (both tool permission prompts and internal confirmations) when a turn is
+    /// cancelled, so an interrupted conversation never remains stuck in `confirm`.
+    protected void WithdrawPendingAsks() {
+        var callbacks = new List<Action<string>>();
+        lock (gate) {
+            foreach (var one in asks.Values.ToArray()) {
+                asks.Remove(one.Id);
+                Event(new Dictionary<string, object> { { "t", "answered" }, { "id", one.Id }, { "decision", "gone" } });
+                if (one.OnReply != null) callbacks.Add(one.OnReply);
+            }
+            if (asks.Count == 0 && Status == "confirm") State("busy");
+        }
+        foreach (var cb in callbacks) try { cb("gone"); } catch (Exception) { }
+    }
 
     // ---- the tool's program
     protected void Run(string launcher, string args, IDictionary<string, string> extraEnv = null, IEnumerable<string> scrubEnv = null) {
@@ -346,7 +360,8 @@ public abstract class Chat : IRunning {
             asks.Clear();
             bool midTurn = !disposed && (Status == "busy" || Status == "confirm");
             if (!disposed && exit.HasValue && exit.Value != 0) {
-                string err = "工具已退出（代码 " + exit.Value + "）" + (lastErrors.Length > 0 ? "：" + lastErrors : "");
+                string err = TurnFailures.FormatTurnError(lastErrors, exit.Value);
+                if (String.IsNullOrEmpty(err)) err = "工具已退出（代码 " + exit.Value + "）";
                 LastError = err;
                 Note(err);
             }
@@ -453,9 +468,18 @@ public abstract class Chat : IRunning {
     public event Action<string, string, string, string> AskedFor;
     protected void Note(string text) { Event(new Dictionary<string, object> { { "t", "note" }, { "text", text }, { "at", Now() } }); }
     protected void TurnEndedQuiet(string how, string error) {
-        LastError = error ?? "";
+        string shownError = error ?? "";
+        string failureKind = "";
+        if (how == "failed" && !String.IsNullOrEmpty(shownError)) {
+            var info = TurnFailures.Classify(shownError);
+            failureKind = info.Kind ?? "";
+            string formatted = TurnFailures.FormatTurnError(shownError);
+            if (!String.IsNullOrEmpty(formatted)) shownError = formatted;
+        }
+        LastError = shownError;
         var turn = new Dictionary<string, object> { { "t", "turn" }, { "end", how }, { "at", Now() } };
-        if (!String.IsNullOrEmpty(error)) turn["error"] = error;
+        if (!String.IsNullOrEmpty(shownError)) turn["error"] = shownError;
+        if (!String.IsNullOrEmpty(failureKind) && failureKind != "unknown") turn["failure_kind"] = failureKind;
         Event(turn);
         stopping = false;
     }
@@ -472,7 +496,9 @@ public abstract class Chat : IRunning {
         }
     }
     protected string Ask(object request, string kind, string title, string text, bool always, IList<string> choices = null, Action<string> onReply = null) {
-        var asked = new Asked { Id = Guid.NewGuid().ToString("N").Substring(0, 16), Request = request, Kind = kind, Text = (title + (text.Length > 0 ? "\n" + text : "")).Trim(), Always = always, OnReply = onReply };
+        var detail = ApprovalDetail.Inspect(kind, title, text);
+        string body = detail.Full;
+        var asked = new Asked { Id = Guid.NewGuid().ToString("N").Substring(0, 16), Request = request, Kind = kind, Text = (title + (body.Length > 0 ? "\n" + body : "")).Trim(), Always = always, OnReply = onReply };
         var options = new List<object>();
         if (choices != null && choices.Count > 0) {
             asked.Choices.AddRange(choices);
@@ -483,10 +509,17 @@ public abstract class Chat : IRunning {
         }
         options.Add(new Dictionary<string, object> { { "id", "deny" }, { "label", choices != null && choices.Count > 0 ? "不回答" : "拒绝" } });
         asks[asked.Id] = asked;
-        Event(new Dictionary<string, object> { { "t", "ask" }, { "id", asked.Id }, { "kind", kind }, { "title", title }, { "text", Cut(text, 4000) }, { "options", options } });
+        var ev = new Dictionary<string, object> { { "t", "ask" }, { "id", asked.Id }, { "kind", kind }, { "title", title }, { "text", Cut(body, 4000) }, { "options", options } };
+        if (detail.Risk == "high") {
+            ev["risk"] = "high";
+            if (!String.IsNullOrEmpty(detail.RiskReason)) ev["risk_reason"] = detail.RiskReason;
+        }
+        if (!String.IsNullOrEmpty(detail.Command)) ev["command"] = detail.Command;
+        if (!String.IsNullOrEmpty(detail.Preview)) ev["preview"] = detail.Preview;
+        Event(ev);
         State("confirm");
         var askedFor = AskedFor;
-        if (askedFor != null) { string aid = asked.Id, ak = kind ?? "", at = title ?? "", ax = text ?? ""; ThreadPool.QueueUserWorkItem(_ => { try { askedFor(aid, ak, at, ax); } catch (Exception) { } }); }
+        if (askedFor != null) { string aid = asked.Id, ak = kind ?? "", at = title ?? "", ax = body ?? ""; ThreadPool.QueueUserWorkItem(_ => { try { askedFor(aid, ak, at, ax); } catch (Exception) { } }); }
         return asked.Id;
     }
     void Spoken(string whole, string more = null) {

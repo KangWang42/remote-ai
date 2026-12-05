@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { terminalEmbedUrl } from '../runtime/api';
 import { chatOutbox, usePending } from '../runtime/chatOutbox';
+import { buildConversationOutline } from '../runtime/composerHelpers';
 import { normalizeMs } from '../runtime/time';
 import { canReopen, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
@@ -19,7 +20,7 @@ interface Props {
   device: DeviceInfo | null;
   inspectorOpen: boolean;
   terminalOpen: boolean;
-  insert?: { nonce: number; text: string } | null;
+  insert?: { nonce: number; text: string; mode?: 'cite' | 'return' } | null;
   split?: boolean;
   onMenu: (e: MouseEvent) => void;
   onReopen: (to: 'chat' | 'screen') => Promise<void>;
@@ -48,6 +49,7 @@ export function ThreadView(p: Props) {
   const since = normalizeMs(t.runtime === 'elsewhere' ? conv.asked : livePhase?.at || t.terminal?.phase_at);
   const working = phase === 'busy';
   const [searching, setSearching] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const [jump, setJump] = useState<{ index: number; nonce: number } | null>(null);
@@ -55,7 +57,7 @@ export function ThreadView(p: Props) {
   const [problem, setProblem] = useState('');
   const [stoppingNow, setStoppingNow] = useState(false);
   const [flushingNow, setFlushingNow] = useState(false);
-  const [recallInsert, setRecallInsert] = useState<{ nonce: number; text: string } | null>(null);
+  const [recallInsert, setRecallInsert] = useState<{ nonce: number; text: string; mode?: 'cite' | 'return' } | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
   const searchBox = useRef<HTMLInputElement | null>(null);
 
@@ -70,6 +72,7 @@ export function ThreadView(p: Props) {
 
   useEffect(() => {
     setSearching(false);
+    setOutlineOpen(false);
     setQuery('');
     setProblem('');
     setStoppingNow(false);
@@ -107,6 +110,8 @@ export function ThreadView(p: Props) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [t.key, t.runtime, p.split]);
+
+  const outline = useMemo(() => buildConversationOutline(conv.messages), [conv.messages]);
 
   const hits = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -224,7 +229,7 @@ export function ThreadView(p: Props) {
 
   const editPendingItem = (id: string, text: string) => {
     chatOutbox.remove(new Set([id]));
-    if (text) setRecallInsert({ nonce: Date.now(), text });
+    if (text) setRecallInsert({ nonce: Date.now(), text, mode: 'return' });
   };
 
   const headState =
@@ -270,6 +275,47 @@ export function ThreadView(p: Props) {
             </button>
           ) : (
             <>
+              {t.runtime !== 'screen' && outline.length >= 2 && (
+                <div class="outline-wrap">
+                  <button
+                    type="button"
+                    class={`btn quiet small${outlineOpen ? ' on' : ''}`}
+                    onClick={() => setOutlineOpen((v) => !v)}
+                    title={`对话大纲（共 ${outline.length} 轮提问）`}
+                  >
+                    大纲 {outline.length}
+                  </button>
+                  {outlineOpen && (
+                    <div class="outline-pop" role="menu" aria-label="对话大纲">
+                      <div class="outline-pop-head">
+                        <span>对话大纲 · {outline.length} 轮</span>
+                        <button type="button" class="link-btn" onClick={() => setOutlineOpen(false)}>
+                          关闭
+                        </button>
+                      </div>
+                      <div class="outline-pop-list">
+                        {outline.map((entry, idx) => (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            class="outline-item"
+                            onClick={() => {
+                              setJump({ index: entry.index, nonce: Date.now() });
+                              setOutlineOpen(false);
+                            }}
+                          >
+                            <span class="outline-idx">{idx + 1}</span>
+                            <span class="outline-body">
+                              <span class="outline-q">{entry.preview}</span>
+                              {entry.reply && <span class="outline-a">{entry.reply}</span>}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               {t.runtime !== 'screen' && (
                 <button
                   type="button"
@@ -573,6 +619,7 @@ export function ThreadView(p: Props) {
           )}
           <Composer
             draftKey={`rcli-draft:${t.key}`}
+            project={t.project}
             placeholder={
               pendingSwitch
                 ? `输入消息，发送后由 ${toolLabel(pendingSwitch.tool)} 继续`

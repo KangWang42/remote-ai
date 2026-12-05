@@ -85,7 +85,7 @@ export function App() {
   const [browse, setBrowse] = useState('');
   const [termOpen, setTermOpen] = useState(false);
   const [termFocus, setTermFocus] = useState('');
-  const [insert, setInsert] = useState<{ nonce: number; text: string } | null>(null);
+  const [insert, setInsert] = useState<{ nonce: number; text: string; mode?: 'cite' | 'return' } | null>(null);
 
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [handoff, setHandoff] = useState('');
@@ -841,7 +841,22 @@ export function App() {
       />
     );
   } else if (center.kind === 'diff') {
-    middle = <DiffView target={center.target} onClose={() => setCenter(current ? { kind: 'thread' } : { kind: 'home' })} />;
+    const returnThread = current || findThread(sel.key, sel.terminal);
+    middle = (
+      <DiffView
+        target={center.target}
+        onClose={() => setCenter(returnThread ? { kind: 'thread' } : { kind: 'home' })}
+        onSendReview={
+          returnThread
+            ? (formatted) => {
+                setInsert({ nonce: Date.now(), text: formatted, mode: 'return' });
+                setCenter({ kind: 'thread' });
+                say('已将审查批注填入输入框');
+              }
+            : undefined
+        }
+      />
+    );
   } else if (center.kind === 'file') {
     middle = (
       <main class="file-view">

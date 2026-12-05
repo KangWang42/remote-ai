@@ -13,8 +13,9 @@
 (() => {
   'use strict';
   const { ui } = window.RemoteSheet, { el } = ui;
-  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI' };
-  const SHORT = { claude: 'Claude', codex: 'Codex', agy: 'Agy' };
+  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro CLI', copilot: 'GitHub Copilot', pi: 'Pi' };
+  const SHORT = { claude: 'Claude', codex: 'Codex', agy: 'Agy', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro', copilot: 'Copilot', pi: 'Pi' };
+  const iconOf = tool => ['claude', 'codex', 'agy'].includes(tool) ? tool : 'spark';
   const tint = tool => ['claude', 'agy'].includes(tool) ? tool : 'codex';
 
   function page(work, conv, { reopen, stage, pending, busy }) {
@@ -66,7 +67,7 @@
                 disabled: !!state.going,
                 onclick: () => { state.viewTool = tool; p.refresh(); }
               },
-              el('span', { className: 'rs-agent-ico', html: ui.icon(tool, 18) }),
+              el('span', { className: 'rs-agent-ico', html: ui.icon(iconOf(tool), 18) }),
               el('span', { className: 'rs-agent-name', textContent: SHORT[tool] || tool }),
               q ? el('small', { className: 'rs-agent-quota', textContent: q }) : '');
             }));
@@ -105,7 +106,7 @@
           const activeCheck = id => (!pending || pending.tool === conv.tool) && id === currentModel;
           p.body.append(ui.section(TOOLS[conv.tool] || conv.tool, ui.group(
             ...models.map(item => ui.row({
-              icon: conv.tool, tint: tint(conv.tool), label: item.label,
+              icon: iconOf(conv.tool), tint: tint(conv.tool), label: item.label,
               value: going('model:' + item.id) || (item.isDefault ? '默认' : ''),
               checked: activeCheck(item.id), disabled: !!state.going, act: () => pick(item.id)
             })),
@@ -120,7 +121,7 @@
         if (state.member) {
           p.body.append(ui.section(TOOLS[activeTool] || activeTool, ui.group(
             ui.row({
-              icon: activeTool, tint: tint(activeTool), label: '在协作中交给 ' + (TOOLS[activeTool] || activeTool),
+              icon: iconOf(activeTool), tint: tint(activeTool), label: '在协作中交给 ' + (TOOLS[activeTool] || activeTool),
               detail: '由它接手当前协作成员的任务', go: () => work.handoff(p.sheet, conv)
             }))));
           return;
@@ -148,7 +149,7 @@
         const stagedHere = id => !!(pending && pending.tool === activeTool && (pending.model || '') === id);
         p.body.append(ui.section((TOOLS[activeTool] || activeTool) + (left(activeTool) ? ' · ' + left(activeTool) : ''), ui.group(
           ...models.map(item => ui.row({
-            icon: activeTool, tint: tint(activeTool), label: item.label,
+            icon: iconOf(activeTool), tint: tint(activeTool), label: item.label,
             value: going('to:' + activeTool) || (item.isDefault ? '默认' : ''),
             checked: stagedHere(item.id), disabled: !!state.going, act: () => pickOther(item.id)
           }))), note));

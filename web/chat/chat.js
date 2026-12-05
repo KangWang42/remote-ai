@@ -9,7 +9,9 @@
   const $ = id => document.getElementById(id);
   const native = window.RemoteCliNative || null;
   const bridge = () => window.ProjectTerminal;
-  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI' };
+  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro CLI', copilot: 'GitHub Copilot', pi: 'Pi' };
+  const CHAT_TOOLS = Object.keys(TOOLS);
+  const iconOf = tool => ['claude', 'codex', 'agy'].includes(tool) ? tool : 'spark';
   const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 
   // ---- the look: the app's, as on the list pages (app.js)
@@ -212,7 +214,7 @@
     let card = tasks.get(e.id);
     if (!card) {
       const tool = ['claude', 'codex', 'agy'].includes(e.tool) ? e.tool : '';
-      card = { node: el('button', { type: 'button', className: 'task' }), mark: el('span', { className: 'mark tool-' + tool, ariaHidden: 'true', html: icon(tool || 'spark', 16) }),
+      card = { node: el('button', { type: 'button', className: 'task' }), mark: el('span', { className: 'mark tool-' + (tool || 'codex'), ariaHidden: 'true', html: icon(iconOf(e.tool), 16) }),
         title: el('b'), line: el('span', { className: 'line' }), state: el('span', { className: 'state' }) };
       card.node.append(card.mark, el('span', { className: 'body' }, card.title, card.line), card.state, chev());
       tasks.set(e.id, card);
@@ -390,7 +392,7 @@
       else if (m.role === 'switch') {
         close();
         const t = m.tool || '';
-        const mark = ['claude', 'codex', 'agy'].includes(t) ? el('span', { className: 'switch-mark tool-' + t, html: icon(t, 14), ariaHidden: 'true' }) : '';
+        const mark = el('span', { className: 'switch-mark tool-' + (['claude', 'codex', 'agy'].includes(t) ? t : 'codex'), html: icon(iconOf(t), 14), ariaHidden: 'true' });
         box.append(el('p', { className: 'divide switch' }, mark, el('span', { textContent: '以下由 ' + (m.text || TOOLS[t] || t) + ' 继续' })));
       }
       else if (m.role === 'assistant') { const node = el('div', { className: 'text md' }); setText(node, m.text, false); box.append(node); if (m.text.trim()) words = { node, text: m.text }; }
@@ -439,6 +441,7 @@
 
   // ---- what it asks, above the box
   const answering = new Set();
+  const expandedAsks = new Set();
   function drawAsks() {
     const box = $('asks');
     box.replaceChildren(...Array.from(asks.values()).map(ask => {
@@ -451,7 +454,24 @@
           answers.querySelectorAll('button').forEach(b => { b.disabled = true; });
           bridge().send({ action: 'answer', ask: ask.id, decision: option.id });
         } })));
-      return el('div', { className: 'ask' }, el('b', { textContent: ask.title || '请确认' }), ask.text ? el('pre', { textContent: ask.text }) : '', answers);
+      const highRisk = ask.risk === 'high';
+      const head = el('div', { className: 'ask-head' },
+        el('b', { textContent: ask.title || '请确认' }),
+        highRisk ? el('span', { className: 'ask-risk', textContent: '高风险' }) : '');
+      const reason = highRisk && ask.risk_reason ? el('p', { className: 'ask-risk-note', textContent: ask.risk_reason }) : '';
+      const hasPreview = !!(ask.preview && ask.text && ask.preview !== ask.text);
+      const isExpanded = expandedAsks.has(ask.id);
+      const bodyText = hasPreview && !isExpanded ? ask.preview : (ask.text || '');
+      const toggle = hasPreview ? el('button', {
+        type: 'button', className: 'ask-more',
+        textContent: isExpanded ? '收起完整内容' : '展开完整内容',
+        onclick: () => {
+          if (expandedAsks.has(ask.id)) expandedAsks.delete(ask.id);
+          else expandedAsks.add(ask.id);
+          drawAsks();
+        }
+      }) : '';
+      return el('div', { className: 'ask' + (highRisk ? ' is-risk' : '') }, head, reason, bodyText ? el('pre', { textContent: bodyText }) : '', toggle, answers);
     }));
     box.hidden = !asks.size;
     stands();
@@ -488,7 +508,7 @@
   }
   function drawParams(ended) {
     const button = $('params-btn'), bar = $('switch-bar');
-    const baseTool = terminal && ['claude', 'codex', 'agy'].includes(terminal.tool) ? terminal.tool : '';
+    const baseTool = terminal && CHAT_TOOLS.includes(terminal.tool) ? terminal.tool : '';
     const tool = pendingSwitch && !ended ? pendingSwitch.tool : baseTool;
     button.hidden = !tool || ended;
     if (bar) {
@@ -497,18 +517,18 @@
       if (showBar) {
         const d = window.RemoteTeamDefaults;
         const mLabel = pendingSwitch.model ? (d ? d.modelLabel(pendingSwitch.tool, pendingSwitch.model, modelCatalog) : pendingSwitch.model) : '';
-        bar.className = 'tool-' + pendingSwitch.tool;
-        $('switch-bar-icon').innerHTML = icon(pendingSwitch.tool, 16);
+        bar.className = 'tool-' + (['claude', 'codex', 'agy'].includes(pendingSwitch.tool) ? pendingSwitch.tool : 'codex');
+        $('switch-bar-icon').innerHTML = icon(iconOf(pendingSwitch.tool), 16);
         $('switch-bar-text').textContent = '下一条由 ' + (TOOLS[pendingSwitch.tool] || pendingSwitch.tool) + (mLabel ? ' · ' + mLabel : '') + ' 继续';
       }
       box.placeholder = showBar ? '发消息，由 ' + (TOOLS[pendingSwitch.tool] || pendingSwitch.tool) + ' 继续' : '发消息';
     }
     if (button.hidden) return;
     const label = pendingSwitch ? ('下一条由 ' + (TOOLS[pendingSwitch.tool] || pendingSwitch.tool) + ' 继续') : paramsSummary();
-    button.className = 'tool-' + tool + (label || pendingSwitch ? ' custom' : '');
+    button.className = 'tool-' + (['claude', 'codex', 'agy'].includes(tool) ? tool : 'codex') + (label || pendingSwitch ? ' custom' : '');
     button.setAttribute('aria-label', (TOOLS[tool] || tool) + ' · ' + (label || '默认模型'));
     button.title = label || TOOLS[tool];
-    if (paramsDrawn !== tool) { $('params-icon').innerHTML = icon(tool, 18); paramsDrawn = tool; }
+    if (paramsDrawn !== tool) { $('params-icon').innerHTML = icon(iconOf(tool), 18); paramsDrawn = tool; }
   }
   function teamUrl(teamId) {
     const fromBench = new URLSearchParams(location.search).get('from') === 'bench';

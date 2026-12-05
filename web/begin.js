@@ -8,7 +8,8 @@
 (() => {
   'use strict';
   const page = window.RemoteCliPage, { $, el, ICON, TOOLS, api, newId, toast, openSheet } = page;
-  const APPS = { codex: 'Codex', claude: 'Claude', agy: 'Antigravity' };
+  const APPS = { codex: 'Codex', claude: 'Claude', agy: 'Antigravity', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro', copilot: 'Copilot', pi: 'Pi' };
+  const CHAT_ORDER = ['codex', 'claude', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi'];
   // what the computer offers: conversations (app) and terminals (term). Where the computer runs no
   // conversation of a tool, 应用 opens that tool's desktop app on the computer instead.
   const desktop = tool => page.has(tool + '-desktop-open');
@@ -22,8 +23,8 @@
     if (oldRelay && device.shell === 'PowerShell' && term.includes('shell') && !term.includes('agy')) {
       term.splice(term.indexOf('shell'), 0, viaShell);
     }
-    const chatApps = ['codex', 'claude', 'agy'].filter(tool => page.chatOk(tool));
-    return { app: chatApps.length ? chatApps : Object.keys(APPS).filter(tool => desktop(tool)), term };
+    const chatApps = CHAT_ORDER.filter(tool => page.chatOk(tool));
+    return { app: chatApps.length ? chatApps : ['codex', 'claude', 'agy'].filter(tool => desktop(tool)), term };
   }
   // a desktop app is named as one, beside the same tool's terminal
   function named(kind, tool) {
@@ -98,7 +99,7 @@
       let tool = '', kind = 'app', paramsOpen = false;
       const overrides = {};
       const maxMode = (data.device && data.device.max_mode) || '';
-      const configurable = t => ['claude', 'codex', 'agy'].includes(t) && (page.has('teams-models') || page.has('chat-params'));
+      const configurable = t => CHAT_ORDER.includes(t) && (page.has('teams-models') || page.has('chat-params'));
       const stateFor = t => {
         if (!overrides[t]) {
           const base = d ? d.savedParams(t, maxMode) : {};

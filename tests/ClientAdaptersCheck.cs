@@ -329,6 +329,46 @@ public static class ClientAdaptersCheck {
         Console.WriteLine("OK SharedServerPool");
     }
 
+    static void CheckTurnFailuresAndApprovalDetail() {
+        // TurnFailures: redaction + classification
+        string redacted = TurnFailures.Redact("\x1B[31mError\x1B[0m: Authorization Bearer sk-ant-1234567890abcdef123456 failed\nline2");
+        Require(!redacted.Contains("\x1B") && !redacted.Contains("sk-ant-1234567890"), "ANSI and secrets redacted");
+        Require(redacted.Contains("[REDACTED]"), "secret replaced with marker");
+
+        var auth = TurnFailures.Classify("HTTP 401 Unauthorized: invalid_api_key sk-proj-abcdefghijklmnop");
+        Require(auth.Kind == "auth" && auth.Summary.Contains("凭据"), "401 classified as auth");
+        string fmtAuth = TurnFailures.FormatTurnError("HTTP 401 Unauthorized: invalid_api_key sk-proj-abcdefghijklmnop");
+        Require(!fmtAuth.Contains("sk-proj-"), "formatted turn error keeps secret redacted");
+
+        var rl = TurnFailures.Classify("429 Too Many Requests: rate_limit exceeded");
+        Require(rl.Kind == "rate_limit", "429 classified as rate_limit");
+        var ctx = TurnFailures.Classify("maximum context length exceeded (too many tokens)");
+        Require(ctx.Kind == "context_limit", "context overflow classified");
+        var crash = TurnFailures.Classify("unexpected EOF", 137);
+        Require(crash.Kind == "process_crash" && crash.Summary.Contains("137"), "non-zero exit classified as process_crash");
+
+        // ApprovalDetail: JSON unpacking, high-risk detection, bounded preview
+        var safeJson = ApprovalDetail.Inspect("command", "Bash", "{\"command\":\"git status\",\"description\":\"Check status\"}");
+        Require(safeJson.Command == "git status" && safeJson.Risk == "normal", "safe JSON shell command parsed");
+        Require(safeJson.Full.Contains("git status") && safeJson.Full.Contains("Check status"), "description preserved");
+
+        var riskyJson = ApprovalDetail.Inspect("command", "Bash", "{\"command\":\"rm -rf /tmp/foo\",\"dangerouslyDisableSandbox\":true}");
+        Require(riskyJson.Risk == "high" && riskyJson.RiskReason.Contains("沙箱"), "sandbox opt-out flagged high risk");
+        Require(riskyJson.Command == "rm -rf /tmp/foo", "risky command extracted");
+
+        var rmRisk = ApprovalDetail.Inspect("command", "运行命令", "rm -rf ./build");
+        Require(rmRisk.Risk == "high" && rmRisk.RiskReason.Contains("删除"), "rm -rf flagged high risk");
+
+        var forcePush = ApprovalDetail.Inspect("command", "运行命令", "git push origin main --force");
+        Require(forcePush.Risk == "high" && forcePush.RiskReason.Contains("Git"), "git push --force flagged high risk");
+
+        var longText = "line1\nline2\nline3\nline4\nline5\nline6";
+        var longInfo = ApprovalDetail.Inspect("tool", "Edit", longText);
+        Require(longInfo.Preview.EndsWith("…") && !longInfo.Preview.Contains("line5"), "long approval detail clamped to 4-line preview");
+
+        Console.WriteLine("OK TurnFailures & ApprovalDetail");
+    }
+
     public static int Main(string[] args) {
         string tempRoot = args[0], acpStandin = args[1], piStandin = args[2], rpcStandin = args[3], dbPath = args[4];
         string workspace = Path.Combine(tempRoot, "ws");
@@ -339,6 +379,7 @@ public static class ClientAdaptersCheck {
         CheckTuiAdaptation();
         CheckToolsAndTranscripts(tempRoot);
         CheckQuotasAndForeignSqlite(tempRoot, dbPath);
+        CheckTurnFailuresAndApprovalDetail();
         CheckAcpDialectsLive(acpStandin, workspace);
         CheckPiChatLive(piStandin, workspace);
         CheckSharedServerPool(rpcStandin, workspace);

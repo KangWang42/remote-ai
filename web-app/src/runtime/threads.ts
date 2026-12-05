@@ -25,9 +25,11 @@ export const CHAT_TOOL_FEATURES: Record<string, string> = {
   pi: 'chat-pi',
 };
 
-export function isChatTool(tool: string, features: readonly string[]): boolean {
+export function isChatTool(tool: string, features?: readonly string[]): boolean {
   const req = CHAT_TOOL_FEATURES[tool];
-  return Boolean(req && features.includes('chat') && features.includes(req));
+  if (!req) return false;
+  if (!features) return true;
+  return features.includes('chat') && features.includes(req);
 }
 
 export type Runtime = 'chat' | 'screen' | 'elsewhere' | 'idle';
@@ -351,7 +353,7 @@ const no = (why: string): Ability => ({ ok: false, why });
 export function canSay(t: Thread): Ability {
   if (t.runtime === 'chat') return t.needs === 'confirm' ? no('先回答它的确认请求') : yes;
   if (t.runtime === 'screen') return no('在终端里直接输入');
-  if (t.runtime === 'idle') return ['claude', 'codex', 'agy'].includes(t.tool) ? yes : no('这个工具只能在终端里继续');
+  if (t.runtime === 'idle') return isChatTool(t.tool) ? yes : no('这个工具只能在终端里继续');
   const s = t.record;
   const ways = s?.ways || {};
   const reach = Array.isArray(s?.reach) ? s!.reach! : [];
