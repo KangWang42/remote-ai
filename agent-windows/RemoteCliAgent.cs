@@ -391,15 +391,21 @@ public sealed class TerminalAgent {
             var empty = new List<List<Dictionary<string, object>>>();
             for (int k = 0; k < kv.Value; k++) empty.Add(new List<Dictionary<string, object>>());
             try {
-                string file = ConversationFile(t, s, root);
-                if (file == null) { visitsByKey[kv.Key] = empty; moreByKey[kv.Key] = false; continue; }
-                var said = Said(file, t);
+                Dictionary<string, object> said;
+                if (t == "opencode") {
+                    said = externalSessions.ReadOpenCodeTranscript(s, "");
+                } else {
+                    string file = ConversationFile(t, s, root);
+                    if (file == null) { visitsByKey[kv.Key] = empty; moreByKey[kv.Key] = false; continue; }
+                    said = Said(file, t);
+                }
                 var raw = (List<Dictionary<string, object>>)said["messages"];
                 bool rawMore = (bool)said["more"];
                 visitsByKey[kv.Key] = RemoteCli.Handovers.SplitVisits(raw, kv.Value, firstAt[kv.Key] > 0, rawMore);
                 moreByKey[kv.Key] = rawMore;
             } catch (IOException) { visitsByKey[kv.Key] = empty; moreByKey[kv.Key] = false; }
             catch (UnauthorizedAccessException) { visitsByKey[kv.Key] = empty; moreByKey[kv.Key] = false; }
+            catch (ArgumentException) { visitsByKey[kv.Key] = empty; moreByKey[kv.Key] = false; }
         }
         var sliced = new List<List<Dictionary<string, object>>>(turns.Count);
         for (int i = 0; i < turns.Count; i++) {
@@ -1255,6 +1261,7 @@ public sealed class TerminalAgent {
     readonly Dictionary<string, TitleCache> titles = new Dictionary<string, TitleCache>();
     readonly CodexSessions codexSessions = new CodexSessions();
     readonly AgySessions agySessions = new AgySessions();
+    readonly ExternalSessions externalSessions = new ExternalSessions();
     readonly Dictionary<string, string> codexFolders = new Dictionary<string, string>();
     Dictionary<string, string> codexNames = new Dictionary<string, string>();
     long codexNamesStamp;
@@ -1373,10 +1380,15 @@ public sealed class TerminalAgent {
         ScanClaude(dirs, running, parents, found, ownerCounts, note);
         ScanCodex(dirs, running, parents, found, note);
         ScanAgy(dirs, running, parents, found, note);
+        ScanExternal(dirs, running, parents, found, note);
         foreach (SessionInfo held in found.Where(s => s.Live)) {
-            int count;
-            held.MultipleOwners = held.Tool == "claude" && ownerCounts.TryGetValue(held.Id, out count) && count > 1;
-            if (held.MultipleOwners) { held.CanTakeover = false; held.TakeoverReason = ClaudeSessions.MultipleReason; }
+            if (held.Tool == "claude") {
+                int count;
+                held.MultipleOwners = ownerCounts.TryGetValue(held.Id, out count) && count > 1;
+                if (held.MultipleOwners) { held.CanTakeover = false; held.TakeoverReason = ClaudeSessions.MultipleReason; }
+            } else if (held.MultipleOwners) {
+                held.CanTakeover = false;
+            }
             held.Now = InUse(held.Host, held.Origin, ObservedStatus(held, Reach.Of(held.Tool, held.Id)), null, held.Updated, DateTime.UtcNow);
         }
         // Associate a phone terminal only with the verified writer process in its own process tree.
@@ -1599,6 +1611,49 @@ public sealed class TerminalAgent {
                 Named = item.Named, Created = item.Created, Updated = item.Updated, Live = live, Host = live ? "shared" : "",
                 OwnershipKnown = true, Status = live ? state.Status : "", TakeoverReason = "请在 Antigravity 桌面版关闭这段对话" });
         }
+    }
+    void ScanExternal(Dictionary<string, string> dirs, LiveTerminal[] running, Dictionary<int, int> parents, List<SessionInfo> found, Action<string, string, DateTime, bool, string> note) {
+        try {
+            foreach (var item in externalSessions.Scan(dirs, parents)) {
+                var owner = item.Owner;
+                bool live = owner != null && owner.Live;
+                LiveTerminal phoneOwner = live && owner.Pid > 0
+                    ? running.FirstOrDefault(t => !t.Pty.Closed && SessionOrigin.Descends(owner.Pid, new[] { t.Pty.Id }, parents))
+                    : null;
+                if (phoneOwner != null) {
+                    if (phoneOwner.Session.Length == 0) phoneOwner.Session = item.Id;
+                    if (!String.IsNullOrEmpty(owner.Status)) ObservePtyHookStatus(phoneOwner, owner.Status);
+                }
+                bool external = live && phoneOwner == null;
+                string origin = external ? owner.Origin : "";
+                string kind = external ? Folders.Held(origin, Folders.Terminal) : Folders.Terminal;
+                string folder = ExternalSessions.NormalizeFolder(item.Folder);
+                string dir = folder.Length > 0 ? dirs.Where(d => SamePath(d.Value, folder)).Select(d => d.Key).FirstOrDefault() : null;
+                if (folder.Length > 0) note(folder, item.Tool, item.Created, external, kind);
+                if (dir == null) {
+                    bool taken = running.Any(t => t.Tool == item.Tool && String.Equals(t.Session, item.Id, StringComparison.OrdinalIgnoreCase) && t.Folder.Length > 0 && !t.Pty.Closed);
+                    if ((external || taken) && Elsewhere(folder)) {
+                        found.Add(new SessionInfo {
+                            Id = item.Id, Tool = item.Tool, Dir = "", Folder = folder, Kind = kind,
+                            Title = item.Title, Named = item.Named, Updated = item.Updated, Created = item.Created,
+                            Live = external, Host = external ? owner.Host : "", Origin = origin,
+                            Status = external ? owner.Status : "", OwnershipKnown = owner == null || owner.Known,
+                            CanTakeover = external && owner.CanTakeover, MultipleOwners = external && owner.MultipleOwners,
+                            TakeoverReason = external ? owner.Reason : "", Same = ""
+                        });
+                    }
+                    continue;
+                }
+                found.Add(new SessionInfo {
+                    Id = item.Id, Tool = item.Tool, Dir = dir, Kind = kind,
+                    Title = item.Title, Named = item.Named, Updated = item.Updated, Created = item.Created,
+                    Live = external, Host = external ? owner.Host : "", Origin = origin,
+                    Status = external ? owner.Status : "", OwnershipKnown = owner == null || owner.Known,
+                    CanTakeover = external && owner.CanTakeover, MultipleOwners = external && owner.MultipleOwners,
+                    TakeoverReason = external ? owner.Reason : "", Same = item.Same
+                });
+            }
+        } catch { }
     }
     // A program says once that it draws on the alternate screen, reads the mouse or takes pasted text in brackets.
     // When the output that said so is dropped from the history kept here, the switch is remembered, in the order
@@ -1846,6 +1901,12 @@ public sealed class TerminalAgent {
                 if (!read.ContainsKey("ask")) read["ask"] = AgyAsk(AgyState(saved));
                 return read;
             }
+            if (tool == "opencode") {
+                var read = externalSessions.ReadOpenCodeTranscript(session, Get(op, "since"));
+                read["title"] = title;
+                read["status"] = ObservedStatus(saved, Reach.Of(tool, session));
+                return read;
+            }
             string file = ConversationFile(tool, session, root);
             if (file == null && !Tool.Named(tool).Converses) {
                 return new Dictionary<string, object> {
@@ -1854,7 +1915,9 @@ public sealed class TerminalAgent {
                     { "unsupported", true }
                 };
             }
-            if (file == null && tool == "claude" && saved.Live && ClaudeSessions.LiveSessions().Any(owner => owner.Session == session && SamePath(root, owner.Dir)))
+            if (file == null && saved.Live && (
+                (tool == "claude" && ClaudeSessions.LiveSessions().Any(owner => owner.Session == session && SamePath(root, owner.Dir)))
+                || (tool != "claude" && Tool.Named(tool).Open(session))))
                 return new Dictionary<string, object> { { "messages", new object[0] }, { "more", false }, { "stamp", "0.0" },
                     { "title", title }, { "status", WaysOf(saved, Reach.Of(tool, session)).Status } };
             if (file == null) throw new FileNotFoundException();
@@ -2392,16 +2455,17 @@ public sealed class TerminalAgent {
                 // Put away (Removal.cs): only one this computer listed, of a project, that no program has open and no
                 // terminal of the phone's runs. What its owner said of it (pinned, hidden) goes with it.
                 string session = Get(op, "session"), tool = Get(op, "tool"), root;
-                var gone = sessions.FirstOrDefault(s => s.Id == session && s.Tool == tool);
-                if (gone == null || !Regex.IsMatch(session, Uuid) || !AllDirs(prefs).TryGetValue(gone.Dir, out root)) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
-                if (gone.Live || terminals.Values.Any(t => t.Session == session && !t.Pty.Closed)) throw new InvalidOperationException("这段对话正开着，请先结束它再删除");
+                var gone = sessions.FirstOrDefault(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool);
+                Tool deleteKind = Tool.Of(tool);
+                if (gone == null || deleteKind == null || !deleteKind.ValidSession(session) || !AllDirs(prefs).TryGetValue(gone.Dir, out root)) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
+                if (gone.Live || terminals.Values.Any(t => String.Equals(t.Session, session, StringComparison.OrdinalIgnoreCase) && !t.Pty.Closed)) throw new InvalidOperationException("这段对话正开着，请先结束它再删除");
                 try {
-                    Tool.Named(tool).Remove(session, root, FindTool(tool));
+                    deleteKind.Remove(session, root, FindTool(tool));
                 }
                 catch (FileNotFoundException) { throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试"); }
                 catch (UnauthorizedAccessException) { throw new InvalidOperationException("没有权限移走这段对话的文件"); }
                 foreach (string kind in Marks.Kinds) Marks.Set(kind, tool, session, false);
-                sessions = sessions.Where(s => !(s.Id == session && s.Tool == tool)).ToList();
+                sessions = sessions.Where(s => !(String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool)).ToList();
                 sessionsDirty = true;
                 nextScan = DateTime.MinValue;
                 result = new Dictionary<string, object>();
@@ -2411,11 +2475,12 @@ public sealed class TerminalAgent {
                 // at, and is no longer open anywhere. Its record stays, to be gone on with. Only one this computer
                 // listed as open, whose program is known for certain and is not one of this program's own.
                 string session = Get(op, "session"), tool = Get(op, "tool");
-                var open = sessions.FirstOrDefault(s => s.Id == session && s.Tool == tool && s.Live);
-                if (open == null || !Regex.IsMatch(session, Uuid)) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
+                var open = sessions.FirstOrDefault(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool && s.Live);
+                Tool endKind = Tool.Of(tool);
+                if (open == null || endKind == null || !endKind.ValidSession(session)) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
                 var ways = WaysOf(open, Reach.Of(tool, session));
                 if (ways.End != Ways.Process) throw new InvalidOperationException(ways.Why["end"]);
-                Tool.Named(tool).End(session, OwnRoots(), Parents());
+                endKind.End(session, OwnRoots(), Parents());
                 nextScan = DateTime.MinValue;
                 result = new Dictionary<string, object>();
             }

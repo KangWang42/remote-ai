@@ -193,7 +193,27 @@ def main():
         con.commit()
         con.close()
 
-        subprocess.run([str(exe), str(root), str(acp_cmd), str(pi_cmd), str(rpc_cmd), str(db_path)], check=True)
+        ws_forward = str((root / "ws").resolve()).replace("\\", "/")
+        oc_db = root / "opencode.db"
+        oc = sqlite3.connect(str(oc_db))
+        try:
+            oc.execute("CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER)")
+            oc.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)")
+            oc.execute("CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)")
+            oc.execute("INSERT INTO session VALUES (?, 'p1', NULL, 's1', ?, 'Fix SQLite scanner', 1700000001000, 1700000009000, NULL)", ("ses_0123456789abcdef", ws_forward))
+            oc.execute("INSERT INTO session VALUES (?, 'p1', 'ses_0123456789abcdef', 's2', ?, 'Subagent child', 1700000002000, 1700000008000, NULL)", ("ses_subagent00000001", ws_forward))
+            oc.execute("INSERT INTO session VALUES (?, 'p1', NULL, 's3', ?, 'Archived task', 1700000003000, 1700000007000, 1700000007500)", ("ses_archived00000001", ws_forward))
+            oc.execute("INSERT INTO message VALUES ('m1', 'ses_0123456789abcdef', 1700000001100, 1700000001100, '{\"role\":\"user\"}')")
+            oc.execute("INSERT INTO message VALUES ('m2', 'ses_0123456789abcdef', 1700000002100, 1700000002100, '{\"role\":\"assistant\"}')")
+            oc.execute("INSERT INTO part VALUES ('p1', 'm1', 'ses_0123456789abcdef', 1700000001100, 1700000001100, '{\"type\":\"text\",\"text\":\"Check the scanner\"}')")
+            oc.execute("INSERT INTO part VALUES ('p2', 'm2', 'ses_0123456789abcdef', 1700000002100, 1700000002100, '{\"type\":\"reasoning\",\"text\":\"Inspecting DB\"}')")
+            oc.execute("INSERT INTO part VALUES ('p3', 'm2', 'ses_0123456789abcdef', 1700000002200, 1700000002200, '{\"type\":\"tool\",\"tool\":\"bash\",\"state\":{\"input\":{\"command\":\"git status\"},\"output\":\"clean\"}}')")
+            oc.execute("INSERT INTO part VALUES ('p4', 'm2', 'ses_0123456789abcdef', 1700000002300, 1700000002300, '{\"type\":\"text\",\"text\":\"Scanner verified.\"}')")
+            oc.commit()
+        finally:
+            oc.close()
+
+        subprocess.run([str(exe), str(root), str(acp_cmd), str(pi_cmd), str(rpc_cmd), str(db_path), str(oc_db)], check=True)
 
 
 if __name__ == "__main__":

@@ -67,12 +67,23 @@ _terminal = re.compile(r"^[a-f0-9]{32}$")
 _model = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")
 _effort = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _session = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
-_session_re = {"opencode": re.compile(r"^ses_[A-Za-z0-9]{10,40}$"),
-               "cline": re.compile(r"^[0-9]{10,16}_[A-Za-z0-9]{4,10}$")}
+_safe_session = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{3,95}$")
+_session_re = {
+    "opencode": re.compile(r"^(?:ses_[A-Za-z0-9]{10,48}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$"),
+    "cline": re.compile(r"^(?:[0-9]{10,16}_[A-Za-z0-9]{4,16}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$"),
+    "gemini": _safe_session,
+    "cursor": _safe_session,
+    "pi": _safe_session,
+    "kiro": _safe_session,
+    "copilot": _safe_session,
+}
+SESSION_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "kiro", "copilot")
 
 
 def session_id_ok(tool, session):
-    """A conversation id in this tool's own shape; claude, codex, agy, qoder and pi name a UUID."""
+    """A conversation id in this tool's own shape (aligned with agent-windows/Tools.cs & AcpDialects.cs)."""
+    if not isinstance(session, str) or ".." in session:
+        return False
     return bool(_session_re.get(tool, _session).fullmatch(session))
 _word = re.compile(r"^[a-z0-9_]{1,40}$")
 PROJECT_ACTIONS = ("project_add", "project_remove", "project_rename")
@@ -1353,7 +1364,7 @@ class Relay:
         op_id, session, action = payload.get("id"), payload.get("session"), payload.get("action", "read")
         if not isinstance(op_id, str) or not _id.fullmatch(op_id):
             raise RemoteError("操作编号无效")
-        if not isinstance(session, str) or not any(session_id_ok(tool, session) for tool in ("claude", "opencode", "cline")):
+        if not isinstance(session, str) or not any(session_id_ok(tool, session) for tool in SESSION_TOOLS):
             raise RemoteError("对话编号无效")
         more = {}
         if action == "say":
@@ -2032,7 +2043,7 @@ class Relay:
                      "team": _team(s.get("team")),
                      **({"organize": _organize(s.get("organize"))} if isinstance(s.get("organize"), dict) else {})}
                     for s in payload["sessions"][:120]
-                    if isinstance(s, dict) and isinstance(s.get("id"), str) and session_id_ok(s.get("tool"), s["id"]) and s.get("tool") in ("claude", "codex", "agy", "opencode", "qoder", "cline", "pi")
+                    if isinstance(s, dict) and isinstance(s.get("id"), str) and session_id_ok(s.get("tool"), s["id"]) and s.get("tool") in SESSION_TOOLS
                     and _placed(s) and isinstance(s.get("title"), str) and s["title"].strip() and type(s.get("updated")) is int]
             env_id = info.get("environment_id")
             if isinstance(env_id, str) and _terminal.fullmatch(env_id):

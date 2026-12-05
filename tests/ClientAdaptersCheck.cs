@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -422,22 +423,220 @@ public static class ClientAdaptersCheck {
         Console.WriteLine("OK TerminalTitleStatus & StatusAdjudicator");
     }
 
-    public static int Main(string[] args) {
-        string tempRoot = args[0], acpStandin = args[1], piStandin = args[2], rpcStandin = args[3], dbPath = args[4];
-        string workspace = Path.Combine(tempRoot, "ws");
-        Directory.CreateDirectory(workspace);
+    static void CheckExternalSessionsAndTakeover(string tempRoot, string workspace, string openCodeDb) {
+        // 1. Orca host recognition
+        Require(SessionOrigin.HostOf("Orca") == "Orca", "Orca host");
+        Require(SessionOrigin.HostOf("orcad") == "Orca", "orcad host");
 
-        CheckProgramStatus();
-        CheckWorkspaceTrust(tempRoot);
-        CheckTuiAdaptation();
-        CheckToolsAndTranscripts(tempRoot);
-        CheckQuotasAndForeignSqlite(tempRoot, dbPath);
-        CheckTurnFailuresAndApprovalDetail();
-        CheckTerminalTitleAndStatusAdjudicator();
-        CheckAcpDialectsLive(acpStandin, workspace);
-        CheckPiChatLive(piStandin, workspace);
-        CheckSharedServerPool(rpcStandin, workspace);
-        Console.WriteLine("ALL CLIENT ADAPTER CHECKS PASSED");
-        return 0;
+        // 2. Command-line session ID extraction and shared server gating
+        Require(ExternalSessions.ExtractCommandSession("opencode", "opencode --session ses_0123456789abcdef") == "ses_0123456789abcdef", "opencode --session");
+        Require(ExternalSessions.ExtractCommandSession("opencode", "opencode -s ses_0123456789abcdef") == "ses_0123456789abcdef", "opencode -s");
+        Require(ExternalSessions.ExtractCommandSession("copilot", "copilot --resume=copilot-sess-01") == "copilot-sess-01", "copilot --resume=");
+        Require(ExternalSessions.ExtractCommandSession("gemini", "gemini --resume gem-session-42") == "gem-session-42", "gemini --resume");
+        Require(ExternalSessions.ExtractCommandSession("cursor", "cursor-agent --resume cur-session-77") == "cur-session-77", "cursor --resume");
+        Require(ExternalSessions.ExtractCommandSession("cline", "cline --id 1700000000123_abcd12") == "1700000000123_abcd12", "cline --id");
+        Require(ExternalSessions.ExtractCommandSession("kiro", "kiro-cli chat --tui --resume-id sess_11111111-2222-3333-4444-555555555555") == "sess_11111111-2222-3333-4444-555555555555", "kiro --resume-id");
+        Require(ExternalSessions.ExtractCommandSession("pi", "pi --session C:\\sessions\\2026_pi-sess-99.jsonl") == "pi-sess-99", "pi --session path");
+        Require(ExternalSessions.ExtractCommandSession("qoder", "qodercli --resume 11111111-2222-3333-4444-555555555555") == "11111111-2222-3333-4444-555555555555", "qoder --resume");
+        Require(ExternalSessions.IsSharedServerCommand("opencode acp"), "acp is shared");
+        Require(ExternalSessions.IsSharedServerCommand("gemini --acp"), "--acp is shared");
+        Require(ExternalSessions.IsSharedServerCommand("pi --mode rpc"), "pi rpc is shared");
+        Require(!ExternalSessions.IsSharedServerCommand("opencode --session ses_0123456789abcdef"), "standalone opencode is not shared");
+
+        // 3. Ownership safety adjudication (single CLI, wrapper collapse, multi-owner, shared, remote)
+        long fakeStart = DateTime.UtcNow.AddMinutes(-5).ToFileTimeUtc();
+        var cliOrigin = new Func<int, SessionOrigin>(_ => new SessionOrigin { Name = "Orca", Remote = false });
+        var remoteOrigin = new Func<int, SessionOrigin>(_ => new SessionOrigin { Name = "其它远程终端", Remote = true });
+
+        var singleOwner = ExternalSessions.EvaluateMatchedEntries("opencode", new List<ProcessSnapshot.Entry> {
+            new ProcessSnapshot.Entry { Pid = 4100, Name = "opencode", CommandLine = "opencode --session ses_0123456789abcdef", Started = fakeStart }
+        }, new Dictionary<int, int>(), cliOrigin);
+        Require(singleOwner.Live && singleOwner.CanTakeover && singleOwner.Host == "cli" && singleOwner.Origin == "Orca", "single standalone owner in Orca");
+
+        // Wrapper parent -> child collapses cleanly to single owner
+        var collapsed = ExternalSessions.EvaluateMatchedEntries("opencode", new List<ProcessSnapshot.Entry> {
+            new ProcessSnapshot.Entry { Pid = 4100, ParentPid = 10, Name = "node", CommandLine = "node opencode --session ses_0123456789abcdef", Started = fakeStart },
+            new ProcessSnapshot.Entry { Pid = 4101, ParentPid = 4100, Name = "opencode", CommandLine = "opencode --session ses_0123456789abcdef", Started = fakeStart }
+        }, new Dictionary<int, int> { { 4101, 4100 } }, cliOrigin);
+        Require(collapsed.Live && collapsed.CanTakeover && !collapsed.MultipleOwners && collapsed.Pid == 4101, "wrapper collapse to leaf");
+
+        // Two unrelated owners -> MultipleOwners refusal
+        var multi = ExternalSessions.EvaluateMatchedEntries("opencode", new List<ProcessSnapshot.Entry> {
+            new ProcessSnapshot.Entry { Pid = 4200, ParentPid = 10, Name = "opencode", CommandLine = "opencode --session ses_0123456789abcdef", Started = fakeStart },
+            new ProcessSnapshot.Entry { Pid = 4201, ParentPid = 20, Name = "opencode", CommandLine = "opencode --session ses_0123456789abcdef", Started = fakeStart }
+        }, new Dictionary<int, int> { { 4200, 10 }, { 4201, 20 } }, cliOrigin);
+        Require(multi.Live && multi.MultipleOwners && !multi.CanTakeover, "multi-owner refused");
+
+        // Shared ACP server -> refused
+        var shared = ExternalSessions.EvaluateMatchedEntries("opencode", new List<ProcessSnapshot.Entry> {
+            new ProcessSnapshot.Entry { Pid = 4300, Name = "opencode", CommandLine = "opencode acp --session ses_0123456789abcdef", Started = fakeStart }
+        }, new Dictionary<int, int>(), cliOrigin);
+        Require(shared.Live && !shared.CanTakeover && shared.Host == "shared", "shared server refused");
+
+        // Remote AI descendant -> refused
+        var remote = ExternalSessions.EvaluateMatchedEntries("opencode", new List<ProcessSnapshot.Entry> {
+            new ProcessSnapshot.Entry { Pid = 4400, Name = "opencode", CommandLine = "opencode --session ses_0123456789abcdef", Started = fakeStart }
+        }, new Dictionary<int, int>(), remoteOrigin);
+        Require(remote.Live && !remote.CanTakeover && remote.Host == "remote", "remote descendant refused");
+
+        // 4. Ways.Of natural tool labels for external tools
+        var ways = Ways.Of(new TerminalAgent.SessionInfo { Tool = "opencode", Live = true, CanTakeover = true, Host = "cli", Origin = "Orca", Status = "busy" }, null, null);
+        Require(ways.End == Ways.Process && ways.Why["say"].Contains("OpenCode") && !ways.Why["say"].Contains("Codex"), "Ways.Of uses OpenCode label");
+
+        // 5. Full 8-tool disk discovery + OpenCode SQLite transcript + Gemini JSON transcript
+        string extRoot = Path.Combine(tempRoot, "ext-roots");
+        string qoderHome = Path.Combine(extRoot, "qoder");
+        string qoderProj = Path.Combine(qoderHome, "projects", TerminalAgent.ProjectFolder(workspace));
+        Directory.CreateDirectory(qoderProj);
+        string qoderId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        File.WriteAllText(Path.Combine(qoderProj, qoderId + ".jsonl"), "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Fix Qoder auth\"}}\n", new UTF8Encoding(false));
+
+        string piSessions = Path.Combine(extRoot, "pi-sessions");
+        string piProj = Path.Combine(piSessions, ExternalSessions.PiProjectSlug(workspace));
+        Directory.CreateDirectory(piProj);
+        File.WriteAllText(Path.Combine(piProj, "2026_pi-sess-001.jsonl"),
+            "{\"type\":\"session\",\"id\":\"pi-sess-001\"}\n{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"Hello Pi\"}}\n", new UTF8Encoding(false));
+
+        string copilotSessions = Path.Combine(extRoot, "copilot-sessions");
+        string copilotDir = Path.Combine(copilotSessions, "copilot-sess-001");
+        Directory.CreateDirectory(copilotDir);
+        string wsEsc = workspace.Replace("\\", "\\\\");
+        File.WriteAllText(Path.Combine(copilotDir, "events.jsonl"),
+            "{\"type\":\"session.start\",\"data\":{\"sessionId\":\"copilot-sess-001\",\"context\":{\"cwd\":\"" + wsEsc + "\"}}}\n"
+            + "{\"type\":\"user.message\",\"data\":{\"content\":\"Check Copilot PR\"}}\n", new UTF8Encoding(false));
+
+        string geminiTmp = Path.Combine(extRoot, "gemini-tmp");
+        string geminiChats = Path.Combine(geminiTmp, ExternalSessions.GeminiPathHash(workspace), "chats");
+        Directory.CreateDirectory(geminiChats);
+        string geminiFile = Path.Combine(geminiChats, "session-2026-gem-001.json");
+        File.WriteAllText(geminiFile,
+            "{\"sessionId\":\"gem-sess-001\",\"messages\":["
+            + "{\"type\":\"user\",\"content\":\"Inspect Gemini build\"},"
+            + "{\"type\":\"gemini\",\"thoughts\":[{\"subject\":\"Plan\",\"description\":\"Check logs\"}],\"toolCalls\":[{\"name\":\"shell\",\"args\":{\"command\":\"dir\"}}],\"content\":\"Build is green.\"}"
+            + "]}", new UTF8Encoding(false));
+
+        string clineSessions = Path.Combine(extRoot, "cline-sessions");
+        string clineId = "1700000000123_abcd12";
+        Directory.CreateDirectory(Path.Combine(clineSessions, clineId));
+        File.WriteAllText(Path.Combine(clineSessions, clineId, clineId + ".json"),
+            "{\"session_id\":\"" + clineId + "\",\"cwd\":\"" + wsEsc + "\",\"prompt\":\"Refactor Cline loop\"}", new UTF8Encoding(false));
+
+        string kiroSessions = Path.Combine(extRoot, "kiro-sessions");
+        string kiroId = "sess_11111111-2222-3333-4444-555555555555";
+        Directory.CreateDirectory(Path.Combine(kiroSessions, "hash1", kiroId));
+        File.WriteAllText(Path.Combine(kiroSessions, "hash1", kiroId, "session.json"),
+            "{\"session_id\":\"" + kiroId + "\",\"cwd\":\"" + wsEsc + "\",\"title\":\"Review Kiro hooks\"}", new UTF8Encoding(false));
+
+        string cursorProjects = Path.Combine(extRoot, "cursor-projects");
+        string cursorBucket = Path.Combine(cursorProjects, TerminalAgent.ProjectFolder(workspace), "agent-transcripts");
+        Directory.CreateDirectory(cursorBucket);
+        File.WriteAllText(Path.Combine(cursorBucket, "cur-sess-001.jsonl"),
+            "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Polish Cursor diff\"}]}}\n", new UTF8Encoding(false));
+
+        var ext = new ExternalSessions(new ForeignSqlite(), new ExternalRoots {
+            QoderHome = qoderHome,
+            OpenCodeDb = openCodeDb,
+            PiSessionsDir = piSessions,
+            CopilotSessionsDir = copilotSessions,
+            GeminiTmpDir = geminiTmp,
+            ClineSessionsDir = clineSessions,
+            KiroSessionsDir = kiroSessions,
+            CursorProjectsDir = cursorProjects
+        });
+        var discovered = ext.Scan(new Dictionary<string, string> { { "demo", workspace } }, new Dictionary<int, int>(), new ProcessSnapshot(null));
+        var byTool = discovered.ToDictionary(s => s.Tool + ":" + s.Id, s => s);
+        Require(byTool.ContainsKey("qoder:" + qoderId) && byTool["qoder:" + qoderId].Title == "Fix Qoder auth", "qoder scan");
+        Require(byTool.ContainsKey("opencode:ses_0123456789abcdef") && byTool["opencode:ses_0123456789abcdef"].Title == "Fix SQLite scanner", "opencode top-level scan");
+        Require(!byTool.ContainsKey("opencode:ses_subagent00000001") && !byTool.ContainsKey("opencode:ses_archived00000001"), "opencode filters subagent & archived");
+        Require(byTool.ContainsKey("pi:pi-sess-001") && byTool["pi:pi-sess-001"].Title == "Hello Pi", "pi scan");
+        Require(byTool.ContainsKey("copilot:copilot-sess-001") && byTool["copilot:copilot-sess-001"].Title == "Check Copilot PR", "copilot scan");
+        Require(byTool.ContainsKey("gemini:gem-sess-001") && byTool["gemini:gem-sess-001"].Title == "Inspect Gemini build", "gemini scan");
+        Require(byTool.ContainsKey("cline:" + clineId) && byTool["cline:" + clineId].Title == "Refactor Cline loop", "cline scan");
+        Require(byTool.ContainsKey("kiro:" + kiroId) && byTool["kiro:" + kiroId].Title == "Review Kiro hooks", "kiro scan");
+        Require(byTool.ContainsKey("cursor:cur-sess-001") && byTool["cursor:cur-sess-001"].Title == "Polish Cursor diff", "cursor scan");
+
+        // OpenCode SQLite transcript reader
+        var ocSaid = ext.ReadOpenCodeTranscript("ses_0123456789abcdef");
+        var ocMsgs = (List<Dictionary<string, object>>)ocSaid["messages"];
+        Require(ocMsgs.Count == 4 && (string)ocMsgs[0]["role"] == "user" && (string)ocMsgs[1]["role"] == "thought" && (string)ocMsgs[2]["role"] == "tool" && (string)ocMsgs[3]["role"] == "assistant", "opencode transcript roles");
+        Require((bool)ext.ReadOpenCodeTranscript("ses_0123456789abcdef", (string)ocSaid["stamp"])["same"], "opencode since short-circuit");
+
+        // Gemini JSON transcript reader
+        var gemSaid = Transcripts.Said(geminiFile, "gemini");
+        var gemMsgs = (List<Dictionary<string, object>>)gemSaid["messages"];
+        Require(gemMsgs.Count == 4 && (string)gemMsgs[0]["role"] == "user" && (string)gemMsgs[1]["role"] == "thought" && (string)gemMsgs[2]["role"] == "tool" && (string)gemMsgs[3]["role"] == "assistant", "gemini transcript roles");
+
+        // 6. Live end-to-end verified takeover with a real spawned node child process (if node is installed)
+        string nodeExe = null;
+        foreach (string dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)) {
+            if (String.IsNullOrWhiteSpace(dir)) continue;
+            string cand = Path.Combine(dir.Trim(), "node.exe");
+            if (File.Exists(cand)) { nodeExe = cand; break; }
+        }
+        if (nodeExe != null) {
+            string liveId = "ses_takeoverlive0001";
+            var psi = new ProcessStartInfo {
+                FileName = nodeExe,
+                Arguments = "-e \"setTimeout(function(){}, 30000)\" -- opencode --session " + liveId,
+                UseShellExecute = false, CreateNoWindow = true
+            };
+            using (var child = Process.Start(psi)) {
+                try {
+                    Thread.Sleep(300);
+                    bool underRemote = SessionOrigin.Inspect(child.Id).Remote;
+                    var realOwner = ext.Inspect("opencode", liveId);
+                    Require(realOwner.Live && realOwner.Pid == child.Id, "live node opencode detected");
+                    if (underRemote) Require(realOwner.Host == "remote" && !realOwner.CanTakeover, "remote ancestor refuses takeover");
+                    else Require(realOwner.Host == "cli" && realOwner.CanTakeover, "standalone host allows takeover");
+
+                    // Isolate child from any RemoteCli test runner ancestor so we exercise real double-checked kill
+                    var isolatedParents = new Dictionary<int, int> { { child.Id, 0 } };
+                    var standOwner = ext.Inspect("opencode", liveId, null, isolatedParents);
+                    Require(standOwner.Live && standOwner.CanTakeover && standOwner.Pid == child.Id, "isolated standalone owner detected");
+
+                    // Protected root check must refuse killing our own child when current PID is passed as protectedRoot
+                    var withSelfParent = new Dictionary<int, int> { { child.Id, Process.GetCurrentProcess().Id } };
+                    bool refused = false;
+                    try { ext.Takeover("opencode", liveId, null, new[] { Process.GetCurrentProcess().Id }, withSelfParent, () => withSelfParent); }
+                    catch (InvalidOperationException) { refused = true; }
+                    Require(refused && !child.HasExited, "protected root refuses kill");
+
+                    // Verified takeover kills only the verified child
+                    ext.Takeover("opencode", liveId, null, new int[0], isolatedParents, () => isolatedParents);
+                    Require(child.HasExited, "verified takeover ended child process");
+                    Require(!ext.Inspect("opencode", liveId, null, isolatedParents).Live, "post-takeover inspect reports not live");
+                } finally {
+                    if (!child.HasExited) try { child.Kill(); } catch { }
+                }
+            }
+        }
+
+        Console.WriteLine("OK ExternalSessions & Multi-Tool Takeover");
+    }
+
+    public static int Main(string[] args) {
+        try {
+            string tempRoot = args[0], acpStandin = args[1], piStandin = args[2], rpcStandin = args[3], dbPath = args[4], openCodeDb = args[5];
+            string workspace = Path.Combine(tempRoot, "ws");
+            Directory.CreateDirectory(workspace);
+
+            CheckProgramStatus();
+            CheckWorkspaceTrust(tempRoot);
+            CheckTuiAdaptation();
+            CheckToolsAndTranscripts(tempRoot);
+            CheckQuotasAndForeignSqlite(tempRoot, dbPath);
+            CheckTurnFailuresAndApprovalDetail();
+            CheckTerminalTitleAndStatusAdjudicator();
+            CheckExternalSessionsAndTakeover(tempRoot, workspace, openCodeDb);
+            CheckAcpDialectsLive(acpStandin, workspace);
+            CheckPiChatLive(piStandin, workspace);
+            CheckSharedServerPool(rpcStandin, workspace);
+            Console.WriteLine("ALL CLIENT ADAPTER CHECKS PASSED");
+            return 0;
+        } catch (Exception ex) {
+            Console.Error.WriteLine(ex.GetType().FullName + ": " + ex.Message);
+            Console.Error.WriteLine(ex.StackTrace);
+            return 1;
+        }
     }
 }

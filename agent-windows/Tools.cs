@@ -203,7 +203,28 @@ sealed class AgyTool : Tool {
     public override void End(string session, int[] roots, Dictionary<int, int> parents) { AgySessions.Takeover(session, roots, parents); }
 }
 
-sealed class GeminiTool : Tool {
+abstract class ExternalCliTool : Tool {
+    public override bool Open(string session) {
+        return new ExternalSessions().Inspect(Name, session, Transcript(session, "")).Live;
+    }
+    public override bool HeldUnder(string session, int root, Dictionary<int, int> parents) {
+        var owner = new ExternalSessions().Inspect(Name, session, Transcript(session, ""), parents);
+        return owner.Live && owner.Pid > 0 && SessionOrigin.Descends(owner.Pid, new[] { root }, parents);
+    }
+    public override void Exclusive(string session, bool takeover, int[] roots, Dictionary<int, int> parents, string held) {
+        var ext = new ExternalSessions();
+        string path = Transcript(session, "");
+        if (takeover) ext.Takeover(Name, session, path, roots, parents);
+        var owner = ext.Inspect(Name, session, path, parents);
+        if (!owner.Known || owner.Live)
+            throw new InvalidOperationException(held ?? (String.IsNullOrEmpty(owner.Reason) ? "原 " + Label + " 对话仍被占用，请选择接管原对话，或在原终端结束后重试" : owner.Reason));
+    }
+    public override void End(string session, int[] roots, Dictionary<int, int> parents) {
+        new ExternalSessions().Takeover(Name, session, Transcript(session, ""), roots, parents);
+    }
+}
+
+sealed class GeminiTool : ExternalCliTool {
     public override string Name { get { return "gemini"; } }
     public override string Label { get { return "Gemini CLI"; } }
     public override bool Chats { get { return true; } }
@@ -214,9 +235,12 @@ sealed class GeminiTool : Tool {
             + (mode == "read" ? " --approval-mode plan" : mode == "edit" ? " --approval-mode auto_edit" : "")
             + (!String.IsNullOrEmpty(model) ? " -m " + model : "");
     }
+    public override string Transcript(string session, string root) {
+        return ExternalSessions.GeminiTranscriptPath(session, root);
+    }
 }
 
-sealed class OpenCodeTool : Tool {
+sealed class OpenCodeTool : ExternalCliTool {
     public override string Name { get { return "opencode"; } }
     public override string Label { get { return "OpenCode"; } }
     public override bool Chats { get { return true; } }
@@ -228,7 +252,7 @@ sealed class OpenCodeTool : Tool {
     }
 }
 
-sealed class CursorTool : Tool {
+sealed class CursorTool : ExternalCliTool {
     public override string Name { get { return "cursor"; } }
     public override string Label { get { return "Cursor Agent"; } }
     public override string[] Binaries { get { return new[] { "cursor-agent", "agent" }; } }
@@ -239,9 +263,21 @@ sealed class CursorTool : Tool {
         return (session.Length > 0 ? " --resume " + session : "")
             + (!String.IsNullOrEmpty(model) ? " --model " + model : "");
     }
+    public override string Transcript(string session, string root) {
+        if (String.IsNullOrEmpty(session) || String.IsNullOrEmpty(root)) return null;
+        string projects = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cursor", "projects");
+        foreach (string slug in new[] { TerminalAgent.ProjectFolder(root), Regex.Replace(root, "[^a-zA-Z0-9]+", "-").Trim('-') }) {
+            string bucket = Path.Combine(projects, slug, "agent-transcripts");
+            string flat = Path.Combine(bucket, session + ".jsonl");
+            if (File.Exists(flat)) return flat;
+            string nested = Path.Combine(bucket, session, session + ".jsonl");
+            if (File.Exists(nested)) return nested;
+        }
+        return null;
+    }
 }
 
-sealed class QoderTool : Tool {
+sealed class QoderTool : ExternalCliTool {
     public override string Name { get { return "qoder"; } }
     public override string Label { get { return "Qoder"; } }
     public override string[] Binaries { get { return new[] { "qodercli", "qoder" }; } }
@@ -250,13 +286,14 @@ sealed class QoderTool : Tool {
             + (mode == "read" ? " --permission-mode plan" : mode == "edit" ? " --permission-mode accept_edits" : "");
     }
     public override string Transcript(string session, string root) {
+        if (String.IsNullOrEmpty(root)) return null;
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string file = Path.Combine(home, ".qoder", "projects", TerminalAgent.ProjectFolder(root), session + ".jsonl");
         return File.Exists(file) ? file : null;
     }
 }
 
-sealed class ClineTool : Tool {
+sealed class ClineTool : ExternalCliTool {
     public override string Name { get { return "cline"; } }
     public override string Label { get { return "Cline"; } }
     public override bool Chats { get { return true; } }
@@ -268,7 +305,7 @@ sealed class ClineTool : Tool {
     }
 }
 
-sealed class PiTool : Tool {
+sealed class PiTool : ExternalCliTool {
     static readonly Regex SafeId = new Regex(@"\A[A-Za-z0-9][A-Za-z0-9._:-]{3,95}\z");
     public override string Name { get { return "pi"; } }
     public override string Label { get { return "Pi"; } }
@@ -281,16 +318,17 @@ sealed class PiTool : Tool {
             + (!String.IsNullOrEmpty(effort) ? " --thinking " + effort : "");
     }
     public override string Transcript(string session, string root) {
+        if (String.IsNullOrEmpty(root)) return null;
         string dir = Environment.GetEnvironmentVariable("PI_CODING_AGENT_DIR");
         if (String.IsNullOrWhiteSpace(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pi", "agent");
-        string slug = "--" + Regex.Replace(Regex.Replace(root ?? "", @"^[/\\]", ""), @"[/\\:]", "-") + "--";
+        string slug = ExternalSessions.PiProjectSlug(root);
         string folder = Path.Combine(dir, "sessions", slug);
         if (!Directory.Exists(folder)) return null;
         return Directory.GetFiles(folder, "*" + session + "*.jsonl").FirstOrDefault();
     }
 }
 
-sealed class KiroTool : Tool {
+sealed class KiroTool : ExternalCliTool {
     public override string Name { get { return "kiro"; } }
     public override string Label { get { return "Kiro CLI"; } }
     public override string[] Binaries { get { return new[] { "kiro-cli", "kiro" }; } }
@@ -302,7 +340,7 @@ sealed class KiroTool : Tool {
     }
 }
 
-sealed class CopilotTool : Tool {
+sealed class CopilotTool : ExternalCliTool {
     public override string Name { get { return "copilot"; } }
     public override string Label { get { return "Copilot CLI"; } }
     public override bool Chats { get { return true; } }

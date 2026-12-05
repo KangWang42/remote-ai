@@ -235,6 +235,39 @@ public static class Transcripts {
         }
     }
 
+    static void ParseGeminiMessage(Collector c, Dictionary<string, object> msg) {
+        if (msg == null) return;
+        string kind = Get(msg, "type");
+        if (kind.Length == 0) kind = Get(msg, "role");
+        string role = kind == "user" ? "user" : (kind == "gemini" || kind == "assistant" || kind == "model") ? "assistant" : "";
+        if (role.Length == 0) return;
+        if (role == "assistant") {
+            var thoughts = At(msg, "thoughts") as IEnumerable;
+            if (thoughts != null && !(At(msg, "thoughts") is string)) {
+                foreach (object one in thoughts) {
+                    var t = one as Dictionary<string, object>;
+                    string desc = Get(t, "description");
+                    string subj = Get(t, "subject");
+                    string text = subj.Length > 0 && desc.Length > 0 ? subj + "：" + desc : (desc.Length > 0 ? desc : subj);
+                    if (text.Length > 0) c.Add("thought", text);
+                }
+            }
+            var calls = At(msg, "toolCalls") as IEnumerable;
+            if (calls != null && !(At(msg, "toolCalls") is string)) {
+                foreach (object one in calls) {
+                    var call = one as Dictionary<string, object>;
+                    string name = Get(call, "name");
+                    if (name.Length > 0) c.Step(Collector.Brief(name, At(call, "args")), Get(At(call, "args") as Dictionary<string, object>, "command"));
+                }
+            }
+        }
+        string content = ExternalSessions.ExtractGeminiText(msg);
+        if (content.Length > 0) {
+            c.Add(role, content);
+            if (role == "user") c.Stamped(msg);
+        }
+    }
+
     static void ParseCodex(Collector c, Dictionary<string, object> row, string type, bool itemized) {
         var payload = At(row, "payload") as Dictionary<string, object>;
         if (payload == null) return;
@@ -285,6 +318,16 @@ public static class Transcripts {
         var reader = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
         var c = new Collector();
         string read = ReadPart(path, true, limit);
+        if (tool == "gemini" && read.TrimStart().StartsWith("{", StringComparison.Ordinal) && read.IndexOf("\"messages\"", StringComparison.Ordinal) >= 0) {
+            try {
+                var doc = reader.Deserialize<Dictionary<string, object>>(read);
+                var msgs = At(doc, "messages") as IEnumerable;
+                if (msgs != null && !(At(doc, "messages") is string)) {
+                    foreach (object item in msgs) ParseGeminiMessage(c, item as Dictionary<string, object>);
+                    read = "";
+                }
+            } catch (Exception) { }
+        }
         // Codex notes each step for its own window as it ends (the command that ran, the files changed). Where it
         // does, the steps are told by those, and the calls that only wrap them ("exec", "shell") are passed over.
         bool itemized = tool == "codex" && read.IndexOf("\"item_completed\"", StringComparison.Ordinal) >= 0;
@@ -305,8 +348,10 @@ public static class Transcripts {
             string type = At(row, "type") as string;
             if (tool == "agy") ParseAgy(c, row, type);
             else if (tool == "claude" || tool == "qoder") ParseClaude(c, row, type);
+            else if (tool == "cursor") ParseClaude(c, row, type ?? Get(row, "role"));
             else if (tool == "pi") ParsePi(c, row, type);
             else if (tool == "copilot") ParseCopilot(c, row, type);
+            else if (tool == "gemini") ParseGeminiMessage(c, row);
             else ParseCodex(c, row, type, itemized);
         }
         var file = new FileInfo(path);

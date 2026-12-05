@@ -120,6 +120,46 @@ class RelayClientAdapterTests(unittest.TestCase):
         self.assertEqual(by_id[op_chat["terminal"]]["working_mode"], "monitoring")
         self.assertEqual(by_id[op_chat["terminal"]]["outcome"], "done")
 
+    def test_multi_tool_session_ids_and_takeover_in_relay(self):
+        cases = [
+            ("opencode", "ses_0123456789abcdef"),
+            ("gemini", "gem-session-42"),
+            ("copilot", "copilot-sess-01"),
+            ("pi", "pi-sess-99"),
+            ("qoder", "11111111-2222-3333-4444-555555555555"),
+            ("cursor", "cur-sess-77"),
+            ("cline", "1700000000123_abcd12"),
+            ("kiro", "sess_11111111-2222-3333-4444-555555555555"),
+        ]
+        for tool, sid in cases:
+            self.assertTrue(relay_mod.session_id_ok(tool, sid), f"{tool}:{sid}")
+            self.assertFalse(relay_mod.session_id_ok(tool, "../escape"), f"reject traversal {tool}")
+
+        all_tools = [t for t, _ in cases]
+        feats = ["chat", "end", "peek"] + list(relay_mod.CHAT_FEATURES.values())
+        self.r.agent({
+            "info": {"instance": "a" * 32, "enabled": True, "workspaces": ["demo"], "tools": all_tools, "features": feats},
+            "terminals": [],
+            "sessions": [
+                {"id": sid, "tool": tool, "dir": "demo", "title": f"{tool} task", "updated": 1700000000000 + i,
+                 "live": True, "can_takeover": True, "ownership_known": True, "host": "cli", "origin": "Orca"}
+                for i, (tool, sid) in enumerate(cases)
+            ],
+        }, now=1000)
+
+        listed = {(s["tool"], s["id"]): s for s in self.r.overview(now=1001)["sessions"]}
+        for tool, sid in cases:
+            self.assertIn((tool, sid), listed)
+            self.assertTrue(listed[(tool, sid)]["can_takeover"])
+            self.assertEqual(listed[(tool, sid)]["origin"], "Orca")
+
+        # Non-takeover start on live session is refused; takeover=True succeeds for every tool
+        for idx, (tool, sid) in enumerate(cases):
+            with self.assertRaises(relay_mod.RemoteError):
+                self.r.command({"id": f"e{idx:015x}", "action": "start", "tool": tool, "dir": "demo", "session": sid, "takeover": False}, now=1002)
+            started = self.r.command({"id": f"f{idx:015x}", "action": "start", "tool": tool, "dir": "demo", "session": sid, "takeover": True}, now=1002)
+            self.assertEqual(started["state"], "queued", tool)
+
 
 class LinuxOsc7501Tests(unittest.TestCase):
     def _load_status_classes(self):
