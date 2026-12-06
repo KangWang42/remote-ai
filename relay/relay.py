@@ -15,6 +15,7 @@ import time
 import uuid
 
 import screen as _screen
+import rpc_v2 as _rpc_v2
 
 
 class RemoteError(ValueError):
@@ -654,6 +655,10 @@ class Relay:
         self._device = {"seen": 0, "instance": "", "environment_id": self._load_environment_id(), "enabled": False, "workspaces": [], "tools": [], "projects": [], "candidates": [], "team_cards": [], "routes": []}
         self._sessions = []         # conversations saved on the computer, as its last report listed them
         self._screens = {}          # terminal -> (instance, Screen): rebuilt from the kept output when it is missing
+        self.command_hub = _rpc_v2.CommandOutputHub()
+        self.sidebar_feed = _rpc_v2.SidebarFeed()
+        self.review_notes = _rpc_v2.ReviewNotesStore(os.path.join(os.path.dirname(os.path.abspath(path)), "review-notes.json"))
+        self.e2ee = _rpc_v2.E2eeRelayBroker()
 
     def _load_environment_id(self):
         try:
@@ -676,8 +681,161 @@ class Relay:
         """Unauthenticated identity probe for multi-route selection (/.well-known/remote-ai)."""
         now = time.time() if now is None else now
         with self._lock:
-            return {"service": "remote-ai", "environment_id": self._device.get("environment_id", ""),
-                    "online": now - self._device["seen"] < 15, "capabilities": ["routes", "ws"]}
+            out = {"service": "remote-ai", "environment_id": self._device.get("environment_id", ""),
+                   "online": now - self._device["seen"] < 15,
+                   "capabilities": ["routes", "ws", "rpc-v2", "sidebar-feed-v2", "command-output-hub", "review-notes", "e2ee-v2"]}
+            host_pub = self.e2ee.host_public_key()
+            if host_pub:
+                out["host_pub_b64"] = host_pub
+                out["e2ee_latched"] = self.e2ee.is_latched()
+            return out
+
+    def wait_command(self, payload, wait=FILE_SECONDS, now=None):
+        """Submits a terminal command and blocks on _ops_changed until acknowledged (eliminates 62-poll HTTP loops)."""
+        result = self.command(payload, now=now)
+        if result.get("state") != "queued":
+            return result
+        op_id = result.get("id")
+        deadline = time.monotonic() + max(0.5, min(60.0, float(wait)))
+        with self._lock:
+            while True:
+                op = self._pending.get(op_id)
+                if op is None:
+                    return result
+                if op["state"] != "queued":
+                    ans = {"id": op["id"], "terminal": op["terminal"], "state": op["state"], "error": op["error"]}
+                    if "result" in op:
+                        ans["result"] = op["result"]
+                    return ans
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return {"id": op["id"], "terminal": op["terminal"], "state": "queued", "error": ""}
+                self._ops_changed.wait(min(remaining, 1.0))
+
+    def review(self, action, payload):
+        """Host/relay persisted review notes scoped by (project, worktree)."""
+        if not isinstance(payload, dict):
+            raise RemoteError("请求格式无效")
+        if action == "review_notes_list":
+            project = str(payload.get("dir") or payload.get("project") or "").strip()
+            if not project:
+                raise RemoteError("请选择项目")
+            return {"notes": self.review_notes.list(project, str(payload.get("worktree") or ""))}
+        if action == "review_note_upsert":
+            note_payload = payload.get("note") if isinstance(payload.get("note"), dict) else payload
+            merged = dict(note_payload)
+            if not merged.get("project") and payload.get("dir"):
+                merged["project"] = payload["dir"]
+            if "worktree" not in merged and payload.get("worktree"):
+                merged["worktree"] = payload["worktree"]
+            try:
+                saved = self.review_notes.upsert(merged)
+            except ValueError as exc:
+                raise RemoteError(str(exc)) from None
+            self.sidebar_feed.update_domain("review", {f"{saved['project']}:{saved['worktree']}": {"updated": int(time.time() * 1000)}})
+            return {"note": saved}
+        if action == "review_note_mark_sent":
+            ids = payload.get("ids")
+            if not isinstance(ids, list):
+                raise RemoteError("批注编号无效")
+            return {"updated": self.review_notes.mark_sent([str(x) for x in ids[:200]])}
+        if action == "review_note_delete":
+            ids = payload.get("ids")
+            if not isinstance(ids, list):
+                raise RemoteError("批注编号无效")
+            return {"deleted": self.review_notes.delete([str(x) for x in ids[:200]])}
+        raise RemoteError("不支持此批注操作")
+
+    def thread_history_window(self, terminal, anchor=None, limit=75, detach=False, strip_command_output=True):
+        """Bounded thread history window with optional detach gap paging and raw command body omission."""
+        if not isinstance(terminal, str) or not _terminal.fullmatch(terminal):
+            raise RemoteError("终端编号无效")
+        cap = max(1, min(200, int(limit)))
+        with self._lock:
+            state = self._state()
+            term = state["threads"].get(terminal)
+            if term is None:
+                raise RemoteError("没有这个终端")
+            raw_chunks = list(term.get("output") or [])
+            total = len(raw_chunks)
+        if not raw_chunks:
+            return {"terminal": terminal, "items": [], "total": 0, "after": 0, "has_more": False, "gap": None}
+        if detach and anchor is not None:
+            idx = max(0, min(total - 1, int(anchor)))
+            half = cap // 2
+            start = max(0, idx - half)
+            end = min(total, start + cap)
+            window = raw_chunks[start:end]
+            gap = None
+            if end < total:
+                gap = {"kind": "gap", "id": f"gap:{end}:{total}", "afterOrdinal": end, "beforeOrdinal": total, "omittedCount": total - end}
+            has_more = start > 0
+        else:
+            start = max(0, total - cap)
+            window = raw_chunks[start:total]
+            gap = None
+            has_more = start > 0
+        items = []
+        used_bytes = 0
+        max_bytes = 1024 * 1024
+        for chunk in window:
+            data = chunk.get("data", "")
+            if strip_command_output and data:
+                data = self._strip_heavy_chat_output(data)
+            piece = {"seq": chunk.get("seq", 0), "data": data}
+            used_bytes += len(data.encode("utf-8"))
+            if items and used_bytes > max_bytes:
+                has_more = True
+                break
+            items.append(piece)
+        return {"terminal": terminal, "items": items, "total": total, "after": raw_chunks[-1].get("seq", 0), "has_more": has_more, "gap": gap}
+
+    @staticmethod
+    def _strip_heavy_chat_output(raw_jsonl):
+        lines = []
+        changed = False
+        for line in raw_jsonl.splitlines():
+            s = line.strip()
+            if not s or not s.startswith("{"):
+                lines.append(line)
+                continue
+            try:
+                ev = json.loads(s)
+            except ValueError:
+                lines.append(line)
+                continue
+            if isinstance(ev, dict) and ev.get("t") == "out" and len(str(ev.get("text") or "")) > 512:
+                ev = {"t": "out", "id": ev.get("id", ""), "text": "", "output_omitted": True}
+                lines.append(json.dumps(ev, ensure_ascii=False, separators=(",", ":")))
+                changed = True
+            else:
+                lines.append(line)
+        return ("\n".join(lines) + ("\n" if raw_jsonl.endswith("\n") else "")) if changed else raw_jsonl
+
+    def _mirror_chat_output_to_hub(self, terminal_id, raw_jsonl):
+        if not raw_jsonl or "{" not in raw_jsonl:
+            return
+        for line in raw_jsonl.splitlines():
+            s = line.strip()
+            if not s.startswith("{"):
+                continue
+            try:
+                ev = json.loads(s)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            kind = ev.get("t")
+            item_id = ev.get("id")
+            if not isinstance(item_id, str) or not item_id:
+                continue
+            if kind == "out":
+                text = ev.get("text")
+                if isinstance(text, str) and text:
+                    self.command_hub.append(terminal_id, item_id, text)
+            elif kind == "done":
+                res = ev.get("result")
+                self.command_hub.finish(terminal_id, item_id, ok=ev.get("ok") is not False, final_text=res if isinstance(res, str) else None)
 
     def _load(self):
         try:
@@ -846,18 +1004,30 @@ class Relay:
         return lines
 
     def _reopened(self, state, payload, tool, folder, chat):
-        """Find the original terminal for a view switch or an in-place chat model change."""
+        """Find the original terminal for a view switch, an in-place chat model change, or a cold process restart."""
         if "reopen" not in self._device.get("features", []):
             raise RemoteError("电脑端版本不支持切换视图，请更新电脑端")
+        restart = payload.get("restart") is True
         tune = "model" in payload and "chat-model" in self._device.get("features", [])
         allowed = {"id", "action", "tool", "dir", "form", "reopen"}
+        if restart:
+            allowed.add("restart")
         if tune:
             allowed.update(("model", "effort"))
-        if set(payload) - allowed or tool not in (CHAT_TOOLS if tune else ("claude", "codex")):
-            raise RemoteError("切换视图的选项无效")
+        valid_tools = SESSION_TOOLS if restart else (CHAT_TOOLS if tune else ("claude", "codex"))
+        if set(payload) - allowed or tool not in valid_tools:
+            raise RemoteError("重启对话的选项无效" if restart else "切换视图的选项无效")
         source = state["threads"].get(payload["reopen"]) if isinstance(payload["reopen"], str) else None
         if not source or source["state"] not in ("starting", "running") or source["tool"] != tool or source["dir"] != folder:
             raise RemoteError("原对话已结束，请刷新后重试")
+        if restart:
+            if (source.get("form") == "chat") != chat:
+                raise RemoteError("重启对话需保持原有显示方式")
+            if source.get("phase") in ("busy", "confirm", "starting") or source.get("status") in ("busy", "confirm"):
+                raise RemoteError("对话正在执行或等待确认，请等这一轮结束或先停止")
+            if source.get("team"):
+                raise RemoteError("协作任务中的对话请在协作页重启成员")
+            return source
         if tune and (not chat or source.get("form") != "chat" or source.get("phase") in ("busy", "confirm", "starting")):
             raise RemoteError("请等对话空闲后再切换模型")
         if not tune and (source.get("form") == "chat") == chat:
@@ -1607,6 +1777,8 @@ class Relay:
         if not isinstance(payload, dict):
             raise RemoteError("请求格式无效")
         op_id, action, folder = payload.get("id"), payload.get("action"), payload.get("dir", "")
+        if action in ("review_notes_list", "review_note_upsert", "review_note_mark_sent", "review_note_delete"):
+            return self.review(action, payload)
         if not isinstance(op_id, str) or not _id.fullmatch(op_id):
             raise RemoteError("操作编号无效")
         if action not in GIT_ACTIONS:
@@ -1624,7 +1796,7 @@ class Relay:
             if not isinstance(path, str) or not _GIT_PATH.fullmatch(path) or ".." in path.replace("\\", "/").split("/") or path.startswith(("/", "\\")):
                 raise RemoteError("文件路径无效")
             scope = payload.get("scope", "working")
-            if scope not in ("working", "staged", "base"):
+            if scope not in ("working", "staged", "base", "turn"):
                 raise RemoteError("差异范围无效")
             question.update(path=path, scope=scope)
             base = payload.get("base", "")
@@ -2045,6 +2217,12 @@ class Relay:
                     for s in payload["sessions"][:120]
                     if isinstance(s, dict) and isinstance(s.get("id"), str) and session_id_ok(s.get("tool"), s["id"]) and s.get("tool") in SESSION_TOOLS
                     and _placed(s) and isinstance(s.get("title"), str) and s["title"].strip() and type(s.get("updated")) is int]
+            host_pub = info.get("host_pub_b64")
+            if isinstance(host_pub, str) and len(host_pub) >= 32:
+                try:
+                    self.e2ee.register_host_key(host_pub)
+                except ValueError:
+                    pass
             env_id = info.get("environment_id")
             if isinstance(env_id, str) and _terminal.fullmatch(env_id):
                 if env_id != self._device.get("environment_id"):
@@ -2082,7 +2260,7 @@ class Relay:
                 if op and op["state"] == "queued":
                     if op["payload"]["action"] in ANSWERED:
                         op["result"] = ack.get("result") if isinstance(ack.get("result"), dict) else {}
-                        answered = True        # the request that waits for it looks again
+                    answered = True        # wake any held HTTP or WS RPC waiter as soon as the ack lands
                     op.update(state="error" if ack.get("error") else "done", error=str(ack.get("error", ""))[:300])
                     self._pending.queued.pop(op["id"], None)
                     term = state["threads"].get(op["terminal"])
@@ -2216,6 +2394,8 @@ class Relay:
                     term["modes"], term["modes_rest"] = {}, ""
                 term["output"].append({"seq": seq, "data": data})
                 term["seq"] = seq
+                if term.get("form") == "chat":
+                    self._mirror_chat_output_to_hub(term["id"], data)
                 # A terminal from before this rule has no "touched" and keeps the old behaviour. Output given again is not work.
                 if term.get("touched", True) and now >= term.get("calm_until", 0) and chunk.get("old") is not True:
                     term["out_at"] = now
@@ -2234,6 +2414,16 @@ class Relay:
                 self._save(state)
                 self._unsaved = None
             if dirty or wrote or list_dirty:
+                if dirty or list_dirty:
+                    attached = {t.get("session"): t["id"] for t in state["threads"].values() if t["state"] in ("starting", "running")}
+                    self.sidebar_feed.update_from_overview({
+                        "device": self._view(now),
+                        "terminals": [
+                            dict(self._public(t), said=t.get("said", "") if t.get("form") == "chat" else "")
+                            for t in state["threads"].values()
+                        ],
+                        "sessions": [_public_session(s, attached.get(s["id"], "")) for s in self._sessions],
+                    })
                 self._wake(list_changed=dirty or list_dirty)
             if answered:
                 self._wake_ops()

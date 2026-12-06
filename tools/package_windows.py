@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.41.1"
+VERSION = "2.0.2"
 PYTHON = ("3.12.10", "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3")   # version, SHA-256 of the embeddable zip
 # Parts of the embeddable Python the relay and agent never load (keep _sqlite3.pyd/sqlite3.dll for ForeignSqlite).
 UNUSED = ("_msi.pyd", "_elementtree.pyd", "pyexpat.pyd", "_wmi.pyd", "_zoneinfo.pyd", "winsound.pyd",
@@ -42,7 +42,7 @@ def main():
     # PowerShell 7, where -NoProfile leaves some cmdlets unloaded.
     subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "agent-windows" / "build.ps1"), "-OutDir", str(stage)], check=True)
     (stage / "relay").mkdir()
-    for name in ("server.py", "relay.py", "screen.py", "websocket.py"):
+    for name in ("server.py", "relay.py", "rpc_v2.py", "screen.py", "websocket.py"):
         shutil.copy2(ROOT / "relay" / name, stage / "relay" / name)
     shutil.copytree(ROOT / "web", stage / "web")
     with zipfile.ZipFile(python_zip()) as archive:
@@ -50,7 +50,7 @@ def main():
     for name in ("LICENSE", "THIRD_PARTY.md", "README.md"):
         shutil.copy2(ROOT / name, stage / name)
     # the packed relay must start with the packed Python before it is shipped
-    check = subprocess.run([str(stage / "python" / "python.exe"), "-c", "import sys; sys.path.insert(0, r'%s'); import server, relay; print(server.VERSION)" % (stage / "relay")],
+    check = subprocess.run([str(stage / "python" / "python.exe"), "-c", "import sys; sys.path.insert(0, r'%s'); import server, relay, rpc_v2; print(server.VERSION)" % (stage / "relay")],
                            capture_output=True, text=True)
     if check.returncode != 0 or check.stdout.strip() != VERSION:
         raise SystemExit("the packed relay does not start:\n" + check.stdout + check.stderr)

@@ -394,6 +394,16 @@ internal sealed class DesktopConsole : Form {
             core.Settings.IsZoomControlEnabled = true;
             core.Settings.AreHostObjectsAllowed = false;
 
+            // Inject declarative shell grants descriptor before page scripts execute.
+            const string grantsInitScript =
+                "window.RemoteCliShellDescriptor = Object.freeze({" +
+                "platform:'windows',shellVersion:'2.0',bundleGeneration:'desktop-wv2'," +
+                "grants:['native.storage','native.clipboard','native.file.pick','native.desktop.open','native.notifications']" +
+                "});" +
+                "if (!window.RemoteCliNative) { window.RemoteCliNative = {}; }" +
+                "if (!window.RemoteCliNative.pagePainted) { window.RemoteCliNative.pagePainted = function(){ try { window.chrome.webview.postMessage('page-painted'); } catch(e){} }; }";
+            try { await core.AddScriptToExecuteOnDocumentCreatedAsync(grantsInitScript); } catch { }
+
             // Keep the top-level DesktopConsole WebView2 locked to /console/ so links to /computer/, /files/,
             // or mobile / can never replace the desktop workspace with the phone UI.
             core.NavigationStarting += (s, args) => {
@@ -427,7 +437,13 @@ internal sealed class DesktopConsole : Form {
             core.WebMessageReceived += (s, args) => {
                 try {
                     string msg = args.TryGetWebMessageAsString() ?? "";
-                    if (msg == "open-classic") BeginInvoke(new Action(openClassic));
+                    if (msg == "page-painted") {
+                        BeginInvoke(new Action(() => {
+                            if (IsDisposed) return;
+                            if (webView != null) { webView.Bounds = ClientRectangle; webView.Visible = true; }
+                            if (loadingLabel != null) loadingLabel.Visible = false;
+                        }));
+                    } else if (msg == "open-classic") BeginInvoke(new Action(openClassic));
                     else if (msg == "open-settings") BeginInvoke(new Action(openSettings));
                     else if (msg == "check-update") BeginInvoke(new Action(checkUpdate));
                     else if (msg == "pick-folder") BeginInvoke(new Action(pickFolder));

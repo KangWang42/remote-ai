@@ -585,13 +585,14 @@ def main():
             value(sheet_button % json.dumps("结束对话") + ".click()")
             until("!!document.getElementById('rs-confirm') && document.getElementById('rs-confirm').classList.contains('danger')", "asked once")
             value("document.getElementById('rs-confirm').click()")
-            until("document.getElementById('standing').textContent === '对话已结束' && !document.getElementById('again').hidden && document.getElementById('write').hidden", "ended", 20)
+            until("document.getElementById('standing').textContent === '对话已结束 · 发消息即继续' && document.getElementById('again').hidden && !document.getElementById('write').hidden", "ended with lazy-resume composer", 20)
             assert any(op["action"] == "close" for op in computer.seen)
-            # going on with it starts it again, as a conversation, with the same id
-            value("document.getElementById('again').click()")
+            # sending a message in an ended chat starts it lazily with the question in one step
+            before_again = len(computer.seen)
+            value("document.getElementById('box').value = '顺便检查一下单测'; document.getElementById('write').requestSubmit()")
             until("location.search !== '?id=%s' && location.pathname.endsWith('/chat/')" % terminal, "the conversation again", 20)
-            again = [op for op in computer.seen if op["action"] == "start"][-1]
-            assert again.get("form") == "chat" and again.get("session") == SESSION, again
+            again = [op for op in computer.seen[before_again:] if op["action"] == "start"][-1]
+            assert again.get("form") == "chat" and again.get("session") == SESSION and again.get("text") == "顺便检查一下单测", again
 
             # ---- the ways in. An AI on a project's page begins a conversation at one press, and its page waits for the first words
             texts = lambda selector: value("Array.from(document.querySelectorAll(%s)).map(n => n.textContent)" % json.dumps(selector))
@@ -613,7 +614,7 @@ def main():
             value(sheet_button % json.dumps("结束对话") + ".click()")
             until("!!document.getElementById('rs-confirm')", "asked once")
             value("document.getElementById('rs-confirm').click()")
-            until("document.getElementById('standing').textContent === '对话已结束'", "the new one ended", 20)
+            until("document.getElementById('standing').textContent.startsWith('对话已结束')", "the new one ended", 20)
             # a saved conversation in 任务 is gone on with as a conversation; a held press offers the terminal
             for terminal_id in [t["id"] for t in json.loads(http_get(port, "/api/terminal", phone.cookie))["terminals"] if t["state"] == "running"]:
                 phone.call("/api/terminal", {"id": secrets.token_hex(16), "action": "close", "terminal": terminal_id})
@@ -628,17 +629,20 @@ def main():
             value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
             until("!document.querySelector('dialog.rs')", "the sheet closed")
             before = len(computer.seen)
-            # it opens in the reader first (8c34d4e), with what was said; 继续对话 goes on with it as a conversation
+            # clicking a saved conversation enters the real chat UI in standby mode without starting a process;
+            # sending a question lazily starts the conversation and delivers the message in one step
             value(card + ".querySelector('.open').click()")
-            until("(r => !!r && r.innerText.includes('优惠券的金额按两位小数显示了'))(document.querySelector('dialog.rs[open] .saved-reader'))", "the saved conversation in the reader", 20)
-            shown = value("document.querySelector('dialog.rs[open] .saved-reader').innerText")
+            until("location.pathname.endsWith('/chat/') && new URLSearchParams(location.search).get('session') === %s && document.getElementById('said').innerText.includes('优惠券的金额按两位小数显示了')" % json.dumps(SESSION), "the saved conversation directly in standby chat", 20)
+            shown = value("document.getElementById('said').innerText")
             assert "结算页的金额有时多出一位小数" in shown and "暂无可读内容" not in shown, shown
+            assert value("document.getElementById('standing').textContent") == "未启动 · 发消息即继续"
+            assert value("!document.getElementById('write').hidden && document.getElementById('again').hidden") is True
             assert any(op["action"] == "session_read" and op.get("session") == SESSION for op in computer.seen[before:])
-            assert not [op for op in computer.seen[before:] if op["action"] == "start"], "reading starts nothing"
-            value("Array.from(document.querySelectorAll('dialog.rs[open] button')).find(b => b.innerText.trim() === '继续对话').click()")
-            until("location.pathname.endsWith('/chat/') && document.getElementById('title').textContent === '结算页的金额'", "the saved conversation as a conversation", 20)
+            assert not [op for op in computer.seen[before:] if op["action"] == "start"], "opening saved chat in standby mode must not start a process"
+            value("document.getElementById('box').value = '再帮我核对一下折扣逻辑'; document.getElementById('write').requestSubmit()")
+            until("location.pathname.endsWith('/chat/') && !!new URLSearchParams(location.search).get('id') && document.getElementById('title').textContent === '结算页的金额'", "the saved conversation launched on first question", 20)
             resumed = [op for op in computer.seen[before:] if op["action"] == "start"]
-            assert len(resumed) == 1 and resumed[0]["form"] == "chat" and resumed[0]["session"] == SESSION, resumed
+            assert len(resumed) == 1 and resumed[0]["form"] == "chat" and resumed[0]["session"] == SESSION and resumed[0]["text"] == "再帮我核对一下折扣逻辑", resumed
 
             # nothing on the page wider than the phone
             assert value("document.documentElement.scrollWidth <= innerWidth") is True

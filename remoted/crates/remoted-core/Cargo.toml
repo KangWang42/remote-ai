@@ -1,0 +1,10 @@
+[package]
+name = "remoted-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unified Remote AI v2 daemon core: append-only event log, 10-domain sidebar feed and E2EE v2."
+
+[dependencies]
+e2ee-v2 = { path = "../e2ee-v2" }
+pty-host = { path = "../pty-host" }

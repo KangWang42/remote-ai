@@ -169,6 +169,40 @@ class TerminalRelayTests(unittest.TestCase):
         result = next(t for t in self.relay.overview(now=1009)["terminals"] if t["id"] == reopened)
         self.assertEqual((result["session"], result["mode"], result["model"], result["effort"]), (session, "read", "sonnet", "high"))
 
+    def test_cold_restart_reopens_same_form_and_preserves_session_model_and_mode(self):
+        self.info["features"] = ["chat", "reopen", "chat-model"]
+        self.relay.agent({"info": self.info}, now=1001)
+        start = dict(action="start", id="a" * 32, tool="claude", dir="demo", form="chat")
+        terminal = self.relay.command(start, now=1002)["terminal"]
+        session = "11111111-2222-3333-4444-555555555555"
+        original = dict(id=terminal, session=session, state="running", form="chat", mode="edit", model="opus", effort="high", status="idle")
+        self.relay.agent({"info": self.info, "terminals": [original], "acks": [{"id": start["id"]}]}, now=1003)
+
+        # Busy or confirm conversations cannot be restarted until idle
+        for status in ("busy", "confirm"):
+            self.relay.agent({"info": self.info, "terminals": [dict(original, status=status)]}, now=1004)
+            with self.assertRaises(RemoteError):
+                self.relay.command(dict(action="start", id="b" * 32, tool="claude", dir="demo", form="chat", reopen=terminal, restart=True), now=1005)
+
+        # Cross-view mismatch rejected when restart=True
+        self.relay.agent({"info": self.info, "terminals": [original]}, now=1006)
+        with self.assertRaises(RemoteError):
+            self.relay.command(dict(action="start", id="c" * 32, tool="claude", dir="demo", reopen=terminal, restart=True), now=1007)
+
+        # Valid same-form cold restart preserves session, model, effort, and mode and forwards restart=True
+        restarted = self.relay.command(dict(action="start", id="d" * 32, tool="claude", dir="demo", form="chat", reopen=terminal, restart=True), now=1008)["terminal"]
+        result = next(t for t in self.relay.overview(now=1008)["terminals"] if t["id"] == restarted)
+        self.assertEqual((result["session"], result["mode"], result["model"], result["effort"], result.get("form")), (session, "edit", "opus", "high", "chat"))
+        op = self.relay.agent({"info": self.info, "terminals": [original]}, now=1009)["operations"][-1]
+        self.assertEqual((op["action"], op["reopen"], op["restart"]), ("start", terminal, True))
+
+        # Brand-new empty chat with no session id yet can also be cold-restarted
+        empty_id = self.relay.command(dict(action="start", id="e" * 32, tool="claude", dir="demo", form="chat"), now=1010)["terminal"]
+        empty_term = dict(id=empty_id, session="", state="running", form="chat", mode="edit", status="idle")
+        self.relay.agent({"info": self.info, "terminals": [empty_term], "acks": [{"id": "e" * 32}]}, now=1011)
+        empty_restarted = self.relay.command(dict(action="start", id="f" * 32, tool="claude", dir="demo", form="chat", reopen=empty_id, restart=True), now=1012)["terminal"]
+        self.assertNotEqual(empty_restarted, empty_id)
+
     def test_handover_starts_another_ai_in_place_and_frees_source_slot(self):
         sid = "11111111-2222-3333-4444-555555555555"
         self.info["features"] = ["chat"]

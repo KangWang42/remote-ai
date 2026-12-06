@@ -25,6 +25,7 @@ struct ActiveSessionTarget: Identifiable {
 }
 
 struct HomeView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var store: ComputerStore
     @State private var showScanner = false
     @State private var showManualAdd = false
@@ -33,117 +34,191 @@ struct HomeView: View {
     @State private var manualPassword = ""
     @State private var addError = ""
     @State private var activeTarget: ActiveSessionTarget?
+    @State private var pagePainted = false
+    @State private var diagnosticsText: String? = nil
     @State private var openingId: String?
     @State private var chromeColor: Color = Color(uiColor: .systemBackground)
 
     var body: some View {
         NavigationStack {
-            Group {
-                if store.computers.isEmpty {
-                    emptyState
-                } else {
-                    List {
-                        Section {
-                            ForEach(store.computers) { computer in
-                                ComputerRow(
-                                    computer: computer,
-                                    state: store.states[computer.id],
-                                    opening: openingId == computer.id,
-                                    onOpenConsole: { open(computer, path: "/console/") },
-                                    onOpenClassic: { open(computer, path: "/") }
-                                )
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) {
-                                        store.remove(computer)
-                                    } label: {
-                                        Label("移除", systemImage: "trash")
-                                    }
-                                }
+            mainContent
+                .navigationTitle("Remote AI")
+                .toolbar { toolbarContent }
+                .task {
+                    await store.refreshAll()
+                }
+                .onChange(of: scenePhase) { nextPhase in
+                    if nextPhase == .active {
+                        Task {
+                            if let active = activeTarget {
+                                await store.reviveOnForeground(for: active.computer)
+                            } else {
+                                await store.refreshAll()
                             }
-                        } header: {
-                            Text("我的电脑")
-                        } footer: {
-                            Text("点击电脑直接进入统一总控台（支持 Diff 审查、Worktree 隔离、多 AI 工具与动态主题）；长按可切换经典移动视图。")
                         }
-                    }
-                    .listStyle(.insetGrouped)
-                    .refreshable {
-                        await store.refreshAll()
                     }
                 }
-            }
-            .navigationTitle("Remote AI")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button {
-                        Task { await store.refreshAll() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
+                .alert(
+                    "连接诊断",
+                    isPresented: Binding(
+                        get: { diagnosticsText != nil },
+                        set: { if !$0 { diagnosticsText = nil } }
+                    )
+                ) {
+                    Button("复制诊断信息") {
+                        if let text = diagnosticsText {
+                            UIPasteboard.general.string = text
+                        }
+                        diagnosticsText = nil
                     }
-                    .accessibilityLabel("刷新状态")
+                    Button("关闭", role: .cancel) { diagnosticsText = nil }
+                } message: {
+                    Text(diagnosticsText ?? "")
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button {
-                            showScanner = true
-                        } label: {
-                            Label("扫码连接电脑", systemImage: "qrcode.viewfinder")
-                        }
-                        Button {
-                            addError = ""
-                            showManualAdd = true
-                        } label: {
-                            Label("手动输入地址", systemImage: "keyboard")
-                        }
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
-                    }
+                .fullScreenCover(isPresented: $showScanner) {
+                    scannerCover
                 }
-            }
-            .task {
-                await store.refreshAll()
-            }
-            .fullScreenCover(isPresented: $showScanner) {
-                ScannerView(
-                    onCode: { raw in
-                        showScanner = false
-                        if let parsed = PairingLink.parse(raw),
-                           let saved = store.upsert(name: parsed.name, url: parsed.url, password: parsed.password) {
-                            open(saved, path: "/console/")
-                        } else {
-                            addError = "未识别到有效的 Remote AI 连接二维码"
-                            showManualAdd = true
-                        }
-                    },
-                    onCancel: {
-                        showScanner = false
-                    }
-                )
-                .ignoresSafeArea()
-            }
-            .sheet(isPresented: $showManualAdd) {
-                manualAddSheet
-            }
-            .fullScreenCover(item: $activeTarget) { target in
-                ZStack {
-                    chromeColor.ignoresSafeArea()
-                    ConsoleWebView(
-                        origin: target.origin,
-                        path: target.path,
-                        computerId: target.computer.id,
-                        computerName: target.computer.name,
-                        password: target.password,
-                        onHome: {
-                            activeTarget = nil
-                            Task { await store.refreshAll() }
-                        },
-                        onThemeColor: { uiColor in
-                            chromeColor = Color(uiColor: uiColor)
+                .sheet(isPresented: $showManualAdd) {
+                    manualAddSheet
+                }
+                .fullScreenCover(item: $activeTarget) { target in
+                    activeSessionCover(target)
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var mainContent: some View {
+        if store.computers.isEmpty {
+            emptyState
+        } else {
+            computerList
+        }
+    }
+
+    private var computerList: some View {
+        List {
+            Section {
+                ForEach(store.computers) { computer in
+                    ComputerRow(
+                        computer: computer,
+                        state: store.states[computer.id],
+                        opening: openingId == computer.id,
+                        onOpenConsole: { open(computer, path: "/console/") },
+                        onOpenClassic: { open(computer, path: "/") },
+                        onDiagnose: {
+                            Task {
+                                diagnosticsText = await store.diagnose(computer)
+                            }
                         }
                     )
-                    .ignoresSafeArea(.container, edges: .bottom)
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            store.remove(computer)
+                        } label: {
+                            Label("移除", systemImage: "trash")
+                        }
+                    }
                 }
+            } header: {
+                Text("我的电脑")
+            } footer: {
+                Text("点击电脑直接进入统一总控台（支持 Diff 审查、Worktree 隔离、多 AI 工具与动态主题）；长按可切换经典移动视图。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .refreshable {
+            await store.refreshAll()
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarLeading) {
+            Button {
+                Task { await store.refreshAll() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .accessibilityLabel("刷新状态")
+        }
+        ToolbarItem(placement: .navigationBarTrailing) {
+            Menu {
+                Button {
+                    showScanner = true
+                } label: {
+                    Label("扫码连接电脑", systemImage: "qrcode.viewfinder")
+                }
+                Button {
+                    addError = ""
+                    showManualAdd = true
+                } label: {
+                    Label("手动输入地址", systemImage: "keyboard")
+                }
+            } label: {
+                Image(systemName: "plus.circle.fill")
+                    .font(.title3)
+            }
+        }
+    }
+
+    private var scannerCover: some View {
+        ScannerView(
+            onCode: { raw in
+                showScanner = false
+                if let parsed = PairingLink.parse(raw),
+                   let saved = store.upsert(name: parsed.name, url: parsed.url, password: parsed.password) {
+                    open(saved, path: "/console/")
+                } else {
+                    addError = "未识别到有效的 Remote AI 连接二维码"
+                    showManualAdd = true
+                }
+            },
+            onCancel: {
+                showScanner = false
+            }
+        )
+        .ignoresSafeArea()
+    }
+
+    private func activeSessionCover(_ target: ActiveSessionTarget) -> some View {
+        ZStack {
+            chromeColor.ignoresSafeArea()
+            ConsoleWebView(
+                origin: target.origin,
+                path: target.path,
+                computerId: target.computer.id,
+                computerName: target.computer.name,
+                password: target.password,
+                onHome: {
+                    activeTarget = nil
+                    pagePainted = false
+                    Task { await store.refreshAll() }
+                },
+                onThemeColor: { uiColor in
+                    chromeColor = Color(uiColor: uiColor)
+                },
+                onPagePainted: {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        pagePainted = true
+                    }
+                }
+            )
+            .ignoresSafeArea(.container, edges: .bottom)
+
+            if !pagePainted {
+                chromeColor
+                    .ignoresSafeArea()
+                    .overlay(ProgressView().tint(.secondary))
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .task(id: target.id) {
+            pagePainted = false
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            withAnimation(.easeOut(duration: 0.14)) {
+                pagePainted = true
             }
         }
     }
@@ -253,6 +328,7 @@ private struct ComputerRow: View {
     let opening: Bool
     let onOpenConsole: () -> Void
     let onOpenClassic: () -> Void
+    let onDiagnose: () -> Void
 
     var body: some View {
         Button(action: onOpenConsole) {
@@ -305,6 +381,7 @@ private struct ComputerRow: View {
         .contextMenu {
             Button("打开总控台", action: onOpenConsole)
             Button("打开经典移动视图", action: onOpenClassic)
+            Button("网络诊断", action: onDiagnose)
         }
     }
 }

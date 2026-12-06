@@ -16,7 +16,7 @@ const bundled = await esbuild.build({
 });
 const code = bundled.outputFiles[0].text;
 const mod = await import('data:text/javascript;base64,' + Buffer.from(code, 'utf8').toString('base64'));
-const { buildThreads, loadSeen, saveSeen, DONE_MAX_AGE_MS } = mod;
+const { buildThreads, canRestart, loadSeen, saveSeen, DONE_MAX_AGE_MS } = mod;
 
 const NOW = 1_750_000_000_000;
 const device = {
@@ -306,4 +306,17 @@ const device = {
   assert.doesNotMatch(companionJs, /seen\[t\.id\] !== t\.phase_at/, 'companion.js must use monotonic seen check');
 }
 
-console.log('console_threads_check: all 7 suites passed');
+// 8. canRestart gates cold-restarting live idle chat/screen processes safely.
+{
+  const idleChat = { runtime: 'chat', terminal: { id: 'a'.repeat(32) }, busy: false, needs: null, team: '' };
+  assert.equal(canRestart(idleChat, ['reopen']).ok, true);
+  assert.equal(canRestart({ ...idleChat, busy: true }, ['reopen']).ok, false);
+  assert.equal(canRestart({ ...idleChat, needs: 'confirm' }, ['reopen']).ok, false);
+  assert.equal(canRestart({ ...idleChat, runtime: 'screen' }, ['reopen']).ok, true);
+  assert.equal(canRestart({ ...idleChat, runtime: 'idle', terminal: null }, ['reopen']).ok, false);
+  assert.equal(canRestart({ ...idleChat, runtime: 'elsewhere', terminal: null }, ['reopen']).ok, false);
+  assert.equal(canRestart({ ...idleChat, team: 'team1' }, ['reopen']).ok, false);
+  assert.equal(canRestart({ ...idleChat, team: 'team1' }, ['reopen', 'teams-v2']).ok, true);
+}
+
+console.log('console_threads_check: all 8 suites passed');

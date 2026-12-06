@@ -1328,7 +1328,7 @@ final class Workbench {
         if (entry.team) { activity.together(task.url, "team", entry.id); return; }
         if (!entry.terminal) {
             Snapshot snapshot = snapshots.get(task.url);
-            if (!entry.live && snapshot != null && snapshot.can.contains("peek")) activity.readSession(task.url, entry.tool, entry.id);
+            if (!entry.live && snapshot != null && snapshot.can.contains("peek")) activity.readSession(task.url, entry.tool, entry.id, entry.project, entry.shownTitle());
             else activity.openSession(task.url, entry.project, entry.id);
             return;
         }
@@ -2049,7 +2049,12 @@ final class Workbench {
         }
         kit.press(row, () -> {
             if (entry.team) { activity.together(url, "team", entry.id); return; }
-            if (!entry.terminal) { activity.openSession(url, entry.project, entry.id); return; }
+            if (!entry.terminal) {
+                Snapshot snapshot = snapshots.get(url);
+                if (!entry.live && snapshot != null && snapshot.can.contains("peek")) activity.readSession(url, entry.tool, entry.id, entry.project, entry.shownTitle());
+                else activity.openSession(url, entry.project, entry.id);
+                return;
+            }
             markSeen(url, entry.id, entry.at);
             if (entry.done || "done".equals(kind)) syncSeen(url, Collections.singletonList(entry.id), entry.at);
             activity.openTerminal(url, entry.id, entry.chat);

@@ -5,6 +5,8 @@
 (() => {
   'use strict';
   const id = new URLSearchParams(location.search).get('id') || '';
+  const hasTerminalId = /^[a-f0-9]{16,32}$/.test(id);
+  const standbySession = !hasTerminalId && window.ChatPage ? (new URLSearchParams(location.search).get('session') || '') : '';
   const native = window.RemoteCliNative || null;
   // Inside the app the look is the app's own, the same for every computer; a browser keeps it per address.
   // The terminal may have a skin of its own there ("termskin"); without one it follows the app's.
@@ -244,7 +246,7 @@
     } catch (error) { if (mine === run) { fetching = false; reader = null; lostLink(); problem(); setTimeout(read, 1500); } }
     finally { clearTimeout(timer); }
   }
-  function read() { if (socketMode) connectSocket(); else if (streamed) stream(); else held(); }
+  function read() { if (!hasTerminalId) return; if (socketMode) connectSocket(); else if (streamed) stream(); else held(); }
   function hangUp() {
     run++; fetching = false; clearTimeout(socketTimer); pauseLatency();
     if (socket) { socket.close(); socket = null; resetPending(); }
@@ -439,7 +441,7 @@
   }
 
   window.ProjectTerminal = {
-    ready() { loaded = true; reportLink(); if (!/^[a-f0-9]{16,32}$/.test(id)) return home(); read(); },
+    ready() { loaded = true; reportLink(); if (!hasTerminalId) { if (standbySession) return; return home(); } read(); },
     rendered(cursor) { if (socketMode || streamed) return; after = Number(cursor) || after; setTimeout(read, 0); },
     close: leave,
     voice,

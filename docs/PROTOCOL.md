@@ -903,7 +903,11 @@ without `teams-flex-rounds` is refused `rounds` 0, so a team never starts silent
 With the `chat-model` and `reopen` capabilities, a viewer may also send `start` with `reopen`, the original
 `dir` and `tool`, `form: "chat"`, `model` (empty for the tool default) and optional `effort`. This reopens a saved,
 idle, standalone Claude Code, Codex or Antigravity chat in its original workspace, with the same session and
-permission mode. A view switch still takes no model parameters. Team members use `team_swap` on their own role.
+permission mode. Passing `restart: true` with `reopen` (keeping the same `form` on any idle standalone session tool,
+even before a brand-new chat has received a saved session ID) cold-restarts the underlying CLI process in place, retires
+any warm pooled shared server for that tool (`SharedServerPool.Retire`), reloads cold-loaded configs (MCP servers, skills,
+rules, environment variables, credentials), preserves `model`, `effort`, `mode` and `worktree`, and emits a confirmation
+`note` item in structured chats. A view switch still takes no model parameters. Team members use `team_swap` on their own role.
 
 With the `handover` capability, a viewer may switch a standalone project conversation to another chat AI in place by
 sending `start` with `form: "chat"`, the target `tool`, the same `dir`, `from_tool`, `from` (source session id),
@@ -1618,3 +1622,49 @@ Agents advertising `osc-7501` (`agent-windows/ProgramStatus.cs`, `agent-linux/ag
 ### Expanded usage quotas
 
 `Quotas.cs` and `relay/relay.py` accept up to 8 tool readings across `claude`, `codex`, `agy`, `gemini`, `copilot`, `cursor`, and `opencode`, normalizing all providers into the existing `windows: [{name, used, resets, group?}]` contract. Account identities and credentials remain strictly on the computer.
+
+## Wire Protocol v2: Multiplexed WS RPC, Incremental Sidebar Feed, Command Output Hub & E2EE v2
+
+Remote AI v2.0 introduces an additive, forward-compatible wire layer (`packages/contracts/`, feature flags `rpc-v2`, `sidebar-feed-v2`, `command-output-hub`, `e2ee-v2`, `review-notes`) while retaining backward compatibility with v1 HTTP/WS endpoints.
+
+### Multiplexed WebSocket RPC (`GET /api/rpc/ws`)
+
+Authenticated viewers and local desktop shells open a single WebSocket at `/api/rpc/ws` (or `/c/<space>/api/rpc/ws` on public relays) instead of polling `POST /api/terminal` 62 times or opening separate long-poll loops per conversation:
+
+- **Frame envelope**: JSON UTF-8 objects tagged by `t`:
+  - `{"t":"req","id":"<op>","method":"<name>","params":{...}}` → `{"t":"res","id":"<op>","ok":true,"result":...}` or `{"t":"res","id":"<op>","ok":false,"error":{"code","message","retryable"}}`;
+  - `{"t":"push","sub":"<sub-id>","seq":<int>,"event":"<name>","data":...}` for durable subscriptions (`sidebar.subscribe`, `thread.subscribe`, `commandOutput.subscribe`, `terminal.subscribe`);
+  - `{"t":"cancel","id"|"sub"}` to cancel an in-flight RPC or release a subscription;
+  - `{"t":"ping","ts":<ms>}` / `{"t":"pong","ts":<ms>,"virtual"?:true}`.
+- **48 KiB surrogate-safe frame splitting**: Any text frame exceeding `49,152` UTF-8 bytes is split at UTF-16 codepoint/surrogate boundaries; every non-final part starts with ASCII RS (`\u001e`). Receivers emit a virtual `pong` per part so 15 s idle watchdogs never trip on slow cellular links.
+- **Forward-compatible decoding**: Clients validate known tags strictly and ignore/preserve unknown tags from newer servers without throwing.
+
+### 10-Domain Incremental `SidebarFeed`
+
+High-churn activity state is decoupled from heavy project/session payloads across 10 keyed domains: `host`, `routes`, `projects`, `terminals`, `sessions`, `activity`, `review`, `teams`, `quotas`, and `automations`.
+
+- The server coalesces dirty marks over a `50 ms` window, compares canonical serialized domain entries, and emits a zero-payload doorbell `{"generation","revision","domains":[...]}`.
+- Clients pull bounded delta pages (`16 KiB..256 KiB`, `sidebar.read`) from a `256`-revision / `2 MiB` ring log (automatically falling back to a paginated `snapshot` when out of window) and install each complete batch atomically while preserving object identity for unchanged rows.
+
+### Out-of-Band `CommandOutputHub` & Wire Budgets
+
+Raw command execution output bypasses durable chat transcripts and default thread snapshots so busy builds cannot flood storage or stall every viewer:
+
+- `thread.subscribe` cold snapshots enforce `maxUserTurns=10`, `maxItems=75`, `maxEncodedBytes=1 MiB`, and omit raw command bodies (`output_omitted: true`) and inline file-change diffs.
+- `commandOutput.subscribe(terminal, item_id)` streams live output **only while a command row is expanded**, throttled to `100 ms` per frame. Slow subscribers accumulating more than `16 KiB` degrade to a `replace` tail frame and back off to `500 ms`; memory is strictly bounded (`64` active + `16` finished LRU entries).
+- Live thread events coalesce streaming text/thought/step updates over a `50 ms` window with an `8 MiB` / `1,000`-item backpressure cap.
+- `thread.history(terminal, anchor, detach: true)` returns a window around an older ordinal and records skipped rows as a `{"kind":"gap","afterOrdinal","beforeOrdinal","omittedCount"}` seam instead of downloading thousands of intermediate items.
+
+### Zero-Trust 0-RTT E2EE v2 (Public & Self-Hosted Relays)
+
+Public relay spaces (`/c/<20-hex>/`) and optional self-hosted relays support end-to-end encryption so relays forward opaque ciphertext frames without reading prompts, terminal output, or code:
+
+- **Pairing & anti-downgrade**: QR pairing pins the computer's static X25519 public key (`hostPubB64`). Once a host completes an E2EE v2 handshake, clients persistently latch that host key and fail closed (`E2eeDowngradeError`) on any plaintext/v1 fallback attempt (including before latch storage finishes hydrating).
+- **0-RTT upgrade handshake**: Clients attach Base64URL-encoded `E2eeHelloV2` (`x-rcli-e2ee-hello`, ≤ 4 KiB) to the WebSocket upgrade request; the computer responds with `E2eeReadyV2` (`x-rcli-e2ee-ready`). Both sides derive directional keys (`clientToHostKey`, `hostToClientKey`), `sessionId` (32 B), and `transcriptHash` via HKDF-SHA256 over the length-prefixed transcript binding transport (`direct` vs `relay`) and `relaySpaceId`. Public spaces (`/c/<20-hex>/`) advertise `e2ee_default: true` on `/.well-known/remote-ai`; once a host agent latches `host_pub_b64` via `/api/terminal/agent`, the relay rejects plaintext `/api/rpc/ws` upgrades with HTTP `426` (`{"error":"e2ee_downgrade_blocked","host_pub_b64":"..."}`).
+- **Framing**: Each encrypted frame binds a 42-byte logical header `[32B sessionId][1B direction][1B payloadKind][8B BE u64 counter]` as AES-256-GCM AAD with deterministic 12-byte IV `[sessionId[0..2]][v=2][(dir<<1)|kind][8B BE counter]`. Directional counters must strictly increment by 1 to defeat replay, reordering, and direction/type confusion.
+
+### Host-Persisted Review Notes, `pty-bridge-v1` & Declarative Shell Grants
+
+- `POST /api/git` (and WS RPC `review.*`) adds `review_notes_list`, `review_note_upsert`, `review_note_mark_sent`, and `review_note_delete` scoped by `(project, worktree)` so line/range/whole-file diff and Markdown annotations survive file switches and sync across devices. Editing a sent note clears `sentAt`.
+- Standalone PTY bridge hosts (`agent-linux/pty_host.py`, `remoted/crates/pty-host`) speak `pty-bridge-v1` (`8B` header `[u32be length][u16be opcode][u16be flags]`) with a bounded `4 MiB` UTF-8-safe circular replay buffer, monotonic `CMD_FENCED_WRITE` input barriers, and `CMD_HANDOVER` zero-downtime controller swaps so daemon restarts preserve live PTYs.
+- Native shells (Android, iOS, Windows WebView2) inject `window.RemoteCliShellDescriptor` with declarative `grants` (`native.clipboard`, `native.haptics`, `native.speech.dictation`, `native.fold.hinge`, `native.terminal.keyrail`, etc.) and coordinate double-rAF first-paint splash dismissal (`RemoteCliNative.pagePainted`) plus safe hot-swap gating (`window.RemoteAiConsoleSwapSafe`).

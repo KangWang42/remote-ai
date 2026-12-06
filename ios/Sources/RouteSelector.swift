@@ -360,9 +360,14 @@ final class ComputerStore: ObservableObject {
         }
     }
 
+    private nonisolated static func probeDiscovery(origin: String, expectedEnvId: String, timeout: Double) async -> Bool {
+        let route = RouteEntry(kind: "probe", url: origin, priority: 0, requiresLocalAuth: false)
+        return await probeSingle(route: route, expectedEnvId: expectedEnvId, timeout: timeout) == true
+    }
+
     private nonisolated static func probeLegacySession(origin: String, timeout: Double) async -> Bool {
         guard let url = URL(string: origin + "/api/session") else { return false }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         let session = URLSession(configuration: config)
@@ -508,5 +513,44 @@ final class ComputerStore: ObservableObject {
         } catch {
             // Optional best-effort sync
         }
+    }
+
+    /// 150ms foreground dual-race revival: probes the active origin first and launches a parallel
+    /// best-route selection after 150ms so half-open mobile TCP sockets never stall app resume.
+    func reviveOnForeground(for record: ComputerRecord) async {
+        let currentOrigin = states[record.id]?.activeOrigin ?? record.url
+        let expectedEnv = record.environmentId
+        let fastAlive = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await Self.probeDiscovery(origin: currentOrigin, expectedEnvId: expectedEnv, timeout: 1.5)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        if !fastAlive {
+            await refresh(record)
+        }
+    }
+
+    /// Generates a redacted, copyable 4-step network diagnostics report for a saved computer.
+    func diagnose(_ record: ComputerRecord) async -> String {
+        let st = states[record.id]
+        let active = st?.activeOrigin.isEmpty == false ? st!.activeOrigin : record.url
+        let discOk = await Self.probeDiscovery(origin: active, expectedEnvId: record.environmentId, timeout: 2.5)
+        let redactedActive = active.range(of: #"/c/[a-f0-9]{20}"#, options: .regularExpression) != nil ? "公共中转 (/c/****)" : active
+        let redactedSaved = record.url.range(of: #"/c/[a-f0-9]{20}"#, options: .regularExpression) != nil ? "公共中转 (/c/****)" : record.url
+        let latencyText = st?.latencyMs.map { "\($0)ms" } ?? "未知"
+        return [
+            "Remote AI 连接诊断",
+            "1. 目标电脑：\(record.name)",
+            "2. 当前线路：\(st?.activeRouteLabel.isEmpty == false ? st!.activeRouteLabel : record.displayHost)（共 \(max(1, record.routes.count)) 条路由，延迟 \(latencyText)）",
+            "3. 活动地址：\(redactedActive) / 主地址：\(redactedSaved)",
+            "4. 身份探针：\(discOk ? "正常" : "未通过") · 实例：\(record.environmentId.isEmpty ? "未记录" : record.environmentId) · 状态：\(st?.lastError.isEmpty == false ? st!.lastError : (st?.online == true ? "在线" : "离线"))",
+        ].joined(separator: "\n")
     }
 }

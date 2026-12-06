@@ -160,8 +160,12 @@ public sealed class TerminalAgent {
     readonly string dataDir;
     public readonly string EnvironmentId;
     public Func<List<RouteInfo>> RoutesProvider;
+    public readonly SharedServerPool SharedServers = new SharedServerPool(120000);
+    public readonly LimitRecovery LimitRecovery = new LimitRecovery();
+    public readonly BotMemory BotMemory;
     public TerminalAgent(string dataFolder = null, Func<IDesktopConversation> desktopConversation = null, AntigravityDesktopClient agyDesktopClient = null) {
         dataDir = dataFolder ?? DefaultData;
+        BotMemory = new BotMemory(Path.Combine(dataDir, "memory"));
         EnvironmentId = EnvironmentIdentity.LoadOrCreate(dataDir);
         AgyDesktopClient = agyDesktopClient ?? new AntigravityDesktopClient();
         AgyDesktop = new AntigravityDesktopSessions(AgyDesktopClient);
@@ -281,7 +285,7 @@ public sealed class TerminalAgent {
             string model = Get(kept, "model");
             live.Model = Models.Valid(model) ? model : "";
             live.Effort = Models.CleanEffort(Get(kept, "effort"));
-            live.Pty = Chat.Open(tool, launcher, where, session, true, Get(prefs, "RemoteMaxMode"), Emitted(live), Quotas, Peers.Offer(tool, where, live.Id, live.Dir), live.Model, live.Effort);
+            live.Pty = Chat.Open(tool, launcher, where, session, true, Get(prefs, "RemoteMaxMode"), Emitted(live), Quotas, Peers.Offer(tool, where, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
             live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             // Recall saved transcript messages before the update note so returned chats keep full history
@@ -540,13 +544,20 @@ public sealed class TerminalAgent {
         if (Teams.TeamOf("", from.Tool, from.Id).Length > 0) throw new InvalidOperationException("协作任务中的对话请在协作里换 AI");
         return from;
     }
-    /// Locate the idle conversation whose view or model is changing, before ending its process.
+    /// Locate the idle conversation whose view, model, or process (cold restart) is changing, before ending its process.
     LiveTerminal Reopening(Dictionary<string, object> op, string tool, string dir) {
         LiveTerminal left;
         if (!terminals.TryGetValue(Get(op, "reopen"), out left) || left.Pty.Closed) throw new InvalidOperationException("原对话已结束，请刷新后重试");
+        bool restart = Get(op, "restart") == "True";
         bool tune = op.ContainsKey("model");
         if (left.Tool != tool || left.Dir != dir) throw new ArgumentException("原对话的工具或目录已变更");
-        if (tune) {
+        if (restart) {
+            if ((left.Chat != null) != (Get(op, "form") == "chat")) throw new ArgumentException("重启对话需保持原有显示方式");
+            if (tune) {
+                string model = Get(op, "model"), effort = Get(op, "effort");
+                if ((model.Length > 0 && !Models.Valid(model)) || (effort.Length > 0 && !Models.ValidEffort(effort))) throw new ArgumentException("模型或思考深度无效");
+            }
+        } else if (tune) {
             if (left.Chat == null || Get(op, "form") != "chat" || left.Chat.Status != "idle") throw new ArgumentException("请等对话空闲后再切换模型");
             string model = Get(op, "model"), effort = Get(op, "effort");
             if ((model.Length > 0 && !Models.Valid(model)) || (effort.Length > 0 && !Models.ValidEffort(effort))) throw new ArgumentException("模型或思考深度无效");
@@ -555,8 +566,8 @@ public sealed class TerminalAgent {
             if ((left.Chat != null) == (Get(op, "form") == "chat")) throw new ArgumentException("这段对话已经是这种视图");
         }
         string session = left.Chat != null ? left.Chat.Session : left.Session;
-        if (session.Length == 0) throw new InvalidOperationException(Label(tool) + " 还没有给这段对话编号，发一条消息后再切换");
-        if (Teams.TeamOf(left.Id, left.Tool, session).Length > 0) throw new InvalidOperationException("协作任务中的对话不能切换视图");
+        if (!restart && session.Length == 0) throw new InvalidOperationException(Label(tool) + " 还没有给这段对话编号，发一条消息后再切换");
+        if (Teams.TeamOf(left.Id, left.Tool, session).Length > 0) throw new InvalidOperationException(restart ? "协作任务中的对话请在协作页重启成员" : "协作任务中的对话不能切换视图");
         string status = left.Chat != null ? left.Chat.Status : left.Status;
         if (status == "busy" || status == "confirm") throw new InvalidOperationException("对话正在执行或等待确认，请等这一轮结束或先停止");
         return left;
@@ -790,7 +801,7 @@ public sealed class TerminalAgent {
             bool resume = one.Session.Length > 0;
             var live = new LiveTerminal { Id = Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = one.Project, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = first.Length > 60 ? first.Substring(0, 59) + "…" : first };
             string place = one.Folder.Length > 0 ? one.Folder : Place(live, dirs);
-            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : Peers.Offer(one.Tool, place), one.Model, one.Effort);
+            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : Peers.Offer(one.Tool, place), one.Model, one.Effort, SharedServers);
             Heard(live);
             terminals[live.Id] = live;
             if (resume) Recall(live, place);
@@ -2235,27 +2246,32 @@ public sealed class TerminalAgent {
     }
     public ComputerTakeover TakeoverForComputer(string terminalId) {
         if (!Regex.IsMatch(terminalId ?? "", @"\A[a-f0-9]{32}\z")) throw new ArgumentException("终端编号无效");
+        LiveTerminal live;
+        string where, tool, session = "";
+        Tool kind;
         lock (work) {
-            LiveTerminal live;
             if (!terminals.TryGetValue(terminalId, out live) || live.Pty == null || live.Pty.Closed) throw new InvalidOperationException("手机终端已经结束，请刷新活动列表");
             var prefs = Preferences();
             var dirs = AllDirs(prefs);
-            string where = Place(live, dirs);
+            where = Place(live, dirs);
             if (where == null) throw new InvalidOperationException("这个项目已经从电脑端移除");
-            Tool kind = Tool.Named(live.Tool);
-            if (!kind.Converses) {
-                live.Pty.Dispose();
-                return new ComputerTakeover { Tool = live.Tool, Dir = where, Session = "", Launcher = FindTool(live.Tool), PhoneTerminal = true };
+            tool = live.Tool;
+            kind = Tool.Named(tool);
+            if (kind.Converses) {
+                if (!kind.NamedAtStart && live.Session.Length == 0) { Scan(dirs); }
+                session = live.Session;
+                if (session.Length == 0) throw new InvalidOperationException(kind.Unnamed);
+                if (!kind.HeldUnder(session, live.Pty.Id, Parents())) throw new InvalidOperationException("无法确认这个 " + kind.Label + " 进程属于手机终端，已取消接管");
             }
-            if (!kind.NamedAtStart && live.Session.Length == 0) { Scan(dirs); }
-            string session = live.Session;
-            if (session.Length == 0) throw new InvalidOperationException(kind.Unnamed);
-            if (!kind.HeldUnder(session, live.Pty.Id, Parents())) throw new InvalidOperationException("无法确认这个 " + kind.Label + " 进程属于手机终端，已取消接管");
-            live.Pty.Dispose();
-            for (int n = 0; n < 60 && kind.Open(session); n++) Thread.Sleep(50);
-            if (kind.Open(session)) throw new InvalidOperationException("原 " + kind.Label + " 进程没有及时结束，已取消接管");
-            return new ComputerTakeover { Tool = live.Tool, Dir = where, Session = session, Launcher = FindTool(live.Tool), PhoneTerminal = true };
         }
+        // Release `lock (work)` before blocking on process teardown so heartbeats and other terminals stay responsive.
+        live.Pty.Dispose();
+        if (!kind.Converses) {
+            return new ComputerTakeover { Tool = tool, Dir = where, Session = "", Launcher = FindTool(tool), PhoneTerminal = true };
+        }
+        for (int n = 0; n < 60 && kind.Open(session); n++) Thread.Sleep(50);
+        if (kind.Open(session)) throw new InvalidOperationException("原 " + kind.Label + " 进程没有及时结束，已取消接管");
+        return new ComputerTakeover { Tool = tool, Dir = where, Session = session, Launcher = FindTool(tool), PhoneTerminal = true };
     }
     /// Runs a blocking operation off the agent's report lock with optional concurrency limit and consistent completion reporting.
     void RunAsync(string id, Func<Dictionary<string, object>> run, Func<Exception, string> describeError, bool rescan = false, TimeSpan? rescanDelay = null, bool markActivity = false, bool limited = true) {
@@ -2335,7 +2351,19 @@ public sealed class TerminalAgent {
             else if (git) {
                 string root;
                 if (!AllDirs(prefs).TryGetValue(Get(op, "dir"), out root) || !Directory.Exists(root)) throw new ArgumentException("项目目录未获允许或不存在");
-                RunAsync(id, () => GitReview.Handle(root, op, Worktrees), problem => problem is ArgumentException || problem is InvalidOperationException ? problem.Message : "Git 操作失败：" + problem.Message, limited: false);
+                RunAsync(id, () => GitReview.Handle(root, op, Worktrees, (targetDir, isManagedWt) => {
+                    List<CheckpointSafety.ActiveWorkspaceUser> users;
+                    lock (work) {
+                        users = terminals.Values.Where(t => t.Pty != null && !t.Pty.Closed).Select(t => new CheckpointSafety.ActiveWorkspaceUser {
+                            TerminalId = t.Id,
+                            Folder = !String.IsNullOrEmpty(t.WorktreePath) ? t.WorktreePath : t.Folder,
+                            Mode = t.Mode ?? "",
+                            Running = t.Status == "busy" || t.Status == "confirm",
+                            ReadOnlySideChat = t.Mode == "read"
+                        }).ToList();
+                    }
+                    return CheckpointSafety.CheckRestoreIsolation("", targetDir, false, isManagedWt, true, false, users);
+                }), problem => problem is ArgumentException || problem is InvalidOperationException ? problem.Message : "Git 操作失败：" + problem.Message, limited: false);
                 return;
             }
             else if (computer) { if (Computer == null) throw new InvalidOperationException("这台电脑运行的后台程序没有可在手机上更改的设置"); result = Computer(op); }
@@ -2585,10 +2613,22 @@ public sealed class TerminalAgent {
                 if (dir.Length == 0 ? folder.Length == 0 || !Directory.Exists(folder) : !dirs.ContainsKey(dir)) throw new ArgumentException("目录未获允许");
                 string launcher = FindTool(tool);
                 if (launcher == null) throw new ArgumentException("电脑未安装这个工具");
+                bool coldRestart = left != null && Get(op, "restart") == "True";
                 if (left != null) {
-                    // its record is what the other way reads; the terminal it leaves is ended only once that is certain
-                    if (ConversationFile(tool, session, Place(left, dirs)) == null) throw new InvalidOperationException(Label(tool) + " 还没有保存这段对话，发一条消息后再切换");
-                    Leave(left, kind, session);
+                    if (coldRestart) {
+                        // Retire warm shared server pool entries for this tool so MCP/skills/rules/env reload fresh from disk.
+                        SharedServers.Retire(k => k.StartsWith(tool + "\0", StringComparison.OrdinalIgnoreCase));
+                    }
+                    bool hasSavedRecord = session.Length > 0 && ConversationFile(tool, session, Place(left, dirs)) != null;
+                    if (!hasSavedRecord) {
+                        if (!coldRestart) throw new InvalidOperationException(Label(tool) + " 还没有保存这段对话，发一条消息后再切换");
+                        // Restarting a brand-new conversation with no turns yet simply replaces its empty process cleanly.
+                        session = "";
+                        left.Pty.Dispose();
+                        terminals.Remove(left.Id);
+                    } else {
+                        Leave(left, kind, session);
+                    }
                 } else if (session.Length > 0) {
                     var scanned = Scan(dirs);
                     bool found = scanned.Any(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool
@@ -2656,7 +2696,7 @@ public sealed class TerminalAgent {
                             first = Brief(handed, read, "") + "\n\n" + HandoverAsk + "\n" + first;
                         }
                     }
-                    live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort);
+                    live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
                     live.Chat.ModelsObserved = Models.RecordLive;
                     Heard(live);
                     if (handedRuns != null) { handedRuns.Pty.Dispose(); terminals.Remove(handedRuns.Id); }
@@ -2685,6 +2725,13 @@ public sealed class TerminalAgent {
                         } else live.HandedFrom = handed;
                     } else if (resume) {
                         Recall(live, place);
+                    }
+                    if (coldRestart) {
+                        Emitted(live)(json.Serialize(new Dictionary<string, object> {
+                            { "t", "note" },
+                            { "text", "已重启对话进程，已重新读取 MCP、规则等冷加载配置" },
+                            { "at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+                        }) + "\n");
                     }
                     if (first.Length > 0) live.Chat.Say(first, id);
                     // a team's member gone on with here is that member again (Teams.Rejoin)

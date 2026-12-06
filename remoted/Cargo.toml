@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/e2ee-v2",
+    "crates/pty-host",
+    "crates/remote-hook",
+    "crates/remoted-core",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"

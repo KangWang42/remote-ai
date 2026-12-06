@@ -12,9 +12,16 @@ struct ConsoleWebView: UIViewRepresentable {
     let password: String
     let onHome: () -> Void
     let onThemeColor: (UIColor) -> Void
+    var onPagePainted: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(computerId: computerId, computerName: computerName, onHome: onHome, onThemeColor: onThemeColor)
+        Coordinator(
+            computerId: computerId,
+            computerName: computerName,
+            onHome: onHome,
+            onThemeColor: onThemeColor,
+            onPagePainted: onPagePainted
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -29,11 +36,29 @@ struct ConsoleWebView: UIViewRepresentable {
         let initialSkin = UserDefaults.standard.string(forKey: "rcli.pref.skin") ?? "auto"
         let escapedName = computerName.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
         let escapedSkin = initialSkin.replacingOccurrences(of: "'", with: "")
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.2"
+        let escapedVersion = appVersion.replacingOccurrences(of: "'", with: "")
         let initialSeenJson = Self.safeSeenJson(forKey: Self.seenDefaultsKey(computerId))
         let shim = """
         (function() {
           var prefs = { skin: '\(escapedSkin)' };
           var seenMap = \(initialSeenJson);
+          window.RemoteCliShellDescriptor = Object.freeze({
+            platform: 'ios',
+            shellVersion: '\(escapedVersion)',
+            bundleGeneration: 'ios-v2',
+            grants: [
+              'native.storage',
+              'native.clipboard',
+              'native.haptics',
+              'native.file.share',
+              'native.file.pick',
+              'native.qr.scan',
+              'native.route.select',
+              'native.terminal.keyrail',
+              'native.pdf.view'
+            ]
+          });
           try {
             var stored = localStorage.getItem('rcli-skin');
             if (!prefs.skin && stored) prefs.skin = stored;
@@ -48,6 +73,8 @@ struct ConsoleWebView: UIViewRepresentable {
             haptic: function(kind) { send('haptic', { kind: kind || 'tick' }); },
             chrome: function(color) { send('chrome', { color: color || '' }); },
             openUrl: function(url) { send('openUrl', { url: url || '' }); },
+            pagePainted: function() { send('pagePainted'); },
+            grants: function() { return JSON.stringify(window.RemoteCliShellDescriptor); },
             pref: function(key) { return prefs[key] || ''; },
             setPref: function(key, value) { prefs[key] = String(value || ''); send('setPref', { key: key, value: String(value || '') }); },
             seenMap: function() { try { return JSON.stringify(seenMap); } catch (e) { return '{}'; } },
@@ -69,7 +96,7 @@ struct ConsoleWebView: UIViewRepresentable {
               if ((seenMap[tk] || 0) < n) seenMap[tk] = n;
               send('seen', { terminal: id, at: String(Math.floor(n)) });
             },
-            version: function() { return '1.23.0'; },
+            version: function() { return '\(escapedVersion)'; },
             canUploadFiles: function() { return true; },
             canDictate: function() { return false; }
           };
@@ -92,6 +119,7 @@ struct ConsoleWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {
         context.coordinator.onHome = onHome
         context.coordinator.onThemeColor = onThemeColor
+        context.coordinator.onPagePainted = onPagePainted
     }
 
     private func loadTarget(in webView: WKWebView) {
@@ -160,12 +188,14 @@ struct ConsoleWebView: UIViewRepresentable {
         let computerName: String
         var onHome: () -> Void
         var onThemeColor: (UIColor) -> Void
+        var onPagePainted: (() -> Void)?
 
-        init(computerId: String, computerName: String, onHome: @escaping () -> Void, onThemeColor: @escaping (UIColor) -> Void) {
+        init(computerId: String, computerName: String, onHome: @escaping () -> Void, onThemeColor: @escaping (UIColor) -> Void, onPagePainted: (() -> Void)? = nil) {
             self.computerId = computerId
             self.computerName = computerName
             self.onHome = onHome
             self.onThemeColor = onThemeColor
+            self.onPagePainted = onPagePainted
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -207,6 +237,10 @@ struct ConsoleWebView: UIViewRepresentable {
             case "chrome":
                 if let hex = body["color"] as? String, let color = UIColor(hexString: hex) {
                     onThemeColor(color)
+                }
+            case "pagePainted":
+                DispatchQueue.main.async { [weak self] in
+                    self?.onPagePainted?()
                 }
             case "openUrl":
                 if let raw = body["url"] as? String, let url = URL(string: raw),

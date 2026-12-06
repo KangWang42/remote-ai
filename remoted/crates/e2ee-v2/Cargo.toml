@@ -1,0 +1,6 @@
+[package]
+name = "e2ee-v2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Wire-level E2EE v2 logical header, deterministic IV, transcript and anti-downgrade latch."

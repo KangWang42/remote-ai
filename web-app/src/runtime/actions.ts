@@ -90,6 +90,69 @@ export async function reopen(t: Thread, to: 'chat' | 'screen'): Promise<string> 
   return started.terminal;
 }
 
+/**
+ * Cold-restarts a live conversation process on the same session to pick up newly edited MCP servers,
+ * skills, rules (CLAUDE.md / AGENTS.md), environment variables, or refreshed credentials.
+ */
+export async function restart(t: Thread, features: string[] = []): Promise<string> {
+  if (!t.terminal || (t.runtime !== 'chat' && t.runtime !== 'screen')) {
+    throw new Error('这段对话当前没有在后台运行');
+  }
+  if (t.busy || t.needs === 'confirm') {
+    throw new Error('请等当前这一轮结束或先停止后再重启');
+  }
+  if (t.team) {
+    const { teams } = await workAction('teams');
+    const team = teams?.find((entry: { id: string }) => entry.id === t.team);
+    const role = Object.keys(team?.members || {}).find((key) => team.members[key] === t.terminal?.id);
+    if (!role || !['running', 'paused'].includes(team.state)) throw new Error('这段对话已不是当前协作成员');
+    await workAction('team_swap', {
+      team: t.team,
+      role,
+      tool: t.tool,
+      model: t.terminal.model || '',
+      effort: t.terminal.effort || '',
+    });
+    const refreshed = await workAction('teams');
+    const nextTeam = refreshed?.teams?.find((entry: { id: string }) => entry.id === t.team);
+    return String(nextTeam?.members?.[role] || t.terminal.id);
+  }
+  const dir = t.terminal.dir ?? t.project;
+  try {
+    const started = await terminalOp({
+      action: 'start',
+      tool: t.tool,
+      dir,
+      reopen: t.terminal.id,
+      restart: true,
+      ...(t.runtime === 'chat' ? { form: 'chat' } : {}),
+    });
+    return String(started.terminal || '');
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    const legacyUnsupported = msg.includes('选项无效') || msg.includes('不支持切换视图');
+    if (!legacyUnsupported) throw err;
+    // Graceful fallback for older relays: reuse `chat-model` reopen or close + resume when a session exists.
+    if (t.runtime === 'chat' && t.session && features.includes('reopen') && features.includes('chat-model')) {
+      const started = await terminalOp({
+        action: 'start',
+        tool: t.tool,
+        dir,
+        reopen: t.terminal.id,
+        form: 'chat',
+        model: t.terminal.model || '',
+        effort: t.terminal.effort || '',
+      });
+      return String(started.terminal || '');
+    }
+    if (t.session) {
+      await end(t);
+      return resume(t, t.runtime);
+    }
+    throw err;
+  }
+}
+
 export async function changeModel(t: Thread, model: string, effort: string): Promise<void> {
   if (t.busy || t.needs === 'confirm' || !t.session) throw new Error('请等当前对话空闲后再切换模型');
   if (t.team) {

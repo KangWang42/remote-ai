@@ -62,24 +62,37 @@ class Connection:
         self.closed = threading.Event()
         self.compression, self.packer = compression, None
 
+    def _send_locked(self, payload, opcode=1):
+        if self.closed.is_set():
+            raise ConnectionError("WebSocket closed")
+        if opcode == 1 and not isinstance(payload, (bytes, bytearray)):
+            payload = (payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))).encode("utf-8")
+        first = 0x80 | opcode
+        # Compressed in the order they are sent: each message builds on the ones before it.
+        if self.compression and opcode == 1 and len(payload) >= 96:
+            if self.packer is None or self.compression[2]:
+                self.packer = zlib.compressobj(2, zlib.DEFLATED, -self.compression[1])
+            payload = (self.packer.compress(payload) + self.packer.flush(zlib.Z_SYNC_FLUSH))[:-4]
+            first |= 0x40
+        length = len(payload)
+        head = bytes((first, length)) if length < 126 else (
+            bytes((first, 126)) + struct.pack("!H", length) if length <= 65535
+            else bytes((first, 127)) + struct.pack("!Q", length))
+        self.socket.sendall(head + payload)
+
     def send(self, payload, opcode=1):
-        if opcode == 1:
-            payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if opcode == 1 and not isinstance(payload, (bytes, bytearray)):
+            payload = (payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))).encode("utf-8")
         with self.lock:
-            if self.closed.is_set():
-                raise ConnectionError("WebSocket closed")
-            first = 0x80 | opcode
-            # Compressed in the order they are sent: each message builds on the ones before it.
-            if self.compression and opcode == 1 and len(payload) >= 96:
-                if self.packer is None or self.compression[2]:
-                    self.packer = zlib.compressobj(2, zlib.DEFLATED, -self.compression[1])
-                payload = (self.packer.compress(payload) + self.packer.flush(zlib.Z_SYNC_FLUSH))[:-4]
-                first |= 0x40
-            length = len(payload)
-            head = bytes((first, length)) if length < 126 else (
-                bytes((first, 126)) + struct.pack("!H", length) if length <= 65535
-                else bytes((first, 127)) + struct.pack("!Q", length))
-            self.socket.sendall(head + payload)
+            self._send_locked(payload, opcode=opcode)
+
+    def send_split(self, payload, split_fn):
+        """Serializes payload and sends UTF-8 bounded parts atomically across concurrent callers."""
+        text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        parts = split_fn(text)
+        with self.lock:
+            for part in parts:
+                self._send_locked(part, opcode=1)
 
     def close(self, code=1000):
         try:
