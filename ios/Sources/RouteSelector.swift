@@ -360,9 +360,14 @@ final class ComputerStore: ObservableObject {
         }
     }
 
+    private nonisolated static func probeDiscovery(origin: String, expectedEnvId: String, timeout: Double) async -> Bool {
+        let route = RouteEntry(kind: "probe", url: origin, priority: 0, requiresLocalAuth: false)
+        return await probeSingle(route: route, expectedEnvId: expectedEnvId, timeout: timeout) == true
+    }
+
     private nonisolated static func probeLegacySession(origin: String, timeout: Double) async -> Bool {
         guard let url = URL(string: origin + "/api/session") else { return false }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        let req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         let session = URLSession(configuration: config)
