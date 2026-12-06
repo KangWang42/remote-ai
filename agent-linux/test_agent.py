@@ -1593,6 +1593,31 @@ class EndToEnd(unittest.TestCase):
             self.op({"action": "close", "terminal": chat})
         self.poll(lambda: self.overview(), lambda v: any(t["id"] == chat and t["state"] == "closed" for t in v["terminals"]))
 
+    def test_a_conversation_is_cold_restarted_in_place(self):
+        # v2 cold restart: restart:true keeps the way the conversation is shown, ends its process and
+        # begins it again on the same saved conversation. It must not fall through to the view-switch
+        # refusal (the same view is the point of a restart).
+        self.poll(lambda: self.overview(),
+                  lambda v: any(s.get("id") == self.saved for s in v.get("sessions", [])))
+        started = self.op({"action": "start", "tool": "claude", "dir": "项目", "session": self.saved})
+        screen = started["terminal"]
+        self.assertIn("STANDIN_CLAUDE[--resume %s]" % self.saved, self.read_until(screen, "STANDIN_CLAUDE["))
+        self.poll(lambda: self.overview(),
+                  lambda v: any(t["id"] == screen and t["state"] == "running" and t.get("session") == self.saved
+                                for t in v["terminals"]))
+        restarted = self.op({"action": "start", "tool": "claude", "dir": "项目", "reopen": screen, "restart": True})
+        again = restarted["terminal"]
+        try:
+            # the same conversation, a new process: resumed rather than refused as an existing view
+            self.assertIn("STANDIN_CLAUDE[--resume %s]" % self.saved, self.read_until(again, "STANDIN_CLAUDE["))
+            view = self.poll(lambda: self.overview(),
+                             lambda v: any(t["id"] == again and t["state"] == "running" for t in v["terminals"]))
+            self.assertFalse(any(t["id"] == screen and t["state"] == "running" for t in view["terminals"]))
+            self.assertEqual([t["id"] for t in view["terminals"] if t.get("session") == self.saved], [again])
+        finally:
+            self.op({"action": "close", "terminal": again})
+        self.poll(lambda: self.overview(), lambda v: any(t["id"] == again and t["state"] == "closed" for t in v["terminals"]))
+
     def test_close_kills_what_the_program_left_behind(self):
         # a background task that made a session of its own is past a kill of the process
         # group: closing the terminal takes it too, or it holds the screen open for ever
