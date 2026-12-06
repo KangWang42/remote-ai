@@ -1,14 +1,23 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { listFiles, uploadAttachment } from '../runtime/api';
+import { findProjectFiles, listFiles, uploadAttachment } from '../runtime/api';
 import {
   appendReturnedDraftText,
   applyAutocompleteChoice,
   deriveComposerAutocomplete,
   type AutocompleteItem,
 } from '../runtime/composerHelpers';
+import {
+  consoleDraftStore,
+  consoleTypingGuard,
+  loadPromptStash,
+  savePromptStash,
+  stripUnsafeBidiAndZeroWidth,
+} from '../runtime/uiPrimitives';
 
 const projectFilesCache = new Map<string, string[]>();
+const LARGE_PASTE_BYTES = 32 * 1024;
+const MAX_ATTACHMENTS = 4;
 
 async function loadShallowProjectFiles(project: string): Promise<string[]> {
   const cached = projectFilesCache.get(project);
@@ -39,6 +48,12 @@ async function loadShallowProjectFiles(project: string): Promise<string[]> {
   return out;
 }
 
+function extractMentionQuery(text: string, caret: number): string | null {
+  const before = text.slice(0, Math.max(0, Math.min(caret, text.length)));
+  const m = before.match(/(?:^|[\s([{"'，。！？；：])@([^\s@]*)$/);
+  return m ? m[1] : null;
+}
+
 interface Props {
   /** Drafts are kept per conversation under this key. */
   draftKey: string;
@@ -57,6 +72,7 @@ interface Props {
   disabled?: string;
   /** Text to put into the box, e.g. a cited file or recalled queued prompt (changes when `nonce` does). */
   insert?: { nonce: number; text: string; mode?: 'cite' | 'return' } | null;
+  onDraftDirtyChange?: (dirty: boolean) => void;
   onSend: (text: string, pictures: string[]) => Promise<void>;
   onStop: () => Promise<void>;
   onStopAndSend?: (text: string, pictures: string[]) => Promise<void>;
@@ -64,13 +80,12 @@ interface Props {
   tail?: ComponentChildren;
 }
 
-const MAX_ATTACHMENTS = 4;
-
 /** The box a message is written in: the words take the whole width, what is done with them sits under them. */
 export function Composer(p: Props) {
   const [text, setText] = useState('');
   const [caret, setCaret] = useState(0);
   const [pictures, setPictures] = useState<string[]>([]);
+  const [stashed, setStashed] = useState('');
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState('');
@@ -82,41 +97,59 @@ export function Composer(p: Props) {
 
   useEffect(() => {
     try {
-      const saved = sessionStorage.getItem(p.draftKey) || '';
+      const fromCrossTab = consoleDraftStore.get(p.draftKey);
+      const saved = fromCrossTab || sessionStorage.getItem(p.draftKey) || '';
       setText(saved);
       setCaret(saved.length);
     } catch {
       setText('');
       setCaret(0);
     }
+    setStashed(loadPromptStash(p.draftKey));
     setPictures([]);
     setNote('');
     setDismissedKey(null);
     setMenuIdx(0);
   }, [p.draftKey]);
 
-  // Lazily index shallow project files when the user types `@` in a project thread.
+  const hasDraft = Boolean(text.trim() || pictures.length > 0);
+  useEffect(() => {
+    p.onDraftDirtyChange?.(hasDraft);
+  }, [hasDraft]);
+
+  const mentionQuery = useMemo(() => extractMentionQuery(text, caret), [text, caret]);
+
+  // Prefer backend `file_find` fuzzy search for `@` mentions; fall back to shallow directory index on older hosts.
   useEffect(() => {
     if (!p.project) {
       setProjectFiles([]);
       return;
     }
-    const cached = projectFilesCache.get(p.project);
-    if (cached) {
-      setProjectFiles(cached);
-      return;
-    }
-    if (!text.includes('@')) return;
+    if (mentionQuery === null) return;
     let alive = true;
-    loadShallowProjectFiles(p.project)
-      .then((files) => {
-        if (alive) setProjectFiles(files);
-      })
-      .catch(() => {});
+    const timer = window.setTimeout(async () => {
+      const remote = await findProjectFiles(p.project!, mentionQuery, 24);
+      if (!alive) return;
+      if (remote !== null) {
+        setProjectFiles(remote);
+        return;
+      }
+      const cached = projectFilesCache.get(p.project!);
+      if (cached) {
+        setProjectFiles(cached);
+        return;
+      }
+      loadShallowProjectFiles(p.project!)
+        .then((files) => {
+          if (alive) setProjectFiles(files);
+        })
+        .catch(() => {});
+    }, 100);
     return () => {
       alive = false;
+      window.clearTimeout(timer);
     };
-  }, [p.project, text.includes('@')]);
+  }, [p.project, mentionQuery]);
 
   useEffect(() => {
     if (!p.insert) return;
@@ -164,12 +197,38 @@ export function Composer(p: Props) {
 
   const keep = (value: string) => {
     setText(value);
+    consoleDraftStore.set(p.draftKey, value);
     try {
       if (value) sessionStorage.setItem(p.draftKey, value);
       else sessionStorage.removeItem(p.draftKey);
     } catch {
       // the draft lasts as long as the page
     }
+  };
+
+  const stashDraft = () => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    savePromptStash(p.draftKey, trimmed);
+    setStashed(trimmed);
+    keep('');
+    setNote('已暂存当前草稿，随时可点上方恢复');
+  };
+
+  const restoreStash = () => {
+    if (!stashed) return;
+    const merged = text.trim() ? appendReturnedDraftText(text, stashed) : stashed;
+    savePromptStash(p.draftKey, '');
+    setStashed('');
+    keep(merged);
+    setCaret(merged.length);
+    setNote('');
+    window.setTimeout(() => box.current?.focus(), 10);
+  };
+
+  const clearStash = () => {
+    savePromptStash(p.draftKey, '');
+    setStashed('');
   };
 
   const addFiles = async (files: File[]) => {
@@ -183,7 +242,7 @@ export function Composer(p: Props) {
       for (const file of chosen) {
         const path = await uploadAttachment(p.attachmentDir, file, p.allowFiles);
         if (box.current !== projectBox) break;
-        setPictures(prev => [...prev, path]);
+        setPictures((prev) => [...prev, path]);
       }
     } catch (err: any) {
       setNote(err?.message || '附件上传失败');
@@ -233,7 +292,6 @@ export function Composer(p: Props) {
     }
   };
 
-  const hasDraft = Boolean(text.trim() || pictures.length > 0);
   const canSteerNow = Boolean(p.busy && p.canStop && p.onStopAndSend && hasDraft);
   const hintText = uploading
     ? '正在上传附件…'
@@ -245,7 +303,7 @@ export function Composer(p: Props) {
           ? 'Enter 加入待发（本轮结束后合并一次发出）'
           : p.busy
             ? '可以继续补充'
-            : 'Enter 发送 · Shift+Enter 换行 · / 命令 · @ 文件';
+            : 'Enter 发送 · Shift+Enter 换行 · Ctrl+S 暂存 · / 命令 · @ 文件';
 
   return (
     <form
@@ -255,7 +313,16 @@ export function Composer(p: Props) {
         send();
       }}
     >
-      {(note || p.disabled) && <div class={`composer-note${note ? ' bad' : ''}`}>{note || p.disabled}</div>}
+      {(note || p.disabled) && <div class={`composer-note${note && !note.startsWith('已暂存') && !note.startsWith('已自动') ? ' bad' : ''}`}>{note || p.disabled}</div>}
+      {stashed && (
+        <div class="composer-stash" role="status">
+          <span class="stash-label">已暂存草稿：{stashed.slice(0, 64)}{stashed.length > 64 ? '…' : ''}</span>
+          <span class="stash-acts">
+            <button type="button" class="link-btn" onClick={restoreStash}>恢复</button>
+            <button type="button" class="link-btn" onClick={clearStash}>清除</button>
+          </span>
+        </div>
+      )}
       {pictures.length > 0 && (
         <div class="composer-pics">
           {pictures.map((path) => (
@@ -295,12 +362,14 @@ export function Composer(p: Props) {
         )}
         <textarea
           ref={box}
+          data-composer-input="1"
           rows={1}
           value={text}
           placeholder={p.placeholder}
           disabled={Boolean(p.disabled) && !text}
           onInput={(e) => {
             const el = e.target as HTMLTextAreaElement;
+            consoleTypingGuard.markTyped();
             keep(el.value);
             setCaret(el.selectionStart ?? el.value.length);
             if (dismissedKey) setDismissedKey(null);
@@ -310,6 +379,14 @@ export function Composer(p: Props) {
             setCaret(el.selectionStart ?? el.value.length);
           }}
           onKeyDown={(e) => {
+            if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+              consoleTypingGuard.markTyped();
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && !e.shiftKey && !e.altKey) {
+              e.preventDefault();
+              stashDraft();
+              return;
+            }
             if (autocomplete.mode !== 'none' && !e.isComposing) {
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
@@ -351,6 +428,31 @@ export function Composer(p: Props) {
             if (files.length && p.attachmentDir) {
               e.preventDefault();
               addFiles(files);
+              return;
+            }
+            const rawText = e.clipboardData?.getData('text/plain') || '';
+            if (!rawText) return;
+            const byteLen = new TextEncoder().encode(rawText).byteLength;
+            // Convert >= 32 KiB pastes automatically into a text attachment chip when file uploads are supported.
+            if (byteLen >= LARGE_PASTE_BYTES && p.attachmentDir && p.allowFiles && pictures.length < MAX_ATTACHMENTS) {
+              e.preventDefault();
+              const snippet = new File([rawText], `pasted-${Date.now()}.txt`, { type: 'text/plain' });
+              addFiles([snippet]);
+              setNote(`已自动将 ${(byteLen / 1024).toFixed(0)} KB 粘贴内容转为文本附件`);
+              return;
+            }
+            const { clean, removed } = stripUnsafeBidiAndZeroWidth(rawText);
+            if (removed > 0) {
+              e.preventDefault();
+              const el = box.current;
+              const start = el?.selectionStart ?? text.length;
+              const end = el?.selectionEnd ?? text.length;
+              const next = text.slice(0, start) + clean + text.slice(end);
+              keep(next);
+              const nextCaret = start + clean.length;
+              setCaret(nextCaret);
+              setNote(`已自动过滤粘贴文本中的 ${removed} 个隐藏控制字符`);
+              window.setTimeout(() => el?.setSelectionRange(nextCaret, nextCaret), 10);
             }
           }}
         />
@@ -361,7 +463,7 @@ export function Composer(p: Props) {
                 <input
                   ref={picker}
                   type="file"
-                  accept={p.allowFiles ? undefined : "image/png,image/jpeg,image/webp,image/gif"}
+                  accept={p.allowFiles ? undefined : 'image/png,image/jpeg,image/webp,image/gif'}
                   multiple
                   hidden
                   onChange={(e) => {
@@ -373,7 +475,7 @@ export function Composer(p: Props) {
                 <button
                   type="button"
                   class="icon-btn"
-                  title={p.allowFiles ? "添加文件" : "添加图片（也可以直接粘贴）"}
+                  title={p.allowFiles ? '添加文件' : '添加图片（也可以直接粘贴）'}
                   disabled={sending || uploading || pictures.length >= MAX_ATTACHMENTS}
                   onClick={() => picker.current?.click()}
                 >

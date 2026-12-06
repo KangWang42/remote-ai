@@ -1908,3 +1908,345 @@ html[data-skin="pond"] .pond-toggle {
   padding: 1px 6px; border-radius: 5px; background: var(--panel); color: var(--accent-ink, var(--accent));
 }
 .diff-comment-text { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+
+/* ========================================================================
+   v2 Cockpit Extensions: SecuritySurface, SharedTooltip, Minimap, Stash,
+   Worker Dock, Review Scope & Intent, Side Chat, HTML Sandboxed Renders
+   ======================================================================== */
+
+/* Pause offscreen pulse/spinner animations via IntersectionObserver */
+[data-anim-visible="0"],
+[data-anim-visible="0"] * {
+  animation-play-state: paused !important;
+}
+
+/* Host-locked SecuritySurface tokens so themes cannot disguise approval/danger CTAs */
+.security-surface[data-security-surface="1"] {
+  border-color: #c2410c !important;
+  box-shadow: 0 0 0 1px rgba(194, 65, 12, 0.25);
+}
+.security-surface[data-security-surface="1"] .primary-btn {
+  background: #1d4ed8 !important;
+  color: #ffffff !important;
+  border-color: #1e40af !important;
+}
+.security-surface[data-security-surface="1"] .danger-btn {
+  background: #b91c1c !important;
+  color: #ffffff !important;
+  border-color: #991b1b !important;
+}
+
+/* Pointer-down instant feedback on sidebar rows (no ::before stripe) */
+.th-row.is-pressing {
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+}
+
+/* Shared global tooltip */
+.shared-tooltip {
+  position: fixed;
+  z-index: 9999;
+  transform: translateX(-50%);
+  pointer-events: none;
+  padding: 5px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.35;
+  max-width: 280px;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+
+/* Prompt stash bar above composer */
+.composer-stash {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  background: var(--surface-sub);
+  border: 1px dashed var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.stash-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stash-acts {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Isolated inline edit slot for queued/pending runs */
+.pending-edit-slot {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 6px;
+}
+.pending-edit-slot textarea {
+  flex: 1;
+  min-height: 44px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--panel);
+  resize: vertical;
+  font-size: 13px;
+}
+
+/* Detached history gap loader */
+.tl-history-gap {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 4px;
+}
+
+/* Tool step truncation hint */
+.tool-card-trunc {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 4px 10px 0;
+}
+
+/* Timeline minimap with pass-through while drag-selecting text */
+.tl-minimap {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 3px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
+  backdrop-filter: blur(4px);
+  z-index: 4;
+}
+.tl-minimap.is-passthrough {
+  pointer-events: none;
+  opacity: 0.35;
+}
+.tl-tick {
+  width: 8px;
+  height: 4px;
+  border-radius: 99px;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  transition: width 0.14s var(--ease), background-color 0.14s var(--ease);
+}
+.tl-tick:hover {
+  width: 14px;
+  background: var(--accent);
+}
+.tl-tick.is-ask,
+.tl-tick.is-error {
+  background: var(--bad);
+}
+
+/* Worker Dock pill for child subagents */
+.worker-dock {
+  margin: 0 18px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.worker-dock-pill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--card-border);
+  background: var(--panel);
+  font-size: 12px;
+  cursor: pointer;
+}
+.worker-dock-pill.is-alert {
+  border-color: var(--bad);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.wd-live {
+  color: var(--busy-ink);
+  font-weight: 600;
+}
+.worker-dock-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.worker-dock-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--card-border);
+  background: var(--panel);
+  font-size: 12px;
+  cursor: pointer;
+}
+.wd-state {
+  color: var(--muted);
+  font-size: 11px;
+}
+.wd-state.is-bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+/* Review note intent & sent state chips */
+.diff-intent-pick {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+.intent-chip {
+  border: 1px solid var(--line);
+  background: transparent;
+  border-radius: 99px;
+  padding: 1px 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.intent-chip.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.diff-comment-pill.is-sent {
+  opacity: 0.78;
+}
+.diff-note-intent {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-sub);
+  color: var(--muted);
+}
+.diff-note-intent.intent-fix {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.diff-note-intent.intent-question {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.diff-note-sent {
+  font-size: 11px;
+  color: var(--good-ink);
+  background: var(--good-soft);
+  padding: 0 5px;
+  border-radius: 4px;
+}
+
+/* Retained pane container */
+.retained-pane {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+/* Read-only Side Chat inside Inspector */
+.side-chat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.side-chat-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.side-chat-badge {
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.side-chat-note {
+  flex: 1;
+}
+.side-chat-msgs {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.side-chat-user {
+  align-self: flex-end;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--chat-user-bg);
+  color: var(--chat-user-ink);
+  font-size: 13px;
+}
+.side-chat-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.side-chat-form textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  resize: vertical;
+  font-size: 13px;
+}
+
+/* Sandboxed HTML Renders inside assistant messages */
+.html-render-box {
+  margin-top: 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--panel);
+}
+.html-render-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface-sub);
+}
+.html-render-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: #ffffff;
+}
+
+/* Shortcut badge rendered via pseudo-element so button textContent stays clean for screen readers & tests */
+.ask-actions button[data-kbd]::after {
+  content: attr(data-kbd);
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 16px;
+  font-family: var(--mono);
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}

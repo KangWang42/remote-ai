@@ -1,4 +1,6 @@
 import '../../../web/ui/attachment-names.js';
+import type { DiffScope, ReviewNote } from '@remote-ai/contracts';
+import { getConsoleRpcHub } from './rpcTransport';
 import type {
   ChatChunk,
   FileEntry,
@@ -131,7 +133,14 @@ export async function fetchTerminalChunks(
  * (`terminal` is the new terminal of a `start`), rejects with the computer's reason.
  */
 export async function terminalOp(payload: Record<string, unknown>): Promise<any> {
-  const body = JSON.stringify({ id: opId(), ...payload });
+  const id = opId();
+  const rpcResult = await getConsoleRpcHub(API_BASE).tryCall<any>('terminal.op', { id, ...payload }, 30_000);
+  if (rpcResult !== null) {
+    if (rpcResult?.error) throw new ApiError(400, rpcResult.error);
+    if (rpcResult?.state === 'queued') throw new ApiError(504, '电脑没有响应，请确认电脑端程序在运行');
+    return rpcResult;
+  }
+  const body = JSON.stringify({ id, ...payload });
   let result: any = await requestJson('/api/terminal', { method: 'POST', body });
   for (let n = 0; n < 62 && result?.state === 'queued'; n++) {
     await new Promise((r) => window.setTimeout(r, n < 3 ? 150 : 400));
@@ -240,7 +249,7 @@ export async function gitStatus(dir: string, worktree = ''): Promise<GitStatusRe
 export async function gitFileDiff(
   dir: string,
   path: string,
-  scope: 'working' | 'staged' | 'base' = 'working',
+  scope: DiffScope = 'working',
   worktree = '',
   base = '',
 ): Promise<GitFileDiffResponse> {
@@ -256,6 +265,112 @@ export async function gitFileDiff(
       ...(base ? { base } : {}),
     }),
   });
+}
+
+/** Host-persisted review notes (`review.*` over WS RPC v2, with HTTP `/api/git` fallback). */
+export async function reviewNotesList(project: string, worktree = '', filePath?: string): Promise<ReviewNote[]> {
+  const params = { project, worktree };
+  const filterByFile = (list: ReviewNote[]) => (filePath ? list.filter((n) => n.filePath === filePath) : list);
+  const rpc = await getConsoleRpcHub(API_BASE).tryCall<{ notes?: ReviewNote[] }>('review.list', params, 10_000);
+  if (rpc !== null) return filterByFile(Array.isArray(rpc.notes) ? rpc.notes : []);
+  try {
+    const res = await requestJson<{ notes?: ReviewNote[] }>('/api/git', {
+      method: 'POST',
+      body: JSON.stringify({ id: opId(), action: 'review_notes_list', ...params }),
+    });
+    return filterByFile(Array.isArray(res.notes) ? res.notes : []);
+  } catch {
+    return [];
+  }
+}
+
+export async function reviewNotesUpsert(note: ReviewNote): Promise<ReviewNote | null> {
+  const rpc = await getConsoleRpcHub(API_BASE).tryCall<{ note?: ReviewNote }>('review.upsert', { note }, 10_000);
+  if (rpc !== null) return rpc.note || null;
+  try {
+    const res = await requestJson<{ note?: ReviewNote }>('/api/git', {
+      method: 'POST',
+      body: JSON.stringify({ id: opId(), action: 'review_note_upsert', note }),
+    });
+    return res.note || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function reviewNotesMarkSent(ids: string[]): Promise<number> {
+  const params = { ids };
+  const rpc = await getConsoleRpcHub(API_BASE).tryCall<{ updated?: number }>('review.markSent', params, 10_000);
+  if (rpc !== null) return Number(rpc.updated) || 0;
+  try {
+    const res = await requestJson<{ updated?: number }>('/api/git', {
+      method: 'POST',
+      body: JSON.stringify({ id: opId(), action: 'review_note_mark_sent', ...params }),
+    });
+    return Number(res.updated) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function reviewNotesDelete(noteId: string): Promise<boolean> {
+  const params = { ids: [noteId] };
+  const rpc = await getConsoleRpcHub(API_BASE).tryCall<{ deleted?: number }>('review.delete', params, 10_000);
+  if (rpc !== null) return Boolean(rpc.deleted);
+  try {
+    const res = await requestJson<{ deleted?: number }>('/api/git', {
+      method: 'POST',
+      body: JSON.stringify({ id: opId(), action: 'review_note_delete', ...params }),
+    });
+    return Boolean(res.deleted);
+  } catch {
+    return false;
+  }
+}
+
+/** Fast backend project fuzzy file search (`file_find`), returning `null` if the connected host does not support it. */
+export async function findProjectFiles(dir: string, query: string, limit = 24): Promise<string[] | null> {
+  try {
+    const rpc = await getConsoleRpcHub(API_BASE).tryCall<{ files?: string[]; entries?: Array<{ path?: string; name?: string }> }>(
+      'files.op',
+      { id: opId(), action: 'file_find', dir, query, limit },
+      8_000,
+    );
+    const res =
+      rpc ??
+      (await requestJson<{ files?: string[]; entries?: Array<{ path?: string; name?: string }> }>('/api/files', {
+        method: 'POST',
+        body: JSON.stringify({ id: opId(), action: 'file_find', dir, query, limit }),
+      }));
+    if (Array.isArray(res?.files)) return res.files.map(String);
+    if (Array.isArray(res?.entries)) {
+      return res.entries.map((e) => String(e?.path || e?.name || '')).filter(Boolean);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchThreadHistoryWindow(
+  terminalId: string,
+  limit = 60,
+  beforeSeq = 0,
+): Promise<{ chunks: ChatChunk[]; hasMoreBefore: boolean; oldestSeq: number; newestSeq: number } | null> {
+  const res = await getConsoleRpcHub(API_BASE).tryCall<{
+    chunks?: ChatChunk[];
+    hasMore?: boolean;
+    hasMoreBefore?: boolean;
+    oldestSeq?: number;
+    newestSeq?: number;
+  }>('thread.history', { terminal: terminalId, limit, anchor: beforeSeq || undefined, detach: beforeSeq > 0 }, 12_000);
+  if (!res) return null;
+  return {
+    chunks: Array.isArray(res.chunks) ? res.chunks : [],
+    hasMoreBefore: Boolean(res.hasMoreBefore ?? res.hasMore),
+    oldestSeq: Number(res.oldestSeq) || 0,
+    newestSeq: Number(res.newestSeq) || 0,
+  };
 }
 
 export async function gitCommit(dir: string, message: string, files?: string[], worktree = ''): Promise<any> {

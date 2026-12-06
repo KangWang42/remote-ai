@@ -1,8 +1,11 @@
 import { memo } from 'preact/compat';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { API_BASE } from '../runtime/api';
 import { approvalDetailPreview } from '../runtime/composerHelpers';
+import { getConsoleRpcHub } from '../runtime/rpcTransport';
 import type { ChatMessageItem, SessionAsk } from '../runtime/types';
 import { toolBadgeStyle, toolMeta } from '../runtime/types';
+import { consoleTypingGuard } from '../runtime/uiPrimitives';
 import { MarkdownView } from './MarkdownView';
 import { ThoughtBlock } from './ThoughtBlock';
 
@@ -10,6 +13,7 @@ const VIRTUAL_THRESHOLD = 45;
 const OVERSCAN_PX = 720;
 
 interface RowProps {
+  threadKey: string;
   item: ChatMessageItem;
   index: number;
   streaming: boolean;
@@ -23,14 +27,63 @@ interface RowProps {
   onMeasure?: (id: string, height: number) => void;
 }
 
-const TASK_STATES: Record<string, string> = { running: '进行中', waiting: '等回答', completed: '已完成', failed: '未完成', cancelled: '已停止' };
+const TASK_STATES: Record<string, string> = {
+  running: '进行中',
+  waiting: '等回答',
+  completed: '已完成',
+  failed: '未完成',
+  cancelled: '已停止',
+};
+
 function tookOf(started?: number, ended?: number): string {
   if (!started || !ended) return '';
   const s = Math.max(0, Math.round((ended - started) / 1000));
   return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
 }
 
+/** On-demand streamed command output view subscribing to `CommandOutputHub` only while expanded. */
+function ExpandedToolOutput({ threadKey, item }: { threadKey: string; item: ChatMessageItem }) {
+  const [liveText, setLiveText] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
+
+  useEffect(() => {
+    if (!threadKey.startsWith('chat:')) return;
+    const terminalId = threadKey.slice(5);
+    let alive = true;
+    let unsub: (() => void) | null = null;
+    getConsoleRpcHub(API_BASE)
+      .subscribeCommandOutput(terminalId, item.id, (frame) => {
+        if (!alive) return;
+        setTruncated(Boolean(frame.truncated));
+        if (frame.mode === 'replace') {
+          setLiveText(frame.text);
+        } else {
+          setLiveText((prev) => (prev ?? '') + frame.text);
+        }
+      })
+      .then((res) => {
+        if (!alive) res?.unsubscribe();
+        else if (res) unsub = res.unsubscribe;
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [threadKey, item.id]);
+
+  const shown = liveText && liveText.length > (item.output || '').length ? liveText : item.output || liveText || '';
+  if (!shown) return null;
+  return (
+    <div class="tool-card-out-wrap">
+      {truncated && <div class="tool-card-trunc">输出较长，仅保留最新尾部内容</div>}
+      <pre class="tool-card-out">{shown}</pre>
+    </div>
+  );
+}
+
 const TimelineRow = memo(function TimelineRow({
+  threadKey,
   item,
   index,
   streaming,
@@ -75,7 +128,7 @@ const TimelineRow = memo(function TimelineRow({
           <span class="tool-card-summary">{item.text}</span>
           <span class="caret">{expanded ? '▾' : '▸'}</span>
         </button>
-        {expanded && item.output && <pre class="tool-card-out">{item.output}</pre>}
+        {expanded && <ExpandedToolOutput threadKey={threadKey} item={item} />}
       </div>
     );
   } else if (item.role === 'ask') {
@@ -85,7 +138,7 @@ const TimelineRow = memo(function TimelineRow({
     const bodyText = hasMore && !expanded ? preview : item.text;
     const opts = item.options || [];
     content = (
-      <div class={`ask-card${highRisk ? ' is-risk' : ''}`}>
+      <div class={`ask-card security-surface${highRisk ? ' is-risk' : ''}`} data-security-surface="1">
         <div class="ask-head">
           <div class="ask-title">{item.title || '等待确认'}</div>
           {highRisk && <span class="ask-risk-badge">高风险命令</span>}
@@ -98,28 +151,47 @@ const TimelineRow = memo(function TimelineRow({
           </button>
         )}
         <div class="ask-actions">
-          {opts.map((opt, optIdx) => (
-            <button
-              key={opt.id}
-              type="button"
-              class={opt.id === 'deny' ? 'danger-btn compact' : 'primary-btn compact'}
-              onClick={() => onAnswer(item.askId || item.id, opt.id)}
-            >
-              <span>{opt.label}</span>
-              <kbd class="ask-kbd">{opt.id === 'deny' ? 'Esc' : optIdx + 1 <= 9 ? String(optIdx + 1) : ''}</kbd>
-            </button>
-          ))}
+          {opts.map((opt, optIdx) => {
+            const kbd = opt.id === 'deny' ? 'Esc' : optIdx + 1 <= 9 ? String(optIdx + 1) : '';
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                class={opt.id === 'deny' ? 'danger-btn compact' : 'primary-btn compact'}
+                data-kbd={kbd || undefined}
+                title={kbd ? `${opt.label}（快捷键 ${kbd}）` : opt.label}
+                onClick={() => onAnswer(item.askId || item.id, opt.id)}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
         </div>
       </div>
     );
   } else if (item.role === 'task' && item.task) {
-    const c = item.task, m = toolMeta(c.tool), took = tookOf(c.started, c.ended);
-    const line = c.state === 'completed' ? c.said || '已交回结果' : c.state === 'waiting' ? `在等回答：${c.question || ''}` : c.state === 'running' ? (c.worktree ? '在独立工作树里进行' : '正在进行') : c.error || '';
+    const c = item.task;
+    const m = toolMeta(c.tool);
+    const took = tookOf(c.started, c.ended);
+    const line =
+      c.state === 'completed'
+        ? c.said || '已交回结果'
+        : c.state === 'waiting'
+          ? `在等回答：${c.question || ''}`
+          : c.state === 'running'
+            ? c.worktree
+              ? '在独立工作树里进行'
+              : '正在进行'
+            : c.error || '';
     content = (
       <button type="button" class={`task-card state-${c.state}`} onClick={() => c.terminal && onOpenTask?.(c.terminal)}>
-        <span class="tool-mark" style={toolBadgeStyle(c.tool)}>{m.mono}</span>
+        <span class="tool-mark" style={toolBadgeStyle(c.tool)}>
+          {m.mono}
+        </span>
         <span class="task-card-body">
-          <b>{m.label} · {c.title || '子任务'}</b>
+          <b>
+            {m.label} · {c.title || '子任务'}
+          </b>
           <span class="task-card-line">{line}</span>
         </span>
         <span class="task-card-state">{(TASK_STATES[c.state] || c.state) + (took ? ` · ${took}` : '')}</span>
@@ -128,20 +200,28 @@ const TimelineRow = memo(function TimelineRow({
     );
   } else if (item.role === 'relayed') {
     content = (
-      <div class={`tool-card relayed-card status-done`}>
+      <div class="tool-card relayed-card status-done">
         <button type="button" class="tool-card-head" onClick={() => onToggleTool(item.id)}>
-          <span class="tool-step-icon" aria-hidden="true">↩</span>
+          <span class="tool-step-icon" aria-hidden="true">
+            ↩
+          </span>
           <span class="tool-card-title">{item.text.startsWith('【子任务提问】') ? '子任务在等回答' : '子任务的结果已送回'}</span>
           <span class="caret">{expanded ? '▾' : '▸'}</span>
         </button>
-        {expanded && <div class="relayed-body"><MarkdownView text={item.text} /></div>}
+        {expanded && (
+          <div class="relayed-body">
+            <MarkdownView text={item.text} />
+          </div>
+        )}
       </div>
     );
   } else if (item.role === 'switch') {
     const sm = toolMeta(item.tool || '');
     content = (
       <div class="timeline-switch">
-        <span class="tool-mark" style={toolBadgeStyle(item.tool || '')}>{sm.mono}</span>
+        <span class="tool-mark" style={toolBadgeStyle(item.tool || '')}>
+          {sm.mono}
+        </span>
         <span>以下由 {item.text || sm.label} 继续</span>
       </div>
     );
@@ -166,11 +246,7 @@ const TimelineRow = memo(function TimelineRow({
   }
 
   return (
-    <div
-      ref={hostRef}
-      data-msg-idx={index}
-      class={`tl-item${highlighted ? ' is-search-hit' : ''}`}
-    >
+    <div ref={hostRef} data-msg-idx={index} class={`tl-item${highlighted ? ' is-search-hit' : ''}`}>
       {content}
     </div>
   );
@@ -202,6 +278,9 @@ interface Props {
   loading: boolean;
   isBusy: boolean;
   sessionAsk?: SessionAsk | null;
+  hasOlderHistory?: boolean;
+  loadingOlder?: boolean;
+  onLoadOlderHistory?: () => void;
   initialScrollTop?: number;
   initialStickBottom?: boolean;
   highlightIndex?: number | null;
@@ -215,9 +294,9 @@ interface Props {
 /**
  * High-performance virtualized conversation timeline with:
  * - Measured height cache + role/length bucket estimation
- * - Selection-pinning so dragging text selection across messages never loses DOM nodes while scrolling
- * - Memoized rows paired with O(1) incremental reducer so streaming tokens only re-render the tail
- * - Sticky bottom follow + floating "回到底部" unread pill when reading earlier messages
+ * - Selection-pinning + TimelineMinimap `passThrough` during text selection drag
+ * - SecuritySurface host-locked approval cards + 1500ms ComposerTypingGuard shortcut protection
+ * - On-demand `CommandOutputHub` subscription on expanded tool steps + detached history gap paging
  */
 export function VirtualTimeline({
   threadKey,
@@ -225,6 +304,9 @@ export function VirtualTimeline({
   loading,
   isBusy,
   sessionAsk,
+  hasOlderHistory = false,
+  loadingOlder = false,
+  onLoadOlderHistory,
   initialScrollTop = 0,
   initialStickBottom = true,
   highlightIndex = null,
@@ -244,6 +326,7 @@ export function VirtualTimeline({
   const [viewportH, setViewportH] = useState(640);
   const [measureVer, setMeasureVer] = useState(0);
   const [pinnedRange, setPinnedRange] = useState<[number, number] | null>(null);
+  const [draggingSelection, setDraggingSelection] = useState(false);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
@@ -312,16 +395,22 @@ export function VirtualTimeline({
       }
       setPinnedRange([Math.min(a, b), Math.max(a, b)]);
     };
+    const onMouseUp = () => setDraggingSelection(false);
     document.addEventListener('selectionchange', onSelectionChange);
-    return () => document.removeEventListener('selectionchange', onSelectionChange);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
   }, []);
 
-  // Keyboard shortcuts (`1`-`9` & `Esc`) for the latest active unanswered ask card when not typing in an input.
+  // Keyboard shortcuts (`1`-`9` & `Esc`) for the latest active unanswered ask card, guarded by 1500ms ComposerTypingGuard.
   useEffect(() => {
     const activeAsk = [...messages].reverse().find((m) => m.role === 'ask' && (m.options || []).length > 0);
     if (!activeAsk && !sessionAsk) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      if (consoleTypingGuard.isRecentlyTyping(1500)) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -406,14 +495,22 @@ export function VirtualTimeline({
     }
   }, [messages.length, lastTextLen]);
 
+  const scrollToIndex = useCallback(
+    (index: number) => {
+      if (!scrollRef.current || messages.length === 0) return;
+      const idx = Math.max(0, Math.min(messages.length - 1, index));
+      const targetTop = Math.max(0, (layout.offsets[idx] || 0) - 96);
+      stickBottomRef.current = false;
+      setShowJumpBottom(true);
+      scrollRef.current.scrollTo({ top: targetTop, behavior: 'smooth' });
+    },
+    [layout, messages.length],
+  );
+
   // Jump to explicit search match index
   useEffect(() => {
-    if (!jumpRequest || !scrollRef.current) return;
-    const idx = Math.max(0, Math.min(messages.length - 1, jumpRequest.index));
-    const targetTop = Math.max(0, (layout.offsets[idx] || 0) - 96);
-    stickBottomRef.current = false;
-    setShowJumpBottom(true);
-    scrollRef.current.scrollTo({ top: targetTop, behavior: 'smooth' });
+    if (!jumpRequest) return;
+    scrollToIndex(jumpRequest.index);
   }, [jumpRequest?.nonce]);
 
   const onScroll = () => {
@@ -437,6 +534,20 @@ export function VirtualTimeline({
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
+  // Timeline minimap ticks (user prompts & approval/error landmarks)
+  const minimapTicks = useMemo(() => {
+    const out: Array<{ idx: number; kind: 'user' | 'ask' | 'error'; label: string }> = [];
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (m.role === 'user') {
+        out.push({ idx: i, kind: 'user', label: m.text.slice(0, 40) || '提问' });
+      } else if (m.role === 'ask' || m.role === 'error') {
+        out.push({ idx: i, kind: m.role, label: m.title || m.text.slice(0, 40) });
+      }
+    }
+    return out.length >= 3 ? out.slice(-40) : [];
+  }, [messages]);
+
   // Compute rendered range (direct below threshold, windowed + selection-pinned above threshold)
   const useVirtual = messages.length >= VIRTUAL_THRESHOLD;
   let startIdx = 0;
@@ -444,7 +555,6 @@ export function VirtualTimeline({
   if (useVirtual && messages.length > 0) {
     const minY = Math.max(0, scrollTop - OVERSCAN_PX);
     const maxY = scrollTop + viewportH + OVERSCAN_PX;
-    // Binary search for startIdx
     let lo = 0;
     let hi = messages.length - 1;
     while (lo < hi) {
@@ -453,7 +563,6 @@ export function VirtualTimeline({
       else hi = mid;
     }
     startIdx = lo;
-    // Scan forward for endIdx
     endIdx = startIdx;
     while (endIdx < messages.length - 1 && layout.offsets[endIdx] < maxY) {
       endIdx++;
@@ -473,7 +582,19 @@ export function VirtualTimeline({
 
   return (
     <div class="timeline-wrap">
-      <div class="timeline" ref={scrollRef} onScroll={onScroll}>
+      <div
+        class="timeline"
+        ref={scrollRef}
+        onScroll={onScroll}
+        onMouseDown={() => setDraggingSelection(true)}
+      >
+        {hasOlderHistory && onLoadOlderHistory && (
+          <div class="tl-history-gap">
+            <button type="button" class="btn quiet small" disabled={loadingOlder} onClick={onLoadOlderHistory}>
+              {loadingOlder ? '正在加载更早记录…' : '加载更早的对话记录'}
+            </button>
+          </div>
+        )}
         {loading && messages.length === 0 ? (
           <div class="timeline-note">正在加载对话…</div>
         ) : messages.length === 0 ? (
@@ -487,6 +608,7 @@ export function VirtualTimeline({
               return (
                 <TimelineRow
                   key={m.id}
+                  threadKey={threadKey}
                   item={m}
                   index={absIdx}
                   streaming={isBusy && isLast}
@@ -506,7 +628,7 @@ export function VirtualTimeline({
         )}
 
         {sessionAsk && (
-          <div class="ask-card">
+          <div class="ask-card security-surface" data-security-surface="1">
             <div class="ask-title">电脑上的对话等待确认</div>
             <pre class="ask-body">{sessionAsk.text}</pre>
             <div class="ask-actions">
@@ -520,6 +642,24 @@ export function VirtualTimeline({
           </div>
         )}
       </div>
+
+      {minimapTicks.length > 0 && (
+        <nav
+          class={`tl-minimap${draggingSelection || pinnedRange ? ' is-passthrough' : ''}`}
+          aria-label="对话导航刻度"
+        >
+          {minimapTicks.map((tick) => (
+            <button
+              key={tick.idx}
+              type="button"
+              class={`tl-tick is-${tick.kind}`}
+              title={tick.label}
+              aria-label={`跳转到：${tick.label}`}
+              onClick={() => scrollToIndex(tick.idx)}
+            />
+          ))}
+        </nav>
+      )}
 
       {showJumpBottom && messages.length > 0 && (
         <button type="button" class="jump-bottom-pill" onClick={jumpToBottom}>

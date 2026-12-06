@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import type { AgentAttentionState } from '@remote-ai/contracts';
 import { formatExactTime, formatRelativeTime, getRecencyTier, isToday } from '../runtime/time';
 import {
   canArchive,
@@ -13,6 +14,16 @@ import {
   type ThreadModel,
 } from '../runtime/threads';
 import { toolBadgeStyle, toolMeta, type DeviceInfo, type TeamCardEntry } from '../runtime/types';
+import { consoleWorkingGrace, useOrderHeldWhileEngaged } from '../runtime/uiPrimitives';
+
+function toAttentionState(t: Thread): AgentAttentionState {
+  if (t.needs === 'confirm') return 'permission';
+  if (t.needs === 'failed') return 'failed';
+  if (t.busy) return 'working';
+  if (t.needs === 'done') return 'done';
+  if (t.runtime !== 'idle') return 'idle';
+  return 'idle';
+}
 
 export type SideFilter = 'all' | 'running' | 'open' | 'today';
 export type SideGroupMode = 'project' | 'status';
@@ -65,6 +76,8 @@ export function Sidebar(p: Props) {
   const [statusFolded, setStatusFolded] = useState<Record<string, boolean>>(() => loadMap(STATUS_FOLD_KEY));
   const [more, setMore] = useState<Record<string, boolean>>({});
   const [moreStatusSaved, setMoreStatusSaved] = useState(false);
+  const [listEngaged, setListEngaged] = useState(false);
+  const [pressingKey, setPressingKey] = useState('');
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -234,8 +247,13 @@ export function Sidebar(p: Props) {
       >
         <button
           type="button"
-          class={`th-row${active ? ' active' : ''}${picked ? ' picked' : ''}${todayHit ? ` is-${tier}` : ''}`}
+          class={`th-row${active ? ' active' : ''}${pressingKey === t.key ? ' is-pressing' : ''}${picked ? ' picked' : ''}${todayHit ? ` is-${tier}` : ''}`}
+          onPointerDown={() => setPressingKey(t.key)}
+          onPointerUp={() => setPressingKey('')}
+          onPointerLeave={() => pressingKey === t.key && setPressingKey('')}
+          onPointerCancel={() => setPressingKey('')}
           onClick={(e) => {
+            setPressingKey('');
             if (pickingActive || e.ctrlKey || e.metaKey || e.shiftKey) p.onPick(t, e.shiftKey, visibleOrder);
             else p.onOpen(t);
           }}
@@ -459,9 +477,9 @@ export function Sidebar(p: Props) {
     );
   };
 
-  const urgent = p.model.urgent;
-  const running = p.model.running;
-  const doneThreads = p.model.done;
+  const urgent = useOrderHeldWhileEngaged(p.model.urgent, (t) => t.key, listEngaged);
+  const running = useOrderHeldWhileEngaged(p.model.running, (t) => t.key, listEngaged);
+  const doneThreads = useOrderHeldWhileEngaged(p.model.done, (t) => t.key, listEngaged);
   const renderedProjects = p.model.projects.map(group).filter(Boolean);
   const filteredLoose = p.model.loose.filter(matchesFilter);
   const allVisibleFolded = visibleProjectNames.length > 0 && visibleProjectNames.every((name) => isProjectFolded(name));
@@ -484,17 +502,38 @@ export function Sidebar(p: Props) {
     }
   };
 
-  // T3-style lifecycle shelves when groupMode === 'status'
-  const statusBuckets = useMemo(() => {
+  // Action-oriented lifecycle shelves with 2000ms Working exit grace (pierced immediately by confirm/failed)
+  // and hover/pointer-down sort freeze so rows never jump out from under the cursor.
+  const rawStatusBuckets = useMemo(() => {
+    const stamp = Date.now();
     const filtered = p.model.all.filter(matchesFilter);
-    const urg = filtered.filter((t) => t.needs === 'confirm' || t.needs === 'failed');
-    const run = filtered.filter((t) => t.needs !== 'confirm' && t.busy);
-    const don = filtered.filter((t) => t.needs === 'done');
-    const opn = filtered.filter((t) => !t.needs && !t.busy && t.runtime !== 'idle');
-    const pin = filtered.filter((t) => !t.needs && t.runtime === 'idle' && t.pinned);
-    const sav = filtered.filter((t) => !t.needs && t.runtime === 'idle' && !t.pinned);
+    const urg: Thread[] = [];
+    const run: Thread[] = [];
+    const don: Thread[] = [];
+    const opn: Thread[] = [];
+    const pin: Thread[] = [];
+    const sav: Thread[] = [];
+    for (const t of filtered) {
+      const shelf = consoleWorkingGrace.classifyShelf(t.key, toAttentionState(t), stamp);
+      if (shelf === 'needs_you') urg.push(t);
+      else if (shelf === 'working') run.push(t);
+      else if (t.needs === 'done') don.push(t);
+      else if (t.runtime !== 'idle') opn.push(t);
+      else if (t.pinned) pin.push(t);
+      else sav.push(t);
+    }
     return { urg, run, don, opn, pin, sav, total: filtered.length };
   }, [p.model.all, filter, now]);
+
+  const statusBuckets = {
+    urg: useOrderHeldWhileEngaged(rawStatusBuckets.urg, (t) => t.key, listEngaged),
+    run: useOrderHeldWhileEngaged(rawStatusBuckets.run, (t) => t.key, listEngaged),
+    don: useOrderHeldWhileEngaged(rawStatusBuckets.don, (t) => t.key, listEngaged),
+    opn: useOrderHeldWhileEngaged(rawStatusBuckets.opn, (t) => t.key, listEngaged),
+    pin: useOrderHeldWhileEngaged(rawStatusBuckets.pin, (t) => t.key, listEngaged),
+    sav: useOrderHeldWhileEngaged(rawStatusBuckets.sav, (t) => t.key, listEngaged),
+    total: rawStatusBuckets.total,
+  };
 
   const statusShelf = (
     key: string,
@@ -573,7 +612,7 @@ export function Sidebar(p: Props) {
             : '项目';
 
   return (
-    <aside class="sidebar">
+    <aside class="sidebar" data-focus-region="sidebar">
       <div class="side-top">
         <div class="side-brand-row">
           <button type="button" class="brand" onClick={p.onHome} title="返回总览 (Ctrl+0)">
@@ -876,7 +915,15 @@ export function Sidebar(p: Props) {
         )}
       </div>
 
-      <div class="side-scroll">
+      <div
+        class="side-scroll"
+        onPointerEnter={() => setListEngaged(true)}
+        onPointerLeave={() => {
+          setListEngaged(false);
+          setPressingKey('');
+        }}
+        onPointerDown={() => setListEngaged(true)}
+      >
         {found ? (
           <section class="side-sec">
             <div class="side-label">搜索结果 · {found.length}</div>

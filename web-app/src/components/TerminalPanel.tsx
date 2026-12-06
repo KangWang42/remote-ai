@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { fetchProjectScripts, terminalEmbedUrl, terminalOp } from '../runtime/api';
 import type { ProjectScriptEntry, TerminalEntry } from '../runtime/types';
 import { ContextMenu, type MenuState } from './ContextMenu';
+import { RetainedPaneHost } from './RetainedPaneHost';
 
 interface Props {
   project: string;
@@ -14,11 +15,12 @@ interface Props {
   onChanged: () => void;
 }
 
-const KEPT = 4;
+const KEPT = 6;
 
 /**
- * The project's own terminals, under the conversation. The last few that were looked at stay loaded while hidden,
- * so switching between them or folding the panel keeps what they show.
+ * The project's own terminals, under the conversation. Uses `RetainedPaneHost` so the last few
+ * viewed terminals stay mounted across switches, and dispatches script commands once the PTY
+ * reports running instead of relying on an arbitrary blind sleep.
  */
 export function TerminalPanel({ project, worktree, shells, focus, onClose, onChanged }: Props) {
   const [active, setActive] = useState('');
@@ -33,6 +35,7 @@ export function TerminalPanel({ project, worktree, shells, focus, onClose, onCha
   const [scripts, setScripts] = useState<ProjectScriptEntry[]>([]);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [problem, setProblem] = useState('');
+  const pendingCommandRef = useRef<Map<string, string>>(new Map());
 
   const ordered = [...shells.filter((t) => t.dir === project), ...shells.filter((t) => t.dir !== project)];
 
@@ -49,6 +52,18 @@ export function TerminalPanel({ project, worktree, shells, focus, onClose, onCha
     if (!active) return;
     setMounted((prev) => [active, ...prev.filter((id) => id !== active && shells.some((t) => t.id === id))].slice(0, KEPT));
   }, [active, shells.length]);
+
+  // Flush queued script commands as soon as their newly opened terminal enters `running` state.
+  useEffect(() => {
+    if (pendingCommandRef.current.size === 0) return;
+    for (const [tid, cmd] of Array.from(pendingCommandRef.current.entries())) {
+      const entry = shells.find((t) => t.id === tid);
+      if (entry && entry.state === 'running') {
+        pendingCommandRef.current.delete(tid);
+        act.typeInto(tid, cmd + '\r').catch(() => {});
+      }
+    }
+  }, [shells]);
 
   useEffect(() => {
     if (!project) return setScripts([]);
@@ -67,14 +82,25 @@ export function TerminalPanel({ project, worktree, shells, focus, onClose, onCha
     try {
       const id = await act.openShell(project);
       setActive(id);
+      if (command) {
+        pendingCommandRef.current.set(id, command);
+        // Fallback safety flush if overview already reports it running before next effect pass.
+        window.setTimeout(() => {
+          const queued = pendingCommandRef.current.get(id);
+          if (queued) {
+            pendingCommandRef.current.delete(id);
+            act.typeInto(id, queued + '\r').catch(() => {});
+          }
+        }, 1200);
+      }
       onChanged();
-      if (command) window.setTimeout(() => act.typeInto(id, command + '\r').catch(() => {}), 700);
     } catch (err: any) {
       setProblem(err?.message || '终端没有打开');
     }
   };
 
   const close = async (id: string) => {
+    pendingCommandRef.current.delete(id);
     try {
       await terminalOp({ action: 'close', terminal: id });
       onChanged();
@@ -106,7 +132,7 @@ export function TerminalPanel({ project, worktree, shells, focus, onClose, onCha
   };
 
   return (
-    <section class="term-panel" style={{ height: `${height}px` }}>
+    <section class="term-panel" data-focus-region="terminal" style={{ height: `${height}px` }}>
       <div class="term-grip" onMouseDown={drag} />
       <div class="term-bar">
         <div class="term-tabs">
@@ -149,7 +175,9 @@ export function TerminalPanel({ project, worktree, shells, focus, onClose, onCha
           <div class="pane-empty">{project ? `在 ${project} 中打开一个终端` : '先选一个项目'}</div>
         ) : (
           mounted.map((id) => (
-            <iframe key={id} src={terminalEmbedUrl(id)} title="终端" class="screen-frame" style={{ display: id === active ? 'block' : 'none' }} />
+            <RetainedPaneHost key={id} paneId={`term:${id}`} active={id === active} anchorName={`--rcli-term-${id.slice(0, 8)}`}>
+              <iframe src={terminalEmbedUrl(id)} title="终端" class="screen-frame" />
+            </RetainedPaneHost>
           ))
         )}
       </div>

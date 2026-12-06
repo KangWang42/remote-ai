@@ -24,11 +24,15 @@ interface Props {
   /** The worktree of the conversation in view, shown first. */
   worktree: string;
   openFile: string;
+  /** Incremented when the active thread completes a turn to trigger an automatic refresh. */
+  refreshNonce?: number;
   onOpenDiff: (target: DiffTarget) => void;
+  /** Sends a commit/push error straight into the active AI thread for one-click repair. */
+  onFixGitFailure?: (kind: 'commit' | 'push', errorText: string) => void;
 }
 
 /** What changed in a project's folder (or a worktree of it): the files, committing them, snapshots, merging a worktree. */
-export function ChangesPanel({ project, worktree: given, openFile, onOpenDiff }: Props) {
+export function ChangesPanel({ project, worktree: given, openFile, refreshNonce = 0, onOpenDiff, onFixGitFailure }: Props) {
   const [worktree, setWorktree] = useState(given);
   const [status, setStatus] = useState<GitStatusResponse | null>(null);
   const [snapshots, setSnapshots] = useState<GitCheckpointEntry[]>([]);
@@ -36,7 +40,7 @@ export function ChangesPanel({ project, worktree: given, openFile, onOpenDiff }:
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [note, setNote] = useState<{ text: string; bad?: boolean; fixKind?: 'commit' | 'push' } | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
 
   useEffect(() => setWorktree(given), [given, project]);
@@ -65,7 +69,14 @@ export function ChangesPanel({ project, worktree: given, openFile, onOpenDiff }:
     refresh();
   }, [project, worktree]);
 
-  const run = async (work: () => Promise<string>) => {
+  // Automatically refresh working tree status after a conversation turn settles.
+  useEffect(() => {
+    if (refreshNonce > 0 && project) {
+      refresh();
+    }
+  }, [refreshNonce]);
+
+  const run = async (work: () => Promise<string>, fixKind?: 'commit' | 'push') => {
     if (busy) return;
     setBusy(true);
     setNote(null);
@@ -73,7 +84,7 @@ export function ChangesPanel({ project, worktree: given, openFile, onOpenDiff }:
       setNote({ text: await work() });
       await refresh();
     } catch (err: any) {
-      setNote({ text: err?.message || '没有完成', bad: true });
+      setNote({ text: err?.message || '没有完成', bad: true, fixKind });
     } finally {
       setBusy(false);
     }
@@ -163,7 +174,7 @@ export function ChangesPanel({ project, worktree: given, openFile, onOpenDiff }:
             class="btn quiet small"
             disabled={busy}
             title={`把 ${status.ahead} 个提交推送到远端`}
-            onClick={() => run(async () => (await gitPush(project, false, worktree), '已推送'))}
+            onClick={() => run(async () => (await gitPush(project, false, worktree), '已推送'), 'push')}
           >
             推送
           </button>
@@ -176,7 +187,20 @@ export function ChangesPanel({ project, worktree: given, openFile, onOpenDiff }:
         </button>
       </div>
 
-      {note && <div class={`banner${note.bad ? ' bad' : ''}`}>{note.text}</div>}
+      {note && (
+        <div class={`banner${note.bad ? ' bad' : ''}`}>
+          <span>{note.text}</span>
+          {note.bad && note.fixKind && onFixGitFailure && (
+            <button
+              type="button"
+              class="btn quiet small"
+              onClick={() => onFixGitFailure(note.fixKind!, note.text)}
+            >
+              让 AI 修复
+            </button>
+          )}
+        </div>
+      )}
 
       {!status && loading ? (
         <div class="pane-empty">正在读取改动…</div>
@@ -231,7 +255,7 @@ export function ChangesPanel({ project, worktree: given, openFile, onOpenDiff }:
                 const res = await gitCommit(project, message.trim(), picked.length === files.length ? undefined : picked, worktree);
                 setMessage('');
                 return `已提交 ${res.commit || ''}`;
-              });
+              }, 'commit');
             }}
           >
             <textarea

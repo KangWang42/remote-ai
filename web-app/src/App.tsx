@@ -32,9 +32,11 @@ import { Inspector, type InspectorTab } from './components/Inspector';
 import { NewThread } from './components/NewThread';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar, type SideGroupMode, type SideNavSection } from './components/Sidebar';
+import { SharedTooltipHost } from './components/SharedTooltip';
 import { TeamView } from './components/TeamView';
 import { TerminalPanel } from './components/TerminalPanel';
 import { ThreadView } from './components/ThreadView';
+import { notifyShellPagePainted, registerSwapSafetyProbe } from './runtime/uiPrimitives';
 
 /** What the middle of the window shows. */
 type Center =
@@ -97,6 +99,8 @@ export function App() {
   const [sideWidth, setSideWidth] = useState(() => Number(localStorage.getItem('rcli-side-w')) || 284);
   const [inspWidth, setInspWidth] = useState(() => Number(localStorage.getItem('rcli-insp-w')) || 380);
   const [skin, setSkin] = useState(initialSkin);
+  const [changesRefreshNonce, setChangesRefreshNonce] = useState(0);
+  const composerDirtyRef = useRef(false);
 
   const rev = useRef(0);
   const wake = useRef<() => void>(() => {});
@@ -678,7 +682,21 @@ export function App() {
     };
   }, []);
 
-  // ---- keys
+  // ---- shell lifecycle: double-rAF first-paint notification & hot-swap safety gate
+  useEffect(() => {
+    if (signedIn !== null) notifyShellPagePainted();
+  }, [signedIn]);
+
+  useEffect(() => {
+    return registerSwapSafetyProbe(() => {
+      const reasons: Array<'unsent_draft' | 'active_upload' | 'open_modal' | 'active_dictation'> = [];
+      if (composerDirtyRef.current) reasons.push('unsent_draft');
+      if (endConfirm || handoff || settings || adding) reasons.push('open_modal');
+      return { safe: reasons.length === 0, reasons };
+    });
+  }, [endConfirm, handoff, settings, adding]);
+
+  // ---- keys & F6 workspace focus cycling + detached focus self-healing
   const activePool = useMemo(
     () => [...model.urgent, ...model.running, ...model.done, ...model.open],
     [model.urgent, model.running, model.done, model.open],
@@ -692,7 +710,25 @@ export function App() {
   };
 
   useEffect(() => {
+    const cycleWorkspaceRegion = (reverse: boolean) => {
+      const regions = Array.from(document.querySelectorAll<HTMLElement>('[data-focus-region]'));
+      if (regions.length === 0) return;
+      const active = document.activeElement as HTMLElement | null;
+      const curIdx = active ? regions.findIndex((r) => r.contains(active)) : -1;
+      const nextIdx = curIdx < 0 ? 0 : (curIdx + (reverse ? -1 : 1) + regions.length) % regions.length;
+      const targetRegion = regions[nextIdx];
+      const focusable =
+        targetRegion.querySelector<HTMLElement>('[data-composer-input="1"], input:not([disabled]), textarea:not([disabled]), button:not([disabled])') ||
+        targetRegion;
+      focusable.focus();
+    };
+
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'F6') {
+        e.preventDefault();
+        cycleWorkspaceRegion(e.shiftKey);
+        return;
+      }
       if (e.key === 'Escape' && !menu && !palette && !settings && !adding && !handoff && !endConfirm) {
         if (sideSelect || Object.keys(picked).length > 0) {
           setSideSelect(false);
@@ -720,8 +756,22 @@ export function App() {
       else return;
       e.preventDefault();
     };
+
+    const onFocusOut = (e: FocusEvent) => {
+      if (e.relatedTarget) return;
+      window.requestAnimationFrame(() => {
+        if (document.activeElement && document.activeElement !== document.body) return;
+        const composer = document.querySelector<HTMLElement>('[data-composer-input="1"]');
+        if (composer && !composer.hasAttribute('disabled')) composer.focus({ preventScroll: true });
+      });
+    };
+
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('focusout', onFocusOut);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('focusout', onFocusOut);
+    };
   });
 
   const dragWidth = (e: MouseEvent, side: 'left' | 'right') => {
@@ -777,32 +827,40 @@ export function App() {
   }
 
   const handoffThread = handoff ? model.byKey.get(handoff) || null : null;
-  const threadView = (t: Thread, isSplit: boolean) => (
-    <ThreadView
-      key={isSplit ? `split:${t.key}` : t.key}
-      thread={t}
-      features={features}
-      device={device}
-      inspectorOpen={inspector}
-      terminalOpen={termOpen}
-      insert={isSplit ? null : insert}
-      split={isSplit}
-      onMenu={(e) => showMenu(threadMenu(t), e)}
-      onReopen={(to) => reopenThread(t, to)}
-      onTakeOver={async (text) => openTerminal(await act.takeOver(t, text, features))}
-      onHandOff={() => setHandoff(t.key)}
-      onHandedTo={(terminal) => {
-        openTerminal(terminal);
-        say('已切换 AI 继续');
-      }}
-      onOpenTerminal={openTerminal}
-      onOpenFiles={() => (setBrowse(''), setInspectorTab('files'), setInspector(true))}
-      onToggleInspector={() => setInspector((v) => !v)}
-      onToggleTerminal={() => setTermOpen((v) => !v)}
-      onCloseSplit={() => setSplit('')}
-      onChanged={refresh}
-    />
-  );
+  const threadView = (t: Thread, isSplit: boolean) => {
+    const childTasks = t.terminal
+      ? model.all.filter((x) => x.terminal?.parent && x.terminal.parent === t.terminal!.id)
+      : [];
+    return (
+      <ThreadView
+        key={isSplit ? `split:${t.key}` : t.key}
+        thread={t}
+        childTasks={childTasks}
+        features={features}
+        device={device}
+        inspectorOpen={inspector}
+        terminalOpen={termOpen}
+        insert={isSplit ? null : insert}
+        split={isSplit}
+        onDraftDirtyChange={isSplit ? undefined : (dirty) => { composerDirtyRef.current = dirty; }}
+        onTurnSettled={() => setChangesRefreshNonce((n) => n + 1)}
+        onMenu={(e) => showMenu(threadMenu(t), e)}
+        onReopen={(to) => reopenThread(t, to)}
+        onTakeOver={async (text) => openTerminal(await act.takeOver(t, text, features))}
+        onHandOff={() => setHandoff(t.key)}
+        onHandedTo={(terminal) => {
+          openTerminal(terminal);
+          say('已切换 AI 继续');
+        }}
+        onOpenTerminal={openTerminal}
+        onOpenFiles={() => (setBrowse(''), setInspectorTab('files'), setInspector(true))}
+        onToggleInspector={() => setInspector((v) => !v)}
+        onToggleTerminal={() => setTermOpen((v) => !v)}
+        onCloseSplit={() => setSplit('')}
+        onChanged={refresh}
+      />
+    );
+  };
 
   let middle;
   if (center.kind === 'board') {
@@ -845,6 +903,7 @@ export function App() {
     middle = (
       <DiffView
         target={center.target}
+        threadKey={returnThread?.key || project || 'global'}
         onClose={() => setCenter(returnThread ? { kind: 'thread' } : { kind: 'home' })}
         onSendReview={
           returnThread
@@ -1054,6 +1113,10 @@ export function App() {
               worktree={browse ? '' : current?.worktree || ''}
               workspaces={device?.workspaces || []}
               openDiff={center.kind === 'diff' ? center.target.file.path : ''}
+              activeThread={current}
+              availableTools={device?.tools || []}
+              features={features}
+              changesRefreshNonce={changesRefreshNonce}
               onTab={setInspectorTab}
               onOpenDiff={(target) => setCenter({ kind: 'diff', target })}
               onExpandFile={(target) => setCenter({ kind: 'file', target })}
@@ -1062,6 +1125,19 @@ export function App() {
                   setInsert({ nonce: Date.now(), text: `@${path}` });
                   setCenter({ kind: 'thread' });
                 } else newThread(project);
+              }}
+              onFixGitFailure={(kind, errorText) => {
+                const prompt =
+                  kind === 'push'
+                    ? `Git 推送失败，请帮我排查并安全修复以下错误：\n\`\`\`\n${errorText}\n\`\`\``
+                    : `Git 提交失败（例如 pre-commit hook、格式或冲突问题），请帮我修复以下错误并准备重新提交：\n\`\`\`\n${errorText}\n\`\`\``;
+                if (current) {
+                  setInsert({ nonce: Date.now(), text: prompt, mode: 'return' });
+                  setCenter({ kind: 'thread' });
+                  say('已将 Git 错误填入当前对话输入框');
+                } else {
+                  newThread(project);
+                }
               }}
               onClose={() => setInspector(false)}
             />
@@ -1149,6 +1225,7 @@ export function App() {
         />
       )}
       {toast && <div class={`toast${toast.bad ? ' bad' : ''}`}>{toast.text}</div>}
+      <SharedTooltipHost />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { memo } from 'preact/compat';
 import { useMemo } from 'preact/hooks';
 import { renderMarkdown } from '../runtime/markdown';
+import { HtmlArtifactFrame, extractRenderableHtmlBlock } from './HtmlArtifactFrame';
 
 interface Props {
   text: string;
@@ -8,6 +9,7 @@ interface Props {
 
 export const MarkdownView = memo(function MarkdownView({ text }: Props) {
   const html = useMemo(() => ({ __html: renderMarkdown(text) }), [text]);
+  const htmlArtifact = useMemo(() => extractRenderableHtmlBlock(text), [text]);
 
   const handleClick = (e: MouseEvent) => {
     const target = e.target as HTMLElement | null;
@@ -24,5 +26,10 @@ export const MarkdownView = memo(function MarkdownView({ text }: Props) {
     });
   };
 
-  return <div class="md-root" onClick={handleClick} dangerouslySetInnerHTML={html} />;
+  return (
+    <>
+      <div class="md-root" onClick={handleClick} dangerouslySetInnerHTML={html} />
+      {htmlArtifact && <HtmlArtifactFrame html={htmlArtifact} />}
+    </>
+  );
 });
