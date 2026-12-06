@@ -1,7 +1,6 @@
 /* The switcher behind the tool button at the end of a conversation's box: a row of available AIs across the top,
    and ONLY the selected AI's models listed below. Picking a model of the current AI switches in place (`reopen` /
-   `team_swap`); picking another AI's model stages an in-place handover for the next message (or falls back to a new
-   conversation on older computers without `handover`).
+   `team_swap`); picking another AI's model stages an in-place handover for the next message.
 
    RemoteSwitch.page(work, conv, { reopen, stage, pending, busy })
      work     a RemoteWork (ui/work.js)
@@ -129,22 +128,12 @@
 
         const noSession = conv.id ? '' : '发出第一条消息后才能换 AI';
         const inPlace = work.has('handover') && typeof stage === 'function';
-        const note = noSession || whyBusy || (inPlace
-          ? '选择模型后，下一条消息将由 ' + (TOOLS[activeTool] || activeTool) + ' 在当前对话里继续'
-          : '将在新对话中交给 ' + (TOOLS[activeTool] || activeTool));
+        const whySwitch = noSession || whyBusy || (inPlace ? '' : '电脑端版本较旧，请更新后再切换 AI');
+        const note = whySwitch || '选择模型后，下一条消息将由 ' + (TOOLS[activeTool] || activeTool) + ' 在当前对话里继续';
         const pickOther = model => {
-          if (noSession) return work.toast(noSession);
-          if (whyBusy) return work.toast(whyBusy);
-          if (inPlace) {
-            stage({ tool: activeTool, model, effort: '' });
-            p.sheet.close({ tool: activeTool, model });
-            return;
-          }
-          go('to:' + activeTool, async () => {
-            const started = await work.handToNew(conv, activeTool, '');
-            p.sheet.close({ started, tool: activeTool }, true);
-            work.leaveTo(started);
-          });
+          if (whySwitch) return work.toast(whySwitch);
+          stage({ tool: activeTool, model, effort: '' });
+          p.sheet.close({ tool: activeTool, model });
         };
         const stagedHere = id => !!(pending && pending.tool === activeTool && (pending.model || '') === id);
         p.body.append(ui.section((TOOLS[activeTool] || activeTool) + (left(activeTool) ? ' · ' + left(activeTool) : ''), ui.group(

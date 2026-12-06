@@ -268,7 +268,7 @@ def main():
         # at the top right, as on a terminal's page: the files of its project, and how it is read. (Into a terminal
         # of the phone's is offered there for a conversation that runs in a terminal on the computer: not for an app's.)
         corner = page_value("(() => Array.from(document.querySelectorAll('#sheet .bar > button')).slice(1).map(b => [b.getAttribute('aria-label'), b.hidden || !b.offsetParent]))()")
-        assert corner == [["接到手机终端", True], ["交接给另一段对话", False], ["查看项目文件", False], ["字体和版式", False]], corner
+        assert corner == [["接到手机终端", True], ["转发给其他对话", False], ["查看项目文件", False], ["字体和版式", False]], corner
         # how it is read: behind "Aa", the type, its size and the spacing of the lines; what is chosen is kept
         PICKS = "(() => { const r = document.querySelector('#sheet .reading.format'); return r.hidden ? null : Array.from(r.querySelectorAll('.pick')).map(g => Array.from(g.querySelectorAll('button')).map(b => (b.getAttribute('aria-pressed') === 'true' ? '*' : '') + b.textContent)); })()"
         pick = lambda group, text: page_value("(() => { Array.from(document.querySelectorAll('#sheet .reading.format .pick')[%d].querySelectorAll('button')).find(b => b.textContent === %s).click(); return 1; })()" % (group, json.dumps(text, ensure_ascii=False)))
@@ -383,7 +383,7 @@ def main():
         # at a press, and in a terminal from here)
         page_value("(() => { %s('给结算页加上优惠券').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); return 1; })()" % CARD)
         offered = until(lambda: page_value(SHEET), 5, "the sheet of a held press")
-        assert offered == ["多选", "加入待跟进", "整理这段对话", "置顶", "从列表隐藏", "在手机终端继续", "交接给另一段对话", "进入项目 web-shop", "删除对话"], offered
+        assert offered == ["多选", "加入待跟进", "整理这段对话", "置顶", "从列表隐藏", "在手机终端继续", "转发给其他对话", "进入项目 web-shop", "删除对话"], offered
         time.sleep(0.5)             # the sheet has come up
         picture("inbox-manage.png")
         choose("置顶")
@@ -401,7 +401,7 @@ def main():
         offered = until(lambda: page_value(SHEET), 5, "the sheet of a finger held down")
         ask("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
         time.sleep(0.6)
-        assert offered == ["多选", "加入待跟进", "整理这段对话", "置顶", "从列表隐藏", "在手机终端继续", "交接给另一段对话", "进入项目 thesis", "删除对话"] and page_value(SHEET) == offered, (offered, page_value(SHEET))
+        assert offered == ["多选", "加入待跟进", "整理这段对话", "置顶", "从列表隐藏", "在手机终端继续", "转发给其他对话", "进入项目 thesis", "删除对话"] and page_value(SHEET) == offered, (offered, page_value(SHEET))
         choose("从列表隐藏")
         hidden = lists(lambda seen: seen["recent"] and "摘要翻译" not in seen["recent"], "hidden")
         assert listed(uuid(14))["hidden"] is True and len(call("/api/terminal")["terminals"]) == started, hidden
@@ -427,7 +427,7 @@ def main():
         page_value("(() => { document.getElementById('hidden-history').click(); return 1; })()")
         assert page_value(HISTORY)["saved"] == ["画流程图", "整理第三章的参考文献", "摘要翻译"] and about("摘要翻译")["pill"] == "已隐藏"
         page_value("(() => { %s('摘要翻译').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); return 1; })()" % CARD)
-        assert until(lambda: page_value(SHEET), 5, "the sheet in a project") == ["多选", "加入待跟进", "整理这段对话", "置顶", "取消隐藏", "在手机终端继续", "交接给另一段对话", "删除对话"]
+        assert until(lambda: page_value(SHEET), 5, "the sheet in a project") == ["多选", "加入待跟进", "整理这段对话", "置顶", "取消隐藏", "在手机终端继续", "转发给其他对话", "删除对话"]
         choose("取消隐藏")
         until(lambda: listed(uuid(14))["hidden"] is False, 10, "no longer hidden")
         page_value("(() => { document.getElementById('back').click(); return 1; })()")
@@ -463,7 +463,7 @@ def main():
         page_value("(() => { %s('整理读书笔记').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); return 1; })()" % CARD)
         offered = until(lambda: page_value(SHEET), 5, "what can be done with the one outside")
         report["offered_for_the_one_outside"] = offered
-        assert offered == ["多选", "加入待跟进", "整理这段对话", "置顶", "另开一份到手机终端", "把 reading-notes 加为项目", "交接给另一段对话"], offered
+        assert offered == ["多选", "加入待跟进", "整理这段对话", "置顶", "另开一份到手机终端", "把 reading-notes 加为项目", "转发给其他对话"], offered
         assert page_value("document.querySelectorAll('dialog.rs:not(.closing) small, dialog.rs:not(.closing) p').length") == 0, "no lines of explanation"
         choose("另开一份到手机终端")
         apart = until(lambda: next((t for t in call("/api/terminal")["terminals"] if t["dir"] == "" and t["state"] == "running"), None), 30,
@@ -523,7 +523,7 @@ def main():
         # ---- the folder of the conversation that is open outside every project is made one
         page_value("(() => { %s('整理读书笔记').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); return 1; })()" % CARD)
         offered = until(lambda: page_value(SHEET), 5, "the sheet of the one outside")
-        assert offered == ["多选", "加入待跟进", "整理这段对话", "置顶", "另开一份到手机终端", "把 reading-notes 加为项目", "交接给另一段对话"], offered
+        assert offered == ["多选", "加入待跟进", "整理这段对话", "置顶", "另开一份到手机终端", "把 reading-notes 加为项目", "转发给其他对话"], offered
         choose("把 reading-notes 加为项目")
         joined = lists(lambda seen: seen["projects"] and "reading-notes" in seen["projects"], "its folder is a project")
         until(lambda: (lambda card: card and not card["apart"] and card["meta"][0] == "reading-notes")(about("整理读书笔记")), 30, "the conversation is the project's own")

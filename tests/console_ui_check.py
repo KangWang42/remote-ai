@@ -176,7 +176,8 @@ def main():
             value("(n => n.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 300 })))(Array.from(document.querySelectorAll('.th-row')).find(n => n.textContent.includes('结算页')))")
             until("!!document.querySelector('.ctx-menu')", "the conversation's menu")
             items = value("Array.from(document.querySelectorAll('.ctx-item .ctx-label')).map(n => n.textContent)")
-            assert "交给另一个 AI…" in items and "在终端界面中继续" in items and "停止这一轮" in items, items
+            assert "转发给其他对话…" in items and "在终端界面中继续" in items and "停止这一轮" in items, items
+            assert value("Array.from(document.querySelectorAll('.ctx-item')).find(n => n.textContent.startsWith('转发给其他对话…')).disabled"), "forwarding is disabled when no other open conversation exists"
             assert value("Array.from(document.querySelectorAll('.ctx-item')).find(n => n.textContent.startsWith('停止这一轮')).disabled"), "a stop of what does not run is greyed"
             assert on_top(".ctx-menu .ctx-item"), "the menu is on top"
             value("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
@@ -317,14 +318,9 @@ def main():
             until("Array.from(document.querySelectorAll('.tl-item')).some(n => n.textContent.includes('已重启对话进程'))",
                   "cold restart emitted confirmation note in timeline")
 
-            # ---- the hand-over: a new conversation of another AI, or one that is open
-            press(".thread-head button", "交接")
-            until("!!document.querySelector('.dlg .pick')", "the hand-over")
-            offers = value("Array.from(document.querySelectorAll('.dlg .pick strong')).map(n => n.textContent)")
-            assert offers[0] == "新对话 · Codex", offers
-            assert on_top(".dlg .pick"), "the dialog is on top"
-            browser.picture(out / "handoff.png")
-            press(".dlg-foot button", "取消")
+            # ---- no redundant top-right handoff/forward button when no other open conversation exists
+            head_btns = value("Array.from(document.querySelectorAll('.thread-head button')).map(b => b.textContent.trim())")
+            assert "交接" not in head_btns and "转发" not in head_btns, head_btns
 
             # ---- in-place AI switch (Claude -> Codex): same conversation, switch divider, clean user bubble, single list item
             value("document.querySelector('.composer .tool-switch-btn').click()")

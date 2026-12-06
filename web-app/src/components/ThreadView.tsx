@@ -54,8 +54,10 @@ interface Props {
   onReopen: (to: 'chat' | 'screen') => Promise<void>;
   onRestart?: () => Promise<void>;
   onTakeOver: (text?: string) => Promise<void>;
+  /** True when another open conversation can receive a forwarded summary from this thread. */
+  canForward?: boolean;
   onHandOff: () => void;
-  /** A new conversation of another AI was begun from this one (the switcher in the box): its terminal. */
+  /** The conversation was handed over in-place to another AI (from the composer switcher): its new terminal. */
   onHandedTo: (terminal: string) => void;
   /** Opens the conversation of a task this one gave out. */
   onOpenTerminal: (terminal: string) => void;
@@ -475,9 +477,11 @@ export function ThreadView(p: Props) {
                   {restarting ? '重启中…' : '重启'}
                 </button>
               )}
-              <button type="button" class="btn quiet small" onClick={p.onHandOff} title="交给另一个 AI 接着做">
-                交接
-              </button>
+              {p.canForward && (
+                <button type="button" class="btn quiet small" onClick={p.onHandOff} title="把当前进展摘要发给另一段开着的对话">
+                  转发
+                </button>
+              )}
               <button
                 type="button"
                 class={`icon-btn head-tool-btn${p.terminalOpen ? ' on' : ''}`}
@@ -866,7 +870,6 @@ export function ThreadView(p: Props) {
                 pending={pendingSwitch}
                 onStageSwitch={setPendingSwitch}
                 onChanged={p.onChanged}
-                onHandedTo={p.onHandedTo}
                 onHandOff={p.onHandOff}
               />
             }

@@ -984,7 +984,12 @@
   const of = () => ({ id: terminal.session || '', tool: terminal.tool, title: terminal.title || TOOLS[terminal.tool], dir: terminal.dir || '', terminal: terminal.id, model: terminal.model || '', effort: terminal.effort || '', mode: terminal.mode || '' });
   function menuPage() {
     const { ui } = RemoteSheet;
+    let refreshed = false;
     return { title: '对话', build(p) {
+      if (!refreshed) {
+        refreshed = true;
+        work.fresh().then(p.refresh);
+      }
       const ended = terminal.state === 'closed', kind = ended ? 'ended' : terminal.state === 'starting' ? 'starting' : state;
       const [label, colour] = STATE[kind] || STATE.idle;
       const standing = kind === 'idle' ? idleLabel() : label;
@@ -992,7 +997,6 @@
         line: (TOOLS[terminal.tool] || terminal.tool) + (terminal.dir ? ' · ' + terminal.dir : '') + ' · ' + (device.online ? standing : '电脑离线'), state: device.online ? colour : 'var(--bad)' }));
       const noSession = terminal.session ? '' : '发出第一条消息后才能使用';
       p.body.append(ui.tiles([
-        { id: 'menu-handoff', icon: 'hand', tint: 'claude', label: '交给 AI', why: noSession, say: toast, act: () => work.handoff(p.sheet, of()) },
         { id: 'menu-schedule', icon: 'clock', tint: 'time', label: '定时提问', why: noSession || (ended ? '对话已结束，先继续这段对话' : ''), say: toast, act: () => work.schedules(p.sheet, of()) },
         { id: 'menu-files', icon: 'folder', tint: 'file', label: '项目文件', why: terminal.dir ? '' : '这段对话不在项目里', say: toast, act: () => { p.sheet.close(null, true); location.href = '../files/?dir=' + encodeURIComponent(terminal.dir) + '&from=terminal'; } },
         { id: 'menu-copy', icon: 'copy', tint: 'copy', label: '复制全文', say: toast, act: async () => { p.sheet.close(null); toast(await RemoteSheet.copy(said.innerText.trim()) ? '已复制整段对话' : '没能复制，请长按选择文字'); } }]));
@@ -1000,6 +1004,9 @@
       if (terminal.team) {
         rows.push(ui.row({ icon: 'relay', tint: 'agy', id: 'menu-team', label: '查看协作任务', value: '已加入', go: () => { p.sheet.close(null, true); openTeam(terminal.team); } }));
       } else {
+        if (terminal.session && work.has('work') && work.takersOf(terminal.session).length > 0) {
+          rows.push(ui.row({ icon: 'hand', tint: 'muted', id: 'menu-forward', label: '转发给其他对话', detail: '把当前进展摘要发给另一段开着的对话', go: () => work.handoff(p.sheet, of()) }));
+        }
         const promoteWhy = !terminal.dir ? '这段对话不在项目里'
           : ended ? '对话已结束，先继续这段对话'
           : (state === 'busy' || state === 'confirm') ? '请等本轮对话结束后再转为协作'

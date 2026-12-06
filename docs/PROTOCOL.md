@@ -748,11 +748,9 @@ of the output already shown in the transcript), and the note. Each excerpt stays
 Steps with no recorded output are marked explicitly. Excerpts may be partial and do not imply that an operation succeeded.
 
 **What a hand-over says** (`brief`, Windows program and Linux agent since 1.7.16): the same
-message, given back to the phone instead of to a conversation. The phone shows it before it is given, and hands a
-conversation to a new one with it: `start` with `form: "chat"`, the tool chosen, `from`'s `dir`, and the message as
-`text` (at most 8,000 characters). The new conversation is an ordinary chat;
+message, given back to the phone instead of to a conversation so the client can preview what `handoff` will send.
 `from` is left as it was. A relay without `brief` refuses the action as unsupported, a computer without it is
-refused by the relay ("请更新电脑端").
+refused by the relay ("请更新电脑端"). (In-place cross-AI continuation uses `handover` below rather than starting an unlinked chat.)
 
 **Days of the week** (`schedule-days`, the same versions): a daily question with `days` is asked at its time on
 those days only; `next` is the first of them from now on. The phone offers the days only where the computer says

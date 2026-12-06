@@ -148,17 +148,17 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
         assert value("document.getElementById('schedule-text').value") == "只问一次", "what was filled in stays"
         value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
         until(closed, "the sheet closed")
-        # one conversation handed over to another: first the one it is from, then who takes it
+        # one conversation forwarded to another open one: first the source, then who receives it
         value("document.getElementById('handoff').click()")
-        until(sheet + " && document.querySelector('dialog.rs .rs-bar h2').textContent === '交接哪段对话'", "the conversation to hand over")
+        until(sheet + " && document.querySelector('dialog.rs .rs-bar h2').textContent === '转发哪段对话'", "the conversation to forward")
         saved = pictures.uuid(11)
         pick(title(saved))
-        until(sheet + " && !!document.getElementById('handoff-note')", "the sheet of a handover")
+        until(sheet + " && !!document.getElementById('handoff-note')", "the sheet of forwarding")
         pick(title(FIXING))
         fill("handoff-note", "先看优惠券那一段")
-        until("document.getElementById('handoff-go').innerText.includes(%s)" % json.dumps(title(FIXING)), "the button says who takes it")
-        press("交给")
-        until(toast + ".includes('已交给“修复结算页的金额显示”')", "the handover said")
+        until("document.getElementById('handoff-go').innerText.includes(%s)" % json.dumps(title(FIXING)), "the button says who receives it")
+        press("转发")
+        until(toast + ".includes('已转发给“修复结算页的金额显示”')", "the forward said")
         op = asked("work_handoff")[-1]
         assert (op["from"], op["from_tool"], op["to"], op["to_tool"], op["note"]) == (saved, "claude", FIXING, "claude", "先看优惠券那一段"), op
         # one question for several conversations
@@ -179,8 +179,8 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
         tab("tasks")
         until("!!document.querySelector('#needs-list .card')", "the cards")
         value("Array.from(document.querySelectorAll('#overview .card')).find(c => c.textContent.includes('核对回归表的系数')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))")
-        until(sheet + " && Array.from(document.querySelectorAll('dialog.rs:not(.closing) button')).some(b => b.innerText.includes('交接给另一段对话'))", "what to do with a conversation")
-        press("交接给另一段对话")
+        until(sheet + " && Array.from(document.querySelectorAll('dialog.rs:not(.closing) button')).some(b => b.innerText.includes('转发给其他对话'))", "what to do with a conversation")
+        press("转发给其他对话")
         until(sheet + " && !!document.getElementById('handoff-note') && document.querySelector('dialog.rs .rs-who').innerText.includes(%s)" % json.dumps(title(TABLES)), "the handover, from that conversation")
         value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
         until(closed, "closed")
@@ -298,7 +298,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
         browser.open(played.origin + "/?tab=together", "document.querySelector('#together .notice') && !document.querySelector('#together .notice').hidden", "said that the computer is too old", **phone(390))
         assert "需要更新电脑端" in value("document.querySelector('#together .notice').textContent") and not shown("#chains")
         value("document.getElementById('handoff').click()")
-        until(toast + ".includes('电脑端版本不支持交接')", "why nothing is handed over")
+        until(toast + ".includes('电脑端版本不支持转发')", "why nothing is forwarded")
         tab("me")
         value("Array.from(document.querySelectorAll('#me .setting-row')).find(b => b.textContent.includes('工作统计')).click()")
         until("document.querySelector('#me .notice') && document.querySelector('#me .notice').textContent.includes('需要更新电脑端')", "the same on 我的")

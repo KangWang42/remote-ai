@@ -416,10 +416,16 @@ export function canAutoTakeOver(t: Thread, features?: string[]): boolean {
   return isChatTool(t.tool, features);
 }
 
-export function canHandOff(t: Thread, features: string[]): Ability {
+/** Other open conversations that can receive a forwarded summary from `from`. */
+export function forwardTargets(from: Thread, threads: Thread[]): Thread[] {
+  return threads.filter((t) => t.key !== from.key && t.session && t.runtime !== 'idle' && t.runtime !== 'screen' && canSay(t).ok);
+}
+
+export function canHandOff(t: Thread, features: string[], threads?: Thread[]): Ability {
   if (!features.includes('work')) return no('电脑端版本较旧，请更新');
-  if (!t.session) return no('发一条消息后才能交接');
+  if (!t.session) return no(t.team ? '发一条消息后才能换 AI' : '发一条消息后才能转发');
   if (!t.record && !t.team) return no('电脑还没有列出这段对话，稍后再试');
+  if (!t.team && threads && forwardTargets(t, threads).length === 0) return no('没有其他开着的对话可接收');
   return yes;
 }
 

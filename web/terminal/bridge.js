@@ -343,7 +343,12 @@
   const talks = () => !!terminal && !['shell', 'agy'].includes(displayTool(terminal));
   function menuPage() {
     const kit = window.RemoteSheet.ui;
+    let refreshed = false;
     return { title: '终端', build(p) {
+      if (!refreshed && talks()) {
+        refreshed = true;
+        worker().fresh().then(p.refresh);
+      }
       const shown = displayTool(terminal);
       const closed = terminal.state === 'closed', glyph = shown === 'claude' || shown === 'codex' || shown === 'agy' ? shown : 'term';
       const tint = shown === 'claude' ? 'claude' : shown === 'agy' ? 'agy' : shown === 'shell' ? 'good' : 'codex';
@@ -355,11 +360,13 @@
         line: (TOOLS[shown] || shown) + (terminal.dir ? ' · ' + terminal.dir : '') + ' · ' + connSummary, state: closed ? 'var(--muted)' : link.state === 'connected' ? 'var(--good)' : link.state === 'offline' ? 'var(--bad)' : 'var(--busy)' }));
       const why = !talks() ? '终端里没有 AI 对话' : !terminal.session ? '对话开始后才能使用' : '';
       p.body.append(kit.tiles([
-        { id: 'menu-handoff', icon: 'hand', tint: 'claude', label: '交给 AI', why, say, act: () => worker().handoff(p.sheet, of()) },
         { id: 'menu-schedule', icon: 'clock', tint: 'time', label: '定时提问', why: why || (closed ? '终端已结束，先继续这个对话' : ''), say, act: () => worker().schedules(p.sheet, of()) },
         { id: 'menu-files', icon: 'folder', tint: 'file', label: '项目文件', say, act: () => { p.sheet.close(null, true); files(); } },
         { id: 'menu-copy', icon: 'copy', tint: 'copy', label: '复制画面', say, act: async () => { const text = ui().screenText(); p.sheet.close(null); if (!await window.RemoteSheet.copy(text)) ui().error('没能复制，请长按选择文字'); } }]));
       const rows = [kit.row({ icon: 'pen', tint: 'muted', label: '重命名', value: terminal.title || '', go: () => p.sheet.push(renamePage()) })];
+      if (talks() && terminal.session && worker().has('work') && worker().takersOf(terminal.session).length > 0) {
+        rows.push(kit.row({ icon: 'hand', tint: 'muted', id: 'menu-forward', label: '转发给其他对话', detail: '把当前进展摘要发给另一段开着的对话', go: () => worker().handoff(p.sheet, of()) }));
+      }
       if (closed && talks()) rows.push(kit.row({ icon: 'play', tint: 'good', label: terminal.session ? '继续这个对话' : '重新新建对话', act: () => { p.sheet.close(null, true); again(); } }));
       // the same conversation as a chat again: the computer ends this screen and goes on with it in one step (`reopen`)
       if (!closed && (shown === 'claude' || shown === 'codex') && worker().has('reopen')) rows.push(kit.row({ icon: 'chat', tint: shown, label: '以对话方式继续',

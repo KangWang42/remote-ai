@@ -1,10 +1,9 @@
-/* 协作: conversations working together. One conversation is handed over to another AI, a new conversation or one
-   that is open, with what was asked and done in it; one question is put to several at once; when a conversation
-   stops, what it said last goes on to another (接力); a question is asked of a conversation at a set time; and
-   several AIs do one piece of work together (协作任务, teams.js). The
-   computer keeps the rules and does the passing on (docs/PROTOCOL.md, `/api/work`); this draws them, and sets them
-   in sheets (ui/sheet.js; the hand-over and the questions at a time are ui/work.js, shared with each conversation's
-   own menu). */
+/* 协作: conversations working together. One conversation's progress can be forwarded to another open conversation;
+   one question can be put to several at once; when a conversation stops, what it said last goes on to another (接力);
+   a question can be asked of a conversation at a set time; and several AIs do one piece of work together (协作任务,
+   teams.js). The computer keeps the rules and does the passing on (docs/PROTOCOL.md, `/api/work`); this draws them,
+   and sets them in sheets (ui/sheet.js; forwarding and scheduled questions are ui/work.js, shared with each
+   conversation's own menu). */
 (() => {
   'use strict';
   const page = window.RemoteCliPage, { $, el, svg, ICON, TOOLS, api, newId, toast } = page;
@@ -43,16 +42,17 @@
   const tint = c => c && c.tool === 'claude' ? 'claude' : 'codex';
   const fromOf = c => ({ id: c.id, tool: c.tool, title: c.title, dir: (c.s && c.s.dir) || '' });
 
-  // ---- one conversation handed over to another AI (ui/work.js): from the one given, or one chosen first
+  // ---- forwarding one conversation's summary to another open conversation (ui/work.js)
+  const hasTakers = id => actions.takersOf(id).length > 0;
   async function handoff(from) {
-    if (!ready('交接')) return;
+    if (!ready('转发')) return;
     if (from) {
       const c = conversations().find(one => one.id === from.id);
       return actions.handoff(null, c ? fromOf(c) : { id: from.id, tool: from.tool, title: from.title, dir: from.dir || '' });
     }
     const all = conversations();
     if (!all.length) return toast('电脑上还没有对话');
-    window.RemoteSheet.open(actions.pickPage('交接哪段对话', all, [], (ids, sheet) => { const c = all.find(one => one.id === ids[0]); actions.handoff(sheet, fromOf(c)); }));
+    window.RemoteSheet.open(actions.pickPage('转发哪段对话', all, [], (ids, sheet) => { const c = all.find(one => one.id === ids[0]); actions.handoff(sheet, fromOf(c)); }));
   }
 
   // ---- one question put to several conversations at once
@@ -240,7 +240,7 @@
       el('span', { className: 'team-cta', textContent: '＋ 新建协作任务' }));
     box.append(el('div', { className: 'acts collaboration-actions' },
       parts.addTeam,
-      act('handoff', '交给另一个 AI', '新对话或开着的对话接着做', HAND, 'hand', () => handoff()),
+      act('handoff', '转发给其他对话', '把进展摘要发给开着的对话', HAND, 'hand', () => handoff()),
       act('ask-many', '同时提问', '一个问题发给几段对话', MANY, 'many', () => askMany()),
       act('add-schedule', '定时提问', '到时间由电脑替你问', CLOCK, 'time', () => editSchedule()),
       act('add-chain', '自动接力', '做完一轮自动转交', ICON.together, 'relay', () => editChain())),
@@ -256,7 +256,7 @@
     const supported = page.has('work'), online = page.usable();
     if (supported && online && Date.now() - asked > 15000) load();
     const errors = Object.entries(failures).filter(([, error]) => error).map(([key, error]) => (key === 'chains' ? '接力：' : '定时提问：') + error).join('；');
-    const notice = !online ? ['电脑暂时离线', '恢复连接后会刷新规则。已读取的内容仅供查看。'] : !supported ? ['需要更新电脑端', '接力、定时提问和交接由电脑端执行，这台电脑的版本还没有这些功能。'] : errors ? ['部分内容未能刷新', errors + '。已有内容保留。'] : null;
+    const notice = !online ? ['电脑暂时离线', '恢复连接后会刷新规则。已读取的内容仅供查看。'] : !supported ? ['需要更新电脑端', '接力、定时提问和转发由电脑端执行，这台电脑的版本还没有这些功能。'] : errors ? ['部分内容未能刷新', errors + '。已有内容保留。'] : null;
     parts.notice.hidden = !notice;
     if (notice) parts.notice.replaceChildren(el('b', { textContent: notice[0] }), el('span', { textContent: notice[1] }), online && supported ? el('button', { type: 'button', textContent: asking ? '正在重试…' : '重新读取', disabled: asking, onclick: () => load(true) }) : '');
     parts.lists.hidden = !supported;
@@ -301,5 +301,5 @@
   page.view('together', { open: () => {
     load();
     launchWanted();
-  }, draw, handoff });
+  }, draw, handoff, hasTakers });
 })();

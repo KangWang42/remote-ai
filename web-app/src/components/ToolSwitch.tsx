@@ -23,15 +23,13 @@ interface Props {
   pending: PendingSwitch | null;
   onStageSwitch: (next: PendingSwitch | null) => void;
   onChanged: () => void;
-  /** A new conversation of another AI was begun from this one (fallback when `handover` is unavailable). */
-  onHandedTo: (terminal: string) => void;
-  /** The full hand-over (a collaboration member is handed over inside its task). */
+  /** Opens the collaboration member hand-off dialog when switching AI inside a team task. */
   onHandOff: () => void;
 }
 
 /** The button at the end of the composer: a row of available AIs across the top of the popover,
  *  and only the selected AI's models listed below. */
-export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, onChanged, onHandedTo, onHandOff }: Props) {
+export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, onChanged, onHandOff }: Props) {
   const [open, setOpen] = useState(false);
   const [allModels, setAllModels] = useState<Record<string, ToolModelOption[]> | null>(null);
   const [viewTool, setViewTool] = useState(pending?.tool || thread.tool);
@@ -69,7 +67,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
   const modelReason = !canModel ? '请在运行这段对话的窗口切换模型' : !supported ? '请更新电脑端和中转后再选择模型' :
     !thread.session ? '等待工具分配会话编号' : blocked ? '这一轮结束、待发送消息处理完后再切换' : '';
 
-  const canSwitchAi = Boolean(thread.project && features.includes('chat') && (features.includes('handover') || features.includes('brief')));
+  const canSwitchAi = Boolean(thread.project && features.includes('chat') && (features.includes('handover') || thread.team));
   const availableTools = canSwitchAi
     ? (device?.tools || []).filter((tool) => tool === thread.tool || isChatTool(tool, features))
     : [thread.tool];
@@ -120,12 +118,9 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     }
     if (!thread.session) return setProblem('发出第一条消息后才能换 AI');
     if (blocked) return setProblem('这一轮结束、待发送消息处理完后再换 AI');
-    if (features.includes('handover')) {
-      onStageSwitch({ tool: activeTool, model: id, effort: '' });
-      setOpen(false);
-      return;
-    }
-    run(`t:${activeTool}`, async () => onHandedTo(await act.handToNew(thread, activeTool, '')));
+    if (!features.includes('handover')) return setProblem('请更新电脑端后再切换 AI');
+    onStageSwitch({ tool: activeTool, model: id, effort: '' });
+    setOpen(false);
   };
 
   const models = [{ id: '', label: '工具默认' } as ToolModelOption, ...(list || []).filter((m) => m.id)];
@@ -219,7 +214,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
                   onClick={() => (isCurrentTool ? pickSameTool(m.id) : pickOtherTool(m.id))}
                 >
                   <span class="tsp-label">{m.label || m.id}</span>
-                  <span class="tsp-end">{going === `m:${m.id}` || going === `t:${activeTool}` ? '正在切换…' : checked ? '✓' : ''}</span>
+                  <span class="tsp-end">{going === `m:${m.id}` ? '正在切换…' : checked ? '✓' : ''}</span>
                 </button>
               );
             })
@@ -233,7 +228,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
                   ? '这一轮结束、待发送消息处理完后再换 AI'
                   : features.includes('handover')
                     ? `选择模型后，下一条消息由 ${toolLabel(activeTool)} 在当前对话继续`
-                    : `将在新对话中交给 ${toolLabel(activeTool)}`}
+                    : '请更新电脑端后再切换 AI'}
             </div>
           )}
           {problem && <div class="tsp-note bad">{problem}</div>}

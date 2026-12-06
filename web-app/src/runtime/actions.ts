@@ -261,13 +261,7 @@ export async function handover(t: Thread, tool: string, text: string, model = ''
   return started.terminal;
 }
 
-/** Begins a new conversation of `tool` in the same project with the hand-over as its first message. */
-export async function handToNew(t: Thread, tool: string, note: string): Promise<string> {
-  const text = (await brief(t, note)).slice(0, 8000);
-  return begin({ tool, dir: t.project, text });
-}
-
-/** Tells a conversation that is open the hand-over. */
+/** Tells a conversation that is open the summary of `t`. */
 export async function handToOpen(t: Thread, to: Thread, note: string): Promise<void> {
   await workAction('handoff', { from: t.session, to: to.session, note });
 }

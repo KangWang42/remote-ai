@@ -420,11 +420,11 @@ export function App() {
     const restart = canRestart(t, features);
     const stop = canStop(t);
     const end = canEnd(t);
-    const handOff = canHandOff(t, features);
+    const handOff = canHandOff(t, features, model.all);
     const archive = canArchive(t);
     const items: MenuItem[] = [{ label: '打开', run: () => open(t) }];
     if (current && current.key !== t.key) items.push({ label: '在右侧分屏打开', run: () => setSplit(t.key) });
-    items.push(SEP, { label: '交给另一个 AI…', disabled: handOff.ok ? false : handOff.why, run: () => setHandoff(t.key) });
+    items.push(SEP, { label: t.team ? '在协作中换 AI…' : '转发给其他对话…', disabled: handOff.ok ? false : handOff.why, run: () => setHandoff(t.key) });
     if (t.runtime === 'chat' || t.runtime === 'screen') {
       items.push({
         label: '重启对话',
@@ -903,6 +903,7 @@ export function App() {
         onReopen={(to) => reopenThread(t, to)}
         onRestart={() => restartThread(t)}
         onTakeOver={async (text) => openTerminal(await act.takeOver(t, text, features))}
+        canForward={!t.team && canHandOff(t, features, model.all).ok}
         onHandOff={() => setHandoff(t.key)}
         onHandedTo={(terminal) => {
           openTerminal(terminal);
@@ -1249,11 +1250,6 @@ export function App() {
           device={device}
           threads={model.all}
           onClose={() => setHandoff('')}
-          onStarted={(terminal) => {
-            setHandoff('');
-            openTerminal(terminal);
-            say('已交给新的对话');
-          }}
           onDone={(text) => {
             setHandoff('');
             say(text);

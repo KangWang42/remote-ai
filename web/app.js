@@ -834,8 +834,8 @@
           if (!usable()) return toast('电脑离线，暂时不能接到手机');
           outside.hidden = format.hidden = true; taking.hidden = !taking.hidden;
         } }),
-        // handing it over to another conversation: the window is left for the sheet that asks to which
-        el('button', { type: 'button', className: 'icon hand', ariaLabel: '交接给另一段对话', html: ICON.together, hidden: !(views.together && views.together.handoff && (data.device.features || []).includes('work')), onclick: () => finish({ handoff: now() }) }),
+        // forwarding context to another open conversation: shown only when another open conversation can take it
+        el('button', { type: 'button', className: 'icon hand', ariaLabel: '转发给其他对话', html: ICON.together, hidden: !(views.together && views.together.handoff && (data.device.features || []).includes('work') && (!views.together.hasTakers || views.together.hasTakers(session.id))), onclick: () => finish({ handoff: now() }) }),
         el('button', { type: 'button', className: 'icon files', ariaLabel: '查看项目文件', html: ICON.folder, hidden: !(session.dir || session.folder) || !(data.device.features || []).includes('files'), onclick: () => {
           if (!usable()) return toast('电脑离线，暂时无法查看文件');
           const current = now();
@@ -1419,7 +1419,7 @@
     if (s && !x.t && !s.live && s.dir && chatOk(s.tool) && usable()) choices.push(asChat(s) ? { label: '在手机终端继续', value: 'resume' } : { label: '在手机上继续', value: 'chat' });
     const folder = x.apart ? (x.t ? x.t.folder : s.folder) || '' : '';
     if (folder && usable()) choices.push({ label: '把 ' + base(folder) + ' 加为项目', value: 'add' });
-    if (s && views.together && views.together.handoff && usable() && (data.device.features || []).includes('work')) choices.push({ label: '交接给另一段对话', value: 'handoff' });
+    if (s && views.together && views.together.handoff && usable() && (data.device.features || []).includes('work') && (!views.together.hasTakers || views.together.hasTakers(s.id))) choices.push({ label: '转发给其他对话', value: 'handoff' });
     if (!project && x.project) choices.push({ label: '进入项目 ' + x.project, value: 'enter' });
     if (x.t && x.live) choices.push({ label: '结束终端', value: 'end', kind: 'danger' });
     // a saved conversation of a project that nothing has open can be put away (the computer keeps it recoverable)

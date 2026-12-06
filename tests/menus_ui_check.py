@@ -1,10 +1,11 @@
 """The menus of a conversation's page and a terminal's page (web/ui/sheet.js, web/ui/work.js), through the real relay
-server: the menu opens as one sheet; a Codex conversation is handed to a new Claude Code conversation, which is begun
-with what the computer wrote for the hand-over (`brief`); a question is set for it at a time on weekdays and switched
-off from its row; the look is changed from the menu; the conversation is restarted with a model and effort chosen (its
-tool started anew on the same conversation); a terminal's menu shows its own choices; the phone's back key (history)
-leads back a page and then closes the sheet; on the list, several are chosen (多选) and ended, or told 继续, at once. The computer is played here, by the relay's own interface for
-computers: nothing real is started or told.
+server: the menu opens as one sheet without a duplicate 交给 AI tile; when another open conversation exists,
+转发给其他对话 appears and forwards the brief to that open conversation without starting a detached chat; a question is
+set for it at a time on weekdays and switched off from its row; the look is changed from the menu; the conversation is
+restarted with a model and effort chosen (its tool started anew on the same conversation); a terminal's menu shows its
+own choices; the phone's back key (history) leads back a page and then closes the sheet; on the list, several are chosen
+(多选) and ended, or told 继续, at once. The computer is played here, by the relay's own interface for computers:
+nothing real is started or told.
 
 Usage: python tests/menus_ui_check.py <Edge/Chrome executable> <screenshot directory>
 """
@@ -114,7 +115,7 @@ class Computer:
             session = "" if op["tool"] == "shell" else CODEX if n == 0 else "0199cccc-dddd-7eee-8fff-%012d" % (n + 1)
             with self.lock:
                 self.terminals[terminal] = {"id": terminal, "tool": op["tool"], "dir": op["dir"], "session": "", "status": "starting", "state": "running", "seq": 0, "form": op.get("form", ""),
-                                            "title": "结算页的金额" if n == 0 else (op.get("text") or "")[:40], "created": int(time.time() * 1000)}
+                                            "title": "结算页的金额" if n == 0 else ("核对优惠券逻辑" if op["tool"] == "claude" and not op.get("text") else (op.get("text") or "")[:40]), "created": int(time.time() * 1000)}
             self.ack(op)
             if op.get("form") == "chat":
                 self.emit(terminal, t="session", session=session)
@@ -151,6 +152,8 @@ class Computer:
             return {}
         if action == "work_brief":
             return {"text": BRIEF + ("\n\n我的补充：\n" + op["note"] if op.get("note") else ""), "tool": op["from_tool"], "dir": "web-shop", "title": "结算页的金额"}
+        if action == "work_handoff":
+            return {"status": "accepted", "note": "已转发", "length": len(BRIEF)}
         if action == "work_chains":
             return {"chains": []}
         if action == "work_team_models":
@@ -257,7 +260,7 @@ def main():
             ask("Network.setCookie", name=name, value=cookie, url="http://127.0.0.1:%d/" % port)
             base = "http://127.0.0.1:%d/" % port
 
-            # ---- a Codex conversation, and its menu
+            # ---- a Codex conversation, and its menu: no redundant 交给 AI tile, and no forward row when alone
             started = phone.call("/api/terminal", {"id": secrets.token_hex(16), "action": "start", "tool": "codex", "dir": "web-shop", "form": "chat"})
             first = started["terminal"]
             ask("Page.navigate", url=base + "chat/?id=" + first)
@@ -265,38 +268,52 @@ def main():
             press("#menu", "the menu")
             until(sheet_title + " === '对话'", "the menu opens as a sheet")
             tiles = value("[...document.querySelectorAll('.rs-tile')].map(t => t.innerText.trim())")
-            assert tiles == ["交给 AI", "定时提问", "项目文件", "复制全文"], tiles
+            assert tiles == ["定时提问", "项目文件", "复制全文"], tiles
+            assert value("!document.getElementById('menu-handoff') && !document.getElementById('menu-forward')"), "no handoff tile or forward row without another open conversation"
             assert "Codex · web-shop" in value("document.querySelector('.rs-who').innerText"), value("document.querySelector('.rs-who').innerText")
             picture("menu-chat.png")
+            press(".rs-close", "closed")
+            until("!document.querySelector('dialog.rs')", "sheet closed")
 
-            # ---- handed to a new Claude Code conversation: the other tool is offered first
-            press("#menu-handoff", "hand over")
-            until(sheet_title + " === '交给另一个 AI'", "the hand-over page")
-            until("document.querySelector('.rs-row[role=radio][aria-checked=true]') && document.querySelector('.rs-row[role=radio][aria-checked=true]').innerText.includes('新对话 · Claude Code')", "a new Claude Code conversation chosen at first")
-            until("document.getElementById('handoff-go').innerText.includes('交给新的 Claude Code')", "the button says where it goes")
+            # ---- once another open conversation exists, 转发给其他对话 appears (and never offers creating a new detached chat)
+            second_started = phone.call("/api/terminal", {"id": secrets.token_hex(16), "action": "start", "tool": "claude", "dir": "web-shop", "form": "chat"})
+            second = second_started["terminal"]
+            second_session = ""
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                snap = json.loads(http_get(port, "/api/terminal", phone.cookie))
+                hit = next((s for s in snap.get("sessions", []) if s.get("terminal") == second), None)
+                if hit:
+                    second_session = hit["id"]
+                    break
+                time.sleep(0.1)
+            assert second_session, "second open chat session did not appear in relay overview"
+            press("#menu", "the menu with another open conversation")
+            until(sheet_title + " === '对话' && !!document.getElementById('menu-forward')", "the forward row appears when another open conversation exists")
+            press("#menu-forward", "forward to another open conversation")
+            until(sheet_title + " === '转发给其他对话'", "the forward page")
+            until("document.querySelector('.rs-row[role=radio][aria-checked=true]') && document.querySelector('.rs-row[role=radio][aria-checked=true]').innerText.includes('核对优惠券逻辑')", "the other open conversation chosen at first")
+            assert not value("[...document.querySelectorAll('.rs-row[role=radio]')].some(r => r.innerText.includes('新对话'))"), "detached new-conversation handoff must not be offered"
+            until("document.getElementById('handoff-go').innerText.includes('转发给“核对优惠券逻辑”')", "the button says where it forwards")
             value("document.querySelector('#handoff-note textarea, textarea#handoff-note').value = ''")
             press(".rs-chip", "a note from the presets")
             assert value("document.getElementById('handoff-note').value") == "接着完成剩下的工作", value("document.getElementById('handoff-note').value")
             picture("menu-handoff.png")
             # what it will say, read first
-            press_text("预览交接内容", "the preview")
+            press_text("预览转发内容", "the preview")
             until("document.querySelector('.rs-preview') && document.querySelector('.rs-preview').textContent.includes('我的补充：\\n接着完成剩下的工作')", "the brief, with the note")
             picture("menu-handoff-preview.png")
             ask("Runtime.evaluate", expression="history.back()")
-            until(sheet_title + " === '交给另一个 AI'", "the phone's back key leads back a page")
-            press("#handoff-go", "hand over")
-            until("location.pathname.endsWith('/chat/') && new URLSearchParams(location.search).get('id') !== %s" % json.dumps(first), "the new conversation's page", 20)
-            start = [op for op in computer.seen if op["action"] == "start" and op.get("tool") == "claude"]
-            assert len(start) == 1 and start[0].get("form") == "chat" and start[0]["dir"] == "web-shop" and start[0]["text"].startswith(BRIEF) and start[0]["text"].endswith("接着完成剩下的工作"), start
+            until(sheet_title + " === '转发给其他对话'", "the phone's back key leads back a page")
+            press("#handoff-go", "forward summary")
+            until("!document.querySelector('dialog.rs') && document.getElementById('toast').textContent.includes('已转发给“核对优惠券逻辑”')", "forwarded to open conversation", 20)
+            forwarded = [op for op in computer.seen if op["action"] == "work_handoff"]
+            assert forwarded and forwarded[-1]["from"] == CODEX and forwarded[-1]["from_tool"] == "codex" and forwarded[-1]["to"] == second_session and forwarded[-1]["note"] == "接着完成剩下的工作", forwarded
             brief = [op for op in computer.seen if op["action"] == "work_brief"]
             assert brief and brief[-1]["from"] == CODEX and brief[-1]["from_tool"] == "codex", brief
-            until("document.getElementById('said').innerText.includes('我接着处理结算页的金额')", "the new conversation began with the hand-over")
-            assert value("!!document.querySelector('dialog.rs')") is False
-            picture("handoff-new-conversation.png")
+            assert len([op for op in computer.seen if op["action"] == "start" and op.get("tool") == "claude"]) == 1, "forwarding must not start a new detached conversation"
 
             # ---- a question at a time for the first conversation, on weekdays
-            ask("Page.navigate", url=base + "chat/?id=" + first)
-            until("document.getElementById('title').textContent === '结算页的金额'", "the first conversation again")
             press("#menu", "the menu")
             press("#menu-schedule", "questions at a time")
             until(sheet_title + " === '定时提问'", "the list of questions")
@@ -386,12 +403,13 @@ def main():
             # (the menu waits for the terminal to be known: pressed again until it opens)
             until("(() => { if (document.querySelector('dialog.rs')) return true; document.getElementById('menu').click(); return false; })()", "the terminal's menu")
             until(sheet_title + " === '终端'", "the terminal's menu opens as a sheet")
-            assert value("document.getElementById('menu-handoff').getAttribute('aria-disabled')") == "true"
+            assert value("!document.getElementById('menu-handoff') && !document.getElementById('menu-forward')")
+            assert value("document.getElementById('menu-schedule').getAttribute('aria-disabled')") == "true"
             sizes = value("document.querySelector('.rs-stepper output').textContent")
             press(".rs-stepper button:last-child", "a larger font")
             until("window.TerminalUI.fontSize() > %d" % int(sizes), "the font grew")
             picture("menu-terminal.png")
-            press("#menu-handoff", "a tile that cannot be used")
+            press("#menu-schedule", "a tile that cannot be used")
             until("document.getElementById('notice').textContent === '终端里没有 AI 对话'", "says why")
             press_text("重命名", "rename")
             until(sheet_title + " === '重命名'", "the name")
@@ -436,7 +454,7 @@ def main():
             until("!document.getElementById('select-bar') || document.getElementById('select-bar').hidden", "choosing ends")
 
             assert not problems, problems
-            print("menus: one sheet with pages for a conversation and a terminal; handed to a new Claude Code conversation with the brief; a question on weekdays set and switched off; the look; restarted with a model; the back key; several ended and told 继续 from the list")
+            print("menus: one sheet with pages for a conversation and a terminal; forwarded summary to another open conversation with brief preview; a question on weekdays set and switched off; the look; restarted with a model; the back key; several ended and told 继续 from the list")
         finally:
             if computer:
                 computer.alive = False

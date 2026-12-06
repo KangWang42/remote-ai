@@ -56,7 +56,7 @@ final class AppPages {
             else activity.appPage(tab);
         });
         refreshHolder[0] = refreshAction;
-        page.addView(kit.head(mine ? "我的" : "协作", kit.text(mine ? "设备连接与个人偏好" : "交接上下文，让对话接着做", 14, kit.MUTED), refreshAction));
+        page.addView(kit.head(mine ? "我的" : "协作", kit.text(mine ? "设备连接与个人偏好" : "多 AI 协作、转发上下文与定时任务", 14, kit.MUTED), refreshAction));
         JSONArray computers = activity.computers();
         expected = computers.length();
 
@@ -357,7 +357,7 @@ final class AppPages {
             page.addView(quickLabel, kit.below(20));
 
             actions(page,
-                "交给另一个 AI", "带上上下文接着做", "handoff",
+                "转发给其他对话", "把进展摘要发给开着的对话", "handoff",
                 "同时提问", "一个问题发给多段对话", "many");
             actions(page,
                 "定时提问", "到点由电脑替你问", "schedule",
@@ -365,7 +365,7 @@ final class AppPages {
         } else {
             LinearLayout empty = kit.cardBox(22);
             empty.setPadding(kit.dp(20), kit.dp(24), kit.dp(20), kit.dp(24));
-            empty.addView(kit.text("添加电脑后，可发起多 AI 协作任务，交接对话，或安排接力和定时提问。", 14, kit.MUTED));
+            empty.addView(kit.text("添加电脑后，可发起多 AI 协作任务，转发对话上下文，或安排接力和定时提问。", 14, kit.MUTED));
             empty.addView(kit.button("扫码添加电脑", 0, activity::scan), kit.below(16));
             page.addView(empty, kit.below(18));
             return;

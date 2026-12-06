@@ -1,9 +1,9 @@
 /* What is done with a conversation beyond talking to it, from wherever it is looked at (its menu on the conversation
-   and terminal pages, and 协作 on the list page): handing it over to another AI, a new conversation or one that is
-   open, and questions asked of it at a time. The computer does them (docs/PROTOCOL.md, `/api/work`: brief, handoff,
-   schedules); these are the pages of a sheet (ui/sheet.js) that set them.
+   and terminal pages, and 协作 on the list page): forwarding context to another open conversation, swapping a member
+   within a collaboration task, promoting to collaboration, and scheduled questions. The computer does them
+   (docs/PROTOCOL.md, `/api/work`: brief, handoff, schedules, team_*); these are the pages of a sheet (ui/sheet.js).
 
-   new RemoteWork({ base, toast, data, reload, list?, sayable?, leave? })
+   new RemoteWork({ base, toast, data, reload, list?, sayable? })
      base     where api/ and chat/ lie from this page ('' or '../')
      data()   what the computer listed last ({device, sessions, terminals}), or null; reload() asks anew
      list()   the conversations to choose from, as conversations() makes them (the list page has its own words) */
@@ -105,6 +105,7 @@
       return !!s.live && !s.ask && (s.ways ? !!s.ways.say : Array.isArray(s.reach) && s.reach.includes('say'));
     }
     find(id) { return this.list().find(c => c.id === id) || null; }
+    takersOf(id) { return this.list().filter(c => c.open && c.id !== id && this.sayable(c)); }
     ready(what) {
       if (!this.data) return '正在读取电脑上的对话，请稍候';
       if (!this.usable()) return '电脑离线，暂时不能' + what;
@@ -130,69 +131,59 @@
       return flagged.length ? flagged : NEW_TOOLS.filter(tool => (device.tools || []).includes(tool) && chatCapable(this, tool));
     }
 
-    // ================= handing a conversation over to another AI
+    // ================= forwarding context to another open conversation (or swapping a collaboration member)
     /* from: { id (the conversation), tool, title, dir, terminal (the phone's that runs it, if one does) } */
     handoff(sheetOrNull, from) {
       const work = this;
       const state = { to: '', note: '', loaded: false, member: undefined };
       const page = {
-        title: '交给另一个 AI',
+        title: '转发给其他对话',
         build(p) {
           if (!state.loaded) {
             state.loaded = true;
             work.fresh().then(() => work.member(from.terminal)).then(member => { state.member = member; }, () => { state.member = null; }).then(p.refresh);
           }
           // a member of a collaboration task is handed over within it: the task goes on with the AI that takes over
-          if (state.member) { work.teamHandoffPage(state.member, state).build(p); return; }
+          if (state.member) { p.title = '在协作中换 AI'; work.teamHandoffPage(state.member, state).build(p); return; }
           if (from.terminal && state.member === undefined) { p.body.append(ui.loading(), ui.loading()); return; }
           const listed = work.find(from.id);
-          const takers = work.list().filter(c => c.open && c.id !== from.id && work.sayable(c));
-          const fresh = work.freshTools(from);
-          const remaining = tool => { const left = work.quotaLeft(tool); return left === null ? '' : ' · 剩余额度 ' + left + '%'; };
-          const offers = fresh.map(tool => ({ key: 'new:' + tool, tool, label: '新对话 · ' + TOOLS[tool], detail: '在 ' + from.dir + ' 中开始' + (tool === from.tool ? ' · 同一工具，重新开始' : '') + remaining(tool), tint: tool, icon: tool }))
-            .concat(takers.map(c => ({ key: c.id, c, label: c.title || TOOLS[c.tool], detail: c.where + (c.place ? ' · ' + c.place : ''), tint: tint(c.tool), icon: ['claude', 'codex', 'agy'].includes(c.tool) ? c.tool : 'chat' })));
-          // another tool before the one it was in: the usual reason is that one has run out
+          const takers = work.takersOf(from.id);
+          const offers = takers.map(c => ({ key: c.id, c, tool: c.tool, label: c.title || TOOLS[c.tool], detail: c.where + (c.place ? ' · ' + c.place : ''), tint: tint(c.tool), icon: ['claude', 'codex', 'agy'].includes(c.tool) ? c.tool : 'chat' }));
           offers.sort((a, b) => (a.tool === from.tool) - (b.tool === from.tool));
           if (!offers.some(o => o.key === state.to)) state.to = (offers.find(o => o.tool && o.tool !== from.tool) || offers[0] || {}).key || '';
           const chosen = offers.find(o => o.key === state.to);
 
           p.body.append(ui.who({ icon: mark(from.tool), tint: tint(from.tool), title: from.title || TOOLS[from.tool], line: '从 ' + (TOOLS[from.tool] || from.tool) + (from.dir ? ' · ' + from.dir : '') }));
-          const why = work.ready('交接');
+          const why = work.ready('转发');
           if (why) { p.body.append(ui.summary(why, 'bad', 'hand')); return; }
-          if (!listed) { p.body.append(ui.summary(work.data ? '这段对话还没有可以交接的内容，先发一条消息' : '正在读取…', work.data ? 'bad' : '', 'hand')); return; }
+          if (!listed) { p.body.append(ui.summary(work.data ? '这段对话还没有可以转发的内容，先发一条消息' : '正在读取…', work.data ? 'bad' : '', 'hand')); return; }
           if (!offers.length) {
-            p.body.append(ui.summary(from.dir ? '电脑上没有可以接手的工具或开着的对话' : '这段对话不在项目里，只能交给开着的对话；现在没有', 'bad', 'hand'));
+            p.body.append(ui.summary('现在没有其他开着的对话可接收；想换另一个 AI 继续，请直接在对话右下角切换', 'bad', 'hand'));
             return;
           }
           const rows = offers.map(o => ui.row({ icon: o.icon, tint: o.tint, label: o.label, detail: o.detail, checked: o.key === state.to, act: () => { state.to = o.key; p.refresh(); } }));
-          p.body.append(ui.section('交给', ui.group(...rows), chosen && chosen.tool && !work.has('brief') ? '电脑端或中转服务版本较旧，暂不能开始新对话，请更新' : ''));
+          p.body.append(ui.section('发给', ui.group(...rows)));
           const note = ui.area({ id: 'handoff-note', value: state.note, placeholder: '补充说明（可不填）', max: 1000, rows: 3, label: '补充说明' }, value => { state.note = value; });
           p.body.append(ui.section('补充说明', [note, ui.chips(NOTES.map(n => [n, n]), {}, words => {
             const box = note.box, next = box.value.trim() ? box.value.trim() + '\n' + words : words;
             if (next.length > 1000) return;
             box.value = state.note = next; note.grow(); box.focus();
           })]));
-          if (work.has('brief')) p.body.append(ui.group(ui.row({ icon: 'chat', tint: 'muted', label: '预览交接内容', detail: '最初和最近的要求、最后的回答和最近的操作', go: () => p.sheet.push(work.briefPage(from, () => state.note)) })));
-          const label = !chosen ? '交接' : chosen.tool ? '交给新的 ' + TOOLS[chosen.tool] : '交给“' + chosen.label + '”';
+          if (work.has('brief')) p.body.append(ui.group(ui.row({ icon: 'chat', tint: 'muted', label: '预览转发内容', detail: '最初和最近的要求、最后的回答和最近的操作', go: () => p.sheet.push(work.briefPage(from, () => state.note)) })));
+          const label = !chosen ? '转发' : '转发给“' + chosen.label + '”';
           const go = ui.go(label, async () => {
             const target = offers.find(o => o.key === state.to);
-            if (!target) throw new Error('请选择接手的一方');
-            if (target.tool) {
-              const started = await work.handToNew(from, target.tool, state.note.trim());
-              p.sheet.close({ started, tool: target.tool }, true);
-              work.leaveTo(started);
-              return;
-            }
+            if (!target) throw new Error('请选择接收的对话');
             await work.work('handoff', { from: from.id, to: target.key, note: state.note.trim() });
             p.sheet.close({ to: target.key, title: target.label });
-            work.toast('已交给“' + target.label + '”');
-          }, { busy: chosen && chosen.tool ? '正在开始新对话…' : '正在交接…', id: 'handoff-go' });
+            work.toast('已转发给“' + target.label + '”');
+          }, { busy: '正在转发…', id: 'handoff-go' });
           p.foot.append(...go.nodes);
         }
       };
       return sheetOrNull ? sheetOrNull.push(page) : window.RemoteSheet.open(page);
     }
-    // The tools a new conversation can be begun with in the conversation's project, the hand-over its first message.
+    // The chat-capable tools available in the conversation's project (used by the bottom-right AI switcher).
     freshTools(from) {
       const device = (this.data || {}).device || {};
       return from.dir && this.has('chat') ? NEW_TOOLS.filter(tool => (device.tools || []).includes(tool) && chatCapable(this, tool)) : [];
@@ -203,14 +194,6 @@
       const q = (device.quotas || []).find(one => one.tool === tool);
       const all = (q && q.windows) || [], main = all.filter(w => !w.group), pool = main.length ? main : all;
       return pool.length ? Math.round(Math.min(...pool.map(w => Math.max(0, Math.min(100, 100 - (Number(w.used) || 0)))))) : null;
-    }
-    // A new conversation of `tool` in the same project, begun with the computer's summary of this one (`brief`):
-    // answers the phone's terminal that runs it.
-    async handToNew(from, tool, note) {
-      if (!this.has('brief')) throw new Error('电脑端或中转服务版本较旧，暂不能开始新对话，请更新');
-      const brief = await this.work('brief', { from: from.id, note: note || '' });
-      const started = await this.terminal({ action: 'start', tool, dir: from.dir, history: false, form: 'chat', text: String(brief.text || '').slice(0, 8000) });
-      return started.terminal;
     }
     // A team member's work given to another AI in the same task (`team_swap`): it takes over with the task's record and
     // the folder's changes, and the conversation that takes over is shown in place of this one.
@@ -239,11 +222,11 @@
         p.foot.append(...go.nodes);
       } };
     }
-    // what a hand-over says, read before it is given
+    // what a forward message says, read before it is sent
     briefPage(from, note) {
       const work = this, state = { text: null, error: '', asked: '' };
       return {
-        title: '交接内容',
+        title: '转发内容',
         build(p) {
           const words = note();
           if (state.asked !== words) {
@@ -255,12 +238,6 @@
           else p.body.append(el('pre', { className: 'rs-preview', textContent: state.text }), ui.note(state.text.length + ' 字 · 由电脑从对话记录整理'));
         }
       };
-    }
-    // a new conversation was begun: its page is opened in place of this one
-    leaveTo(terminal) {
-      const bench = new URLSearchParams(location.search).get('from') === 'bench';
-      if (this.o.leave) return this.o.leave(terminal);
-      location.replace(this.base + 'chat/?id=' + encodeURIComponent(terminal) + (bench ? '&from=bench' : ''));
     }
 
     // ================= questions asked at a time

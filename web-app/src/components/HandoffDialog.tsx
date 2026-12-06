@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { workAction } from '../runtime/api';
-import { canSay, isChatTool, type Thread } from '../runtime/threads';
+import { forwardTargets, isChatTool, type Thread } from '../runtime/threads';
 import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo } from '../runtime/types';
 import { Dialog } from './Dialog';
 
@@ -10,8 +10,6 @@ interface Props {
   device: DeviceInfo | null;
   threads: Thread[];
   onClose: () => void;
-  /** A new conversation was begun with the hand-over: its terminal. */
-  onStarted: (terminal: string) => void;
   onDone: (message: string) => void;
 }
 
@@ -20,8 +18,7 @@ interface Offer {
   tool: string;
   label: string;
   detail: string;
-  /** A new conversation of this tool, or the open conversation `to`. */
-  fresh: boolean;
+  /** The open conversation receiving the summary (absent in team-swap mode). */
   to?: Thread;
 }
 
@@ -31,8 +28,8 @@ interface Membership {
 }
 
 const NOTES = ['接着完成剩下的工作', '先检查已做的改动，再继续', '只总结进展和下一步，不改代码'];
-/** Gives a conversation's work to another AI: a new conversation that begins with a summary of it, or one that is open. */
-export function HandoffDialog({ from, device, threads, onClose, onStarted, onDone }: Props) {
+/** Forwards a conversation's progress summary to another open conversation, or swaps a collaboration member's AI. */
+export function HandoffDialog({ from, device, threads, onClose, onDone }: Props) {
   const features = device?.features || [];
   const [member, setMember] = useState<Membership | null | undefined>(from.team ? undefined : null);
   const [choice, setChoice] = useState('');
@@ -71,23 +68,11 @@ export function HandoffDialog({ from, device, threads, onClose, onStarted, onDon
     if (member) {
       return teamTools
         .filter((tool) => tool !== from.tool)
-        .map((tool) => ({ key: `team:${tool}`, tool, label: toolLabel(tool), detail: `在协作任务中接手${remaining(tool)}`, fresh: true }));
+        .map((tool) => ({ key: `team:${tool}`, tool, label: toolLabel(tool), detail: `在协作任务中接手${remaining(tool)}` }));
     }
-    const fresh: Offer[] =
-      from.project && features.includes('brief')
-        ? tools.map((tool) => ({
-            key: `new:${tool}`,
-            tool,
-            label: `新对话 · ${toolLabel(tool)}`,
-            detail: `在 ${from.project} 中开始${tool === from.tool ? '，同一工具重新开始' : ''}${remaining(tool)}`,
-            fresh: true,
-          }))
-        : [];
-    const open: Offer[] = threads
-      .filter((t) => t.key !== from.key && t.session && t.runtime !== 'idle' && t.runtime !== 'screen' && canSay(t).ok)
-      .map((t) => ({ key: t.key, tool: t.tool, label: t.title, detail: `${toolLabel(t.tool)} · ${t.project || '其它文件夹'}`, fresh: false, to: t }));
-    // another tool first: the usual reason for a hand-over is that this one has run out
-    return [...fresh, ...open].sort((a, b) => Number(a.tool === from.tool) - Number(b.tool === from.tool));
+    const open: Offer[] = forwardTargets(from, threads)
+      .map((t) => ({ key: t.key, tool: t.tool, label: t.title, detail: `${toolLabel(t.tool)} · ${t.project || '其它文件夹'}`, to: t }));
+    return open.sort((a, b) => Number(a.tool === from.tool) - Number(b.tool === from.tool));
   }, [device, threads, member, from.key]);
 
   useEffect(() => {
@@ -102,7 +87,7 @@ export function HandoffDialog({ from, device, threads, onClose, onStarted, onDon
       setPreview(await act.brief(from, note.trim()));
     } catch (err: any) {
       setPreview(null);
-      setProblem(err?.message || '读不到交接内容');
+      setProblem(err?.message || '读不到转发内容');
     }
   };
 
@@ -114,19 +99,17 @@ export function HandoffDialog({ from, device, threads, onClose, onStarted, onDon
       if (member) {
         await act.handInTeam(member.team, member.role, chosen.tool, note.trim());
         onDone(`已在协作中交给 ${toolLabel(chosen.tool)}`);
-      } else if (chosen.fresh) {
-        onStarted(await act.handToNew(from, chosen.tool, note.trim()));
       } else if (chosen.to) {
         await act.handToOpen(from, chosen.to, note.trim());
-        onDone(`已交给“${chosen.label}”`);
+        onDone(`已转发给“${chosen.label}”`);
       }
     } catch (err: any) {
-      setProblem(err?.message || '没有交出去');
+      setProblem(err?.message || (member ? '没有交出去' : '没有转发成功'));
       setBusy(false);
     }
   };
 
-  const title = member ? '在协作中换一个 AI' : '交给另一个 AI';
+  const title = member ? '在协作中换一个 AI' : '转发给其他对话';
   return (
     <Dialog
       title={title}
@@ -135,7 +118,7 @@ export function HandoffDialog({ from, device, threads, onClose, onStarted, onDon
         <>
           {!member && features.includes('brief') && (
             <button type="button" class="btn quiet" onClick={showPreview} disabled={busy}>
-              预览交接内容
+              预览转发内容
             </button>
           )}
           <span class="grow" />
@@ -143,7 +126,7 @@ export function HandoffDialog({ from, device, threads, onClose, onStarted, onDon
             取消
           </button>
           <button type="button" class="btn primary" disabled={!chosen || busy || member === undefined} onClick={go}>
-            {busy ? '正在交接…' : !chosen ? '交接' : chosen.fresh ? `交给 ${toolLabel(chosen.tool)}` : `交给“${chosen.label}”`}
+            {busy ? (member ? '正在交接…' : '正在转发…') : !chosen ? (member ? '交接' : '转发') : member ? `交给 ${toolLabel(chosen.tool)}` : `转发给“${chosen.label}”`}
           </button>
         </>
       }
@@ -165,9 +148,9 @@ export function HandoffDialog({ from, device, threads, onClose, onStarted, onDon
       {member === undefined ? (
         <div class="muted">正在读取协作任务…</div>
       ) : offers.length === 0 ? (
-        <div class="banner">{from.project ? '电脑上没有可以接手的 AI 或开着的对话' : '这段对话不在项目里，只能交给开着的对话；现在没有'}</div>
+        <div class="banner">{member ? '电脑上没有可以接手的其它 AI' : '现在没有其他开着的对话可接收；想换另一个 AI 继续，请在对话框右下角切换'}</div>
       ) : (
-        <div class="pick-list" role="radiogroup" aria-label="交给">
+        <div class="pick-list" role="radiogroup" aria-label={member ? '交给' : '发给'}>
           {offers.map((o) => (
             <button
               key={o.key}
