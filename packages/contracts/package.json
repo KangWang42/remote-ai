@@ -1,0 +1,14 @@
+{
+  "name": "@remote-ai/contracts",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./capabilities": "./src/capabilities.ts",
+    "./rpc": "./src/rpc.ts",
+    "./e2ee": "./src/e2ee.ts",
+    "./grants": "./src/grants.ts",
+    "./review": "./src/review.ts"
+  }
+}

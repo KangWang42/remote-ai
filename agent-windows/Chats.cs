@@ -119,7 +119,7 @@ public abstract class Chat : IRunning {
     /// where the tool lets its id be chosen). `mode` is the computer's widest allowed way of working (full, edit,
     /// read), as for its terminals. `model` is the tool's name of a model it offers (Models.cs), "" for its default.
     /// `effort` is an optional reasoning effort tier advertised by the tool (Models.cs), "" for its default.
-    public static Chat Open(string tool, string launcher, string folder, string session, bool resume, string mode, Action<string> emit, Quotas quotas = null, McpServer mcp = null, string model = "", string effort = "") {
+    public static Chat Open(string tool, string launcher, string folder, string session, bool resume, string mode, Action<string> emit, Quotas quotas = null, McpServer mcp = null, string model = "", string effort = "", SharedServerPool sharedPool = null) {
         Tool kind = RemoteCli.Tool.Of(tool);
         model = model ?? "";
         effort = (effort ?? "").Trim().ToLowerInvariant();
@@ -128,6 +128,8 @@ public abstract class Chat : IRunning {
             throw new ArgumentException(kind == null || !kind.Chats ? "这个工具不支持对话" : effort.Length > 0 && !Models.ValidEffort(effort) ? "思考深度无效" : "模型名称无效");
         }
         Chat chat = kind.CreateChat(folder, emit);
+        var rpc = chat as JsonRpcChat;
+        if (rpc != null && sharedPool != null) rpc.AttachSharedPool(sharedPool);
         chat.quotas = quotas;
         chat.mcp = mcp;
         chat.model = model;
@@ -398,7 +400,7 @@ public abstract class Chat : IRunning {
         var seat = Interlocked.Exchange(ref mcp, null);
         if (seat != null) seat.Dispose();
         try { if (closingProcess) ProcessText.KillProcessTree(process.Id, 10000); } catch { }
-        if (process == null) { Closed = true; Drained = true; }
+        if (process == null) { lock (gate) OnEnded(); Closed = true; Drained = true; }
     }
 
     // ---- what goes to the phone
@@ -846,9 +848,36 @@ public sealed class ClaudeChat : Chat {
 public abstract class JsonRpcChat : Chat {
     int next;
     readonly Dictionary<int, Action<Dictionary<string, object>>> waiting = new Dictionary<int, Action<Dictionary<string, object>>>();
+    SharedServerPool sharedPool;
+    SharedServerPool.Lease sharedLease;
+    string boundSharedSession = "";
+    Action<Dictionary<string, object>> sharedListener;
 
     protected JsonRpcChat(string tool, string folder, Action<string> emit) : base(tool, folder, emit) { }
     protected virtual bool UseJsonRpcVersion { get { return false; } }
+    public void AttachSharedPool(SharedServerPool pool) { sharedPool = pool; }
+    protected bool HasSharedLease { get { return sharedLease != null; } }
+
+    protected bool TryAcquireSharedServer(string key, Func<SharedRpcServer> spawn) {
+        if (sharedPool == null || String.IsNullOrEmpty(key) || spawn == null) return false;
+        sharedLease = sharedPool.Acquire(key, spawn);
+        sharedListener = msg => {
+            lock (gate) {
+                if (Closed) return;
+                Received(msg);
+            }
+        };
+        sharedLease.Server.AddFallbackListener(sharedListener);
+        return true;
+    }
+
+    protected void BindSharedSession(string sessionId) {
+        if (sharedLease == null || String.IsNullOrEmpty(sessionId)) return;
+        if (boundSharedSession.Length > 0 && boundSharedSession != sessionId) sharedLease.Server.UnregisterSession(boundSharedSession);
+        boundSharedSession = sessionId;
+        sharedLease.Server.RegisterSession(sessionId, sharedListener);
+        sharedLease.Server.RemoveFallbackListener(sharedListener);
+    }
 
     Dictionary<string, object> Envelope() {
         var m = new Dictionary<string, object>();
@@ -856,25 +885,43 @@ public abstract class JsonRpcChat : Chat {
         return m;
     }
     protected void Call(string method, object given, Action<Dictionary<string, object>> answered) {
+        if (sharedLease != null) {
+            sharedLease.Server.Call(method, given, m => { lock (gate) { if (!Closed && answered != null) answered(m); } });
+            return;
+        }
         int id;
         lock (gate) { id = ++next; waiting[id] = answered; }
-        var m = Envelope(); m["id"] = id; m["method"] = method; m["params"] = given;
-        try { Send(m); }
+        var m2 = Envelope(); m2["id"] = id; m2["method"] = method; m2["params"] = given;
+        try { Send(m2); }
         catch { lock (gate) waiting.Remove(id); throw; }
     }
     protected void Notify(string method, object given) {
+        if (sharedLease != null) { sharedLease.Server.Notify(method, given); return; }
         var m = Envelope(); m["method"] = method; m["params"] = given;
         Send(m);
     }
     protected void RespondResult(object id, object result) {
+        if (sharedLease != null) { sharedLease.Server.RespondResult(id, result); return; }
         var m = Envelope(); m["id"] = id; m["result"] = result;
         Send(m);
     }
     protected void Refuse(object id, string why) {
+        if (sharedLease != null) { sharedLease.Server.RespondResult(id, new Dictionary<string, object>()); return; }
         var m = Envelope(); m["id"] = id; m["error"] = new Dictionary<string, object> { { "code", -32601 }, { "message", why } };
         Send(m);
     }
-    protected override void OnEnded() { waiting.Clear(); }
+    protected override void OnEnded() {
+        waiting.Clear();
+        if (sharedLease != null) {
+            try {
+                if (boundSharedSession.Length > 0) sharedLease.Server.UnregisterSession(boundSharedSession);
+                if (sharedListener != null) sharedLease.Server.RemoveFallbackListener(sharedListener);
+                sharedLease.Dispose();
+            } catch { }
+            sharedLease = null;
+            boundSharedSession = "";
+        }
+    }
     protected override void Received(Dictionary<string, object> m) {
         object id = At(m, "id"); string method = Text(m, "method");
         if (id != null && method.Length == 0) {
@@ -924,7 +971,13 @@ public sealed class CodexChat : JsonRpcChat {
         this.mode = mode;
         if (!resume) session = "";
         if (session.Length > 0 && !SessionLocks.IsUuid(session)) throw new ArgumentException("对话编号无效");
-        Run(launcher, Arguments(mcp));
+        string codexArgs = Arguments(mcp);
+        // Reuse a shared `codex app-server` when no per-conversation MCP override is attached.
+        if (mcp == null && TryAcquireSharedServer(SharedServerPool.MakeKey("codex", launcher, codexArgs), () => SharedRpcServer.Spawn(SharedServerPool.MakeKey("codex", launcher, codexArgs), launcher, codexArgs, Folder, false))) {
+            // Shared server already speaks JSON-RPC over stdio; proceed straight to session handshake.
+        } else {
+            Run(launcher, codexArgs);
+        }
         var given = new Dictionary<string, object> { { "cwd", Folder } };
         if (mode == "read") given["sandbox"] = "read-only"; else if (mode == "edit") given["sandbox"] = "workspace-write";
         if (session.Length > 0) given["threadId"] = session;
@@ -949,6 +1002,7 @@ public sealed class CodexChat : JsonRpcChat {
                 string thread = Text(At(At(answer, "result"), "thread"), "id");
                 if (thread.Length == 0) { Unopened("Codex 没有打开这段对话：" + Text(At(answer, "error"), "message"), early.Count > 0); early.Clear(); return; }
                 Known(thread);
+                BindSharedSession(thread);
                 State(Status == "busy" ? "busy" : "idle");
                 if (early.Count > 0) {
                     var batch = early.ToArray();

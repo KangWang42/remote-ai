@@ -160,8 +160,12 @@ public sealed class TerminalAgent {
     readonly string dataDir;
     public readonly string EnvironmentId;
     public Func<List<RouteInfo>> RoutesProvider;
+    public readonly SharedServerPool SharedServers = new SharedServerPool(120000);
+    public readonly LimitRecovery LimitRecovery = new LimitRecovery();
+    public readonly BotMemory BotMemory;
     public TerminalAgent(string dataFolder = null, Func<IDesktopConversation> desktopConversation = null, AntigravityDesktopClient agyDesktopClient = null) {
         dataDir = dataFolder ?? DefaultData;
+        BotMemory = new BotMemory(Path.Combine(dataDir, "memory"));
         EnvironmentId = EnvironmentIdentity.LoadOrCreate(dataDir);
         AgyDesktopClient = agyDesktopClient ?? new AntigravityDesktopClient();
         AgyDesktop = new AntigravityDesktopSessions(AgyDesktopClient);
@@ -281,7 +285,7 @@ public sealed class TerminalAgent {
             string model = Get(kept, "model");
             live.Model = Models.Valid(model) ? model : "";
             live.Effort = Models.CleanEffort(Get(kept, "effort"));
-            live.Pty = Chat.Open(tool, launcher, where, session, true, Get(prefs, "RemoteMaxMode"), Emitted(live), Quotas, Peers.Offer(tool, where, live.Id, live.Dir), live.Model, live.Effort);
+            live.Pty = Chat.Open(tool, launcher, where, session, true, Get(prefs, "RemoteMaxMode"), Emitted(live), Quotas, Peers.Offer(tool, where, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
             live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             // Recall saved transcript messages before the update note so returned chats keep full history
@@ -790,7 +794,7 @@ public sealed class TerminalAgent {
             bool resume = one.Session.Length > 0;
             var live = new LiveTerminal { Id = Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = one.Project, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = first.Length > 60 ? first.Substring(0, 59) + "…" : first };
             string place = one.Folder.Length > 0 ? one.Folder : Place(live, dirs);
-            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : Peers.Offer(one.Tool, place), one.Model, one.Effort);
+            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : Peers.Offer(one.Tool, place), one.Model, one.Effort, SharedServers);
             Heard(live);
             terminals[live.Id] = live;
             if (resume) Recall(live, place);
@@ -2235,27 +2239,32 @@ public sealed class TerminalAgent {
     }
     public ComputerTakeover TakeoverForComputer(string terminalId) {
         if (!Regex.IsMatch(terminalId ?? "", @"\A[a-f0-9]{32}\z")) throw new ArgumentException("终端编号无效");
+        LiveTerminal live;
+        string where, tool, session = "";
+        Tool kind;
         lock (work) {
-            LiveTerminal live;
             if (!terminals.TryGetValue(terminalId, out live) || live.Pty == null || live.Pty.Closed) throw new InvalidOperationException("手机终端已经结束，请刷新活动列表");
             var prefs = Preferences();
             var dirs = AllDirs(prefs);
-            string where = Place(live, dirs);
+            where = Place(live, dirs);
             if (where == null) throw new InvalidOperationException("这个项目已经从电脑端移除");
-            Tool kind = Tool.Named(live.Tool);
-            if (!kind.Converses) {
-                live.Pty.Dispose();
-                return new ComputerTakeover { Tool = live.Tool, Dir = where, Session = "", Launcher = FindTool(live.Tool), PhoneTerminal = true };
+            tool = live.Tool;
+            kind = Tool.Named(tool);
+            if (kind.Converses) {
+                if (!kind.NamedAtStart && live.Session.Length == 0) { Scan(dirs); }
+                session = live.Session;
+                if (session.Length == 0) throw new InvalidOperationException(kind.Unnamed);
+                if (!kind.HeldUnder(session, live.Pty.Id, Parents())) throw new InvalidOperationException("无法确认这个 " + kind.Label + " 进程属于手机终端，已取消接管");
             }
-            if (!kind.NamedAtStart && live.Session.Length == 0) { Scan(dirs); }
-            string session = live.Session;
-            if (session.Length == 0) throw new InvalidOperationException(kind.Unnamed);
-            if (!kind.HeldUnder(session, live.Pty.Id, Parents())) throw new InvalidOperationException("无法确认这个 " + kind.Label + " 进程属于手机终端，已取消接管");
-            live.Pty.Dispose();
-            for (int n = 0; n < 60 && kind.Open(session); n++) Thread.Sleep(50);
-            if (kind.Open(session)) throw new InvalidOperationException("原 " + kind.Label + " 进程没有及时结束，已取消接管");
-            return new ComputerTakeover { Tool = live.Tool, Dir = where, Session = session, Launcher = FindTool(live.Tool), PhoneTerminal = true };
         }
+        // Release `lock (work)` before blocking on process teardown so heartbeats and other terminals stay responsive.
+        live.Pty.Dispose();
+        if (!kind.Converses) {
+            return new ComputerTakeover { Tool = tool, Dir = where, Session = "", Launcher = FindTool(tool), PhoneTerminal = true };
+        }
+        for (int n = 0; n < 60 && kind.Open(session); n++) Thread.Sleep(50);
+        if (kind.Open(session)) throw new InvalidOperationException("原 " + kind.Label + " 进程没有及时结束，已取消接管");
+        return new ComputerTakeover { Tool = tool, Dir = where, Session = session, Launcher = FindTool(tool), PhoneTerminal = true };
     }
     /// Runs a blocking operation off the agent's report lock with optional concurrency limit and consistent completion reporting.
     void RunAsync(string id, Func<Dictionary<string, object>> run, Func<Exception, string> describeError, bool rescan = false, TimeSpan? rescanDelay = null, bool markActivity = false, bool limited = true) {
@@ -2335,7 +2344,19 @@ public sealed class TerminalAgent {
             else if (git) {
                 string root;
                 if (!AllDirs(prefs).TryGetValue(Get(op, "dir"), out root) || !Directory.Exists(root)) throw new ArgumentException("项目目录未获允许或不存在");
-                RunAsync(id, () => GitReview.Handle(root, op, Worktrees), problem => problem is ArgumentException || problem is InvalidOperationException ? problem.Message : "Git 操作失败：" + problem.Message, limited: false);
+                RunAsync(id, () => GitReview.Handle(root, op, Worktrees, (targetDir, isManagedWt) => {
+                    List<CheckpointSafety.ActiveWorkspaceUser> users;
+                    lock (work) {
+                        users = terminals.Values.Where(t => t.Pty != null && !t.Pty.Closed).Select(t => new CheckpointSafety.ActiveWorkspaceUser {
+                            TerminalId = t.Id,
+                            Folder = !String.IsNullOrEmpty(t.WorktreePath) ? t.WorktreePath : t.Folder,
+                            Mode = t.Mode ?? "",
+                            Running = t.Status == "busy" || t.Status == "confirm",
+                            ReadOnlySideChat = t.Mode == "read"
+                        }).ToList();
+                    }
+                    return CheckpointSafety.CheckRestoreIsolation("", targetDir, false, isManagedWt, true, false, users);
+                }), problem => problem is ArgumentException || problem is InvalidOperationException ? problem.Message : "Git 操作失败：" + problem.Message, limited: false);
                 return;
             }
             else if (computer) { if (Computer == null) throw new InvalidOperationException("这台电脑运行的后台程序没有可在手机上更改的设置"); result = Computer(op); }
@@ -2656,7 +2677,7 @@ public sealed class TerminalAgent {
                             first = Brief(handed, read, "") + "\n\n" + HandoverAsk + "\n" + first;
                         }
                     }
-                    live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort);
+                    live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
                     live.Chat.ModelsObserved = Models.RecordLive;
                     Heard(live);
                     if (handedRuns != null) { handedRuns.Pty.Dispose(); terminals.Remove(handedRuns.Id); }

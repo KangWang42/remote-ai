@@ -7,8 +7,16 @@
     "jsxImportSource": "preact",
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "lib": ["ES2020", "DOM", "DOM.Iterable", "WebWorker"]
+    "lib": ["ES2020", "DOM", "DOM.Iterable", "WebWorker"],
+    "baseUrl": ".",
+    "paths": {
+      "@remote-ai/contracts": ["../packages/contracts/src/index.ts"],
+      "@remote-ai/contracts/*": ["../packages/contracts/src/*"],
+      "@remote-ai/client-runtime": ["../packages/client-runtime/src/index.ts"],
+      "@remote-ai/client-runtime/*": ["../packages/client-runtime/src/*"]
+    }
   },
-  "include": ["src"]
+  "include": ["src", "../packages/contracts/src", "../packages/client-runtime/src"]
 }

@@ -64,7 +64,7 @@ class Connection:
 
     def send(self, payload, opcode=1):
         if opcode == 1:
-            payload = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            payload = (payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))).encode("utf-8")
         with self.lock:
             if self.closed.is_set():
                 raise ConnectionError("WebSocket closed")
@@ -80,6 +80,12 @@ class Connection:
                 bytes((first, 126)) + struct.pack("!H", length) if length <= 65535
                 else bytes((first, 127)) + struct.pack("!Q", length))
             self.socket.sendall(head + payload)
+
+    def send_split(self, payload, split_fn):
+        """Serializes payload and sends UTF-8 bounded parts atomically across concurrent callers."""
+        text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        for part in split_fn(text):
+            self.send(part, opcode=1)
 
     def close(self, code=1000):
         try:

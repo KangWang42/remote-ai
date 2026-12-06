@@ -79,7 +79,7 @@ public static class GitReview {
         return "\"" + (value ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
     }
 
-    public static Dictionary<string, object> Handle(string repoDir, Dictionary<string, object> op, Worktrees worktrees) {
+    public static Dictionary<string, object> Handle(string repoDir, Dictionary<string, object> op, Worktrees worktrees, Func<string, bool, CheckpointSafety.Verdict> restoreGuard = null) {
         string action = Str(op, "action");
         string wtId = Str(op, "worktree");
         string targetDir = wtId.Length > 0 ? worktrees.ResolveSessionWorktreePath(repoDir, wtId) : repoDir;
@@ -95,7 +95,13 @@ public static class GitReview {
         if (action == "git_branches") return Branches(targetDir);
         if (action == "git_checkout") return Checkout(targetDir, Str(op, "branch"), true.Equals(op.ContainsKey("create") ? op["create"] : null));
         if (action == "git_checkpoints_list") return ListCheckpoints(targetDir);
-        if (action == "git_checkpoint_restore") return RestoreCheckpoint(targetDir, Str(op, "ref"));
+        if (action == "git_checkpoint_restore") {
+            if (restoreGuard != null) {
+                var verdict = restoreGuard(targetDir, wtId.Length > 0);
+                if (verdict != null && !verdict.Allowed) throw new InvalidOperationException(verdict.Reason);
+            }
+            return RestoreCheckpoint(targetDir, Str(op, "ref"));
+        }
         if (action == "project_scripts") return ProjectScripts(targetDir);
         throw new ArgumentException("不支持此 Git 操作");
     }
@@ -225,6 +231,13 @@ public static class GitReview {
 
         string diffCmd;
         if (scope == "staged") diffCmd = "diff --no-ext-diff --cached --no-color -- " + QuoteArg(norm);
+        else if (scope == "turn") {
+            var latestCp = Exec(targetDir, "for-each-ref --count=1 --sort=-committerdate --format=\"%(refname)\" refs/remote-ai/checkpoints", 8000, readOnly: true);
+            string turnRef = latestCp.Code == 0 ? (latestCp.Out ?? "").Trim() : "";
+            diffCmd = turnRef.StartsWith("refs/remote-ai/checkpoints/", StringComparison.Ordinal)
+                ? "diff --no-ext-diff --no-color " + QuoteArg(turnRef) + " -- " + QuoteArg(norm)
+                : "diff --no-ext-diff --no-color HEAD -- " + QuoteArg(norm);
+        }
         else if (scope == "base" && !String.IsNullOrWhiteSpace(baseRef)) diffCmd = "diff --no-ext-diff --no-color " + QuoteArg(baseRef.Trim()) + " -- " + QuoteArg(norm);
         else diffCmd = "diff --no-ext-diff --no-color HEAD -- " + QuoteArg(norm);
 

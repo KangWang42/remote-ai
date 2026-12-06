@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # an embedded Python does not add the script's folder
 import relay  # noqa: E402
+import rpc_v2  # noqa: E402
 import websocket  # noqa: E402
 
 VERSION = "1.41.1"
@@ -454,6 +455,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(401, {"error": "auth"})
         if path == "/api/terminal/ws":
             return self._websocket(first("terminal"), first("after", "0"))
+        if path == "/api/rpc/ws":
+            return self._rpc_websocket()
         try:
             if path == "/api/terminal":
                 wait = max(0.0, min(25.0, float(first("wait", "0"))))
@@ -560,6 +563,56 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             channel.closed.set()
+
+    def _rpc_websocket(self):
+        origin = urlsplit(self.headers.get("Origin", ""))
+        if origin.scheme not in ("http", "https") or origin.netloc.lower() != self.headers.get("Host", "").lower():
+            return self._json(403, {"error": "origin"})
+        terminals = self.space.relay
+        conn_id = secrets.token_hex(12)
+        e2ee_attached = False
+        try:
+            if self.command != "GET":
+                raise ValueError
+            key = websocket.accept_key(self.headers)
+            e2ee_hello = self.headers.get("X-Rcli-E2ee-Hello", "").strip()
+            if e2ee_hello:
+                terminals.e2ee.admit_client_hello(conn_id, e2ee_hello)
+                e2ee_attached = True
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc) or "WebSocket RPC 参数无效"})
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", key)
+        if e2ee_attached:
+            self.send_header("X-Rcli-E2ee-Attached", "1")
+        compression = websocket.deflate(self.headers)
+        if compression:
+            self.send_header("Sec-WebSocket-Extensions", compression[0])
+        self.end_headers()
+        self.close_connection = True
+        self.connection.settimeout(35)
+        token_hash = hashlib.sha256(self._token().encode()).hexdigest()
+        channel = websocket.Connection(self.rfile, self.connection, compression)
+        session = rpc_v2.RpcSession(
+            terminals,
+            channel,
+            lambda: self.space.sessions.valid_hash(token_hash),
+            relay.RemoteError,
+        )
+        try:
+            session.run()
+        except websocket.ProtocolError as error:
+            channel.close(error.code)
+        except (ValueError, TypeError):
+            channel.close(1007)
+        except OSError:
+            pass
+        finally:
+            session.close()
+            if e2ee_attached:
+                terminals.e2ee.close_conn(conn_id)
 
     def do_POST(self):
         path = urlsplit(self.path).path
