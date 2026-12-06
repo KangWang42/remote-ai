@@ -602,7 +602,15 @@ public final class MainActivity extends Activity {
         openPage(address, "", "/?tab=tasks&organize=1&from=bench" + target);
     }
     void readSession(String address, String tool, String session) {
-        openPage(address, "", "/?tab=tasks&from=bench&read=" + Uri.encode(session) + "&tool=" + Uri.encode(tool));
+        readSession(address, tool, session, "", "");
+    }
+    void readSession(String address, String tool, String session, String project, String title) {
+        StringBuilder path = new StringBuilder("/chat/?session=").append(Uri.encode(session))
+            .append("&tool=").append(Uri.encode(tool))
+            .append("&from=bench");
+        if (project != null && !project.isEmpty()) path.append("&dir=").append(Uri.encode(project));
+        if (title != null && !title.isEmpty()) path.append("&title=").append(Uri.encode(title));
+        openPage(address, "", path.toString());
     }
     // ---- reminders: off until the person turns them on
     boolean watching() { return prefs.getBoolean("watch", false); }

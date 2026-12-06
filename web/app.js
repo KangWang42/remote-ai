@@ -469,8 +469,24 @@
   const goOn = (s, extra) => asChat(s) ? chat(s.tool, s.dir, s.id, false, extra) : start(s.tool, s.dir, s.id, false, false, extra);
 
   const speakerOf = s => s && (/Antigravity 桌面版/.test(s.origin || s.kind || '') || s.transport === 'agy-desktop') ? 'Antigravity' : TOOLS[s.tool];
+  function openSavedChat(session, extra) {
+    if (!usable()) { toast('电脑离线，暂时无法打开'); return false; }
+    const key = (extra && extra.returnList) || (fromBench ? '' : saveListPosition());
+    const params = new URLSearchParams({ session: session.id, tool: session.tool });
+    if (session.dir) params.set('dir', session.dir);
+    const title = (session.organize && session.organize.title) || session.title || '';
+    if (title) params.set('title', title);
+    if (fromBench) params.set('from', 'bench');
+    else if (key) params.set('returnList', key);
+    if (extra && extra.team) params.set('team', extra.team);
+    const target = 'chat/?' + params.toString();
+    if (fromBench) location.replace(target);
+    else location.href = target;
+    return true;
+  }
   async function readHistory(session) {
     if (!usable()) { toast('电脑离线，暂时无法打开'); return false; }
+    if (chatOk(session.tool)) return openSavedChat(session);
     if (!pageHost.has('peek')) return goOn(session);
     const key = fromBench ? '' : saveListPosition();
     const ui = window.RemoteSheet.ui;
@@ -491,7 +507,7 @@
         }
       };
       p.body.append(record);
-      p.foot.append(...ui.go('继续对话', () => p.sheet.close(true)).nodes);
+      p.foot.append(...ui.go('在终端继续', () => p.sheet.close(true)).nodes);
       load();
     } });
     const next = await sheet.result;
@@ -979,17 +995,19 @@
         if (prevScroll && box.scrollTop !== prevScroll) box.scrollTop = prevScroll;
       });
       const canAutoTakeOver = s => !!s && s.live && !can(s, 'say') && !s.ask && reachPhase(s) !== 'busy' && s.status !== 'busy' && s.can_takeover === true && chatOk(s.tool);
+      const canLazyContinue = s => !!s && !s.live && !s.ask && chatOk(s.tool);
       const send = el('button', { type: 'button', className: 'solid', textContent: '发送', onclick: async () => {
         const original = box.value, text = original.trim();
         const active = mergeCurrent(now());
         const directSay = can(active, 'say');
         const autoTake = !directSay && canAutoTakeOver(active);
-        if (send.disabled || !usable() || (!directSay && !autoTake) || active.ask) return;
+        const lazyResume = !directSay && !autoTake && canLazyContinue(active);
+        if (send.disabled || !usable() || (!directSay && !autoTake && !lazyResume) || active.ask) return;
         if (!text) return box.focus();
         stopSays('');
-        if (autoTake) {
+        if (autoTake || lazyResume) {
           sending = true; send.disabled = true;
-          finish({ value: 'chat-close', session: active, text, draftKey: pendingKey(session), original });
+          finish({ value: autoTake ? 'chat-close' : 'chat', session: active, text, draftKey: pendingKey(session), original });
           return;
         }
         // what is written stands in the window at once, as what the user said, while it is on its way
@@ -1019,10 +1037,11 @@
         const mode = controlMode(current);
         const sayableNow = can(current, 'say') && !current.ask;
         const autoTake = !sayableNow && canAutoTakeOver(current);
+        const lazyResume = !sayableNow && !autoTake && canLazyContinue(current);
         control.className = 'control-mode ' + mode;
         // (where it can only be read, the computer's own words why it cannot be told anything)
         control.textContent = mode === 'read'
-          ? (autoTake ? '发消息时会自动结束电脑上的空闲原窗口，并在手机对话继续同一段历史。' : whyNot(current, 'say', controlCopy.read))
+          ? (autoTake ? '发消息时会自动结束电脑上的空闲原窗口，并在手机对话继续同一段历史。' : lazyResume ? '对话已关闭，直接发消息即自动启动并继续。' : whyNot(current, 'say', controlCopy.read))
           : controlCopy[mode] + (mode === 'shared' && current.can_takeover === true ? ' 需要完整终端时，可选择“接管”。' : '');
         const signature = JSON.stringify([current.live, current.status, current.reach, current.ways, current.why, current.queued, current.wake, current.ask, current.host, current.now, current.dir, current.transport, current.turn]);
         follow(listed);
@@ -1044,7 +1063,7 @@
         if (kind === 'busy' && !stoppable && !stopAttempt && !stopping.disabled) {
           stopSays(whyNot(current, 'stop', '当前对话不支持从手机单独中断本轮回答，请在电脑上停止'));
         }
-        goOn.hidden = !((sayableNow || autoTake) && !current.ask && (kind === 'stopped' || kind === 'waiting') && record.length > 0);
+        goOn.hidden = !((sayableNow || autoTake || lazyResume) && !current.ask && (kind === 'stopped' || kind === 'waiting') && record.length > 0);
         if (signature === shown) return;
         shown = signature;
         waiting();
@@ -1059,15 +1078,15 @@
         }
         // The box stands wherever something can be said, and also where it will be once the conversation has done
         // what it is at (its application takes nothing meanwhile): the next thing can be written there already.
-        const sayable = sayableNow, later = !sayable && !autoTake && !current.ask && current.live && isNativeApp(current.transport);
-        write.hidden = !sayable && !autoTake && !later;
-        send.disabled = sending || (!sayable && !autoTake);
-        box.placeholder = sayable ? '发消息' : autoTake ? '发消息（发送时自动接管电脑空闲会话）' : '先写草稿，稍后发送';
+        const sayable = sayableNow, later = !sayable && !autoTake && !lazyResume && !current.ask && current.live && isNativeApp(current.transport);
+        write.hidden = !sayable && !autoTake && !lazyResume && !later;
+        send.disabled = sending || (!sayable && !autoTake && !lazyResume);
+        box.placeholder = sayable ? '发消息' : autoTake ? '发消息（发送时自动接管电脑空闲会话）' : lazyResume ? '发消息以继续这段对话' : '先写草稿，稍后发送';
         below.textContent = '';
         // why nothing can be said to it now, where that is not said above already
-        if (!sayable && !autoTake && !later && !current.ask && current.live && mode !== 'read' && whyNot(current, 'say', '')) below.append(el('p', { className: 'quiet', textContent: whyNot(current, 'say', '') }));
+        if (!sayable && !autoTake && !lazyResume && !later && !current.ask && current.live && mode !== 'read' && whyNot(current, 'say', '')) below.append(el('p', { className: 'quiet', textContent: whyNot(current, 'say', '') }));
         // where it cannot be told anything from here, it can still be taken into a terminal: the one thing left to do
-        if (!sayable && !autoTake && !current.ask) {
+        if (!sayable && !autoTake && !lazyResume && !current.ask) {
           const taken = current.live ? ways(current) : current.dir ? (chatOk(current.tool) ? [{ label: '在手机上继续', value: 'chat' }] : []).concat([{ label: '在手机终端继续', value: 'resume' }]) : [];
           taken.forEach(c => below.append(el('button', { type: 'button', className: 'choice', onclick: () => finish({ value: c.value, session: current }) }, el('span', { textContent: c.label }))));
         }
@@ -1860,13 +1879,20 @@
       if (take) {
         const wanted = (data.sessions || []).find(s => s.id === take && !s.terminal);
         take = ''; history.replaceState(history.state, '', location.pathname + (project ? '?project=' + encodeURIComponent(project) : ''));
-        if (wanted && usable()) (wanted.live ? takeOver(wanted) : start(wanted.tool, wanted.dir, wanted.id, false)).then(leave);
+        if (wanted && usable()) {
+          if (wanted.live) takeOver(wanted).then(leave);
+          else if (chatOk(wanted.tool)) openSavedChat(wanted);
+          else start(wanted.tool, wanted.dir, wanted.id, false).then(leave);
+        }
       }
       if (readFromBench) {
         const wanted = (data.sessions || []).find(s => s.id === readFromBench && s.tool === startParams.get('tool'));
         readFromBench = '';
-        if (wanted) (wanted.live ? takeOver(wanted) : readHistory(wanted)).then(leave);
-        else toast('这段对话已不在当前列表');
+        if (wanted) {
+          if (wanted.live) takeOver(wanted).then(leave);
+          else if (chatOk(wanted.tool)) openSavedChat(wanted);
+          else readHistory(wanted).then(leave);
+        } else toast('这段对话已不在当前列表');
       }
       if (organizeFromBench && window.RemoteOrganize) {
         organizeFromBench = false;

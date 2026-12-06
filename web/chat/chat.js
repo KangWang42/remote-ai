@@ -150,10 +150,31 @@
     location.href = '../files/?dir=' + encodeURIComponent(terminal.dir) + '&from=terminal' + (at > 0 ? '&path=' + encodeURIComponent(path.slice(0, at)) : '') + '&file=' + encodeURIComponent(path.slice(at + 1));
   }
 
+  const CHAT_FEATURES = {
+    claude: 'chat', codex: 'chat', agy: 'chat-agy',
+    gemini: 'chat-gemini', opencode: 'chat-opencode', cursor: 'chat-cursor',
+    cline: 'chat-cline', kiro: 'chat-kiro', copilot: 'chat-copilot', pi: 'chat-pi'
+  };
+  const chatFeatureOk = (tool, dev) => {
+    if (!tool || !CHAT_TOOLS.includes(tool)) return false;
+    if (!dev) return true;
+    const features = dev.features || [];
+    const req = CHAT_FEATURES[tool] || 'chat';
+    if (!features.includes('chat') || !features.includes(req)) return false;
+    return !Array.isArray(dev.tools) || dev.tools.includes(tool);
+  };
+  const urlParams = new URLSearchParams(location.search);
+  const idParam = urlParams.get('id') || '';
+  const standbySessionParam = !/^[a-f0-9]{16,32}$/.test(idParam) ? (urlParams.get('session') || '').trim() : '';
+  const standbyToolParam = standbySessionParam ? (urlParams.get('tool') || '').trim() : '';
+  const standbyDirParam = standbySessionParam ? (urlParams.get('dir') || '').trim() : '';
+  const standbyTitleParam = standbySessionParam ? (urlParams.get('title') || '').trim() : '';
+  let standbyMode = !!standbySessionParam, standbyCanChat = chatFeatureOk(standbyToolParam, null), startingChat = false, standbyMetaPromise = null;
   // ---- what was said: the items by their id, in the order they came
   const said = $('said');
   const reader = new RemoteConversation.Reader(said);
-  const draft = new RemoteConversation.Draft(location.pathname + ':' + new URLSearchParams(location.search).get('id'));
+  const draftScope = standbyMode ? 's:' + standbyToolParam + ':' + standbySessionParam : idParam;
+  const draft = new RemoteConversation.Draft(location.pathname + ':' + draftScope);
   const pendingStore = new RemoteConversation.Draft(draft.key + ':delivery');
   let terminal = null, device = { online: true }, rest = '', items = new Map(), asks = new Map();
   let state = 'starting', workingMode = '', since = 0, lastEnd = '', writing = '', lastError = '', drawn = false;
@@ -380,7 +401,7 @@
     }); });
     dirty.clear();
   }
-  function earlier(messages, more) {
+  function earlier(messages, more, showDivide = true) {
     // what was said before it was gone on with here: above, as the conversation's window shows it
     const box = el('div', { className: 'before' });
     box.style.display = 'contents';
@@ -403,7 +424,7 @@
       }
     });
     close();
-    if (messages && messages.length && messages[messages.length - 1].role !== 'switch') box.append(el('p', { className: 'divide', textContent: '在手机上继续' }));
+    if (showDivide && messages && messages.length && messages[messages.length - 1].role !== 'switch') box.append(el('p', { className: 'divide', textContent: '在手机上继续' }));
     said.prepend(box);
   }
   function apply(e) {
@@ -477,26 +498,32 @@
     stands();
   }
 
+  const canLazyResume = () => !!terminal && terminal.state === 'closed' && !!terminal.session && (standbyMode ? standbyCanChat : CHAT_TOOLS.includes(terminal.tool));
   // ---- how it stands, in one line above the box: at work and for how long, asking, waiting, ended
   function stands() {
     const ended = terminal && terminal.state === 'closed', line = $('stands');
-    const kind = ended ? 'ended' : !device.online ? 'off' : terminal && terminal.state === 'starting' ? 'starting' : state;
+    const lazy = canLazyResume();
+    const kind = startingChat ? 'starting' : ended ? 'ended' : !device.online ? 'off' : terminal && terminal.state === 'starting' ? 'starting' : state;
     line.className = kind;
-    $('standing').textContent = (kind === 'busy' && workingMode === 'monitoring')
-      ? '等待后台任务'
-      : ({ ended: '对话已结束', off: '电脑离线', starting: '正在启动', busy: '已工作', confirm: '等你确认', idle: idleLabel() }[kind] || '');
+    $('standing').textContent = startingChat
+      ? '正在启动并发送…'
+      : (kind === 'busy' && workingMode === 'monitoring')
+        ? '等待后台任务'
+        : kind === 'ended'
+          ? (lazy ? (standbyMode ? '未启动 · 发消息即继续' : '对话已结束 · 发消息即继续') : '对话已结束')
+          : ({ off: '电脑离线', starting: '正在启动', busy: '已工作', confirm: '等你确认', idle: idleLabel() }[kind] || '');
     $('clock').textContent = kind === 'busy' && since ? worked(Date.now() - since) : '';
     // the round button at the end: a stop while it works and nothing is written, the arrow otherwise
     const working = kind === 'busy' || kind === 'confirm', typed = !!$('box').value.trim() || !!(picker && picker.count);
     $('stop').hidden = !working;
-    $('send').hidden = working && !typed && !sendingPictures && !handingOver;
+    $('send').hidden = working && !typed && !sendingPictures && !handingOver && !startingChat;
     $('send').classList.toggle('ready', typed);
-    $('again').hidden = !(ended && terminal.session);
-    drawParams(ended);
-    $('write').hidden = !!ended;
+    $('again').hidden = !(ended && terminal.session && !lazy);
+    drawParams(ended && !lazy);
+    $('write').hidden = !!(ended && !lazy);
     $('go').hidden = !(kind === 'idle' && (lastEnd === 'stopped' || lastEnd === 'failed') && !typed && !pendingSwitch);
-    $('send').disabled = kind === 'off' || handingOver;
-    $('send').classList.toggle('going', sendingPictures || handingOver);
+    $('send').disabled = kind === 'off' || handingOver || startingChat;
+    $('send').classList.toggle('going', sendingPictures || handingOver || startingChat);
   }
   function idleLabel() {
     return { done: '本轮已完成', stopped: '已停止', failed: '本轮未完成' }[lastEnd] || '等你的消息';
@@ -523,7 +550,7 @@
         $('switch-bar-icon').innerHTML = icon(iconOf(pendingSwitch.tool), 16);
         $('switch-bar-text').textContent = '下一条由 ' + (TOOLS[pendingSwitch.tool] || pendingSwitch.tool) + (mLabel ? ' · ' + mLabel : '') + ' 继续';
       }
-      box.placeholder = showBar ? '发消息，由 ' + (TOOLS[pendingSwitch.tool] || pendingSwitch.tool) + ' 继续' : '发消息';
+      box.placeholder = showBar ? '发消息，由 ' + (TOOLS[pendingSwitch.tool] || pendingSwitch.tool) + ' 继续' : canLazyResume() ? '发消息以继续这段对话' : '发消息';
     }
     if (button.hidden) return;
     const label = pendingSwitch ? ('下一条由 ' + (TOOLS[pendingSwitch.tool] || pendingSwitch.tool) + ' 继续') : paramsSummary();
@@ -712,6 +739,114 @@
     pictureAsked = true;
     work.ensure().then(data => { knowRoot(data); picker.allowFiles = !!data?.device.features?.includes('file-attachments'); picker.enabled = !!(data && terminal.dir && (data.device.features || []).includes('attachments')); }, () => { pictureAsked = false; });
   }
+  function chatTail() {
+    return bridge().teamQuery ? bridge().teamQuery() : (urlParams.get('from') === 'bench' ? '&from=bench' : '');
+  }
+  async function lazyStartAndSend(rawText, paths) {
+    const words = String(rawText || '').trim();
+    const attachments = paths || [];
+    if (standbyMode && standbyMetaPromise) { try { await standbyMetaPromise; } catch (error) { /* handled below */ } }
+    if ((!words && !attachments.length) || !canLazyResume() || startingChat) return;
+    if (device.online === false) return toast('电脑离线，暂时无法启动');
+    if (pendingSwitch && attachments.length) return toast('换 AI 的第一条消息暂不支持附件，请先发送文字');
+    startingChat = true; stands();
+    const pictures = attachments.map(path => path.split('/').pop());
+    const pendingNode = el('div', { className: 'user going' + (pictures.length ? ' with-shots' : '') },
+      pictures.length ? (words ? el('span', { className: 'words', textContent: words }) : '') : words,
+      pictures.length ? shotsOf(pictures) : '',
+      el('small', { textContent: '正在启动并发送…' }));
+    said.querySelectorAll('.empty').forEach(node => node.remove());
+    said.append(pendingNode); toEnd();
+    try {
+      let started;
+      if (pendingSwitch) {
+        const payload = { action: 'start', tool: pendingSwitch.tool, dir: terminal.dir || '', form: 'chat', from: terminal.session, from_tool: terminal.tool, text: words };
+        if (pendingSwitch.model) payload.model = pendingSwitch.model;
+        if (pendingSwitch.effort) payload.effort = pendingSwitch.effort;
+        started = await work.terminal(payload);
+      } else {
+        const payload = { action: 'start', tool: terminal.tool, dir: terminal.dir || '', session: terminal.session, history: false, form: 'chat' };
+        if (terminal.model) payload.model = terminal.model;
+        if (terminal.effort) payload.effort = terminal.effort;
+        if (terminal.mode && terminal.tool !== 'agy') payload.mode = terminal.mode;
+        if (attachments.length) {
+          started = await work.terminal(payload);
+          await work.terminal({ action: 'say', terminal: started.terminal, text: words, attachments });
+        } else {
+          payload.text = words;
+          started = await work.terminal(payload);
+        }
+      }
+      draft.clear(rawText);
+      if (picker && attachments.length) picker.clear();
+      pendingSwitch = null;
+      location.replace('?id=' + encodeURIComponent(started.terminal) + chatTail());
+    } catch (error) {
+      pendingNode.remove();
+      toast(error.message || '启动失败');
+    } finally {
+      startingChat = false; stands();
+    }
+  }
+  async function loadStandby() {
+    if (!standbyMode) return;
+    terminal = {
+      id: '',
+      tool: standbyToolParam,
+      dir: standbyDirParam,
+      folder: '',
+      session: standbySessionParam,
+      title: standbyTitleParam || TOOLS[standbyToolParam] || '对话',
+      form: 'chat',
+      state: 'closed',
+      model: '',
+      effort: '',
+      mode: '',
+      standby: true
+    };
+    header(); stands();
+    const renderHistory = async () => {
+      said.replaceChildren(el('p', { className: 'note', textContent: '正在读取对话…' }));
+      try {
+        const reply = await work.api('api/conversation', { id: newId(), session: terminal.session });
+        said.replaceChildren();
+        if (reply.messages && reply.messages.length) {
+          earlier(reply.messages, reply.more, false);
+          toEnd();
+        } else {
+          said.append(el('p', { className: 'empty', textContent: '这段对话暂无可读内容，发一句话继续' }));
+        }
+        drawn = true;
+        stands();
+      } catch (error) {
+        const retry = el('button', { type: 'button', className: 'ask-more', textContent: '重试读取', onclick: renderHistory });
+        said.replaceChildren(el('div', { className: 'note bad', textContent: error.message || '读不到这段对话' }), retry);
+      }
+    };
+    const syncMeta = standbyMetaPromise = work.ensure().then(data => {
+      if (!data) return;
+      device = data.device || device;
+      knowRoot(data);
+      const live = (data.terminals || []).find(t =>
+        t.session === terminal.session && (!terminal.tool || t.tool === terminal.tool) &&
+        (t.state === 'running' || t.state === 'starting') && t.form === 'chat');
+      if (live) {
+        location.replace('?id=' + encodeURIComponent(live.id) + chatTail());
+        return;
+      }
+      const listed = (data.sessions || []).find(s => s.id === terminal.session && (!terminal.tool || s.tool === terminal.tool));
+      if (listed) {
+        terminal.tool = listed.tool || terminal.tool;
+        terminal.dir = listed.dir || '';
+        terminal.folder = listed.folder || '';
+        terminal.title = (listed.organize && listed.organize.title) || listed.title || terminal.title;
+      }
+      standbyCanChat = chatFeatureOk(terminal.tool, device);
+      pictureAsked = false;
+      header(); stands();
+    }, () => {});
+    await Promise.all([syncMeta, renderHistory()]);
+  }
   async function handoverSend(words, target) {
     if (!words || !terminal || terminal.state === 'closed') return;
     handingOver = true; stands();
@@ -722,8 +857,7 @@
       const started = await work.terminal(payload);
       draft.clear(box.value);
       pendingSwitch = null;
-      const tail = bridge().teamQuery ? bridge().teamQuery() : (new URLSearchParams(location.search).get('from') === 'bench' ? '&from=bench' : '');
-      location.replace('?id=' + encodeURIComponent(started.terminal) + tail);
+      location.replace('?id=' + encodeURIComponent(started.terminal) + chatTail());
     } catch (error) {
       toast(error.message || '切换失败');
     } finally {
@@ -732,8 +866,25 @@
   }
   $('write').addEventListener('submit', async event => {
     event.preventDefault();
-    if (sendingPictures || handingOver) return;
+    if (sendingPictures || handingOver || startingChat) return;
     if (!box.value.trim() && !picker.count) return box.focus();
+    if (canLazyResume()) {
+      if (picker.count) {
+        if (pendingSwitch) return toast('换 AI 的第一条消息暂不支持附件，请先发送文字');
+        sendingPictures = true; stands();
+        try {
+          const paths = await picker.upload(done => { $('send-done').hidden = false; $('send-done').textContent = done + '%'; });
+          sendingPictures = false; $('send-done').hidden = true; stands();
+          await lazyStartAndSend(box.value, paths);
+        } catch (error) {
+          sendingPictures = false; $('send-done').hidden = true; stands();
+          toast(error.message);
+        }
+        return;
+      }
+      await lazyStartAndSend(box.value, []);
+      return;
+    }
     if (pendingSwitch && terminal && terminal.state !== 'closed') {
       if (picker.count) return toast('换 AI 的第一条消息暂不支持附件，请先发送文字');
       if (state === 'busy' || state === 'confirm') return toast('请等这一轮结束后再切换 AI');
@@ -751,9 +902,12 @@
     finally { sendingPictures = false; $('send-done').hidden = true; stands(); }
   });
   if ($('switch-cancel')) $('switch-cancel').onclick = () => setPendingSwitch(null);
-  $('go').onclick = () => say('继续');
+  $('go').onclick = () => { if (canLazyResume()) lazyStartAndSend('继续', []); else say('继续'); };
   $('stop').onclick = () => { $('stop').disabled = true; bridge().send({ action: 'stop' }); setTimeout(() => { $('stop').disabled = false; }, 2500); };
-  $('again').onclick = () => bridge().again();
+  $('again').onclick = () => {
+    if (standbyMode && terminal) { reopen('').catch(err => toast(err.message)); return; }
+    bridge().again();
+  };
   $('back').onclick = () => bridge().close();
   $('files').onclick = () => { if (terminal && terminal.dir) location.href = '../files/?dir=' + encodeURIComponent(terminal.dir) + '&from=terminal'; };
   $('params-btn').onclick = () => {
@@ -761,7 +915,17 @@
     if (!device.online) return toast('电脑离线');
     work.ensure();
     RemoteSheet.open(RemoteSwitch.page(work, of(), {
-      reopen: choice => reopen('chat', choice),
+      reopen: choice => {
+        if (canLazyResume()) {
+          terminal.model = choice.model || '';
+          terminal.effort = choice.effort || '';
+          if (choice.mode !== undefined) terminal.mode = choice.mode || '';
+          header(); stands();
+          toast('已选择，发消息时生效');
+          return Promise.resolve();
+        }
+        return reopen('chat', choice);
+      },
       stage: setPendingSwitch,
       pending: pendingSwitch,
       busy: () => state === 'busy' || state === 'confirm' ? '这一轮结束后再切换' : ''
@@ -782,15 +946,17 @@
       location.replace('../terminal/?id=' + body.terminal + tail());
       return;
     }
-    if (terminal.state !== 'closed') bridge().send({ action: 'close' });
-    for (let n = 0; n < 40; n++) {
-      await new Promise(done => setTimeout(done, 500));
-      try {
-        const list = await (await fetch('../api/terminal', { credentials: 'same-origin', cache: 'no-store' })).json();
-        const listed = session ? (list.sessions || []).find(s => s.id === session && s.tool === tool) : null;
-        const open = (list.terminals || []).some(t => t.id === was && (t.state === 'running' || t.state === 'starting'));
-        if (!open && (!session || !listed || !listed.live)) break;
-      } catch (error) { /* asked again */ }
+    if (terminal.state !== 'closed') {
+      bridge().send({ action: 'close' });
+      for (let n = 0; n < 40; n++) {
+        await new Promise(done => setTimeout(done, 500));
+        try {
+          const list = await (await fetch('../api/terminal', { credentials: 'same-origin', cache: 'no-store' })).json();
+          const listed = session ? (list.sessions || []).find(s => s.id === session && s.tool === tool) : null;
+          const open = (list.terminals || []).some(t => t.id === was && (t.state === 'running' || t.state === 'starting'));
+          if (!open && (!session || !listed || !listed.live)) break;
+        } catch (error) { /* asked again */ }
+      }
     }
     const start = Object.assign({ action: 'start', id: newId(), tool, dir, history: false }, session ? { session } : {}, form ? { form } : {}, more);
     const { status, body } = await bridge().post(start);
@@ -849,11 +1015,17 @@
       }
       if (!ended && (work.has('teams-models') || work.has('chat-params'))) {
         rows.push(ui.row({ icon: 'sliders', tint: 'codex', id: 'menu-params', label: '模型与参数', value: paramsSummary() || '默认', go: () => p.sheet.push(RemoteRestart.paramsPage(work, of(), choice => reopen('chat', choice))) }));
+      } else if (canLazyResume() && (work.has('teams-models') || work.has('chat-params'))) {
+        rows.push(ui.row({ icon: 'sliders', tint: 'codex', id: 'menu-params', label: '模型与参数', value: paramsSummary() || '默认', go: () => p.sheet.push(RemoteRestart.paramsPage(work, of(), choice => {
+          terminal.model = choice.model || ''; terminal.effort = choice.effort || '';
+          if (choice.mode !== undefined) terminal.mode = choice.mode || '';
+          header(); stands(); toast('已选择，发消息时生效'); return Promise.resolve();
+        })) }));
       }
-      rows.push(ui.row({ icon: 'pen', tint: 'muted', label: '重命名', value: terminal.title || '', go: () => p.sheet.push(renamePage()) }));
-      if (terminal.session) rows.push(ui.row({ icon: 'refresh', tint: 'muted', label: '重启对话', go: () => p.sheet.push(RemoteRestart.page(work, of(), choice => reopen('chat', choice))) }));
-      if (terminal.session && terminal.dir && !ended) rows.push(ui.row({ icon: 'term', tint: 'muted', label: '在终端界面中继续', go: () => p.sheet.push(ui.confirm({ title: '在终端界面中继续', text: '同一段对话改在 ' + (TOOLS[terminal.tool] || terminal.tool) + ' 自己的终端界面里继续，之后可以再换回对话。', label: '在终端界面中继续', busy: '正在转到终端…', act: async sheet => { sheet.close(null, true); await inTerminal(); } })) }));
-      if (ended && terminal.session) rows.push(ui.row({ icon: 'play', tint: 'good', label: '继续这段对话', act: () => { p.sheet.close(null, true); bridge().again(); } }));
+      if (!standbyMode) rows.push(ui.row({ icon: 'pen', tint: 'muted', label: '重命名', value: terminal.title || '', go: () => p.sheet.push(renamePage()) }));
+      if (terminal.session && !standbyMode) rows.push(ui.row({ icon: 'refresh', tint: 'muted', label: '重启对话', go: () => p.sheet.push(RemoteRestart.page(work, of(), choice => reopen('chat', choice))) }));
+      if (terminal.session && terminal.dir) rows.push(ui.row({ icon: 'term', tint: 'muted', label: '在终端界面中继续', go: () => p.sheet.push(ui.confirm({ title: '在终端界面中继续', text: '同一段对话改在 ' + (TOOLS[terminal.tool] || terminal.tool) + ' 自己的终端界面里继续，之后可以再换回对话。', label: '在终端界面中继续', busy: '正在转到终端…', act: async sheet => { sheet.close(null, true); await inTerminal(); } })) }));
+      if (ended && terminal.session && !standbyMode) rows.push(ui.row({ icon: 'play', tint: 'good', label: '继续这段对话', act: () => { p.sheet.close(null, true); bridge().again(); } }));
       p.body.append(ui.section('对话', ui.group(...rows)));
       const chosenSkin = saved('skin', 'paper');
       const skin = window.RemoteCliSkins[chosenSkin] || window.RemoteCliSkins.paper;
@@ -937,5 +1109,6 @@
   document.addEventListener('DOMContentLoaded', async () => {
     canRich = await richText();
     if (bridge()) bridge().ready();
+    if (standbyMode) await loadStandby();
   });
 })();
