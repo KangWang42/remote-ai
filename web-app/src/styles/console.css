@@ -1601,10 +1601,26 @@ html[data-theme="dark"] .quota-bar:not(.high):not(.elevated) span { background: 
 }
 .active-strip-tabs::-webkit-scrollbar { display: none; }
 .as-tab {
-  flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; max-width: 185px;
-  padding: 0 9px; border-radius: 7px; border: 1px solid transparent; background: transparent;
-  color: var(--muted); font-size: 12px; font-weight: 540; cursor: pointer;
+  flex: none; display: inline-flex; align-items: center; gap: 2px; height: 26px; max-width: 210px;
+  padding: 0 3px 0 0; border-radius: 7px; border: 1px solid transparent; background: transparent;
+  color: var(--muted); font-size: 12px; font-weight: 540;
   transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+}
+.as-tab-btn {
+  flex: 1 1 auto; min-width: 0; height: 100%; display: inline-flex; align-items: center; gap: 6px;
+  padding: 0 4px 0 9px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.as-tab-x {
+  flex: none; width: 19px; height: 19px; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 14px; line-height: 1;
+  cursor: pointer; opacity: 0.62; transition: background-color 0.12s, color 0.12s, opacity 0.12s;
+}
+.as-tab:hover .as-tab-x,
+.as-tab.on .as-tab-x,
+.as-tab-x:focus-visible { opacity: 1; }
+.as-tab-x:hover {
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+  color: var(--bad);
 }
 .as-tab .th-dot { margin: 0; }
 .as-tab:hover { background: color-mix(in srgb, var(--raised) 75%, transparent); color: var(--ink); }

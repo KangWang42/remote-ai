@@ -5293,21 +5293,27 @@ class Agent:
         return saved
 
     def reopening(self, op, tool, name):
-        """The terminal a `reopen` start leaves: a Claude Code or Codex conversation that runs as a chat and is to be
-        shown on its tool's own screen, or the other way round. One at work, asking or unnamed stays."""
+        """The terminal a `reopen` start leaves: a view switch (Claude Code / Codex) or a cold process restart (`restart: True`)."""
         source = self.terminals.get(str(op.get("reopen") or ""))
         if source is None or source.closed or source.closing_at is not None:
             raise OpError("原对话已结束，请刷新后重试")
-        if source.tool != tool or source.project != name or tool not in ("claude", "codex"):
-            raise OpError("切换视图的选项无效")
-        if isinstance(source, Chat) == (op.get("form") == "chat"):
-            raise OpError("这段对话已经是这种视图")
-        if not source.session:
-            raise OpError("%s 还没有给这段对话编号，发一条消息后再切换" % TOOL_LABELS.get(tool, tool))
+        restart = op.get("restart") is True
+        if source.tool != tool or source.project != name:
+            raise OpError("重启对话的选项无效" if restart else "切换视图的选项无效")
+        if restart:
+            if isinstance(source, Chat) != (op.get("form") == "chat"):
+                raise OpError("重启对话需保持原有显示方式")
+        else:
+            if tool not in ("claude", "codex"):
+                raise OpError("切换视图的选项无效")
+            if isinstance(source, Chat) == (op.get("form") == "chat"):
+                raise OpError("这段对话已经是这种视图")
+            if not source.session:
+                raise OpError("%s 还没有给这段对话编号，发一条消息后再切换" % TOOL_LABELS.get(tool, tool))
         if source.status in ("busy", "confirm"):
             raise OpError("对话正在执行或等待确认，请等这一轮结束或先停止")
         if self.teams.team_of(source.id, source.tool, source.session):
-            raise OpError("协作任务的成员对话暂不支持切换视图")
+            raise OpError("协作任务的成员对话请在协作页重启" if restart else "协作任务的成员对话暂不支持切换视图")
         return source
 
     def handed(self, op, tool, name):
@@ -5363,8 +5369,12 @@ class Agent:
                 raise OpError("电脑没有这个工具")
             session, history = (source.session, False) if source else (str(op.get("session") or ""), op.get("history") is True)
             if source:
-                if self.known_now(session, tool, name) is None:
-                    raise OpError("%s 还没有保存这段对话，发一条消息后再切换" % TOOL_LABELS.get(tool, tool))
+                cold_restart = op.get("restart") is True
+                has_saved = bool(session) and self.known_now(session, tool, name) is not None
+                if not has_saved:
+                    if not cold_restart:
+                        raise OpError("%s 还没有保存这段对话，发一条消息后再切换" % TOOL_LABELS.get(tool, tool))
+                    session = ""
                 source.kill()               # (waits for it: a conversation has one writer at a time)
                 if not source.closed:
                     raise OpError("原对话还没有结束，请稍后重试")

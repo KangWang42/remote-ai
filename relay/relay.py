@@ -1004,18 +1004,30 @@ class Relay:
         return lines
 
     def _reopened(self, state, payload, tool, folder, chat):
-        """Find the original terminal for a view switch or an in-place chat model change."""
+        """Find the original terminal for a view switch, an in-place chat model change, or a cold process restart."""
         if "reopen" not in self._device.get("features", []):
             raise RemoteError("电脑端版本不支持切换视图，请更新电脑端")
+        restart = payload.get("restart") is True
         tune = "model" in payload and "chat-model" in self._device.get("features", [])
         allowed = {"id", "action", "tool", "dir", "form", "reopen"}
+        if restart:
+            allowed.add("restart")
         if tune:
             allowed.update(("model", "effort"))
-        if set(payload) - allowed or tool not in (CHAT_TOOLS if tune else ("claude", "codex")):
-            raise RemoteError("切换视图的选项无效")
+        valid_tools = SESSION_TOOLS if restart else (CHAT_TOOLS if tune else ("claude", "codex"))
+        if set(payload) - allowed or tool not in valid_tools:
+            raise RemoteError("重启对话的选项无效" if restart else "切换视图的选项无效")
         source = state["threads"].get(payload["reopen"]) if isinstance(payload["reopen"], str) else None
         if not source or source["state"] not in ("starting", "running") or source["tool"] != tool or source["dir"] != folder:
             raise RemoteError("原对话已结束，请刷新后重试")
+        if restart:
+            if (source.get("form") == "chat") != chat:
+                raise RemoteError("重启对话需保持原有显示方式")
+            if source.get("phase") in ("busy", "confirm", "starting") or source.get("status") in ("busy", "confirm"):
+                raise RemoteError("对话正在执行或等待确认，请等这一轮结束或先停止")
+            if source.get("team"):
+                raise RemoteError("协作任务中的对话请在协作页重启成员")
+            return source
         if tune and (not chat or source.get("form") != "chat" or source.get("phase") in ("busy", "confirm", "starting")):
             raise RemoteError("请等对话空闲后再切换模型")
         if not tune and (source.get("form") == "chat") == chat:

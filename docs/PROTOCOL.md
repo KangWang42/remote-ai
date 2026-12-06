@@ -899,7 +899,11 @@ without `teams-flex-rounds` is refused `rounds` 0, so a team never starts silent
 With the `chat-model` and `reopen` capabilities, a viewer may also send `start` with `reopen`, the original
 `dir` and `tool`, `form: "chat"`, `model` (empty for the tool default) and optional `effort`. This reopens a saved,
 idle, standalone Claude Code, Codex or Antigravity chat in its original workspace, with the same session and
-permission mode. A view switch still takes no model parameters. Team members use `team_swap` on their own role.
+permission mode. Passing `restart: true` with `reopen` (keeping the same `form` on any idle standalone session tool,
+even before a brand-new chat has received a saved session ID) cold-restarts the underlying CLI process in place, retires
+any warm pooled shared server for that tool (`SharedServerPool.Retire`), reloads cold-loaded configs (MCP servers, skills,
+rules, environment variables, credentials), preserves `model`, `effort`, `mode` and `worktree`, and emits a confirmation
+`note` item in structured chats. A view switch still takes no model parameters. Team members use `team_swap` on their own role.
 
 With the `handover` capability, a viewer may switch a standalone project conversation to another chat AI in place by
 sending `start` with `form: "chat"`, the target `tool`, the same `dir`, `from_tool`, `from` (source session id),

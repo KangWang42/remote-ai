@@ -544,13 +544,20 @@ public sealed class TerminalAgent {
         if (Teams.TeamOf("", from.Tool, from.Id).Length > 0) throw new InvalidOperationException("协作任务中的对话请在协作里换 AI");
         return from;
     }
-    /// Locate the idle conversation whose view or model is changing, before ending its process.
+    /// Locate the idle conversation whose view, model, or process (cold restart) is changing, before ending its process.
     LiveTerminal Reopening(Dictionary<string, object> op, string tool, string dir) {
         LiveTerminal left;
         if (!terminals.TryGetValue(Get(op, "reopen"), out left) || left.Pty.Closed) throw new InvalidOperationException("原对话已结束，请刷新后重试");
+        bool restart = Get(op, "restart") == "True";
         bool tune = op.ContainsKey("model");
         if (left.Tool != tool || left.Dir != dir) throw new ArgumentException("原对话的工具或目录已变更");
-        if (tune) {
+        if (restart) {
+            if ((left.Chat != null) != (Get(op, "form") == "chat")) throw new ArgumentException("重启对话需保持原有显示方式");
+            if (tune) {
+                string model = Get(op, "model"), effort = Get(op, "effort");
+                if ((model.Length > 0 && !Models.Valid(model)) || (effort.Length > 0 && !Models.ValidEffort(effort))) throw new ArgumentException("模型或思考深度无效");
+            }
+        } else if (tune) {
             if (left.Chat == null || Get(op, "form") != "chat" || left.Chat.Status != "idle") throw new ArgumentException("请等对话空闲后再切换模型");
             string model = Get(op, "model"), effort = Get(op, "effort");
             if ((model.Length > 0 && !Models.Valid(model)) || (effort.Length > 0 && !Models.ValidEffort(effort))) throw new ArgumentException("模型或思考深度无效");
@@ -559,8 +566,8 @@ public sealed class TerminalAgent {
             if ((left.Chat != null) == (Get(op, "form") == "chat")) throw new ArgumentException("这段对话已经是这种视图");
         }
         string session = left.Chat != null ? left.Chat.Session : left.Session;
-        if (session.Length == 0) throw new InvalidOperationException(Label(tool) + " 还没有给这段对话编号，发一条消息后再切换");
-        if (Teams.TeamOf(left.Id, left.Tool, session).Length > 0) throw new InvalidOperationException("协作任务中的对话不能切换视图");
+        if (!restart && session.Length == 0) throw new InvalidOperationException(Label(tool) + " 还没有给这段对话编号，发一条消息后再切换");
+        if (Teams.TeamOf(left.Id, left.Tool, session).Length > 0) throw new InvalidOperationException(restart ? "协作任务中的对话请在协作页重启成员" : "协作任务中的对话不能切换视图");
         string status = left.Chat != null ? left.Chat.Status : left.Status;
         if (status == "busy" || status == "confirm") throw new InvalidOperationException("对话正在执行或等待确认，请等这一轮结束或先停止");
         return left;
@@ -2606,10 +2613,22 @@ public sealed class TerminalAgent {
                 if (dir.Length == 0 ? folder.Length == 0 || !Directory.Exists(folder) : !dirs.ContainsKey(dir)) throw new ArgumentException("目录未获允许");
                 string launcher = FindTool(tool);
                 if (launcher == null) throw new ArgumentException("电脑未安装这个工具");
+                bool coldRestart = left != null && Get(op, "restart") == "True";
                 if (left != null) {
-                    // its record is what the other way reads; the terminal it leaves is ended only once that is certain
-                    if (ConversationFile(tool, session, Place(left, dirs)) == null) throw new InvalidOperationException(Label(tool) + " 还没有保存这段对话，发一条消息后再切换");
-                    Leave(left, kind, session);
+                    if (coldRestart) {
+                        // Retire warm shared server pool entries for this tool so MCP/skills/rules/env reload fresh from disk.
+                        SharedServers.Retire(k => k.StartsWith(tool + "\0", StringComparison.OrdinalIgnoreCase));
+                    }
+                    bool hasSavedRecord = session.Length > 0 && ConversationFile(tool, session, Place(left, dirs)) != null;
+                    if (!hasSavedRecord) {
+                        if (!coldRestart) throw new InvalidOperationException(Label(tool) + " 还没有保存这段对话，发一条消息后再切换");
+                        // Restarting a brand-new conversation with no turns yet simply replaces its empty process cleanly.
+                        session = "";
+                        left.Pty.Dispose();
+                        terminals.Remove(left.Id);
+                    } else {
+                        Leave(left, kind, session);
+                    }
                 } else if (session.Length > 0) {
                     var scanned = Scan(dirs);
                     bool found = scanned.Any(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool
@@ -2706,6 +2725,13 @@ public sealed class TerminalAgent {
                         } else live.HandedFrom = handed;
                     } else if (resume) {
                         Recall(live, place);
+                    }
+                    if (coldRestart) {
+                        Emitted(live)(json.Serialize(new Dictionary<string, object> {
+                            { "t", "note" },
+                            { "text", "已重启对话进程，已重新读取 MCP、规则等冷加载配置" },
+                            { "at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+                        }) + "\n");
                     }
                     if (first.Length > 0) live.Chat.Say(first, id);
                     // a team's member gone on with here is that member again (Teams.Rejoin)

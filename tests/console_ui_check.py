@@ -307,6 +307,16 @@ def main():
             until("fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running' && t.session === %s).map(t => t.form || 'screen').join() === 'chat')" % q(SAVED),
                   "one terminal runs it, as a chat")
 
+            # ---- cold-restart the live chat in-place to reload cold-loaded configs while preserving session
+            before_restart = [t[0] for t in listed() if t[2] == SAVED]
+            assert len(before_restart) == 1, before_restart
+            assert value("document.querySelectorAll('.active-strip .as-tab .as-tab-x').length") >= 1, "top tab bar renders close button"
+            press(".thread-head button", "重启")
+            until("fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.some(t => t.state === 'running' && t.form === 'chat' && t.session === %s && t.id !== %s))" % (q(SAVED), q(before_restart[0])),
+                  "cold restart replaced terminal on the same session")
+            until("Array.from(document.querySelectorAll('.tl-item')).some(n => n.textContent.includes('已重启对话进程'))",
+                  "cold restart emitted confirmation note in timeline")
+
             # ---- the hand-over: a new conversation of another AI, or one that is open
             press(".thread-head button", "交接")
             until("!!document.querySelector('.dlg .pick')", "the hand-over")
@@ -472,10 +482,10 @@ def main():
             until("!document.querySelector('.dlg') && !document.querySelector('.side-batch')", "closed selected thread and exited multi-select")
             until("fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 2)", "2 live terminals remain after batch close")
             assert value("document.querySelectorAll('.proj .th-row').length") == 3, "closed thread stays listed as saved conversation"
-            # Hover quick-close button on idle-open row closes immediately without confirmation dialog
-            value("Array.from(document.querySelectorAll('.th-row-wrap.has-end')).find(n => n.textContent.includes('整理周报')).querySelector('.th-end-btn').click()")
+            # Top active-strip tab close button closes an idle-open tab immediately without confirmation dialog
+            value("Array.from(document.querySelectorAll('.active-strip .as-tab')).find(n => n.textContent.includes('整理周报')).querySelector('.as-tab-x').click()")
             until("!document.querySelector('.dlg') && fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 1)",
-                  "quick-close ended idle-open thread without modal")
+                  "top tab close button ended idle-open thread without modal")
             # Status shelf batch close for remaining open thread
             press(".view-switch button", "按状态")
             until("Array.from(document.querySelectorAll('.status-shelf .shelf-act')).some(b => b.textContent.trim() === '全部关闭')", "open status shelf exposes batch close")

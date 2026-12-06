@@ -4,7 +4,7 @@ import { terminalEmbedUrl } from '../runtime/api';
 import { chatOutbox, usePending } from '../runtime/chatOutbox';
 import { buildConversationOutline } from '../runtime/composerHelpers';
 import { normalizeMs } from '../runtime/time';
-import { canAutoTakeOver, canReopen, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
+import { canAutoTakeOver, canReopen, canRestart, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
 import { toolBadgeStyle, toolLabel, toolMeta, type ChatMessageItem, type DeviceInfo } from '../runtime/types';
 import { BranchMenu } from './BranchMenu';
@@ -52,6 +52,7 @@ interface Props {
   onTurnSettled?: () => void;
   onMenu: (e: MouseEvent) => void;
   onReopen: (to: 'chat' | 'screen') => Promise<void>;
+  onRestart?: () => Promise<void>;
   onTakeOver: (text?: string) => Promise<void>;
   onHandOff: () => void;
   /** A new conversation of another AI was begun from this one (the switcher in the box): its terminal. */
@@ -89,6 +90,7 @@ export function ThreadView(p: Props) {
   const [cursor, setCursor] = useState(0);
   const [jump, setJump] = useState<{ index: number; nonce: number } | null>(null);
   const [switching, setSwitching] = useState('');
+  const [restarting, setRestarting] = useState(false);
   const [problem, setProblem] = useState('');
   const [stoppingNow, setStoppingNow] = useState(false);
   const [flushingNow, setFlushingNow] = useState(false);
@@ -210,11 +212,25 @@ export function ThreadView(p: Props) {
   };
 
   const reopen = canReopen(t, p.features);
+  const restartAbility = canRestart(t, p.features);
   const say = canSay(t);
   const stop = canStop(t);
   const takeOver = canTakeOver(t);
   const autoTakeOver = canAutoTakeOver(t, p.features);
   const meta = toolMeta(t.tool);
+
+  const handleRestart = async () => {
+    if (!p.onRestart || restarting || !restartAbility.ok) return;
+    setRestarting(true);
+    setProblem('');
+    try {
+      await p.onRestart();
+    } catch (err: any) {
+      setProblem(err?.message || '重启对话失败');
+    } finally {
+      setRestarting(false);
+    }
+  };
 
   const childTasks = p.childTasks || [];
   const waitingChildConfirm = childTasks.find((c) => c.needs === 'confirm') || null;
@@ -446,6 +462,17 @@ export function ThreadView(p: Props) {
                     <circle cx="8.8" cy="8.8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5" />
                     <path d="m12.6 12.6 3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
                   </svg>
+                </button>
+              )}
+              {p.onRestart && (t.runtime === 'chat' || t.runtime === 'screen') && (
+                <button
+                  type="button"
+                  class="btn quiet small"
+                  disabled={restarting || !restartAbility.ok}
+                  onClick={handleRestart}
+                  title={restartAbility.ok ? '重启对话进程以生效新修改的 MCP、Skills、规则或环境变量（保留当前上下文）' : restartAbility.why}
+                >
+                  {restarting ? '重启中…' : '重启'}
                 </button>
               )}
               <button type="button" class="btn quiet small" onClick={p.onHandOff} title="交给另一个 AI 接着做">

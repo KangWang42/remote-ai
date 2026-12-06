@@ -391,6 +391,17 @@ export function canReopen(t: Thread, features: string[]): Ability & { to?: 'chat
   return { ok: true, to: t.runtime === 'chat' ? 'screen' : 'chat' };
 }
 
+/** Restarting a live conversation process in-place to reload cold-loaded configs (MCP, skills, rules, env). */
+export function canRestart(t: Thread, features: string[]): Ability {
+  if (t.runtime === 'idle') return no('未打开的对话发送消息时会自动重新启动进程');
+  if (t.runtime === 'elsewhere') return no('开在电脑其它窗口的对话请先接管到这里');
+  if (!t.terminal) return no('这段对话没有可重启的后台进程');
+  if (t.busy) return no('正在执行中，请等这一轮结束或先停止');
+  if (t.needs === 'confirm') return no('请先回答它的确认请求');
+  if (t.team && !features.includes('teams-v2')) return no('电脑端版本较旧，请更新');
+  return yes;
+}
+
 export function canTakeOver(t: Thread): Ability {
   if (t.runtime !== 'elsewhere') return no('');
   return t.record?.can_takeover ? yes : no(t.record?.takeover_reason || '无法确认是哪个程序打开了它');
