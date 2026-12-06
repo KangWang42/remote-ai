@@ -1,0 +1,6 @@
+[package]
+name = "pty-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone thin PTY host speaking pty-bridge-v1 with 4 MiB replay buffer and zero-downtime handover."

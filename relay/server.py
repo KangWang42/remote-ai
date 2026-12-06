@@ -446,7 +446,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         terminals = self.space.relay
         if path == "/.well-known/remote-ai":
-            return self._json(200, dict(terminals.discovery(), version=VERSION))
+            return self._json(
+                200,
+                dict(
+                    terminals.discovery(),
+                    version=VERSION,
+                    e2ee_default=bool(self.space.prefix.startswith("/c/")),
+                ),
+            )
         if not path.startswith("/api/"):
             return self._static(path, first("v"))
         if path == "/api/session":
@@ -579,6 +586,14 @@ class Handler(BaseHTTPRequestHandler):
             if e2ee_hello:
                 terminals.e2ee.admit_client_hello(conn_id, e2ee_hello)
                 e2ee_attached = True
+            elif self.space.prefix.startswith("/c/") and terminals.e2ee.is_latched():
+                return self._json(
+                    426,
+                    {
+                        "error": "e2ee_downgrade_blocked",
+                        "host_pub_b64": terminals.e2ee.host_public_key(),
+                    },
+                )
         except ValueError as exc:
             return self._json(400, {"error": str(exc) or "WebSocket RPC 参数无效"})
         self.send_response(101)
