@@ -11,6 +11,8 @@ Design goals:
 
 Zero external dependencies (Python stdlib only), multi-instance (zero module-level state).
 """
+from __future__ import annotations
+
 import hmac
 import json
 import os

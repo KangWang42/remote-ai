@@ -36,7 +36,7 @@ struct ConsoleWebView: UIViewRepresentable {
         let initialSkin = UserDefaults.standard.string(forKey: "rcli.pref.skin") ?? "auto"
         let escapedName = computerName.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
         let escapedSkin = initialSkin.replacingOccurrences(of: "'", with: "")
-        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.41.1"
+        let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
         let escapedVersion = appVersion.replacingOccurrences(of: "'", with: "")
         let initialSeenJson = Self.safeSeenJson(forKey: Self.seenDefaultsKey(computerId))
         let shim = """

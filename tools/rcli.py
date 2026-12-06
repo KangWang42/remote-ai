@@ -6,6 +6,8 @@ Examples:
     python tools/rcli.py --url http://127.0.0.1:8722 --password <pw> review list --project my-app
     python tools/rcli.py --url http://127.0.0.1:8722 --password <pw> rpc overview.get '{}'
 """
+from __future__ import annotations
+
 import argparse
 import base64
 import hashlib
