@@ -63,20 +63,30 @@ export class ConsoleRpcHub {
 
   async subscribeThread(
     terminalId: string,
-    after: number,
+    afterOrGetter: number | (() => number),
     onPush: (payload: { chunks?: Array<{ seq: number; data: string }>; after?: number; reset?: boolean; terminal?: any }) => void,
   ): Promise<{ initial: any; unsubscribe: () => void } | null> {
     if (!this.canTryRpc) return null;
     const subId = `th:${terminalId}:${Date.now().toString(36)}`;
+    const getAfter = typeof afterOrGetter === 'function' ? afterOrGetter : () => afterOrGetter;
     try {
       const sub = await this.rpc.subscribe<{ sub: string; initial?: any }>(
         subId,
         'thread.subscribe',
-        { terminal: terminalId, after },
+        { terminal: terminalId, after: getAfter() },
         (frame: RpcPushFrame) => {
           if ((frame.event === 'thread.update' || frame.event === 'thread.chunks') && frame.data && typeof frame.data === 'object') {
             onPush(frame.data as any);
           }
+        },
+        {
+          getParams: () => ({ terminal: terminalId, after: getAfter() }),
+          onResubscribed: (res) => {
+            const payload = res?.initial ?? res;
+            if (payload && typeof payload === 'object') {
+              onPush(payload as any);
+            }
+          },
         },
       );
       return { initial: sub.initial?.initial ?? sub.initial, unsubscribe: sub.unsubscribe };
@@ -84,6 +94,10 @@ export class ConsoleRpcHub {
       this.markFallbackCooldown(15_000);
       return null;
     }
+  }
+
+  kickReconnect(): void {
+    this.rpc.kickReconnect();
   }
 
   async subscribeCommandOutput(

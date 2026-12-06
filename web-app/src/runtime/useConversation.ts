@@ -50,6 +50,8 @@ export function useConversation(t: Thread | null): Conversation {
   const [hasOlderHistory, setHasOlderHistory] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const oldestSeqRef = useRef(0);
+  const afterRef = useRef(0);
+  const applyRef = useRef<((reply: { chunks?: ChatChunk[]; after?: number; reset?: boolean; terminal?: any }) => boolean) | null>(null);
   const thread = useRef(t);
   thread.current = t;
 
@@ -67,6 +69,8 @@ export function useConversation(t: Thread | null): Conversation {
     setHasOlderHistory(false);
     setLoadingOlder(false);
     oldestSeqRef.current = 0;
+    afterRef.current = 0;
+    applyRef.current = null;
     setPhase(cache.get(source)?.reducer.phase || null);
     if (!source) {
       setMessages([]);
@@ -82,9 +86,10 @@ export function useConversation(t: Thread | null): Conversation {
     if (source.startsWith('chat:')) {
       const terminal = source.slice(5);
       const reducer = kept?.reducer || new ChatTimelineReducer();
-      let after = kept?.after || 0;
+      afterRef.current = kept?.after || 0;
       let deferred: ChatMessageItem[] | null = null;
       let unsubscribeRpc: (() => void) | null = null;
+      const hub = getConsoleRpcHub(API_BASE);
 
       const applyReply = (reply: { chunks?: ChatChunk[]; after?: number; reset?: boolean; terminal?: any }) => {
         if (!alive) return false;
@@ -97,12 +102,17 @@ export function useConversation(t: Thread | null): Conversation {
           : chunks.length
             ? reducer.append(chunks)
             : reducer.snapshot();
-        after = reply.after || after;
-        cache.upsert(source, { after, reducer, messages: next });
+        if (reply.reset) {
+          afterRef.current = typeof reply.after === 'number' ? reply.after : chunks.length ? chunks[chunks.length - 1].seq : 0;
+        } else if (typeof reply.after === 'number' && reply.after > afterRef.current) {
+          afterRef.current = reply.after;
+        }
+        cache.upsert(source, { after: afterRef.current, reducer, messages: next });
         mirrorTailToLeafStore(source, next);
         const urgent =
           reply.reset ||
           reply.terminal?.state === 'closed' ||
+          reducer.phase?.state === 'idle' ||
           reducer.phase?.state === 'confirm' ||
           reducer.phase?.state === 'ended' ||
           reducer.phase?.state === 'failed';
@@ -117,23 +127,37 @@ export function useConversation(t: Thread | null): Conversation {
         }
         return reply.terminal?.state === 'closed';
       };
+      applyRef.current = applyReply;
 
       const flushVisible = () => {
-        if (!alive || document.hidden || !deferred) return;
-        const snap = deferred;
-        deferred = null;
-        setPhase(reducer.phase);
-        setMessages(snap);
-        setLoading(false);
+        if (!alive) return;
+        if (!document.hidden) {
+          hub.kickReconnect();
+          if (deferred) {
+            const snap = deferred;
+            deferred = null;
+            setPhase(reducer.phase);
+            setMessages(snap);
+            setLoading(false);
+          }
+        }
+      };
+      const onOnline = () => {
+        if (alive) hub.kickReconnect();
       };
       document.addEventListener('visibilitychange', flushVisible);
+      window.addEventListener('focus', flushVisible);
+      window.addEventListener('online', onOnline);
 
       (async () => {
         // Attempt multiplexed WS RPC v2 push stream first; fall back seamlessly to HTTP long-poll.
-        const hub = getConsoleRpcHub(API_BASE);
-        const sub = await hub.subscribeThread(terminal, after, (push) => {
-          applyReply(push);
-        });
+        const sub = await hub.subscribeThread(
+          terminal,
+          () => afterRef.current,
+          (push) => {
+            applyReply(push);
+          },
+        );
         if (!alive) {
           sub?.unsubscribe();
           return;
@@ -154,7 +178,7 @@ export function useConversation(t: Thread | null): Conversation {
         // Fallback: HTTP long-poll compatible with v1 relays.
         while (alive) {
           try {
-            const reply = await fetchTerminalChunks(terminal, after, after === 0 ? 0 : 15, stop.signal);
+            const reply = await fetchTerminalChunks(terminal, afterRef.current, afterRef.current === 0 ? 0 : 15, stop.signal);
             if (!alive) return;
             const closed = applyReply(reply);
             if (closed) return;
@@ -168,9 +192,12 @@ export function useConversation(t: Thread | null): Conversation {
 
       return () => {
         alive = false;
+        applyRef.current = null;
         stop.abort();
         unsubscribeRpc?.();
         document.removeEventListener('visibilitychange', flushVisible);
+        window.removeEventListener('focus', flushVisible);
+        window.removeEventListener('online', onOnline);
       };
     } else {
       const read = async () => {
@@ -202,6 +229,62 @@ export function useConversation(t: Thread | null): Conversation {
       };
     }
   }, [source]);
+
+  // Self-healing catch-up watchdog: if overview long-poll reports a newer `terminal.seq`
+  // (or terminal closed/idle mismatch) than the live WS stream has delivered, catch up over HTTP.
+  const overviewSeq = t?.terminal?.seq || 0;
+  const overviewState = t?.terminal?.state || '';
+  const overviewPhase = t?.terminal?.phase || '';
+  const targetSeqRef = useRef(0);
+  const catchupTimerRef = useRef<number | null>(null);
+  const catchupAbortRef = useRef<AbortController | null>(null);
+  targetSeqRef.current = overviewSeq;
+
+  useEffect(() => {
+    return () => {
+      if (catchupTimerRef.current !== null) {
+        window.clearTimeout(catchupTimerRef.current);
+        catchupTimerRef.current = null;
+      }
+      catchupAbortRef.current?.abort();
+      catchupAbortRef.current = null;
+    };
+  }, [source]);
+
+  useEffect(() => {
+    if (!source.startsWith('chat:') || !overviewSeq) return;
+    const behind = overviewSeq > afterRef.current;
+    const phaseDrift = (overviewPhase === 'idle' || overviewState === 'closed') && phase?.state === 'busy';
+    if (!behind && !phaseDrift) return;
+    if (catchupTimerRef.current !== null) return;
+    const terminal = source.slice(5);
+    const runSource = source;
+    catchupTimerRef.current = window.setTimeout(async () => {
+      catchupTimerRef.current = null;
+      if (!applyRef.current) return;
+      const targetSeq = targetSeqRef.current;
+      if (targetSeq <= afterRef.current && !phaseDrift) return;
+      const hub = getConsoleRpcHub(API_BASE);
+      hub.kickReconnect();
+      const abort = new AbortController();
+      catchupAbortRef.current = abort;
+      try {
+        let rounds = 0;
+        while (!abort.signal.aborted && rounds < 20) {
+          rounds += 1;
+          const prevAfter = afterRef.current;
+          const reply = await fetchTerminalChunks(terminal, prevAfter, 0, abort.signal);
+          if (abort.signal.aborted || !applyRef.current || sourceOf(thread.current) !== runSource) return;
+          const closed = applyRef.current(reply);
+          if (closed || afterRef.current >= targetSeqRef.current || afterRef.current <= prevAfter) return;
+        }
+      } catch {
+        // Ignore transient HTTP catch-up errors; next overview tick or WS reconnect retries.
+      } finally {
+        if (catchupAbortRef.current === abort) catchupAbortRef.current = null;
+      }
+    }, 1200);
+  }, [source, overviewSeq, overviewState, overviewPhase, phase?.state]);
 
   const loadOlderHistory = useCallback(async () => {
     if (!source.startsWith('chat:') || loadingOlder || oldestSeqRef.current <= 1) return;

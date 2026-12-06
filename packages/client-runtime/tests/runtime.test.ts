@@ -393,3 +393,99 @@ test('RpcClientV2 handles split frames, virtual Pong, concurrent calls & push su
 
   client.close();
 });
+
+test('RpcClientV2 auto-reconnects, sends fresh cursor via getParams, replays initial, and avoids duplicate subscribe', async () => {
+  const sockets: Array<RpcWebSocketLike & { readyState: number; sent: Array<Record<string, unknown>> }> = [];
+  const client = new RpcClientV2(
+    'ws://mock/api/rpc/ws',
+    () => {
+      const sock: RpcWebSocketLike & { readyState: number; sent: Array<Record<string, unknown>> } = {
+        readyState: 0,
+        sent: [],
+        send: (d: string) => {
+          const parsed = JSON.parse(d) as Record<string, unknown>;
+          sock.sent.push(parsed);
+          if (parsed.t === 'req' && parsed.method === 'thread.subscribe') {
+            const params = parsed.params as Record<string, unknown>;
+            const reqAfter = Number(params.after || 0);
+            queueMicrotask(() => {
+              const chunks =
+                reqAfter === 0
+                  ? [{ seq: 1, data: '{"t":"item","kind":"step","name":"shell"}\n' }]
+                  : [{ seq: 3, data: '{"t":"state","state":"idle"}\n' }];
+              sock.onmessage?.({
+                data: JSON.stringify({
+                  t: 'res',
+                  id: parsed.id,
+                  ok: true,
+                  result: { sub: params.sub, initial: { chunks, after: chunks[chunks.length - 1].seq } },
+                }),
+              });
+            });
+          }
+        },
+        close: () => {
+          sock.readyState = 3;
+          sock.onclose?.({});
+        },
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+      };
+      sockets.push(sock);
+      queueMicrotask(() => {
+        sock.readyState = 1;
+        sock.onopen?.({});
+      });
+      return sock;
+    },
+    { reconnectBaseMs: 25, reconnectMaxMs: 50, heartbeatIntervalMs: 60_000 },
+  );
+
+  let cursor = 0;
+  const receivedSeqs: number[] = [];
+  const apply = (payload: any) => {
+    for (const c of payload?.chunks || []) {
+      receivedSeqs.push(c.seq);
+      cursor = Math.max(cursor, c.seq);
+    }
+  };
+
+  const sub = await client.subscribe<{ sub: string; initial: any }>(
+    'th-1',
+    'thread.subscribe',
+    { terminal: 'term-1', after: 0 },
+    (frame) => apply(frame.data),
+    {
+      getParams: () => ({ terminal: 'term-1', after: cursor }),
+      onResubscribed: (res) => apply(res.initial),
+    },
+  );
+  apply(sub.initial.initial);
+
+  // Initial open must NOT send a duplicate subscribe request!
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].sent.filter((f) => f.method === 'thread.subscribe').length, 1);
+  assert.deepEqual(receivedSeqs, [1]);
+
+  // Receive live push seq=2 while connected.
+  sockets[0].onmessage?.({
+    data: JSON.stringify({ t: 'push', sub: 'th-1', seq: 1, event: 'thread.update', data: { chunks: [{ seq: 2, data: '{"t":"done"}\n' }], after: 2 } }),
+  });
+  assert.equal(cursor, 2);
+
+  // Drop socket #1 -> client must automatically reconnect with fresh `after: 2` and replay `initial` (seq=3)!
+  sockets[0].readyState = 3;
+  sockets[0].onclose?.({});
+
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(sockets.length, 2);
+  const resubReq = sockets[1].sent.find((f) => f.method === 'thread.subscribe') as any;
+  assert.ok(resubReq, 'expected automatic re-subscribe on replacement socket');
+  assert.equal(resubReq.params.after, 2);
+  assert.deepEqual(receivedSeqs, [1, 2, 3]);
+
+  sub.unsubscribe();
+  client.close();
+});

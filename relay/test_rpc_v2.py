@@ -16,6 +16,7 @@ import urllib.request
 
 import rpc_v2
 import server
+import websocket
 
 
 def _ws_connect(port: int, path: str, token: str, extra_headers: dict[str, str] | None = None):
@@ -305,6 +306,124 @@ class RpcV2EndToEndTest(unittest.TestCase):
             self._rpc_call(sock, buf, "review.upsert", {"id": note_id, "dir": "demo", "filePath": "a.ts", "lineNumber": 12, "body": "fix null check + add test"})
             lst2, _ = self._rpc_call(sock, buf, "review.list", {"dir": "demo"})
             self.assertIsNone(lst2["result"]["notes"][0].get("sentAt"))
+        finally:
+            sock.close()
+
+    def test_send_split_atomic_across_concurrent_threads(self) -> None:
+        s1, s2 = socket.socketpair() if hasattr(socket, "socketpair") else (None, None)
+        if s1 is None:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            s1 = socket.create_connection(("127.0.0.1", srv.getsockname()[1]), timeout=5)
+            s2, _ = srv.accept()
+            srv.close()
+        try:
+            s1.settimeout(5)
+            s2.settimeout(5)
+            conn = websocket.Connection(s1.makefile("rb"), s1, compression=None)
+            total_msgs = 8
+            errors: list[Exception] = []
+
+            def sender(tag: str) -> None:
+                try:
+                    for i in range(total_msgs // 2):
+                        conn.send_split(
+                            {"t": "push", "sub": tag, "seq": i, "blob": (tag * 18000)},
+                            rpc_v2.split_wire_frame,
+                        )
+                except Exception as exc:
+                    errors.append(exc)
+
+            t1 = threading.Thread(target=sender, args=("A",))
+            t2 = threading.Thread(target=sender, args=("B",))
+            t1.start()
+            t2.start()
+
+            buf = bytearray()
+            asm = rpc_v2.WireFrameAssembler()
+            decoded: list[dict] = []
+            while len(decoded) < total_msgs:
+                raw = _ws_recv(s2, buf)
+                complete, _ = asm.feed(raw)
+                if complete is not None:
+                    decoded.append(json.loads(complete))
+            t1.join(timeout=5)
+            t2.join(timeout=5)
+            self.assertEqual(errors, [])
+            self.assertEqual(len(decoded), total_msgs)
+            self.assertEqual(sorted(m["sub"] for m in decoded), ["A"] * (total_msgs // 2) + ["B"] * (total_msgs // 2))
+        finally:
+            s1.close()
+            s2.close()
+
+    def test_large_thread_subscribe_strict_order_and_stream_rollover(self) -> None:
+        tid = secrets.token_hex(16)
+        # Push >230 KiB across 20 chunks so `_overview` splits across multiple 180 KB batches
+        # AND each batch exceeds the 48 KiB wire split threshold.
+        chunks = []
+        for seq in range(1, 20):
+            ev = {"t": "item", "id": f"m{seq}", "kind": "text", "text": f"chunk-{seq}-" + ("x" * 12000)}
+            chunks.append({"terminal": tid, "seq": seq, "data": json.dumps(ev) + "\n"})
+        chunks.append({"terminal": tid, "seq": 20, "data": json.dumps({"t": "state", "state": "idle", "at": 2000}) + "\n"})
+        self._post("/api/terminal/agent", {
+            "info": {"instance": self.instance, "enabled": True, "workspaces": ["demo"], "tools": ["claude"], "features": ["chat"]},
+            "terminals": [{"id": tid, "tool": "claude", "dir": "demo", "form": "chat", "state": "running", "status": "idle", "phase": "idle", "created": int(time.time() * 1000)}],
+            "output": chunks,
+        })
+
+        sock, status, _, buf = _ws_connect(self.port, "/api/rpc/ws", self.token)
+        try:
+            self.assertEqual(status, 101)
+            res, early_pushes = self._rpc_call(
+                sock,
+                buf,
+                "thread.subscribe",
+                {"sub": "th-big", "terminal": tid, "after": 0, "_streamSeconds": 0.15},
+            )
+            self.assertTrue(res["ok"])
+            # Strict ordering: zero `thread.update` push may arrive before `res(initial)`.
+            self.assertEqual([p for p in early_pushes if p.get("sub") == "th-big"], [])
+
+            seen_seqs = [c["seq"] for c in (res["result"]["initial"].get("chunks") or [])]
+            self.assertTrue(seen_seqs and seen_seqs[0] == 1 and seen_seqs[-1] < 20, seen_seqs)
+
+            # Drain remaining initial catch-up batches until seq 20 arrives cleanly.
+            asm = rpc_v2.WireFrameAssembler()
+            deadline = time.time() + 5
+            while max(seen_seqs) < 20 and time.time() < deadline:
+                raw = _ws_recv(sock, buf)
+                complete, need_pong = asm.feed(raw)
+                if need_pong:
+                    _ws_send(sock, json.dumps({"t": "pong", "ts": int(time.time() * 1000), "virtual": True}))
+                    continue
+                assert complete is not None
+                msg = json.loads(complete)
+                if msg.get("t") == "push" and msg.get("sub") == "th-big":
+                    for c in msg["data"].get("chunks") or []:
+                        seen_seqs.append(c["seq"])
+            self.assertEqual(seen_seqs, list(range(1, 21)))
+
+            # Wait past `_streamSeconds=0.15` rollover, then publish seq 21 and verify live push still works!
+            time.sleep(0.3)
+            self._post("/api/terminal/agent", {
+                "info": {"instance": self.instance, "enabled": True, "workspaces": ["demo"], "tools": ["claude"], "features": ["chat"]},
+                "terminals": [{"id": tid, "tool": "claude", "dir": "demo", "form": "chat", "state": "running", "status": "idle", "phase": "idle", "created": int(time.time() * 1000)}],
+                "output": [{"terminal": tid, "seq": 21, "data": json.dumps({"t": "item", "id": "m21", "kind": "text", "text": "after-rollover"}) + "\n"}],
+            })
+            deadline = time.time() + 5
+            while 21 not in seen_seqs and time.time() < deadline:
+                raw = _ws_recv(sock, buf)
+                complete, need_pong = asm.feed(raw)
+                if need_pong:
+                    _ws_send(sock, json.dumps({"t": "pong", "ts": int(time.time() * 1000), "virtual": True}))
+                    continue
+                assert complete is not None
+                msg = json.loads(complete)
+                if msg.get("t") == "push" and msg.get("sub") == "th-big":
+                    for c in msg["data"].get("chunks") or []:
+                        seen_seqs.append(c["seq"])
+            self.assertIn(21, seen_seqs)
         finally:
             sock.close()
 

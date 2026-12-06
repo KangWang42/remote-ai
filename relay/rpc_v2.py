@@ -861,9 +861,12 @@ class RpcSession:
         threading.Thread(target=self._dispatch_req, args=(req_id, method, params), daemon=True).start()
 
     def _dispatch_req(self, req_id: str, method: str, params: dict) -> None:
+        after_send = []
         try:
-            result = self._execute(method, params)
+            result = self._execute(method, params, after_send)
             self._send({"t": "res", "id": req_id, "ok": True, "result": result})
+            for callback in after_send:
+                callback()
         except self._remote_error as exc:
             self._send({"t": "res", "id": req_id, "ok": False, "error": {"code": "remote_error", "message": str(exc), "retryable": False}})
         except (ValueError, TypeError) as exc:
@@ -874,7 +877,7 @@ class RpcSession:
             with self._lock:
                 self._inflight = max(0, self._inflight - 1)
 
-    def _execute(self, method: str, params: dict):
+    def _execute(self, method: str, params: dict, after_send: list | None = None):
         r = self._relay
         if method == "overview.get":
             return r.overview(
@@ -892,7 +895,12 @@ class RpcSession:
             )
         if method == "sidebar.subscribe":
             sub_id = str(params.get("sub") or f"sb:{secrets.token_hex(6)}")
-            return self._start_sidebar_sub(sub_id, max(0, int(params.get("sinceRev") or 0)), str(params.get("generation") or ""))
+            return self._start_sidebar_sub(
+                sub_id,
+                max(0, int(params.get("sinceRev") or 0)),
+                str(params.get("generation") or ""),
+                after_send,
+            )
         if method == "thread.history":
             return r.thread_history_window(
                 str(params.get("terminal") or ""),
@@ -908,10 +916,17 @@ class RpcSession:
                 str(params.get("terminal") or ""),
                 max(0, int(params.get("after") or 0)),
                 params.get("stripCommandOutput") is not False,
+                after_send,
+                stream_seconds=float(params.get("_streamSeconds") or 3600),
             )
         if method == "commandOutput.subscribe":
             sub_id = str(params.get("sub") or f"co:{secrets.token_hex(6)}")
-            return self._start_command_output_sub(sub_id, str(params.get("terminal") or ""), str(params.get("itemId") or ""))
+            return self._start_command_output_sub(
+                sub_id,
+                str(params.get("terminal") or ""),
+                str(params.get("itemId") or ""),
+                after_send,
+            )
         if method == "terminal.op":
             wait_sec = float(params.get("wait") or 25.0)
             body = dict(params.get("payload") if isinstance(params.get("payload"), dict) else params)
@@ -965,7 +980,7 @@ class RpcSession:
             self._subs[sub_id] = stop
         return stop
 
-    def _start_sidebar_sub(self, sub_id: str, since_rev: int, generation: str) -> dict:
+    def _start_sidebar_sub(self, sub_id: str, since_rev: int, generation: str, after_send: list | None = None) -> dict:
         stop = self._register_sub(sub_id)
         # Prime sidebar feed from current overview if still at rev 0.
         if self._relay.sidebar_feed.revision == 0:
@@ -1008,12 +1023,28 @@ class RpcSession:
                             self.close()
                             return
 
-        threading.Thread(target=pump, daemon=True).start()
+        def start_pump() -> None:
+            if not stop.is_set() and not self._closed.is_set():
+                threading.Thread(target=pump, daemon=True).start()
+
+        if after_send is not None:
+            after_send.append(start_pump)
+        else:
+            start_pump()
         return {"sub": sub_id, "initial": initial_page}
 
-    def _start_thread_sub(self, sub_id: str, terminal: str, after: int, strip_command_output: bool) -> dict:
+    def _start_thread_sub(
+        self,
+        sub_id: str,
+        terminal: str,
+        after: int,
+        strip_command_output: bool,
+        after_send: list | None = None,
+        stream_seconds: float = 3600.0,
+    ) -> dict:
         stop = self._register_sub(sub_id)
-        stream_iter = self._relay.stream(terminal, after, seconds=3600)
+        window_seconds = max(0.05, min(3600.0, float(stream_seconds)))
+        stream_iter = self._relay.stream(terminal, after, seconds=window_seconds)
         first = next(stream_iter)
         if strip_command_output and isinstance(first.get("chunks"), list):
             first = dict(first, chunks=[
@@ -1023,29 +1054,51 @@ class RpcSession:
 
         def pump() -> None:
             seq = 0
+            cur_after = int(first.get("after") or after)
+            cur_iter = stream_iter
+            first_rollover_item = False
             try:
-                for item in stream_iter:
+                while not stop.is_set() and not self._closed.is_set():
+                    for item in cur_iter:
+                        if stop.is_set() or self._closed.is_set():
+                            return
+                        chunks = item.get("chunks") or []
+                        cur_after = int(item.get("after") or cur_after)
+                        if first_rollover_item:
+                            first_rollover_item = False
+                            if not chunks and not item.get("reset"):
+                                continue
+                        if strip_command_output and chunks:
+                            item = dict(item, chunks=[
+                                {"seq": c["seq"], "data": self._relay._strip_heavy_chat_output(c["data"])}
+                                for c in chunks
+                            ])
+                        seq += 1
+                        self._send({"t": "push", "sub": sub_id, "seq": seq, "event": "thread.update", "data": item})
                     if stop.is_set() or self._closed.is_set():
                         return
-                    chunks = item.get("chunks") or []
-                    if strip_command_output and chunks:
-                        item = dict(item, chunks=[
-                            {"seq": c["seq"], "data": self._relay._strip_heavy_chat_output(c["data"])}
-                            for c in chunks
-                        ])
-                    seq += 1
-                    self._send({"t": "push", "sub": sub_id, "seq": seq, "event": "thread.update", "data": item})
-            except (StopIteration, OSError, ValueError):
+                    # Renew the underlying stream iterator seamlessly when its window rolls over.
+                    cur_iter = self._relay.stream(terminal, cur_after, seconds=window_seconds)
+                    first_rollover_item = True
+            except (StopIteration, OSError, ValueError, self._remote_error):
                 pass
             finally:
                 with self._lock:
                     if self._subs.get(sub_id) is stop:
                         self._subs.pop(sub_id, None)
 
-        threading.Thread(target=pump, daemon=True).start()
+        # Guarantee `res(initial)` is written to the wire strictly before any `thread.update` push.
+        def start_pump() -> None:
+            if not stop.is_set() and not self._closed.is_set():
+                threading.Thread(target=pump, daemon=True).start()
+
+        if after_send is not None:
+            after_send.append(start_pump)
+        else:
+            start_pump()
         return {"sub": sub_id, "initial": first}
 
-    def _start_command_output_sub(self, sub_id: str, terminal: str, item_id: str) -> dict:
+    def _start_command_output_sub(self, sub_id: str, terminal: str, item_id: str, after_send: list | None = None) -> dict:
         if not terminal or not item_id:
             raise ValueError("缺少终端或步骤编号")
         stop = self._register_sub(sub_id)
@@ -1072,6 +1125,13 @@ class RpcSession:
                     if self._subs.get(sub_id) is stop:
                         self._subs.pop(sub_id, None)
 
-        threading.Thread(target=pump, daemon=True).start()
+        def start_pump() -> None:
+            if not stop.is_set() and not self._closed.is_set():
+                threading.Thread(target=pump, daemon=True).start()
+
+        if after_send is not None:
+            after_send.append(start_pump)
+        else:
+            start_pump()
         return {"sub": sub_id}
 

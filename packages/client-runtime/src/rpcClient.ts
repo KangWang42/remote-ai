@@ -15,6 +15,22 @@ export interface RpcWebSocketLike {
   onclose: ((ev: unknown) => void) | null;
 }
 
+export interface RpcClientOptions {
+  /** Interval for application-level ping keepalive while active subscriptions exist (ms). */
+  heartbeatIntervalMs?: number;
+  /** Initial backoff delay before automatically reconnecting a dropped socket (ms). */
+  reconnectBaseMs?: number;
+  /** Maximum backoff delay between reconnect attempts (ms). */
+  reconnectMaxMs?: number;
+}
+
+export interface SubscribeOptions<T = unknown> {
+  /** Supplies fresh subscription params (e.g. latest `after` cursor) on automatic re-subscribe. */
+  getParams?: () => Record<string, unknown>;
+  /** Receives the server's `res.result` when the subscription is automatically restored on reconnect. */
+  onResubscribed?: (initial: T) => void;
+}
+
 type PendingReq = {
   resolve: (val: unknown) => void;
   reject: (err: Error) => void;
@@ -25,30 +41,50 @@ type SubRecord = {
   method: string;
   params: Record<string, unknown>;
   onPush: (frame: RpcPushFrame) => void;
+  getParams?: () => Record<string, unknown>;
+  onResubscribed?: (initial: unknown) => void;
+  active: boolean;
 };
 
 /**
  * Single multiplexed WebSocket RPC v2 transport (`/api/rpc/ws`):
  * - Concurrent in-flight RPCs with per-call timeout & cancel
  * - 48 KiB surrogate-safe frame split/reassembly + virtual Pong keep-alive
- * - Automatic durable re-subscription when the socket reconnects
+ * - Application-level heartbeat + dead-socket detection
+ * - Automatic exponential-backoff reconnect with fresh cursor re-subscription & initial replay
  */
 export class RpcClientV2 {
   private readonly wsUrl: string;
   private readonly createSocket: (url: string) => RpcWebSocketLike;
+  private readonly heartbeatIntervalMs: number;
+  private readonly reconnectBaseMs: number;
+  private readonly reconnectMaxMs: number;
   private ws: RpcWebSocketLike | null = null;
   private connectPromise: Promise<void> | null = null;
   private assembler = new WireFrameAssembler();
   private pending = new Map<string, PendingReq>();
   private subs = new Map<string, SubRecord>();
+  private disconnectListeners = new Set<() => void>();
   private reqSeq = 0;
   private closed = false;
   private available = true;
+  private hasConnectedOnce = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private lastActivityMs = 0;
 
-  constructor(wsUrl: string, createSocket?: (url: string) => RpcWebSocketLike) {
+  constructor(
+    wsUrl: string,
+    createSocket?: (url: string) => RpcWebSocketLike,
+    options?: RpcClientOptions,
+  ) {
     this.wsUrl = wsUrl;
     this.createSocket =
       createSocket || ((url) => new WebSocket(url) as unknown as RpcWebSocketLike);
+    this.heartbeatIntervalMs = Math.max(100, options?.heartbeatIntervalMs ?? 20_000);
+    this.reconnectBaseMs = Math.max(20, options?.reconnectBaseMs ?? 500);
+    this.reconnectMaxMs = Math.max(this.reconnectBaseMs, options?.reconnectMaxMs ?? 10_000);
   }
 
   get isAvailable(): boolean {
@@ -57,6 +93,24 @@ export class RpcClientV2 {
 
   get isOpen(): boolean {
     return Boolean(this.ws && this.ws.readyState === 1);
+  }
+
+  onDisconnect(listener: () => void): () => void {
+    this.disconnectListeners.add(listener);
+    return () => {
+      this.disconnectListeners.delete(listener);
+    };
+  }
+
+  /** Prompts immediate reconnect if the socket is down and subscriptions are waiting. */
+  kickReconnect(): void {
+    if (this.closed || this.isOpen || this.connectPromise || this.subs.size === 0) return;
+    if (!this.available && !this.hasConnectedOnce) return;
+    this.clearReconnectTimer();
+    this.reconnectAttempt = 0;
+    this.ensureConnected().catch(() => {
+      this.scheduleReconnect();
+    });
   }
 
   async ensureConnected(): Promise<void> {
@@ -70,7 +124,7 @@ export class RpcClientV2 {
       const timeout = setTimeout(() => {
         if (settled) return;
         settled = true;
-        this.available = false;
+        if (!this.hasConnectedOnce) this.available = false;
         try { ws.close(); } catch { /* ignore */ }
         reject(new Error('WS RPC connect timeout'));
       }, 6000);
@@ -80,16 +134,30 @@ export class RpcClientV2 {
         settled = true;
         clearTimeout(timeout);
         this.available = true;
+        this.hasConnectedOnce = true;
+        this.reconnectAttempt = 0;
+        this.clearReconnectTimer();
         this.assembler.reset();
+        this.lastActivityMs = Date.now();
+        this.syncHeartbeat();
         resolve();
-        // Re-subscribe durable streams on replacement sockets.
+        // Re-subscribe already-active durable streams on replacement sockets and replay their `initial` catch-up.
         for (const [subId, rec] of this.subs) {
-          this.call(rec.method, { ...rec.params, sub: subId }, 15000).catch(() => {});
+          if (!rec.active) continue;
+          const freshParams = rec.getParams ? rec.getParams() : rec.params;
+          this.call(rec.method, { ...freshParams, sub: subId }, 15000)
+            .then((res) => {
+              if (this.subs.get(subId) === rec) {
+                rec.onResubscribed?.(res);
+              }
+            })
+            .catch(() => {});
         }
       };
 
       ws.onmessage = (ev) => {
         if (typeof ev.data !== 'string') return;
+        this.lastActivityMs = Date.now();
         try {
           const { complete, needVirtualPong } = this.assembler.feed(ev.data);
           if (needVirtualPong) {
@@ -100,6 +168,8 @@ export class RpcClientV2 {
           const msg = JSON.parse(complete) as RpcResponseFrame | RpcPushFrame | { t: string; ts?: number };
           if (msg.t === 'ping') {
             this.sendRaw({ t: 'pong', ts: (msg as { ts?: number }).ts || Date.now() });
+          } else if (msg.t === 'pong') {
+            // Keepalive acknowledged (`lastActivityMs` updated above).
           } else if (msg.t === 'res') {
             const res = msg as RpcResponseFrame;
             const waiter = this.pending.get(res.id);
@@ -122,7 +192,7 @@ export class RpcClientV2 {
         if (!settled) {
           settled = true;
           clearTimeout(timeout);
-          this.available = false;
+          if (!this.hasConnectedOnce) this.available = false;
           reject(new Error('WS RPC connection failed'));
         }
       };
@@ -131,6 +201,7 @@ export class RpcClientV2 {
         clearTimeout(timeout);
         if (this.ws === ws) this.ws = null;
         this.connectPromise = null;
+        this.stopHeartbeat();
         for (const [id, waiter] of this.pending) {
           clearTimeout(waiter.timer);
           waiter.reject(new Error('WebSocket 连接已断开'));
@@ -139,6 +210,12 @@ export class RpcClientV2 {
         if (!settled) {
           settled = true;
           reject(new Error('WebSocket closed before open'));
+        }
+        for (const listener of this.disconnectListeners) {
+          try { listener(); } catch { /* ignore */ }
+        }
+        if (!this.closed && this.hasConnectedOnce && this.subs.size > 0) {
+          this.scheduleReconnect();
         }
       };
     }).finally(() => {
@@ -153,7 +230,9 @@ export class RpcClientV2 {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        this.sendRaw({ t: 'cancel', id });
+        try {
+          if (this.isOpen) this.sendRaw({ t: 'cancel', id });
+        } catch { /* ignore */ }
         reject(new Error(`RPC ${method} 超时`));
       }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer });
@@ -172,19 +251,36 @@ export class RpcClientV2 {
     method: string,
     params: Record<string, unknown>,
     onPush: (frame: RpcPushFrame) => void,
+    options?: SubscribeOptions<T>,
   ): Promise<{ initial: T; unsubscribe: () => void }> {
-    this.subs.set(subId, { method, params, onPush });
+    const rec: SubRecord = {
+      method,
+      params,
+      onPush,
+      getParams: options?.getParams,
+      onResubscribed: options?.onResubscribed as ((initial: unknown) => void) | undefined,
+      active: false,
+    };
+    this.subs.set(subId, rec);
     try {
-      const res = await this.call<T>(method, { ...params, sub: subId });
+      const initialParams = rec.getParams ? rec.getParams() : params;
+      const res = await this.call<T>(method, { ...initialParams, sub: subId });
+      rec.active = true;
+      this.syncHeartbeat();
       return {
         initial: res,
         unsubscribe: () => {
           this.subs.delete(subId);
-          if (this.isOpen) this.sendRaw({ t: 'cancel', sub: subId });
+          this.syncHeartbeat();
+          if (this.subs.size === 0) this.clearReconnectTimer();
+          if (this.isOpen) {
+            try { this.sendRaw({ t: 'cancel', sub: subId }); } catch { /* ignore */ }
+          }
         },
       };
     } catch (err) {
       this.subs.delete(subId);
+      this.syncHeartbeat();
       throw err;
     }
   }
@@ -201,9 +297,67 @@ export class RpcClientV2 {
 
   close(): void {
     this.closed = true;
+    this.clearReconnectTimer();
+    this.stopHeartbeat();
     this.subs.clear();
+    this.disconnectListeners.clear();
     try { this.ws?.close(1000, 'client_close'); } catch { /* ignore */ }
     this.ws = null;
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closed || this.isOpen || this.connectPromise || this.reconnectTimer !== null || this.subs.size === 0) {
+      return;
+    }
+    const delay = Math.min(this.reconnectMaxMs, this.reconnectBaseMs * Math.pow(2, this.reconnectAttempt));
+    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 6);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.closed || this.isOpen || this.subs.size === 0) return;
+      this.ensureConnected().catch(() => {
+        this.scheduleReconnect();
+      });
+    }, delay);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private syncHeartbeat(): void {
+    if (this.closed || !this.isOpen || this.subs.size === 0) {
+      this.stopHeartbeat();
+      return;
+    }
+    if (this.heartbeatTimer !== null) return;
+    this.heartbeatTimer = setInterval(() => {
+      if (this.closed || !this.isOpen || this.subs.size === 0) {
+        this.stopHeartbeat();
+        return;
+      }
+      const idleMs = Date.now() - this.lastActivityMs;
+      if (idleMs > this.heartbeatIntervalMs * 2 + 5000) {
+        // Half-open or frozen WebSocket: close to trigger immediate reconnect + catch-up.
+        const stale = this.ws;
+        try { stale?.close(4000, 'heartbeat_timeout'); } catch { /* ignore */ }
+        return;
+      }
+      try {
+        this.sendRaw({ t: 'ping', ts: Date.now() });
+      } catch {
+        // send failure triggers close/reconnect
+      }
+    }, this.heartbeatIntervalMs);
   }
 
   private sendRaw(frame: Record<string, unknown>): void {
