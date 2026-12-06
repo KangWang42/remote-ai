@@ -25,6 +25,7 @@ struct ActiveSessionTarget: Identifiable {
 }
 
 struct HomeView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var store: ComputerStore
     @State private var showScanner = false
     @State private var showManualAdd = false
@@ -33,6 +34,8 @@ struct HomeView: View {
     @State private var manualPassword = ""
     @State private var addError = ""
     @State private var activeTarget: ActiveSessionTarget?
+    @State private var pagePainted = false
+    @State private var diagnosticsText: String? = nil
     @State private var openingId: String?
     @State private var chromeColor: Color = Color(uiColor: .systemBackground)
 
@@ -50,7 +53,12 @@ struct HomeView: View {
                                     state: store.states[computer.id],
                                     opening: openingId == computer.id,
                                     onOpenConsole: { open(computer, path: "/console/") },
-                                    onOpenClassic: { open(computer, path: "/") }
+                                    onOpenClassic: { open(computer, path: "/") },
+                                    onDiagnose: {
+                                        Task {
+                                            diagnosticsText = await store.diagnose(computer)
+                                        }
+                                    }
                                 )
                                 .swipeActions(edge: .trailing) {
                                     Button(role: .destructive) {
@@ -104,6 +112,28 @@ struct HomeView: View {
             .task {
                 await store.refreshAll()
             }
+            .onChange(of: scenePhase) { _, nextPhase in
+                if nextPhase == .active {
+                    Task {
+                        if let active = activeTarget {
+                            await store.reviveOnForeground(for: active.computer)
+                        } else {
+                            await store.refreshAll()
+                        }
+                    }
+                }
+            }
+            .alert("连接诊断", isPresented: Binding(get: { diagnosticsText != nil }, set: { if !$0 { diagnosticsText = nil } })) {
+                Button("复制诊断信息") {
+                    if let text = diagnosticsText {
+                        UIPasteboard.general.string = text
+                    }
+                    diagnosticsText = nil
+                }
+                Button("关闭", role: .cancel) { diagnosticsText = nil }
+            } message: {
+                Text(diagnosticsText ?? "")
+            }
             .fullScreenCover(isPresented: $showScanner) {
                 ScannerView(
                     onCode: { raw in
@@ -136,13 +166,34 @@ struct HomeView: View {
                         password: target.password,
                         onHome: {
                             activeTarget = nil
+                            pagePainted = false
                             Task { await store.refreshAll() }
                         },
                         onThemeColor: { uiColor in
                             chromeColor = Color(uiColor: uiColor)
+                        },
+                        onPagePainted: {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                pagePainted = true
+                            }
                         }
                     )
                     .ignoresSafeArea(.container, edges: .bottom)
+
+                    if !pagePainted {
+                        chromeColor
+                            .ignoresSafeArea()
+                            .overlay(ProgressView().tint(.secondary))
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
+                }
+                .task(id: target.id) {
+                    pagePainted = false
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        pagePainted = true
+                    }
                 }
             }
         }
@@ -253,6 +304,7 @@ private struct ComputerRow: View {
     let opening: Bool
     let onOpenConsole: () -> Void
     let onOpenClassic: () -> Void
+    let onDiagnose: () -> Void
 
     var body: some View {
         Button(action: onOpenConsole) {
@@ -305,6 +357,7 @@ private struct ComputerRow: View {
         .contextMenu {
             Button("打开总控台", action: onOpenConsole)
             Button("打开经典移动视图", action: onOpenClassic)
+            Button("网络诊断", action: onDiagnose)
         }
     }
 }

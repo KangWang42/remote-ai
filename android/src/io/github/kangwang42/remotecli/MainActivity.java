@@ -115,6 +115,8 @@ public final class MainActivity extends Activity {
     /** The tabs at the foot of a list, and a bar that stands in their place for a while (多选 on 任务). */
     private View tabsView, footBar;
     private WebView web;                        // one WebView for the whole activity: its session, bridge and scroll survive a tab change
+    private View pageCover;                     // themed splash cover dismissed after double-rAF `pagePainted()`
+    private final Runnable coverFallback = this::dismissPageCover;
     private View connectionBanner;              // an inline retry when a computer's pages cannot be reached
     private TextView bannerText;
     private EditText nameBox, addressBox, passwordBox;
@@ -802,6 +804,12 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams retryGap = new LinearLayout.LayoutParams(-2, -2);
         retryGap.leftMargin = kit.dp(8);
         banner.addView(again, retryGap);
+        TextView diag = kit.bold("诊断", 13.5f, kit.ACCENT);
+        diag.setGravity(Gravity.CENTER); diag.setMinHeight(kit.dp(48)); diag.setPadding(kit.dp(10), 0, kit.dp(10), 0);
+        kit.press(diag, this::showConnectionDiagnostics);
+        LinearLayout.LayoutParams diagGap = new LinearLayout.LayoutParams(-2, -2);
+        diagGap.leftMargin = kit.dp(4);
+        banner.addView(diag, diagGap);
         TextView back = kit.bold("返回", 13.5f, kit.MUTED);
         back.setGravity(Gravity.CENTER); back.setMinHeight(kit.dp(48)); back.setPadding(kit.dp(12), 0, kit.dp(12), 0);
         kit.press(back, () -> home(""));
@@ -811,14 +819,66 @@ public final class MainActivity extends Activity {
         banner.setVisibility(View.GONE);
         connectionBanner = banner;
         page.addView(banner, new LinearLayout.LayoutParams(-1, -2));
-        page.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout webHost = new FrameLayout(this);
+        webHost.addView(view, new FrameLayout.LayoutParams(-1, -1));
+        View cover = new View(this);
+        cover.setBackgroundColor(kit.BG);
+        cover.setClickable(false);
+        pageCover = cover;
+        webHost.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+        page.addView(webHost, new LinearLayout.LayoutParams(-1, 0, 1));
         page.setAlpha(0f);
         root.addView(page, new FrameLayout.LayoutParams(-1, -1));
         page.animate().alpha(1f).setDuration(150).setInterpolator(new DecelerateInterpolator(1.8f)).start();
+        ticker.removeCallbacks(coverFallback);
+        ticker.postDelayed(coverFallback, ShellGrants.PAGE_COVER_FALLBACK_MS);
         String webTarget = origin + path;
         if (!password.isEmpty()) webTarget += "#p=" + Uri.encode(password);
         view.loadUrl(webTarget);
         if (foreground) ticker.post(watch);
+    }
+
+    private void dismissPageCover() {
+        ticker.removeCallbacks(coverFallback);
+        final View cover = pageCover;
+        if (cover == null || cover.getVisibility() != View.VISIBLE) return;
+        cover.animate().alpha(0f).setDuration(120).withEndAction(() -> {
+            cover.setVisibility(View.GONE);
+            if (pageCover == cover) pageCover = null;
+        }).start();
+    }
+
+    private void showConnectionDiagnostics() {
+        final String saved = currentComputerUrl.isEmpty() ? currentOrigin : currentComputerUrl;
+        final String id = recordIdByUrl(saved);
+        final String summary = routes != null && !id.isEmpty() ? routes.activeRouteSummary(id, saved) : RouteSelector.labelOf(RouteSelector.classifyUrl(currentOrigin));
+        final String report = ShellGrants.formatDiagnosticsReport(
+            new Bridge().computer(),
+            saved,
+            currentOrigin,
+            summary,
+            "",
+            1,
+            bannerText != null ? String.valueOf(bannerText.getText()) : ""
+        );
+        kit.sheet("连接诊断", report, new String[]{"复制诊断信息", "立即重连"}, null, -1, which -> {
+            if (which == 0) {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Remote AI 诊断", report));
+                toastMessage("已复制连接诊断信息");
+            } else if (which == 1 && !saved.isEmpty()) {
+                openPage(saved, "", "/console/");
+            }
+        });
+    }
+
+    /** Queries the page's `RemoteAiConsoleSwapSafe()` hook before executing an automatic route hot-swap. */
+    private void runWhenSwapSafe(WebView view, Runnable swapAction) {
+        if (view == null) { swapAction.run(); return; }
+        view.evaluateJavascript("(function(){try{return window.RemoteAiConsoleSwapSafe?JSON.stringify(window.RemoteAiConsoleSwapSafe()):null;}catch(e){return null;}})()", result -> {
+            ShellGrants.SwapSafety safety = ShellGrants.evaluateSwapSafetyJson(result);
+            if (safety.safe) swapAction.run();
+        });
     }
 
     /** Runs independently of the page, including while a terminal is open or its WebSocket has stopped. */
@@ -881,8 +941,8 @@ public final class MainActivity extends Activity {
                     runOnUiThread(() -> {
                         if (!health.isActive() || web != failed || !"web".equals(screen)) return;
                         String currentUrl = failed.getUrl();
-                        String recoverPath = currentUrl != null && currentUrl.startsWith(origin + "/") ? currentUrl.substring(origin.length()) : "/?tab=projects";
-                        openPage(savedUrl, "", recoverPath);
+                        String recoverPath = currentUrl != null && currentUrl.startsWith(origin + "/") ? currentUrl.substring(origin.length()) : "/console/";
+                        runWhenSwapSafe(failed, () -> openPage(savedUrl, "", recoverPath));
                     });
                     return;
                 }
@@ -923,7 +983,8 @@ public final class MainActivity extends Activity {
      */
     private String lookScript(boolean terminal, boolean drawn) {
         String own = prefs.getString("look-termskin", ""), skin = terminal && !own.isEmpty() ? own : prefs.getString("look-skin", "paper");
-        StringBuilder script = new StringBuilder("(function(){try{var s=localStorage,was=s.getItem('rcli-skin')||'night';");
+        String grantsJson = ShellGrants.descriptorJson(versionName(), "apk-v2", new Bridge().canDictate(), watching());
+        StringBuilder script = new StringBuilder("(function(){try{window.RemoteCliShellDescriptor=Object.freeze(").append(grantsJson).append(");var s=localStorage,was=s.getItem('rcli-skin')||'night';");
         for (String key : new String[]{"skin", "text", "font", "spacing", "cursor", "renderer"}) {
             String value = "skin".equals(key) ? skin : prefs.getString("look-" + key, "");
             if (value.matches("[a-z0-9]{1,16}")) script.append("s.setItem('rcli-").append(key).append("','").append(value).append("');");
@@ -938,6 +999,17 @@ public final class MainActivity extends Activity {
     private final FilePicker filePicker = new FilePicker(this);
     private final class Bridge {
         @JavascriptInterface public boolean canUploadFiles() { return true; }
+        /** Declarative shell capability descriptor JSON (`grants`). */
+        @JavascriptInterface public String grants() { return ShellGrants.descriptorJson(versionName(), "apk-v2", canDictate(), watching()); }
+        /** Called by the console after double-rAF first paint to dismiss the splash cover seamlessly. */
+        @JavascriptInterface public void pagePainted() { runOnUiThread(MainActivity.this::dismissPageCover); }
+        /** Returns a redacted 4-step network diagnostics summary for troubleshooting. */
+        @JavascriptInterface public String diagnostics() {
+            String saved = currentComputerUrl.isEmpty() ? currentOrigin : currentComputerUrl;
+            String id = recordIdByUrl(saved);
+            String summary = routes != null && !id.isEmpty() ? routes.activeRouteSummary(id, saved) : RouteSelector.labelOf(RouteSelector.classifyUrl(currentOrigin));
+            return ShellGrants.formatDiagnosticsReport(computer(), saved, currentOrigin, summary, "", 1, "");
+        }
         /** Subtle tactile feedback for embedded terminal keys and sheet controls, respecting system haptics. */
         @JavascriptInterface public void haptic(String kind) {
             final int code = "key".equals(kind) ? HapticFeedbackConstants.KEYBOARD_TAP
@@ -1109,6 +1181,6 @@ public final class MainActivity extends Activity {
         super.onBackPressed();
     }
     @Override protected void onPause() { super.onPause(); foreground = false; if (watching() && computers().length() > 0) Watcher.start(this); ticker.removeCallbacks(watch); bench.stop(); computerManagement.stop(); CookieManager.getInstance().flush(); if (web != null) web.onPause(); if (scanner != null) { endScan(); home(""); } }
-    @Override protected void onResume() { super.onResume(); foreground = true; reprobeRoutes(true); if (watching()) Watcher.start(this, true); if (web != null) { web.onResume(); ticker.post(watch); } if (Tabs.has(screen)) bench.refresh(); if ("together".equals(screen) || "me".equals(screen)) appPages.refresh(screen); if ("computer".equals(screen)) computerManagement.refresh(); if ("reminders".equals(screen)) reminderSettings(); if (updater != null) updater.checkIfDue(); }
+    @Override protected void onResume() { super.onResume(); foreground = true; reprobeRoutes(true); if (watching()) Watcher.start(this, true); if (web != null) { web.onResume(); ticker.post(watch); if ("web".equals(screen)) ticker.postDelayed(() -> { if (foreground && "web".equals(screen) && web != null) web.evaluateJavascript("window.RemoteAiConsoleRefresh&&window.RemoteAiConsoleRefresh()", null); }, ShellGrants.FOREGROUND_DUAL_RACE_MS); } if (Tabs.has(screen)) bench.refresh(); if ("together".equals(screen) || "me".equals(screen)) appPages.refresh(screen); if ("computer".equals(screen)) computerManagement.refresh(); if ("reminders".equals(screen)) reminderSettings(); if (updater != null) updater.checkIfDue(); }
     @Override protected void onDestroy() { foreground = false; ticker.removeCallbacks(watch); bench.stop(); computerManagement.stop(); if (routes != null) routes.stopMonitoring(); net.shutdownNow(); if (updater != null) updater.stop(); if (web != null) { detachWeb(); web.destroy(); web = null; } super.onDestroy(); }
 }
