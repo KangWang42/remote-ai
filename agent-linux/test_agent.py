@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -1895,6 +1896,136 @@ class InputNeverHolds(unittest.TestCase):
         finally:
             live.kill()
             live.dispose()
+
+
+class ToolTmpdir(unittest.TestCase):
+    """A tool's child unpacks its runtime in a TMPDIR of its own, unless one is already set well."""
+
+    CODE = ("import os\n"
+            "p = os.environ.get('TMPDIR', '')\n"
+            "print('TMP=' + p)\n"
+            "print('MODE=%o' % (os.stat(p).st_mode & 0o777) if p else 'MODE=')\n"
+            "print('WRITE=%d' % os.access(p, os.W_OK) if p else 'WRITE=')\n"
+            "print('DONE', flush=True)\n")
+
+    def setUp(self):
+        self.sandbox = tempfile.mkdtemp(prefix="rcli-tooltmp-")
+        self.runtime = os.path.join(self.sandbox, "run")
+        os.makedirs(self.runtime, mode=0o700)
+
+    def tearDown(self):
+        shutil.rmtree(self.sandbox, ignore_errors=True)
+
+    @staticmethod
+    def value(text, key):
+        for line in text.splitlines():
+            if line.startswith(key + "="):
+                return line[len(key) + 1:]
+        return None
+
+    def live_text(self, tool):
+        live = agent.Live("c" * 32, "p", tempfile.mkdtemp(), 80, 24,
+                          [sys.executable, "-c", self.CODE], lambda: None, tool=tool)
+        try:
+            deadline = time.time() + 10
+            text = ""
+            while time.time() < deadline and "DONE" not in text:
+                time.sleep(0.05)
+                text = plain("".join(live.pending))
+            return text
+        finally:
+            live.begin_close()
+            deadline = time.time() + 5
+            while time.time() < deadline and not live.closed:
+                time.sleep(0.05)
+            live.kill()
+            live.dispose()
+
+    def wait_gone(self, path):
+        deadline = time.time() + 5
+        while time.time() < deadline and os.path.exists(path):
+            time.sleep(0.05)
+        return not os.path.exists(path)
+
+    def test_a_tool_child_gets_a_private_tmpdir(self):
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime}, clear=False):
+            os.environ.pop("TMPDIR", None)
+            text = self.live_text("codex")
+        path = self.value(text, "TMP")
+        self.assertTrue(path and path.startswith(os.path.join(self.runtime, "remote-cli-tmp") + os.sep), text)
+        self.assertEqual(self.value(text, "MODE"), "700", text)
+        self.assertEqual(self.value(text, "WRITE"), "1", text)
+        self.assertTrue(self.wait_gone(path), "the tool's TMPDIR was left behind")
+
+    def test_a_shell_is_left_as_it_was(self):
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime}, clear=False):
+            os.environ.pop("TMPDIR", None)
+            text = self.live_text("shell")
+        self.assertEqual(self.value(text, "TMP"), "", text)
+        self.assertFalse(os.path.exists(os.path.join(self.runtime, "remote-cli-tmp")))
+        outside = os.path.join(self.sandbox, "outside")
+        os.makedirs(outside)
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime, "TMPDIR": outside}, clear=False):
+            text = self.live_text("shell")
+        self.assertEqual(self.value(text, "TMP"), outside, text)
+
+    def test_an_outside_tmpdir_is_kept(self):
+        outside = os.path.join(self.sandbox, "outside")
+        os.makedirs(outside)
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime, "TMPDIR": outside}, clear=False):
+            text = self.live_text("cline")
+        self.assertEqual(self.value(text, "TMP"), outside, text)
+        self.assertFalse(os.path.exists(os.path.join(self.runtime, "remote-cli-tmp")))
+
+    def test_a_broken_outside_tmpdir_is_passed_over(self):
+        gone = os.path.join(self.sandbox, "gone")
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime, "TMPDIR": gone}, clear=False):
+            text = self.live_text("opencode")
+        path = self.value(text, "TMP")
+        self.assertTrue(path and path.startswith(os.path.join(self.runtime, "remote-cli-tmp") + os.sep), text)
+        self.assertFalse(os.path.exists(gone), "an outside TMPDIR must not be created")
+
+    def test_the_cache_is_used_when_the_runtime_dir_is_gone(self):
+        home = os.path.join(self.sandbox, "home")
+        os.makedirs(home)
+        with mock.patch.dict(os.environ, {"HOME": home}, clear=False):
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            os.environ.pop("TMPDIR", None)
+            text = self.live_text("qoder")
+        path = self.value(text, "TMP")
+        base = os.path.join(home, ".cache", "remote-cli", "tmp")
+        self.assertTrue(path and path.startswith(base + os.sep), text)
+        self.assertEqual(self.value(text, "MODE"), "700", text)
+
+    def test_a_chat_child_gets_a_tmpdir_too(self):
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime}, clear=False):
+            os.environ.pop("TMPDIR", None)
+            chat = object.__new__(agent.Chat)
+            chat.id, chat.tool = "d" * 32, "codex"
+            chat.dir = tempfile.mkdtemp(prefix="rcli-chat-tmp-")
+            chat.lock, chat.gate = threading.Lock(), threading.RLock()
+            chat.pending, chat.gather = [], ["", "", ""]
+            chat.output, chat.out_bytes, chat.seq, chat.pending_bytes = [], 0, 0, 0
+            chat.status, chat.working_mode = "idle", ""
+            chat.asks, chat.errors = {}, []
+            chat.stopping, chat.closing_at, chat.drained, chat.on_close = False, None, False, None
+            chat.closed, chat.exit_code, chat.closed_at = False, None, None
+            chat.wake = lambda: None
+            chat.tool_tmp, chat.tool_tmp_ours = "", False
+            mark = os.path.join(chat.dir, "tmpdir.txt")
+            code = "import os; open(%r, 'w').write(os.environ.get('TMPDIR', ''))" % mark
+            try:
+                chat.run([sys.executable, "-c", code])
+                deadline = time.time() + 10
+                while time.time() < deadline and not (chat.closed and os.path.exists(mark)):
+                    time.sleep(0.05)
+                with open(mark, encoding="utf-8") as stream:
+                    path = stream.read()
+                self.assertTrue(path.startswith(os.path.join(self.runtime, "remote-cli-tmp") + os.sep), path)
+                self.assertTrue(self.wait_gone(path), "the chat's TMPDIR was left behind")
+            finally:
+                chat.dispose()
+                shutil.rmtree(chat.dir, ignore_errors=True)
 
 
 class Chats(unittest.TestCase):

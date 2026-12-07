@@ -243,6 +243,54 @@ BATCH_BYTES = 512 * 1024
 BATCH_CHUNKS = 150
 STRIP_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")
 
+TOOL_TMP_FREE = 64 * 1024 * 1024   # room a tool's runtime needs where it unpacks before it runs
+
+
+def _tmpdir_usable(path):
+    """An outside TMPDIR is kept only where it is an absolute folder this user can write and enter."""
+    return bool(path) and os.path.isabs(path) and os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK)
+
+
+def tool_tmpdir(terminal_id):
+    """Where a tool child may unpack its runtime: ("", False) where TMPDIR is already set well, else
+    a folder of ours (path, True) under $XDG_RUNTIME_DIR/remote-cli-tmp or ~/.cache/remote-cli/tmp.
+
+    A TMPDIR set outside is never changed, moved or removed: it wins when it is an absolute folder
+    this user can write and enter. Only one that is missing, relative or not writable is passed
+    over, so a tool does not die on a folder that no longer exists."""
+    given = os.environ.get("TMPDIR", "")
+    if _tmpdir_usable(given):
+        return "", False
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", str(terminal_id))[:64] or "terminal"
+    bases = []
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if runtime and os.path.isdir(runtime) and os.access(runtime, os.W_OK):
+        try:
+            if shutil.disk_usage(runtime).free >= TOOL_TMP_FREE:
+                bases.append(os.path.join(runtime, "remote-cli-tmp"))
+        except OSError:
+            pass
+    bases.append(os.path.join(os.path.expanduser("~"), ".cache", "remote-cli", "tmp"))
+    for base in bases:
+        path = os.path.join(base, name)
+        try:
+            os.makedirs(base, mode=0o700, exist_ok=True)
+            os.chmod(base, 0o700)
+            os.makedirs(path, mode=0o700, exist_ok=True)
+            os.chmod(path, 0o700)
+            if os.access(path, os.W_OK | os.X_OK):
+                return path, True
+        except OSError:
+            continue
+    return "", False
+
+
+def drop_tool_tmpdir(path, ours):
+    """Removes a TMPDIR of ours once the tool is gone; best-effort, and it never waits on the exit."""
+    if not ours or not path:
+        return
+    threading.Thread(target=shutil.rmtree, args=(path,), kwargs={"ignore_errors": True}, daemon=True).start()
+
 
 class OpError(Exception):
     """A request the agent refuses; its text is shown to the person at the phone."""
@@ -2893,7 +2941,16 @@ class Live:
         self.told_closed = False        # the relay has accepted a report that said it ended
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.stopping = False            # disposed: the reader leaves the file description alone
-        pid, fd = pty.fork()
+        # a tool unpacks its own runtime (Bun's embedded .so, for one) before it runs: give it a
+        # TMPDIR of its own, unless one is already set well, so a full /tmp does not end it
+        self.tool_tmp, self.tool_tmp_ours = ("", False)
+        if tool != "shell":
+            self.tool_tmp, self.tool_tmp_ours = tool_tmpdir(terminal_id)
+        try:
+            pid, fd = pty.fork()
+        except BaseException:
+            drop_tool_tmpdir(self.tool_tmp, self.tool_tmp_ours)
+            raise
         if pid == 0:                    # child: pty.fork already made it a session leader
             try:
                 os.chdir(cwd)
@@ -2902,6 +2959,8 @@ class Live:
                     env.pop(key, None)
                 env["TERM"] = "xterm-256color"
                 env["COLORTERM"] = "truecolor"
+                if self.tool_tmp:
+                    env["TMPDIR"] = self.tool_tmp
                 if not any("utf-8" in env.get(k, "").lower() for k in ("LANG", "LC_ALL")):
                     env["LANG"] = "C.UTF-8"  # 中文输入编辑需要 UTF-8 locale；systemd 服务常无 LANG
                 beside = os.path.dirname(argv[0])   # a tool finds its own runtime (node) next to itself
@@ -3022,6 +3081,7 @@ class Live:
         if on_close:
             threading.Thread(target=on_close, daemon=True).start()
         self.wake()
+        drop_tool_tmpdir(self.tool_tmp, self.tool_tmp_ours)
 
     def write(self, text):
         # The pty does not block: a program that has stopped reading would otherwise hold
@@ -3274,7 +3334,14 @@ class Chat(Live):
         beside = os.path.dirname(argv[0])       # a tool finds its own runtime (node) next to itself
         if beside not in env.get("PATH", "").split(os.pathsep):
             env["PATH"] = beside + os.pathsep + env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
-        self.proc = subprocess.Popen(argv, cwd=self.dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        self.tool_tmp, self.tool_tmp_ours = tool_tmpdir(self.id)
+        if self.tool_tmp:
+            env["TMPDIR"] = self.tool_tmp
+        try:
+            self.proc = subprocess.Popen(argv, cwd=self.dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        except BaseException:
+            drop_tool_tmpdir(self.tool_tmp, self.tool_tmp_ours)
+            raise
         self.pid = self.proc.pid
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._errors, daemon=True).start()
@@ -3321,6 +3388,7 @@ class Chat(Live):
         if on_close:
             threading.Thread(target=on_close, daemon=True).start()
         self.wake()
+        drop_tool_tmpdir(self.tool_tmp, self.tool_tmp_ours)
 
     def _errors(self):
         try:
