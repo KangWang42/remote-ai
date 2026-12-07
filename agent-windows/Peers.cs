@@ -22,11 +22,14 @@ namespace RemoteCli {
 public sealed class Peers : IDisposable {
     public const string ServerName = "remote_ai";
     public const string ToolName = "ask_ai";
+    public const string ModelsToolName = "list_models";
+    const string ModelHelp = "完整模型 ID、显示名或明确简称（如 astra、opus）。省略时使用工具默认模型。可用 list_models 查看。";
+    const string EffortHelp = "选填思考深度，如 low、medium、high、xhigh、max、ultra。支持的档位见 list_models。";
     public const string CollabToolName = "start_collaboration";
     public const string DelegateToolName = "delegate_task", StatusToolName = "task_status", CancelToolName = "task_cancel", AnswerToolName = "task_answer";
     static readonly string[] TaskTools = { DelegateToolName, StatusToolName, CancelToolName, AnswerToolName };
     /// Every tool this server offers.
-    public static readonly string[] ToolNames = { ToolName, CollabToolName, DelegateToolName, StatusToolName, CancelToolName, AnswerToolName };
+    public static readonly string[] ToolNames = { ToolName, ModelsToolName, CollabToolName, DelegateToolName, StatusToolName, CancelToolName, AnswerToolName };
     public const string Flag = "--mcp";
     public const int DefaultTimeoutSeconds = 240;
     /// Antigravity CLI hard-aborts MCP tool calls at 180s and spills outputs over ~10 KB UTF-8 to disk.
@@ -81,6 +84,7 @@ public sealed class Peers : IDisposable {
     readonly int timeoutSeconds;
     readonly CollabHooks collab;
     readonly Delegations delegations;
+    readonly Models models;
     readonly object gate = new object();
     readonly Dictionary<string, Seat> seats = new Dictionary<string, Seat>();
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
@@ -88,7 +92,7 @@ public sealed class Peers : IDisposable {
 
     public string Pipe { get { return pipe; } }
 
-    public Peers(string pipeName, Func<string, string> findTool, Quotas quotas, string configDir, string program = null, int timeoutSeconds = DefaultTimeoutSeconds, CollabHooks collab = null, Delegations delegations = null) {
+    public Peers(string pipeName, Func<string, string> findTool, Quotas quotas, string configDir, string program = null, int timeoutSeconds = DefaultTimeoutSeconds, CollabHooks collab = null, Delegations delegations = null, Models models = null) {
         pipe = pipeName;
         this.findTool = findTool ?? (_ => null);
         this.quotas = quotas;
@@ -97,6 +101,7 @@ public sealed class Peers : IDisposable {
         this.timeoutSeconds = Math.Max(2, timeoutSeconds);
         this.collab = collab;
         this.delegations = delegations;
+        this.models = models ?? new Models();
         new Thread(Listen) { IsBackground = true, Name = "peers" }.Start();
     }
 
@@ -113,6 +118,7 @@ public sealed class Peers : IDisposable {
         bool hasPromote = !child && collab != null && !String.IsNullOrEmpty(terminalId) && !String.IsNullOrEmpty(projectDir) && AvailableTools().Length > 0;
         bool hasTasks = !child && delegations != null && !String.IsNullOrEmpty(terminalId) && AvailableTools().Length > 0;
         if (!hasPeers && !hasPromote && !hasTasks) return null;
+        if (hasPeers || hasTasks) models.WarmAsync(hasTasks ? AvailableTools() : AvailablePeers(callerTool));
         string token = Guid.NewGuid().ToString("N");
         string[] args = { Flag, pipe, token };
         string configFile = WriteClaudeConfig(token, program, args);
@@ -192,7 +198,7 @@ public sealed class Peers : IDisposable {
         if (peers.Length > 0) {
             var lines = ToolLines(peers);
             string description = "向同一项目中的另一位 AI 只读请教或请求交叉审查（例如架构权衡、疑难排查、方案复核或代码审查）。"
-                + "对方默认只读，只给意见、不修改文件；同一段对话内再次请教同一 AI 会延续上下文，传入 fresh=true 可开启新上下文。\n"
+                + "对方只读。同一段对话内使用相同工具、模型和思考深度会延续上下文，传入 fresh=true 可开启新上下文。\n"
                 + "当前可请教的 AI：\n" + String.Join("\n", lines)
                 + "\n标记“紧张”的 AI 额度已用 80% 以上，尽量减少调用或保持问题简短。";
             var schema = new Dictionary<string, object> {
@@ -200,6 +206,8 @@ public sealed class Peers : IDisposable {
                 { "properties", new Dictionary<string, object> {
                     { "tool", new Dictionary<string, object> { { "type", "string" }, { "enum", peers }, { "description", "要请教的 AI 工具名：" + String.Join(" / ", peers) } } },
                     { "question", new Dictionary<string, object> { { "type", "string" }, { "description", "具体问题、背景、涉及的文件路径及希望对方重点核验或拍板的点" } } },
+                    { "model", new { type = "string", description = ModelHelp } },
+                    { "effort", new { type = "string", description = EffortHelp } },
                     { "fresh", new Dictionary<string, object> { { "type", "boolean" }, { "description", "为 true 时不延续本次对话里与该 AI 之前的请教记录，另起一段新的只读上下文（默认 false）" } } } } },
                 { "required", new[] { "tool", "question" } },
                 { "additionalProperties", false } };
@@ -245,7 +253,16 @@ public sealed class Peers : IDisposable {
                 { "inputSchema", schema },
                 { "annotations", annotations } });
         }
-        if (CanDelegate(seat)) defs.AddRange(TaskToolDefinitions(AvailableTools()));
+        bool canDelegate = CanDelegate(seat);
+        if (canDelegate) defs.AddRange(TaskToolDefinitions(AvailableTools()));
+        if (canDelegate || peers.Length > 0) defs.Add(new {
+            name = ModelsToolName, description = "查看可用模型、工具默认模型及各模型支持的思考深度。",
+            inputSchema = new { type = "object", additionalProperties = false, properties = new {
+                tool = new { type = "string", @enum = canDelegate ? AvailableTools() : peers },
+                offset = new { type = "integer", minimum = 0, description = "结果分页时传入返回的 next_offset。" }
+            } },
+            annotations = new { title = "查看可用模型", readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = false }
+        });
         return defs.ToArray();
     }
 
@@ -261,7 +278,7 @@ public sealed class Peers : IDisposable {
                 string room = Teams.Room(windows);
                 if (room != "额度未知") quota = "；" + room + (room.EndsWith("紧张", StringComparison.Ordinal) ? "（非必要请勿调用）" : "");
             }
-            lines.Add("- " + tool + "（" + Tool.LabelOf(tool) + strength + quota + "）");
+            lines.Add("- " + tool + "（" + Tool.LabelOf(tool) + strength + quota + "）" + models.Summary(tool));
         }
         return lines;
     }
@@ -288,7 +305,8 @@ public sealed class Peers : IDisposable {
                     { "tool", new Dictionary<string, object> { { "type", "string" }, { "enum", tools }, { "description", "做这项子任务的 AI：" + String.Join(" / ", tools) } } },
                     { "task", text("string", "完整的任务说明：背景与已定约束、成品与范围（负责哪些文件、不碰哪些）、接口约定、已有线索、要交回的验收证据") },
                     { "title", text("string", "卡片上显示的简短标题，不超过 20 字") },
-                    { "model", text("string", "选填：该工具提供的模型名；省略用工具默认模型") },
+                    { "model", text("string", ModelHelp) },
+                    { "effort", text("string", EffortHelp) },
                     { "isolation", new Dictionary<string, object> { { "type", "string" }, { "enum", Delegations.Isolations }, { "description", "shared（默认）：在本项目目录里工作；worktree：在新的独立 Git 工作树里工作，改动不进主目录" } } } },
                     new[] { "tool", "task" }) },
                 { "annotations", marks("派出子任务", false, false) } },
@@ -324,7 +342,35 @@ public sealed class Peers : IDisposable {
         return new Dictionary<string, object> { { "ok", true }, { "text", said } };
     }
 
-    Dictionary<string, object> Ask(Seat seat, string peerTool, string question, bool fresh, CancellationToken cancel) {
+    Dictionary<string, object> ListModels(Seat seat, object args) {
+        string tool = Text(args, "tool").Trim().ToLowerInvariant();
+        var allowed = CanDelegate(seat) ? AvailableTools() : AvailablePeers(seat.CallerTool);
+        if (allowed.Length == 0 || (tool.Length > 0 && !allowed.Contains(tool))) return Fail("当前对话无法选择该工具");
+        int offset = 0;
+        if (At(args, "offset") != null && (!Int32.TryParse(Convert.ToString(At(args, "offset")), out offset) || offset < 0))
+            return Fail("offset 必须是非负整数");
+        var tools = tool.Length == 0 ? allowed : new[] { tool };
+        var page = new Dictionary<string, List<object>>();
+        int index = 0, bytes = 0, emitted = 0;
+        int limit = String.Equals(seat.CallerTool, "agy", StringComparison.OrdinalIgnoreCase) ? AgyMaxAnswerBytes : Int32.MaxValue;
+        foreach (string name in tools) {
+            models.Listed(6000, name);
+            page[name] = new List<object>();
+            foreach (var c in models.Cached(name)) {
+                if (index++ < offset) continue;
+                var row = new { id = c.Id, label = c.Label, is_default = c.IsDefault, efforts = c.Efforts, default_effort = c.DefaultEffort };
+                bytes += Encoding.UTF8.GetByteCount(json.Serialize(row)) + 1;
+                // Reserve space for the tool keys and continuation field; always emit at least one row to avoid stalled offsets.
+                if (emitted > 0 && bytes + 64 + tools.Sum(t => t.Length + 8) > limit)
+                    return new Dictionary<string, object> { { "ok", true }, { "text", json.Serialize(new { models = page, next_offset = index - 1 }) } };
+                page[name].Add(row);
+                emitted++;
+            }
+        }
+        return new Dictionary<string, object> { { "ok", true }, { "text", json.Serialize(new { models = page }) } };
+    }
+
+    Dictionary<string, object> Ask(Seat seat, string peerTool, string question, bool fresh, string model, string effort, CancellationToken cancel) {
         peerTool = (peerTool ?? "").Trim().ToLowerInvariant();
         question = (question ?? "").Trim();
         if (question.Length == 0) return Fail("请提供要请教的具体问题");
@@ -334,11 +380,15 @@ public sealed class Peers : IDisposable {
         if (peerTool == seat.CallerTool) return Fail("不能请教自己，请选择另一位 AI");
         string launcher = findTool(peerTool);
         if (String.IsNullOrEmpty(launcher)) return Fail("电脑上没有安装 " + kind.Label);
+        string label, error;
+        if (!models.Resolve(peerTool, model, out model, out label, out error) ||
+            !models.ResolveEffort(peerTool, model, effort, out effort, out error)) return Fail(error);
+        string key = peerTool + "|" + model + "|" + effort;
 
         Consultant consultant;
         lock (seat.Gate) {
             if (seat.Closed || disposed) return Fail("原对话已结束");
-            if (!seat.Consultants.TryGetValue(peerTool, out consultant)) seat.Consultants[peerTool] = consultant = new Consultant();
+            if (!seat.Consultants.TryGetValue(key, out consultant)) seat.Consultants[key] = consultant = new Consultant();
         }
 
         int effectiveTimeout = String.Equals(seat.CallerTool, "agy", StringComparison.OrdinalIgnoreCase)
@@ -353,7 +403,7 @@ public sealed class Peers : IDisposable {
             }
             if (consultant.Chat == null || consultant.Chat.Closed) {
                 consultant.Turns = 0;
-                try { consultant.Chat = OpenReadOnly(peerTool, launcher, seat.Folder); }
+                try { consultant.Chat = OpenReadOnly(peerTool, launcher, seat.Folder, model, effort); }
                 catch (Exception ex) { return Fail("未能启动 " + kind.Label + "：" + ex.Message); }
             }
             Chat chat = consultant.Chat;
@@ -418,8 +468,8 @@ public sealed class Peers : IDisposable {
 
     /// Opens a strictly read-only peer chat with no MCP server (preventing recursion) and automatic permission
     /// answers (allowing only read/search inspection, denying all edits, commands, plans, and user prompts).
-    Chat OpenReadOnly(string peerTool, string launcher, string folder) {
-        Chat chat = Chat.Open(peerTool, launcher, folder, "", false, "read", _ => { }, quotas, null);
+    Chat OpenReadOnly(string peerTool, string launcher, string folder, string model, string effort) {
+        Chat chat = Chat.Open(peerTool, launcher, folder, "", false, "read", _ => { }, quotas, null, model, effort);
         chat.AskedFor += (askId, kind, title, text) => {
             string decision = (title == "读取文件" || title == "搜索" || kind == "read" || kind == "search") ? "allow" : "deny";
             try { chat.Answer(askId, decision); } catch (Exception) { }
@@ -583,6 +633,8 @@ public sealed class Peers : IDisposable {
                     reply = new Dictionary<string, object> { { "ok", true }, { "tools", ToolDefinitions(seat) } };
                 } else if (op == "task") {
                     reply = TaskCall(seat, Text(req, "name"), At(req, "args") as Dictionary<string, object>);
+                } else if (op == "models") {
+                    reply = ListModels(seat, At(req, "args"));
                 } else if (op == "call" || op == "collab") {
                     // Watch for client disconnect (e.g. caller stopped/cancelled the MCP call) so the peer/confirmation stops too.
                     using (var stopWatch = new CancellationTokenSource()) {
@@ -591,7 +643,7 @@ public sealed class Peers : IDisposable {
                             if (!stopWatch.IsCancellationRequested && (t.IsFaulted || (!t.IsCanceled && t.Result == 0))) cancel.Cancel();
                         }, TaskContinuationOptions.ExecuteSynchronously);
                         reply = op == "call"
-                            ? Ask(seat, Text(req, "tool"), Text(req, "question"), true.Equals(At(req, "fresh")), cancel.Token)
+                            ? Ask(seat, Text(req, "tool"), Text(req, "question"), true.Equals(At(req, "fresh")), Text(req, "model"), Text(req, "effort"), cancel.Token)
                             : StartCollaboration(seat, At(req, "args") as Dictionary<string, object>, cancel.Token);
                         stopWatch.Cancel();
                     }
@@ -660,7 +712,7 @@ public sealed class Peers : IDisposable {
                 string raw;
                 bool useContentLength;
                 while (ReadMcpMessage(stdin, utf8, out raw, out useContentLength)) {
-                    raw = (raw ?? "").Trim();
+                    raw = (raw ?? "").Trim().TrimStart('\uFEFF');
                     if (raw.Length == 0) continue;
                     Dictionary<string, object> msg;
                     try { msg = ser.Deserialize<Dictionary<string, object>>(raw); }
@@ -711,9 +763,10 @@ public sealed class Peers : IDisposable {
                             ? new Dictionary<string, object> {
                                 { "op", "call" }, { "token", token },
                                 { "tool", Text(args, "tool") }, { "question", Text(args, "question") },
+                                { "model", Text(args, "model") }, { "effort", Text(args, "effort") },
                                 { "fresh", true.Equals(At(args, "fresh")) } }
                             : new Dictionary<string, object> {
-                                { "op", name == CollabToolName ? "collab" : "task" }, { "token", token }, { "name", name },
+                                { "op", name == CollabToolName ? "collab" : name == ModelsToolName ? "models" : "task" }, { "token", token }, { "name", name },
                                 { "args", args as Dictionary<string, object> ?? new Dictionary<string, object>() } };
                         string fallbackErr = name == ToolName ? "请教失败" : name == CollabToolName ? "开启协作失败" : "子任务操作失败";
                         Task.Run(() => {
@@ -744,7 +797,7 @@ public sealed class Peers : IDisposable {
         while (true) {
             string line = ReadAsciiOrUtf8Line(stdin, utf8);
             if (line == null) return false;
-            string trimmed = line.Trim();
+            string trimmed = line.Trim().TrimStart('\uFEFF');
             if (trimmed.Length == 0) continue;
             if (trimmed.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase) || trimmed.StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)) {
                 int contentLength = -1;
@@ -819,15 +872,18 @@ public sealed class Peers : IDisposable {
     /// The title of a step that calls one of this server's tools (`tool`, from OwnTool), and what it shows unfolded.
     public static string StepOf(string tool, object input, out string detail) {
         string task = Text(input, "task_id");
+        string model = Text(input, "model");
+        string selection = model.Length == 0 ? "" : " · " + model;
         switch (tool) {
-            case ToolName: detail = Text(input, "question"); return StepTitle(Text(input, "tool"), detail);
+            case ToolName: detail = Text(input, "question"); return StepTitle(Text(input, "tool"), detail, selection);
+            case ModelsToolName: detail = Text(input, "tool"); return "查看可用模型";
             case CollabToolName: detail = Text(input, "goal"); return CollabStepTitle(Text(input, "mode"), detail);
             case DelegateToolName: {
                 detail = Text(input, "task");
                 string title = Text(input, "title").Trim();
                 if (title.Length == 0) title = detail.Replace("\r\n", "\n").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
                 if (title.Length > 60) title = title.Substring(0, 60) + "…";
-                return "派给 " + Tool.LabelOf(Text(input, "tool")) + (title.Length > 0 ? "：" + title : "");
+                return "派给 " + Tool.LabelOf(Text(input, "tool")) + selection + (title.Length > 0 ? "：" + title : "");
             }
             case StatusToolName: detail = ""; return "查看子任务 " + task;
             case CancelToolName: detail = Text(input, "reason"); return "停止子任务 " + task;
@@ -836,11 +892,11 @@ public sealed class Peers : IDisposable {
         detail = ""; return tool;
     }
     /// Formats a step title for an `ask_ai` tool call across chat drivers.
-    public static string StepTitle(string peerTool, string question) {
+    public static string StepTitle(string peerTool, string question, string selection = "") {
         string who = String.IsNullOrEmpty(peerTool) ? "其他 AI" : Tool.LabelOf(peerTool);
         string first = (question ?? "").Replace("\r\n", "\n").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
         if (first.Length > 140) first = first.Substring(0, 140) + "…";
-        return "请教 " + who + (first.Length > 0 ? "：" + first : "");
+        return "请教 " + who + selection + (first.Length > 0 ? "：" + first : "");
     }
     /// Formats a step title for a `start_collaboration` tool call across chat drivers.
     public static string CollabStepTitle(string mode, string goal) {

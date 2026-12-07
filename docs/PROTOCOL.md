@@ -973,7 +973,7 @@ Structured `ask` events may include optional metadata fields computed by `Approv
 Failed `turn` events (`end: "failed"`) sanitize ANSI escape sequences and redact leaked bearer/API tokens via `TurnFailures.FormatTurnError`, and may carry optional `failure_kind` (`auth`, `quota`, `rate_limit`, `context_limit`, `model_unavailable`, `network`, `not_found`, `process_crash`) alongside an actionable Chinese recovery hint in `error`.
 
 On Windows (`agent-windows/Peers.cs`), a chat can consult another installed chat-capable AI in the same project
-mid-turn through a per-conversation local MCP server (`remote_ai`, tool `ask_ai(tool, question, fresh?)`) bridged by
+mid-turn through a per-conversation local MCP server (`remote_ai`, tool `ask_ai(tool, question, fresh?, model?, effort?)`) bridged by
 `RemoteCliAgent.exe --mcp <pipe> <token>` over a named pipe (`RemoteCli.peers.<hash>`). For standalone project chats
 not yet inside a collaboration task, `remote_ai` also exposes `start_collaboration(goal, mode?, context?, members?, reviewer?, rounds?, rules?)`
 (default `mode: "lead"`, `auto_roster: true`, `rounds: 0`): calling it displays a phone confirmation card via the chat's
@@ -992,21 +992,33 @@ CLI-level tool permission prompts for `ask_ai` and `start_collaboration` are aut
 own phone confirmation card) and shown as `step` items (`请教 <工具>：...` / `发起协作 · ...`). The consulted
 peer runs in `read` mode without MCP (preventing recursion), receives a compact read-only workspace snapshot on its first
 turn, automatically denies write/command permission prompts
-(allowing only read/search inspection on ACP), reuses its read-only session for follow-ups unless `fresh: true`, and is
+(allowing only read/search inspection on ACP), reuses its read-only session for the same tool, resolved model and effort unless `fresh: true`, and is
 disposed together with any temporary config file when the caller chat closes.
+
+On Windows, `ask_ai` and `delegate_task` advertise cached default and representative models in `tools/list`.
+Both accept a model ID, display name or family alias. For example, `astra` selects the newest Astra version
+in the tool's catalogue. An omitted model uses the CLI default. An unknown or ambiguous selection returns
+an error with candidate IDs. If the tool supplies no catalogue, a syntactically valid ID passes through.
+An explicit `effort` must match an advertised tier when the selected model lists its tiers.
+
+The read-only `list_models(tool?, offset?)` tool returns JSON text with a `models` object keyed by available
+tool. Each entry includes `id`, `label`, `is_default`, `efforts` and `default_effort`. An empty array means
+the tool has no known entries. For Antigravity callers a long catalogue is paginated within 8,600 UTF-8 bytes.
+Pass `next_offset` as `offset` with the same tool filter to read the next page.
 
 #### Tasks a conversation gives out (`delegate_task`)
 
 A conversation the phone runs (a chat with a terminal id, not one in read mode) is also offered four task tools by the
 same `remote_ai` server (`agent-windows/Delegations.cs`, `agent-linux/delegations.py`; capability `tasks`). A
-conversation that is itself such a task is offered `ask_ai` only, so work is given out one level deep.
+conversation that is itself such a task can consult peers (`ask_ai`, plus `list_models` on Windows), so work is given out one level deep.
 
 - `delegate_task(tool, task, title?, model?, isolation?)`: begins a new conversation of `tool` (any installed chat tool,
   the caller's own included) in the caller's folder, or with `isolation: "worktree"` in a new Git worktree of the project
   (`Worktrees.CreateSessionWorktree` on Windows, a detached worktree on Linux). Its permission mode is the caller's,
   never wider than `RemoteMaxMode`. Its first words are `【子任务】<caller> 在另一段对话里把这项工作派给你…` followed by
   `task` and how to report. The call returns at once: `已派出子任务 <id>（<tool> · <title>）` and the instruction not to
-  wait or poll. At most 6 tasks of one conversation run at once.
+  wait or poll. Windows also accepts `effort` and includes the selected model and effort in the confirmation.
+  At most 6 tasks of one conversation run at once.
 - `task_status(task_id)`: state and, once ended, the result (folded to 24,000 characters); marks it delivered.
 - `task_cancel(task_id, reason?)`: stops and closes the task's conversation; an ended task keeps its result.
 - `task_answer(task_id, answer)`: answers the question with choices a task asks, by the choice's number (from 1) or
@@ -1024,7 +1036,7 @@ What the phone sees:
 
 - The giver's stream carries a `task` event per change: `{"t": "task", "id": "task-<id>", "task_id", "tool", "title",
   "state": "running" | "waiting" | "completed" | "failed" | "cancelled", "terminal" (the task's conversation),
-  "started", "ended"?, "model"?, "error"?, "worktree"?, "branch"?, "question"? and "choices"? (while waiting),
+  "started", "ended"?, "model"?, "effort"? and "default_model"? (Windows, when the CLI default was requested and is known), "error"?, "worktree"?, "branch"?, "question"? and "choices"? (while waiting),
   "said"? (first line of the result)}`. The same `id` again updates the card in place.
 - The task's terminal in the list carries `parent` (the giver's terminal id) and `task` (the 8-hex id); the relay keeps
   both. The pages leave a task out of the lists while its giver is listed, unless it waits for a confirmation.
@@ -1099,7 +1111,8 @@ still appears once. With multiple owners, an idle session-level hook cannot over
 busy process; permission requests retain priority. Takeover or process termination is refused
 before killing any process when multiple verified owners exist. The wire schema is unchanged.
 
-`POST /api/terminal/agent`, a few times a second while something happens and about once a second otherwise:
+`POST /api/terminal/agent`, a few times a second while something happens, every 2.5 seconds otherwise, and every
+6 seconds while the relay says nobody looks:
 
 ```json
 {"info": {"instance": "<32 hex, new at each start>", "enabled": true, "tools": ["claude", "shell"], "workspaces": ["demo"],
@@ -1110,7 +1123,7 @@ before killing any process when multiple verified owners exist. The wire schema 
  "sessions": [...]}
 ```
 
-→ `{"operations": [{"id", "terminal", "action", ...}], "output_ack": {"<terminal>": 13}, "titles": {"<terminal>": "<name the owner gave>"}}`
+→ `{"operations": [{"id", "terminal", "action", ...}], "output_ack": {"<terminal>": 13}, "titles": {"<terminal>": "<name the owner gave>"}, "watching": true}`
 
 The computer keeps each piece of output until `output_ack` covers its `seq`, and reports each finished
 operation in `acks` until the relay stops sending it. It checks every operation itself: new tasks and file
@@ -1119,6 +1132,20 @@ working directory, including folders outside the project list. A conversation mu
 
 `POST /api/terminal/agent/pull` `{"instance": "...", "wait": 12}` is held by the relay until an operation is
 waiting and returns it at once, so a key press does not wait for the next report.
+→ `{"operations": [...], "watching": true}`
+
+`watching` (optional) says whether a phone, page or console looks at this computer's space: one has a terminal
+stream (`/api/terminal/stream`), terminal WebSocket (`/api/terminal/ws`) or RPC WebSocket (`/api/rpc/ws`) open, or
+sent a request to `/api/terminal`, `/api/files`, `/api/conversation`, `/api/organize`, `/api/computer`, `/api/work`
+or `/api/git` in the last 45 seconds (after a stream closes, too). The computer's own `/api/terminal/agent` and
+`/api/terminal/agent/pull` never count. When someone begins to look after nobody did, a held pull is answered at
+once with `{"operations": [], "watching": true}`, once for that moment: a pull that began after it waits as before.
+The Windows program then reads its conversation lists anew at once. While no relay it reaches says anyone looks,
+no terminal of the phone's runs and no outbox message, collaboration task or schedule due within two minutes waits,
+it reads the conversation lists of the tools once in five minutes instead of every 18 seconds, looks for the tools
+and their quotas once in five minutes instead of every 30 seconds, and reports every 6 seconds; a hook, an operation
+or someone looking wakes it at once. A relay that sends no `watching` (an earlier version) counts as looked at, and
+a computer that ignores the field works as before.
 
 An answer to `file_list`, `file_read`, `session_read` (the operation behind `/api/conversation`, with `session`,
 `tool` and `dir`) or one of the operations of `/api/computer` travels in `acks` as `{"id", "error", "result": {...}}`.

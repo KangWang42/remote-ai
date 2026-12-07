@@ -1,4 +1,6 @@
 import tempfile
+import threading
+import time
 import unittest
 
 import relay as tr
@@ -1115,7 +1117,7 @@ class TerminalRelayTests(unittest.TestCase):
         self.start()
         instance = self.info["instance"]
         self.relay.agent({"info": self.info, "terminals": [{"id": self.terminal, "state": "running"}]})  # reported just now
-        self.assertEqual(self.relay.pull({"instance": instance, "wait": 0}), {"operations": []})
+        self.assertEqual(self.relay.pull({"instance": instance, "wait": 0})["operations"], [])
         with self.assertRaises(RemoteError):
             self.relay.pull({"instance": "x"})
         answers = {}
@@ -1128,8 +1130,8 @@ class TerminalRelayTests(unittest.TestCase):
         self.assertEqual([(o["action"], o["data"], o["terminal"]) for o in answers["pull"]["operations"]], [("input", "x", self.terminal)])
         self.assertLess(time.monotonic() - began, 3)
         self.assertEqual(len(self.relay.agent({"info": self.info, "terminals": [{"id": self.terminal, "state": "running"}]})["operations"]), 1)
-        self.assertEqual(self.relay.pull({"instance": instance, "wait": 0}), {"operations": []})
-        self.assertEqual(self.relay.pull({"instance": "c" * 32, "wait": 0}), {"operations": []})
+        self.assertEqual(self.relay.pull({"instance": instance, "wait": 0})["operations"], [])
+        self.assertEqual(self.relay.pull({"instance": "c" * 32, "wait": 0})["operations"], [])
 
         reading = threading.Thread(target=lambda: answers.update(read=self.relay.overview(self.terminal, after=0, wait=10)))
         began = time.monotonic()
@@ -2159,6 +2161,150 @@ class TerminalRelayTests(unittest.TestCase):
                     {"action": "seen", "terminal": t1, "at": -1}, {"action": "seen", "terminal": t1, "extra": 1}):
             with self.assertRaises(RemoteError):
                 self.relay.command(dict(bad, id="7" * 32), now=2013)
+
+
+class WatchingTests(unittest.TestCase):
+    """Whether a phone, page or console looks: the computer reads its conversation lists often only while one does."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.relay = tr.Relay(self.temp.name + "/terminal.json")
+        self.info = {"instance": "b" * 32, "enabled": True, "tools": ["shell"], "workspaces": ["demo"]}
+
+    def test_nobody_looking_is_reported_to_the_computer(self):
+        self.assertIs(self.relay.agent({"info": self.info}, now=1000)["watching"], False)
+        self.assertIs(self.relay.pull({"instance": self.info["instance"], "wait": 0}, now=1000)["watching"], False)
+
+    def test_a_request_keeps_the_computer_reading_for_45_seconds(self):
+        self.relay.agent({"info": self.info}, now=1000)
+        self.relay.overview(now=2000)
+        self.assertIs(self.relay.agent({"info": self.info}, now=2001)["watching"], True)
+        self.assertIs(self.relay.agent({"info": self.info}, now=2045)["watching"], True)
+        self.assertIs(self.relay.agent({"info": self.info}, now=2045.5)["watching"], False)
+        with self.assertRaises(RemoteError):
+            self.relay.command({"action": "input", "id": "bad"}, now=3000)       # refused, but someone asked
+        self.assertIs(self.relay.agent({"info": self.info}, now=3010)["watching"], True)
+        self.assertIs(self.relay.agent({"info": self.info}, now=3046)["watching"], False)
+        # what the computer itself sends does not count as looking
+        self.relay.pull({"instance": self.info["instance"], "wait": 0}, now=4000)
+        self.assertIs(self.relay.agent({"info": self.info}, now=4000)["watching"], False)
+
+    def test_an_open_stream_counts_until_it_closes_and_45_seconds_after(self):
+        self.relay.enter_viewer(now=1000)
+        self.relay.enter_viewer(now=1001)
+        self.assertTrue(self.relay.is_watching(now=5000))
+        self.relay.leave_viewer(now=5000)
+        self.assertTrue(self.relay.is_watching(now=6000))       # the other one is still open
+        self.relay.leave_viewer(now=6000)
+        self.assertTrue(self.relay.is_watching(now=6045))
+        self.assertFalse(self.relay.is_watching(now=6046))
+        with self.relay.viewing():
+            self.assertTrue(self.relay.is_watching(now=time.time() + 1000))
+        self.assertFalse(self.relay.is_watching(now=time.time() + 46))
+        self.assertEqual(self.relay._viewers, 0)
+
+    def test_someone_beginning_to_look_answers_the_held_pull_once(self):
+        self.relay.agent({"info": self.info})
+        instance = self.info["instance"]
+        answers = {}
+        held = threading.Thread(target=lambda: answers.update(first=self.relay.pull({"instance": instance, "wait": 10})))
+        began = time.monotonic()
+        held.start()
+        time.sleep(0.2)
+        self.relay.note_viewer()
+        held.join(5)
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertEqual(answers["first"], {"operations": [], "watching": True})
+        # while someone keeps looking, a held pull waits as before: no answer for each request of the reader
+        held = threading.Thread(target=lambda: answers.update(second=self.relay.pull({"instance": instance, "wait": 1})))
+        began = time.monotonic()
+        held.start()
+        for _ in range(5):
+            time.sleep(0.1)
+            self.relay.note_viewer()
+            self.relay.enter_viewer()
+            self.relay.leave_viewer()
+        held.join(5)
+        self.assertGreaterEqual(time.monotonic() - began, 0.9)
+        self.assertEqual(answers["second"], {"operations": [], "watching": True})
+
+
+class WatchingServerTests(unittest.TestCase):
+    """The relay counts the streams and sockets of readers, and never the computer's own requests."""
+
+    def setUp(self):
+        import sys
+        from pathlib import Path
+        import server
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+        from tunnel_check import Client, operation
+        self.temp = tempfile.TemporaryDirectory()
+        self.server = server.make_server("127.0.0.1", 0, self.temp.name, str(Path(__file__).resolve().parents[1] / "web"), password="test-password-1234")
+        self.relay = self.server.space.relay
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.origin = "http://127.0.0.1:%d" % self.server.server_port
+        self.client = Client(self.origin, timeout=5)
+        self.client.call("/api/login", {"password": "test-password-1234"})
+        self.info = {"instance": "b" * 32, "enabled": True, "tools": ["shell"], "workspaces": ["demo"]}
+        self.relay.agent({"info": self.info})
+        start = operation("", "start", tool="shell", dir="demo")
+        self.terminal = self.relay.command(start)["terminal"]
+        self.live = {"info": self.info, "terminals": [{"id": self.terminal, "state": "running"}]}
+        self.relay.agent(dict(self.live, acks=[{"id": start["id"]}]))
+        self.relay._viewed = 0.0         # forget the setup's own request
+
+    def tearDown(self):
+        self.client.close()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(3)
+        self.temp.cleanup()
+
+    def until(self, check):
+        deadline = time.monotonic() + 5
+        while not check():
+            if time.monotonic() > deadline:
+                self.fail("the relay did not count the reader")
+            time.sleep(0.05)
+
+    def test_agent_requests_are_not_readers(self):
+        self.client.call("/api/terminal/agent", self.live)
+        self.client.call("/api/terminal/agent/pull", {"instance": self.info["instance"], "wait": 0})
+        self.assertFalse(self.relay.is_watching())
+        self.assertIs(self.client.call("/api/terminal/agent", self.live)["watching"], False)
+        self.client.call("/api/terminal", None)
+        self.assertIs(self.client.call("/api/terminal/agent", self.live)["watching"], True)
+
+    def test_sockets_and_streams_count_while_open(self):
+        from ws_client import Socket
+        later = lambda: time.time() + 46
+        for path in ("/api/terminal/ws?terminal=%s&after=0" % self.terminal, "/api/rpc/ws"):
+            with self.subTest(path=path):
+                ws = Socket(self.origin, path, self.client.cookie["Cookie"], timeout=3)
+                self.assertEqual(ws.status, 101)
+                self.until(lambda: self.relay._viewers == 1)
+                self.assertTrue(self.relay.is_watching(now=later()))
+                ws.close()
+                self.until(lambda: self.relay._viewers == 0)
+                self.assertFalse(self.relay.is_watching(now=later()))
+        import http.client
+        stream = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        stream.request("GET", "/api/terminal/stream?terminal=%s&after=0" % self.terminal, headers=dict(self.client.cookie))
+        reply = stream.getresponse()
+        self.assertEqual(reply.status, 200)
+        reply.readline()
+        self.until(lambda: self.relay._viewers == 1)
+        reply.close()
+        stream.close()
+        seq = 0
+        while self.relay._viewers:          # the stream notices the reader is gone when it next writes
+            seq += 1
+            self.assertLess(seq, 100)
+            self.relay.agent(dict(self.live, output=[{"terminal": self.terminal, "seq": seq, "data": "x"}]))
+            time.sleep(0.05)
+        self.assertFalse(self.relay.is_watching(now=later()))
 
 
 if __name__ == "__main__":

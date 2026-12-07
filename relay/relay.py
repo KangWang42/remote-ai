@@ -4,6 +4,7 @@ The computer makes outbound HTTPS requests. Operation IDs and output sequence nu
 make retrying a dropped response safe; input is never silently executed twice.
 """
 import collections
+import contextlib
 import base64
 import binascii
 import copy
@@ -46,6 +47,9 @@ def _lines(chunks):
 
 
 SAVE_SECONDS = 2
+# How long a phone, page or console counts as looking after its last request. The computer reads its conversation
+# lists often only while someone looks; a reader that opens again after this is answered at once (pull, watch_seq).
+WATCH_SECONDS = 45
 
 
 class _Operations(collections.OrderedDict):
@@ -659,6 +663,49 @@ class Relay:
         self.sidebar_feed = _rpc_v2.SidebarFeed()
         self.review_notes = _rpc_v2.ReviewNotesStore(os.path.join(os.path.dirname(os.path.abspath(path)), "review-notes.json"))
         self.e2ee = _rpc_v2.E2eeRelayBroker()
+        self._viewers = 0           # open streams and sockets of readers (SSE, terminal WS, RPC WS)
+        self._viewed = 0.0          # the time of a reader's last request, or of its last stream closing
+        self._watch_seq = 0         # counts the moments someone began to look after nobody did
+
+    def _watching(self, now):
+        """Whether a phone, page or console looks now. Called with self._lock held."""
+        return self._viewers > 0 or now - self._viewed <= WATCH_SECONDS
+
+    def is_watching(self, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            return self._watching(now)
+
+    def _seen(self, now, change):
+        """A reader asked something (change 0), opened a stream (1) or closed one (-1). Called with self._lock held.
+        When nobody looked before, the computer's held pull is answered at once, so it reads its lists anew."""
+        was = self._watching(now)
+        self._viewers = max(0, self._viewers + change)
+        self._viewed = now
+        if change >= 0 and not was:
+            self._watch_seq += 1
+            self._wake_ops()
+
+    def note_viewer(self, now=None):
+        with self._lock:
+            self._seen(time.time() if now is None else now, 0)
+
+    def enter_viewer(self, now=None):
+        with self._lock:
+            self._seen(time.time() if now is None else now, 1)
+
+    def leave_viewer(self, now=None):
+        with self._lock:
+            self._seen(time.time() if now is None else now, -1)
+
+    @contextlib.contextmanager
+    def viewing(self):
+        """Counts a reader's open stream or socket for as long as it lasts."""
+        self.enter_viewer()
+        try:
+            yield
+        finally:
+            self.leave_viewer()
 
     def _load_environment_id(self):
         try:
@@ -1091,6 +1138,7 @@ class Relay:
         """The list, or one terminal's output after `after`. With `wait`, an answer that has nothing new is held back
         until there is output or state changed, at most that many seconds. When `rev` matches the current list revision,
         an unchanged overview returns a tiny sentinel instead of resending full lists."""
+        self.note_viewer(now)
         deadline = time.monotonic() + min(max(wait, 0), 25)
         first = None
         while True:
@@ -1201,6 +1249,7 @@ class Relay:
 
     def command(self, payload, now=None):
         now = time.time() if now is None else now
+        self.note_viewer(now)
         if not isinstance(payload, dict):
             raise RemoteError("请求格式无效")
         op_id, action = payload.get("id"), payload.get("action")
@@ -1455,6 +1504,7 @@ class Relay:
         question on and holds the request until the answer is there. Nothing of it is written anywhere, and the answer
         is handed over once."""
         now = time.time() if now is None else now
+        self.note_viewer(now)
         if not isinstance(payload, dict):
             raise RemoteError("请求格式无效")
         op_id, action, folder, where = payload.get("id"), payload.get("action"), payload.get("dir"), payload.get("path", "")
@@ -1529,6 +1579,7 @@ class Relay:
         is written here. With one ("say", "answer"): a message for it, or the answer to what it asks, where a program
         has it open and its tool lets it be reached. The program is not taken from the computer by either."""
         now = time.time() if now is None else now
+        self.note_viewer(now)
         if not isinstance(payload, dict):
             raise RemoteError("请求格式无效")
         op_id, session, action = payload.get("id"), payload.get("session"), payload.get("action", "read")
@@ -1668,6 +1719,7 @@ class Relay:
         The relay only validates the target and bounded paging/settings fields.
         """
         now = time.time() if now is None else now
+        self.note_viewer(now)
         if not isinstance(payload, dict):
             raise RemoteError("请求格式无效")
         op_id, verb = payload.get("id"), payload.get("verb")
@@ -1774,6 +1826,7 @@ class Relay:
     def git(self, payload, now=None, wait=FILE_SECONDS):
         """Workspace Git status, on-demand per-file diff, commit/push, worktree management and checkpoints."""
         now = time.time() if now is None else now
+        self.note_viewer(now)
         if not isinstance(payload, dict):
             raise RemoteError("请求格式无效")
         op_id, action, folder = payload.get("id"), payload.get("action"), payload.get("dir", "")
@@ -1857,6 +1910,7 @@ class Relay:
         by. The program answers and decides; the relay checks the shape of the question, passes it on, holds the
         request until the answer is there and keeps nothing of it."""
         now = time.time() if now is None else now
+        self.note_viewer(now)
         if not isinstance(payload, dict):
             raise RemoteError("请求格式无效")
         op_id, action = payload.get("id"), payload.get("action")
@@ -1901,6 +1955,7 @@ class Relay:
         a hand-over says ("brief"), to be read first or to begin a new conversation with.
         The computer keeps and does all of it; the relay checks the question, passes it on and keeps nothing."""
         now = time.time() if now is None else now
+        self.note_viewer(now)
         if not isinstance(payload, dict):
             raise RemoteError("请求格式无效")
         op_id, action = payload.get("id"), payload.get("action")
@@ -2164,21 +2219,25 @@ class Relay:
 
     def pull(self, payload, now=None):
         """Held open by the computer: answers with the operations it has not been given yet, as soon as there is one.
-        They stay queued until the computer reports them done, so a lost answer is made up by its next report."""
+        They stay queued until the computer reports them done, so a lost answer is made up by its next report.
+        `watching` says whether someone looks; the answer also comes at once when someone begins to look while this
+        request is held, once for each such moment, so that the computer reads its conversation lists anew."""
         if not isinstance(payload, dict) or not isinstance(payload.get("instance"), str) or not _id.fullmatch(payload["instance"]):
             raise RemoteError("电脑实例编号无效")
         seconds = payload.get("wait", 12)
         deadline = time.monotonic() + (min(max(seconds, 0), 12) if type(seconds) in (int, float) else 12)
+        at = lambda: time.time() if now is None else now
         with self._ops_changed:
+            began = self._watch_seq
             while True:
                 fresh = [op for op in self._pending.queued.values() if not op.get("sent")] if payload["instance"] == self._device["instance"] else []
                 if fresh:
                     for op in fresh:
                         op["sent"] = True
-                    return {"operations": [{**op["payload"], "terminal": op["terminal"], "at": op["at"]} for op in fresh]}
+                    return {"operations": [{**op["payload"], "terminal": op["terminal"], "at": op["at"]} for op in fresh], "watching": self._watching(at())}
                 remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return {"operations": []}
+                if remaining <= 0 or self._watch_seq != began:
+                    return {"operations": [], "watching": self._watching(at())}
                 self._ops_changed.wait(min(remaining, 5))
 
     def agent(self, payload, now=None):
@@ -2432,4 +2491,5 @@ class Relay:
             ops = [{**op["payload"], "terminal": op["terminal"], "at": op["at"]} for op in self._pending.queued.values()]
             mine = [t for t in state["threads"].values() if t.get("instance") == instance]
             # The names the owner gave: the computer keeps them, so that another relay it turns to can show them too.
-            return {"operations": ops, "output_ack": {t["id"]: t["seq"] for t in mine}, "titles": {t["id"]: t["title"] for t in mine if t.get("renamed")}}
+            return {"operations": ops, "output_ack": {t["id"]: t["seq"] for t in mine}, "titles": {t["id"]: t["title"] for t in mine if t.get("renamed")},
+                    "watching": self._watching(now)}

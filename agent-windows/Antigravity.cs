@@ -422,8 +422,10 @@ public sealed class AgySessions {
             string home = String.IsNullOrWhiteSpace(homeOverride) ? Antigravity.Home : homeOverride;
             string folder = Path.Combine(home, "presence");
             if (!Directory.Exists(folder)) return fresh;
+            string[] files = Directory.GetFiles(folder, "*.lock");
+            if (files.Length == 0) return fresh;        // no process tree to read when no lock is there to be judged
             var parents = SessionOrigin.Parents();
-            foreach (string path in Directory.GetFiles(folder, "*.lock")) {
+            foreach (string path in files) {
                 string id = Path.GetFileNameWithoutExtension(path);
                 if (SessionLocks.IsUuid(id)) fresh[id] = Inspect(id, parents, home);
             }
@@ -457,7 +459,7 @@ public sealed class AgySessions {
     public Owner Get(string id) {
         lock (gate) {
             Owner owner;
-            if (cached != null && cached.TryGetValue(id, out owner)) return owner;
+            if (cached != null) return cached.TryGetValue(id, out owner) ? owner : new Owner { Known = true, Host = "", Reason = "" };
             return new Owner { Known = !File.Exists(LockPath(id)), Reason = "正在确认电脑会话的归属，请稍后刷新" };
         }
     }

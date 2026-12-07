@@ -44,6 +44,9 @@ public sealed class RelayLink : IDisposable {
     string sentSessions = "";
     DateTime sessionsSent = DateTime.MinValue;
     bool disposed;
+    // Whether someone looks at this relay (its answers say "watching"); a relay that never says is taken to have someone.
+    bool watchingKnown;
+    bool watching = true;
 
     public bool IsValid { get { return ValidOrigin.IsMatch(Origin) && Password.Length > 0; } }
     public bool AcceptsGzip { get { return acceptsGzip; } set { acceptsGzip = value; } }
@@ -51,6 +54,32 @@ public sealed class RelayLink : IDisposable {
     public bool Active { get { return !disposed && !cancel.IsCancellationRequested; } }
     public HttpClient Client { get { lock (stateGate) return client; } }
     public DateTime LastSuccessUtc { get { lock (stateGate) return lastSuccessUtc; } }
+
+    public bool WatchingKnown { get { lock (stateGate) return watchingKnown; } }
+    public bool Watching { get { lock (stateGate) return watching; } }
+
+    /// Notes what the relay said of its readers; true when someone began to look after nobody did.
+    public bool NoteWatching(bool now) {
+        lock (stateGate) {
+            bool began = now && watchingKnown && !watching;
+            watchingKnown = true;
+            watching = now;
+            return began;
+        }
+    }
+
+    public static bool AnyWatching(IEnumerable<RelayLink> links) { return AnyWatching(links, DateTime.UtcNow); }
+
+    /// Whether anyone looks through any of these links: false without a link that works now; a relay that does not
+    /// say (an earlier version) counts as having someone.
+    public static bool AnyWatching(IEnumerable<RelayLink> links, DateTime nowUtc) {
+        if (links == null) return false;
+        foreach (var link in links) {
+            if (link == null || !link.Active || !link.RecentlyHealthy(nowUtc)) continue;
+            lock (link.stateGate) if (!link.watchingKnown || link.watching) return true;
+        }
+        return false;
+    }
 
     public bool RecentlyHealthy(DateTime nowUtc, int windowSeconds = 25) {
         lock (stateGate) return lastSuccessUtc != DateTime.MinValue && (nowUtc - lastSuccessUtc).TotalSeconds <= windowSeconds;
@@ -113,7 +142,10 @@ public sealed class RelayLink : IDisposable {
     }
 
     public bool NeedsSessions(string serialized, DateTime nowUtc) {
-        lock (stateGate) return serialized != sentSessions || nowUtc - sessionsSent > TimeSpan.FromSeconds(10);
+        lock (stateGate) {
+            int resendSeconds = watchingKnown && !watching ? 60 : 10;
+            return serialized != sentSessions || nowUtc - sessionsSent > TimeSpan.FromSeconds(resendSeconds);
+        }
     }
 
     public void MarkSessionsSent(string serialized, DateTime nowUtc) {

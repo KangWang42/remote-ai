@@ -167,7 +167,8 @@ internal sealed class TranscriptDirectories : IDisposable {
     readonly Dictionary<string, Bucket> buckets = new Dictionary<string, Bucket>(StringComparer.OrdinalIgnoreCase);
     FileSystemWatcher watcher;
     volatile bool watcherFailed;
-    internal TranscriptDirectories(string pattern) { this.pattern = pattern; }
+    readonly Action changed;          // told of each transcript written, created or removed (may be null)
+    internal TranscriptDirectories(string pattern, Action changed = null) { this.pattern = pattern; this.changed = changed; }
     internal void Watch(string root) {
         if (!watcherFailed && watcher != null && Directory.Exists(root) && String.Equals(watcher.Path, root, StringComparison.OrdinalIgnoreCase)) return;
         Dispose();
@@ -186,7 +187,10 @@ internal sealed class TranscriptDirectories : IDisposable {
         } catch (IOException) { Dispose(); } catch (UnauthorizedAccessException) { Dispose(); } catch (ArgumentException) { Dispose(); }
     }
     void Changed(object sender, FileSystemEventArgs e) {
-        if (e.ChangeType != WatcherChangeTypes.Changed || e.FullPath.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)) Invalidate(e.FullPath);
+        if (e.ChangeType != WatcherChangeTypes.Changed || e.FullPath.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)) {
+            Invalidate(e.FullPath);
+            if (changed != null && e.FullPath.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)) changed();
+        }
     }
     void Invalidate(string path) {
         lock (buckets) { buckets.Remove(Path.GetDirectoryName(path)); buckets.Remove(path); }
@@ -256,6 +260,8 @@ public sealed class TerminalAgent {
         dataDir = dataFolder ?? DefaultData;
         BotMemory = new BotMemory(Path.Combine(dataDir, "memory"));
         EnvironmentId = EnvironmentIdentity.LoadOrCreate(dataDir);
+        claudeDirectories = new TranscriptDirectories("*.jsonl", TranscriptChanged);
+        codexDirectories = new TranscriptDirectories("rollout-*.jsonl", TranscriptChanged);
         AgyDesktopClient = agyDesktopClient ?? new AntigravityDesktopClient();
         AgyDesktop = new AntigravityDesktopSessions(AgyDesktopClient);
         AgyDesktop.Changed += () => { sessionsDirty = true; Wake(); };
@@ -264,24 +270,24 @@ public sealed class TerminalAgent {
         NativeDesktop = new CodexDesktopSessions(OpenDesktopConversation);
         NativeDesktop.Changed += () => { sessionsDirty = true; Wake(); };
         Quotas = new Quotas(dataDir);
-        Delegations = new Delegations(new Delegations.Hands {
-            Begin = BeginTask, StateOf = StateOf, Say = SayToMember, Stop = StopMember, Close = CloseMember, Answer = AnswerIn, Card = CardIn });
-        Delegations.Changed += () => { soon = true; Wake(); };
-        Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), FindTool, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
-            CanPromote = CanPromoteTerminal,
-            Confirm = ConfirmInTerminal,
-            Promote = PromoteFromMcp
-        }, Delegations);
-        Reach = new Reach(RemoteCli.Reach.PipeName(dataDir), null, KeptForPhone, InOwnTerminal, new Outbox(Path.Combine(dataDir, "outbox"))); Reach.Changed += RequestScan; Reach.Outbox.Changed += () => { sessionsDirty = true; Wake(); };
-        Stats = new Stats(() => ClaudeSessions.Home, () => CodexSessions.Home, () => Antigravity.Home, Path.Combine(dataDir, "stats-ledger.json"));
-        Schedules = new Schedules(Path.Combine(dataDir, "schedules.json"));
-        Chains = new Chains(Path.Combine(dataDir, "chains.json"));
-        Worktrees = new Worktrees(Path.Combine(dataDir, "worktrees"));
         Models = new Models(FindTool, (tool, launcher, ms) => {
             string scratch = Path.Combine(dataDir, "models");
             Directory.CreateDirectory(scratch);
             return Chat.ListModels(tool, launcher, scratch, ms);
         });
+        Delegations = new Delegations(new Delegations.Hands {
+            Models = Models, Begin = BeginTask, StateOf = StateOf, Say = SayToMember, Stop = StopMember, Close = CloseMember, Answer = AnswerIn, Card = CardIn });
+        Delegations.Changed += () => { soon = true; Wake(); };
+        Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), FindTool, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
+            CanPromote = CanPromoteTerminal,
+            Confirm = ConfirmInTerminal,
+            Promote = PromoteFromMcp
+        }, Delegations, Models);
+        Reach = new Reach(RemoteCli.Reach.PipeName(dataDir), null, KeptForPhone, InOwnTerminal, new Outbox(Path.Combine(dataDir, "outbox"))); Reach.Changed += RequestScan; Reach.Outbox.Changed += () => { sessionsDirty = true; Wake(); };
+        Stats = new Stats(() => ClaudeSessions.Home, () => CodexSessions.Home, () => Antigravity.Home, Path.Combine(dataDir, "stats-ledger.json"));
+        Schedules = new Schedules(Path.Combine(dataDir, "schedules.json"));
+        Chains = new Chains(Path.Combine(dataDir, "chains.json"));
+        Worktrees = new Worktrees(Path.Combine(dataDir, "worktrees"));
         Teams = new Teams(Path.Combine(dataDir, "teams.dat"), new Teams.Hands {
             Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, ReadAttachment = ReadQueuedAttachment,
             Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, Available = AvailableChatTools,
@@ -837,7 +843,7 @@ public sealed class TerminalAgent {
             if (!terminals.TryGetValue(one.Parent, out parent) || parent.Pty.Closed || parent.Chat == null) throw new InvalidOperationException("原对话已结束");
             RequireTerminalSlot();
             string mode = ClampMode(parent.Mode, Get(prefs, "RemoteMaxMode"));
-            var live = new LiveTerminal { Id = Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = parent.Dir, Folder = parent.Folder, Model = one.Model, Mode = mode, Title = one.Title };
+            var live = new LiveTerminal { Id = Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = parent.Dir, Folder = parent.Folder, Model = one.Model, Effort = one.Effort, Mode = mode, Title = one.Title };
             if (one.Worktree) {
                 if (parent.Dir.Length == 0 || !dirs.ContainsKey(parent.Dir)) throw new ArgumentException("这段对话不在项目里，不能用独立工作树");
                 var made = Worktrees.CreateSessionWorktree(dirs[parent.Dir], live.Id.Substring(0, 12));
@@ -845,7 +851,8 @@ public sealed class TerminalAgent {
             } else { live.WorktreeId = parent.WorktreeId; live.WorktreePath = parent.WorktreePath; live.Branch = parent.Branch; }
             string place = Place(live, dirs);
             if (place == null || !Directory.Exists(place)) throw new InvalidOperationException("原对话的文件夹已不存在");
-            live.Pty = Chat.Open(one.Tool, launcher, place, "", false, mode, Emitted(live), Quotas, Peers.Offer(one.Tool, place, live.Id, live.Dir, true), one.Model, "");
+            live.Pty = Chat.Open(one.Tool, launcher, place, "", false, mode, Emitted(live), Quotas, Peers.Offer(one.Tool, place, live.Id, live.Dir, true), one.Model, one.Effort);
+            live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             terminals[live.Id] = live;
             live.Chat.Say(one.Words, null);
@@ -1360,8 +1367,7 @@ public sealed class TerminalAgent {
     sealed class TitleCache { public long Stamp, Length; public string Title, Same, Kind; public bool Named; }
     readonly RecentEntries<string> codexFiles = new RecentEntries<string>(3000);
     readonly RecentEntries<TitleCache> titles = new RecentEntries<TitleCache>(600);
-    readonly TranscriptDirectories claudeDirectories = new TranscriptDirectories("*.jsonl");
-    readonly TranscriptDirectories codexDirectories = new TranscriptDirectories("rollout-*.jsonl");
+    readonly TranscriptDirectories claudeDirectories, codexDirectories;
     readonly CodexSessions codexSessions = new CodexSessions();
     readonly AgySessions agySessions = new AgySessions();
     readonly Antigravity.SummaryCache agySummaries = new Antigravity.SummaryCache();
@@ -1395,8 +1401,41 @@ public sealed class TerminalAgent {
     internal static int ScanSeconds(bool hasTerminal, DateTime now, DateTime activity, DateTime input) {
         return hasTerminal || now - activity < TimeSpan.FromSeconds(20) || now - input < TimeSpan.FromSeconds(20) ? 5 : 18;
     }
-    internal static bool CheckListed(bool dirty, bool stateChanged, TimeSpan elapsed) {
-        return dirty || stateChanged || elapsed >= TimeSpan.FromSeconds(10);
+    // Nobody looks, no terminal of the phone's runs and nothing waits: the conversation lists are read once in this
+    // long, and at once when someone begins to look, a hook reports or the phone asks something.
+    internal const int IdleScanSeconds = 300, IdleToolSeconds = 300;
+    /// Whether to read the conversation lists now. `busy`: someone looks, a terminal runs, the computer was used in
+    /// the last moments or work waits on what the lists say; then at `next`. Otherwise only once `IdleScanSeconds`
+    /// have passed since `last`, or where a reading was asked for at once (`next` cleared).
+    internal static bool ScanDue(bool busy, DateTime now, DateTime next, DateTime last) {
+        if (now < next) return false;
+        return busy || next == DateTime.MinValue || now - last >= TimeSpan.FromSeconds(IdleScanSeconds);
+    }
+    /// How long the program and quota checks wait: as before while someone looks or a terminal runs, longer otherwise.
+    internal static int ToolSeconds(bool busy, DateTime checkedAt) {
+        return busy || checkedAt == DateTime.MinValue ? 30 : IdleToolSeconds;
+    }
+    /// Pause between reports to a relay. A relay that says nobody looks (`idle`) hears from the computer every 6
+    /// seconds, well within the 15 it counts the computer online; any operation, output or change wakes it at once.
+    internal static int ReportPause(bool ok, bool soon, bool recent, bool hasTerminal, bool idle) {
+        return !ok ? 1000 : soon ? 25 : recent ? 250 : hasTerminal ? 900 : idle ? 6000 : 2500;
+    }
+    /// Pause between looks at the terminals and the relays' operations; `idle` as in ReportPause.
+    internal static int TickPause(bool soon, bool recent, bool hasTerminal, bool idle) {
+        return soon ? 20 : recent ? 250 : hasTerminal ? 700 : idle ? 5000 : 2000;
+    }
+    volatile bool watching;             // someone looks through one of the relays (RelayLink.AnyWatching)
+    volatile bool pendingWork;          // work waits on the conversation lists (outbox, collaboration, schedules)
+    bool teamsRunning;
+    int transcriptsChanged;
+    void TranscriptChanged() { Interlocked.Exchange(ref transcriptsChanged, 1); }
+    /// A relay said someone began to look: the lists the phone sees are read anew at once.
+    void NoteWatching(RelayLink link, Dictionary<string, object> result) {
+        object said;
+        if (result != null && result.TryGetValue("watching", out said) && said is bool && link.NoteWatching((bool)said)) RequestScan();
+    }
+    internal static bool CheckListed(bool dirty, bool stateChanged, TimeSpan elapsed, bool idle = false) {
+        return dirty || stateChanged || elapsed >= TimeSpan.FromSeconds(idle ? 60 : 10);
     }
     volatile bool sessionsDirty = true;
     readonly object prefsGate = new object();
@@ -2964,6 +3003,7 @@ public sealed class TerminalAgent {
                             if (a.Remove("result") && Convert.ToString(a["error"]).Length == 0) a["error"] = "电脑的回答没有送到，请重试";
                         }
                         if (listing) link.MarkSessionsSent(snap.ListedText, DateTime.UtcNow);
+                        NoteWatching(link, result);
                         var ack = result != null && result.ContainsKey("output_ack") ? result["output_ack"] as Dictionary<string, object> : null;
                         if (ack != null) link.NoteOutputAck(ack);
                         var named = result != null && result.ContainsKey("titles") ? result["titles"] as Dictionary<string, object> : null;
@@ -3034,6 +3074,7 @@ public sealed class TerminalAgent {
         object[] listed;
         string listedText;
         DateTime nowUtc = DateTime.UtcNow;
+        bool wakeLinks = false;
         lock (work) {
             if (returning != null) { var back = returning; returning = null; foreach (var kept in back) { try { Return(kept, prefs); } catch { } } nextScan = DateTime.UtcNow.AddSeconds(3); }
             bool enabled = Get(prefs, "RemoteEnabled") == "True";
@@ -3048,7 +3089,18 @@ public sealed class TerminalAgent {
             if (Interlocked.Exchange(ref scanRequested, 0) != 0) { nextScan = DateTime.MinValue; lastActivity = nowUtc; }
             int scanSeconds = ScanSeconds(hasRunningTerminal, nowUtc, lastActivity, lastInput);
             if (scanSeconds == 5 && nextScan > lastScan.AddSeconds(5)) nextScan = lastScan.AddSeconds(5);
-            if (scanning == 0 && nowUtc >= nextScan && (nowUtc - lastInput > TimeSpan.FromSeconds(2) || nowUtc - lastScan > TimeSpan.FromSeconds(20))) {
+            // Read the lists often only while someone looks or something depends on them (T3 Code and Orca do the same):
+            // what is written meanwhile at the computer is read when someone looks again.
+            bool lookedBefore = watching;
+            watching = RelayLink.AnyWatching(currentLinks, nowUtc);
+            long nowMs = Milliseconds(nowUtc);
+            pendingWork = lastScan == DateTime.MinValue || Reach.Outbox.Pending().Length > 0 || teamsRunning
+                || Schedules.All().Any(due => due.On && due.Next > 0 && due.Next - nowMs < 120000);
+            bool busy = watching || pendingWork || hasRunningTerminal || scanSeconds == 5;
+            if (watching && !lookedBefore && nowUtc - lastScan > TimeSpan.FromSeconds(5)) nextScan = DateTime.MinValue;
+            // a transcript written while someone looks: read within moments, not at the next 18-second turn
+            if (watching && Interlocked.Exchange(ref transcriptsChanged, 0) != 0 && nextScan > lastScan.AddSeconds(5)) nextScan = lastScan.AddSeconds(5);
+            if (scanning == 0 && ScanDue(busy, nowUtc, nextScan, lastScan) && (nowUtc - lastInput > TimeSpan.FromSeconds(2) || nowUtc - lastScan > TimeSpan.FromSeconds(20))) {
                 nextScan = nowUtc.AddSeconds(scanSeconds); lastScan = nowUtc;
                 if (!enabled) { sessions = new List<SessionInfo>(); candidates = new List<Dictionary<string, object>>(); sessionsDirty = true; }
                 else if (Interlocked.CompareExchange(ref scanning, 1, 0) == 0) {
@@ -3056,7 +3108,7 @@ public sealed class TerminalAgent {
                     Task.Run(() => { try { lock (scanGate) ScanAll(allowed, runningTerms, false); Recover(); } catch { } finally { sessionsDirty = true; Interlocked.Exchange(ref scanning, 0); Wake(); } });
                 }
             }
-            if (DateTime.UtcNow - toolsAt > TimeSpan.FromSeconds(30)) {
+            if (DateTime.UtcNow - toolsAt > TimeSpan.FromSeconds(ToolSeconds(watching || hasRunningTerminal, toolsAt))) {
                 tools = Tool.All.Select(t => t.Name).Where(t => FindTool(t) != null).ToArray();
                 externalAgy = enabled ? Antigravity.ExternalStarts(FindTool("agy"), terminals.Values.Where(t => !t.Pty.Closed).Select(t => t.Pty.Id).ToArray(), agySessions.LivePids()) : new long[0];
                 toolsAt = DateTime.UtcNow;
@@ -3107,6 +3159,8 @@ public sealed class TerminalAgent {
             Delegations.Sweep();
             lock (gate) foreach (var t in terminals.Values) Seal(t);
             var advertisedRoutes = enabled && RoutesProvider != null ? RoutesProvider().Select(r => r.ToWire()).ToArray() : new object[0];
+            var teamCards = enabled ? Teams.Cards(term => { LiveTerminal one; return terminals.TryGetValue(term, out one) && one.Status == "confirm"; }) : new Dictionary<string, object>[0];
+            teamsRunning = teamCards.Any(card => Equals(card["state"], "running"));
             info = new {
                 instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools,
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
@@ -3120,7 +3174,7 @@ public sealed class TerminalAgent {
                 projects = settings.Select(d => Project(d.Key, d.Value, true, true))
                     .Concat(own.Where(p => !settings.ContainsKey(p.Key)).Select(p => Project(p.Key, p.Value, false, allowed.ContainsKey(p.Key)))).ToArray(),
                 candidates = candidates.ToArray(), quotas = enabled ? Quotas.Report() : new object[0],
-                team_cards = enabled ? Teams.Cards(term => { LiveTerminal one; return terminals.TryGetValue(term, out one) && one.Status == "confirm"; }) : new Dictionary<string, object>[0],
+                team_cards = teamCards,
                 routes = advertisedRoutes
             };
             terminalList = terminals.Values.Concat(ended).Select(t => (object)new {
@@ -3136,7 +3190,7 @@ public sealed class TerminalAgent {
                 team = t.Chat != null ? Teams.TeamOf(t.Id, t.Tool, t.Session) : "",
                 parent = TaskOf(t.Id, "parent"), task = TaskOf(t.Id, "id")
             }).ToArray();
-            bool needCheck = CheckListed(sessionsDirty, terminalChanged, nowUtc - sessionsChecked);
+            bool needCheck = CheckListed(sessionsDirty, terminalChanged, nowUtc - sessionsChecked, !watching && !hasRunningTerminal);
             if (needCheck) {
                 sessionsDirty = false; sessionsChecked = nowUtc;
                 cachedListed = sessions.Select(Listed).Cast<object>().ToArray();
@@ -3144,11 +3198,12 @@ public sealed class TerminalAgent {
             }
             listed = cachedListed;
             listedText = cachedListedText;
+            wakeLinks = latestSnapshot == null || soon || terminalChanged || needCheck;
         }
         latestSnapshot = new LinkSnapshot {
             Prefs = prefs, Info = info, TerminalList = terminalList, Listed = listed, ListedText = listedText, At = nowUtc
         };
-        foreach (var link in currentLinks) link.WakeReport();
+        if (wakeLinks) foreach (var link in currentLinks) link.WakeReport();
         return Task.FromResult(0);
     }
 
@@ -3167,7 +3222,7 @@ public sealed class TerminalAgent {
                 if (snap != null) ok = await ReportLinkAsync(link, snap, linkJson).ConfigureAwait(false);
             } catch { }
             if (!link.Active) break;
-            int pause = !ok ? 1000 : soon ? 25 : DateTime.UtcNow - lastActivity < TimeSpan.FromSeconds(20) ? 250 : hasRunningTerminal ? 900 : 2500;
+            int pause = ReportPause(ok, soon, DateTime.UtcNow - lastActivity < TimeSpan.FromSeconds(20), hasRunningTerminal, link.WatchingKnown && !link.Watching);
             bool woken = await link.WaitReportAsync(pause).ConfigureAwait(false);
             if (woken && DateTime.UtcNow - lastInput > TimeSpan.FromMilliseconds(150)) {
                 try { await Task.Delay(12, link.Token).ConfigureAwait(false); } catch { break; }
@@ -3194,6 +3249,7 @@ public sealed class TerminalAgent {
                         } else if (response.IsSuccessStatusCode) {
                             var result = reader.Deserialize<Dictionary<string, object>>(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
                             waiting = true;
+                            NoteWatching(link, result);
                             var operations = List(result, "operations").OfType<Dictionary<string, object>>().ToArray();
                             if (operations.Length > 0) {
                                 brought = true;
@@ -3223,7 +3279,7 @@ public sealed class TerminalAgent {
         foreach (var link in ActiveLinks()) StartLinkWorkers(link);
         for (;;) {
             try { await Tick(); } catch { /* Retry network and login failures without logging credentials or terminal input. */ }
-            int pause = soon ? 20 : DateTime.UtcNow - lastActivity < TimeSpan.FromSeconds(20) ? 250 : hasRunningTerminal ? 700 : 2000;
+            int pause = TickPause(soon, DateTime.UtcNow - lastActivity < TimeSpan.FromSeconds(20), hasRunningTerminal, !watching && !pendingWork);
             soon = false;
             bool woken = false, failed = false;
             try { woken = await wake.WaitAsync(pause); } catch { failed = true; }

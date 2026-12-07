@@ -40,6 +40,13 @@ public static class PeersCheck {
         return String.Join("\n", parts);
     }
 
+    static string Call(Process bridge, string name, object arguments) {
+        bool error;
+        string text = CallText(Rpc(bridge, new { jsonrpc = "2.0", id = 42, method = "tools/call", @params = new { name, arguments } }), out error);
+        Require(!error, name + ": " + text);
+        return text;
+    }
+
     public static int Main(string[] args) {
         // When launched by tests or drivers as the MCP stdio bridge:
         if (args.Length == 3 && args[0] == Peers.Flag) return Peers.Bridge(args[1], args[2]);
@@ -58,7 +65,14 @@ public static class PeersCheck {
 
         string pipe = Peers.PipeName(root);
         string mcpDir = Path.Combine(root, "mcp");
-        using (var peers = new Peers(pipe, t => launchers.ContainsKey(t) ? launchers[t] : null, quotas, mcpDir, selfExe, 20)) {
+        var models = new Models(t => null, null);
+        models.RecordLive("codex", new[] {
+            new Models.Choice { Id = "gpt-6.1-sol", IsDefault = true, Label = "GPT-6.1 Sol", DefaultEffort = "medium", Efforts = new[] { "medium" } },
+            new Models.Choice { Id = "gpt-6.2-astra", Label = "GPT-6.2 Astra", Efforts = new[] { "high", "low" } }
+        });
+        string driverLog = Path.Combine(root, "codex.jsonl");
+        Environment.SetEnvironmentVariable("STANDIN_CODEX_LOG", driverLog);
+        using (var peers = new Peers(pipe, t => launchers.ContainsKey(t) ? launchers[t] : null, quotas, mcpDir, selfExe, 20, models: models)) {
             // 1. Offer a seat for Claude Code, verify temp MCP config file and bridge handshake
             var seat = peers.Offer("claude", workDir);
             Require(seat != null, "seat offered");
@@ -80,16 +94,22 @@ public static class PeersCheck {
                     var init = Rpc(bridge, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 1 }, { "method", "initialize" }, { "params", new Dictionary<string, object> { { "protocolVersion", "2025-11-25" } } } });
                     Require(Text(At(init, "result"), "protocolVersion") == "2025-11-25", "protocolVersion echoed");
 
-                    // notifications/initialized (no response expected) + ping
-                    byte[] notif = new UTF8Encoding(false).GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
+                    // notifications/initialized (no response expected) + ping (including leading UTF-8 BOM tolerance)
+                    byte[] notif = new UTF8Encoding(false).GetBytes("\uFEFF{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n\uFEFF{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
                     bridge.StandardInput.BaseStream.Write(notif, 0, notif.Length); bridge.StandardInput.BaseStream.Flush();
-                    var pong = Rpc(bridge, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 2 }, { "method", "ping" } });
-                    Require(At(pong, "result") != null, "ping answered after notification");
+                    var pong = Json.Deserialize<Dictionary<string, object>>(bridge.StandardOutput.ReadLine());
+                    Require(At(pong, "result") != null, "ping answered after notification and leading UTF-8 BOM");
 
                     // tools/list: excludes caller ("claude"), includes codex & agy with quota hints & readOnlyHint
                     var list = Rpc(bridge, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 3 }, { "method", "tools/list" } });
                     var tools = (At(At(list, "result"), "tools") as IEnumerable).Cast<object>().ToList();
-                    Require(tools.Count == 1 && Text(tools[0], "name") == Peers.ToolName, "ask_ai listed");
+                    Require(tools.Count == 2 && Text(tools[0], "name") == Peers.ToolName && Text(tools[1], "name") == Peers.ModelsToolName, "ask_ai and list_models listed");
+                    Require(true.Equals(At(At(tools[1], "annotations"), "idempotentHint")) && true.Equals(At(At(tools[1], "annotations"), "readOnlyHint")), "read-only catalogue");
+                    var catalogue = Json.DeserializeObject(Call(bridge, "list_models", new { tool = "codex" }));
+                    var choices = ((IEnumerable)At(At(catalogue, "models"), "codex")).Cast<object>().ToArray();
+                    Require(choices.Length == 2 && Text(choices[0], "id") == "gpt-6.1-sol" && true.Equals(At(choices[0], "is_default"))
+                        && Text(choices[0], "default_effort") == "medium" && Text(choices[1], "label") == "GPT-6.2 Astra"
+                        && ((IEnumerable)At(choices[1], "efforts")).Cast<string>().SequenceEqual(new[] { "high", "low" }), "catalogue contents");
                     string desc = Text(tools[0], "description");
                     Require(desc.Contains("codex") && desc.Contains("agy") && !desc.Contains("- claude"), "peers list excludes caller: " + desc);
                     Require(desc.Contains("已用 15%") && desc.Contains("已用 92%") && desc.Contains("紧张"), "quota & tight hint included: " + desc);
@@ -111,6 +131,12 @@ public static class PeersCheck {
                     // tools/call: fresh=true starts a fresh codex session (back to turn 1)
                     string r3 = CallText(Rpc(bridge, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 7 }, { "method", "tools/call" }, { "params", new Dictionary<string, object> { { "name", "ask_ai" }, { "arguments", new Dictionary<string, object> { { "tool", "codex" }, { "question", "全新问题" }, { "fresh", true } } } } } }), out isErr);
                     Require(!isErr && r3.Contains("第 1 轮"), "codex fresh session reset: " + r3);
+                    foreach (var selection in new[] { new { model = "astra", effort = "high", turn = 1 }, new { model = "gpt-6.2-astra", effort = "high", turn = 2 }, new { model = "astra", effort = "low", turn = 1 } }) {
+                        string answer = Call(bridge, "ask_ai", new { tool = "codex", question = "检查模型", selection.model, selection.effort });
+                        Require(answer.Contains("第 " + selection.turn + " 轮"), "separate consultant context: " + answer);
+                        var turn = File.ReadAllLines(driverLog, Encoding.UTF8).Select(Json.DeserializeObject).Last(row => Text(row, "event") == "turn/start");
+                        Require(Text(turn, "model") == "gpt-6.2-astra" && Text(turn, "effort") == selection.effort, "driver received resolved selection");
+                    }
 
                     // tools/call: ask agy with read permission (allowed) and edit permission (denied)
                     string a1 = CallText(Rpc(bridge, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 8 }, { "method", "tools/call" }, { "params", new Dictionary<string, object> { { "name", "ask_ai" }, { "arguments", new Dictionary<string, object> { { "tool", "agy" }, { "question", "读取授权，检查 UI 结构" } } } } } }), out isErr);
@@ -226,10 +252,11 @@ public static class PeersCheck {
         string pipe3 = Peers.PipeName(root + "-tasks");
         var begun = new List<Delegations.Opening>();
         var delegations = new Delegations(new Delegations.Hands {
+            Models = models,
             Begin = one => { begun.Add(one); return new Delegations.Began { Terminal = "child-" + begun.Count }; },
             StateOf = t => t == "term-9" ? "busy" : t.StartsWith("child-") ? "busy" : "",
             Say = (t, w) => { }, Stop = t => { }, Close = t => { }, Answer = (t, a, d) => false, Card = (t, c) => { } });
-        using (var taskPeers = new Peers(pipe3, t => launchers.ContainsKey(t) ? launchers[t] : null, quotas, mcpDir, selfExe, 20, null, delegations)) {
+        using (var taskPeers = new Peers(pipe3, t => launchers.ContainsKey(t) ? launchers[t] : null, quotas, mcpDir, selfExe, 20, null, delegations, models)) {
             var giver = taskPeers.Offer("claude", workDir, "term-9", "demo-proj");
             var child = taskPeers.Offer("codex", workDir, "child-x", "demo-proj", true);
             Func<Chat.McpServer, Process> bridgeOf = s => Process.Start(new ProcessStartInfo(s.Command, String.Join(" ", s.Args.Select(a => "\"" + a + "\""))) {
@@ -244,10 +271,11 @@ public static class PeersCheck {
                     Require(given.Contains(Peers.DelegateToolName) && given.Contains(Peers.StatusToolName) && given.Contains(Peers.CancelToolName) && given.Contains(Peers.AnswerToolName) && given.Contains(Peers.ToolName),
                         "the giver is offered the task tools: " + String.Join(",", given));
                     var childTools = names(b2);
-                    Require(childTools.SequenceEqual(new[] { Peers.ToolName }), "a task's conversation is offered ask_ai only: " + String.Join(",", childTools));
+                    Require(childTools.SequenceEqual(new[] { Peers.ToolName, Peers.ModelsToolName }), "child gets only consultation and catalogue: " + String.Join(",", childTools));
                     var listed = (At(At(Rpc(b1, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 2 }, { "method", "tools/list" } }), "result"), "tools") as IEnumerable).Cast<object>()
                         .First(t => Text(t, "name") == Peers.DelegateToolName);
                     string about = Text(listed, "description");
+                    Require(about.Contains("默认模型 gpt-6.1-sol") && about.Contains("gpt-6.2-astra") && about.Contains("list_models"), "delegate model summary");
                     Require(about.Contains("不要查询或等待") && about.Contains("简单的活自己做") && about.Contains("- claude（Claude Code") && about.Contains("已用 92%"), "delegate_task says its rules and the tools: " + about);
                     bool isErr;
                     string said = CallText(Rpc(b1, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 3 }, { "method", "tools/call" },
@@ -260,6 +288,8 @@ public static class PeersCheck {
                     string refused = CallText(Rpc(b2, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 5 }, { "method", "tools/call" },
                         { "params", new Dictionary<string, object> { { "name", Peers.DelegateToolName }, { "arguments", new Dictionary<string, object> { { "tool", "claude" }, { "task", "再派" } } } } } }), out isErr);
                     Require(isErr && refused.Contains("不能派出子任务") && begun.Count == 1, "a task cannot give work out: " + refused);
+                    string selected = Call(b1, "delegate_task", new { tool = "codex", task = "审查", model = "astra", effort = "high" });
+                    Require(selected.Contains("gpt-6.2-astra") && selected.Contains("high") && begun.Last().Model == "gpt-6.2-astra" && begun.Last().Effort == "high", "delegate selection over pipe");
                 } finally {
                     foreach (var b in new[] { b1, b2 }) { try { b.StandardInput.Close(); } catch { } if (!b.WaitForExit(3000)) try { b.Kill(); } catch { } }
                     giver.Dispose(); child.Dispose();

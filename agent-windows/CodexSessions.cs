@@ -221,7 +221,7 @@ public sealed class CodexSessions {
     readonly ProcessCommands commands = new ProcessCommands();
     public sealed class Owner : LockOwner { }
     readonly object gate = new object();
-    Dictionary<string, Owner> cached = new Dictionary<string, Owner>(StringComparer.OrdinalIgnoreCase);
+    Dictionary<string, Owner> cached;       // null until the first look at the locks has finished
     bool refreshing;
     DateTime next = DateTime.MinValue;
     public static string Home { get { return Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"); } }
@@ -267,12 +267,12 @@ public sealed class CodexSessions {
             var fresh = new Dictionary<string, Owner>(StringComparer.OrdinalIgnoreCase);
             try {
                 string folder = Path.Combine(Home, "thread-writer-locks");
-                if (Directory.Exists(folder)) {
-                    var parents = SessionOrigin.Parents();
-                    foreach (string path in Directory.GetFiles(folder, "*.lock")) {
-                        string id = Path.GetFileNameWithoutExtension(path);
-                        if (SessionLocks.IsUuid(id)) fresh[id] = Inspect(id, parents, commands);
-                    }
+                string[] files = Directory.Exists(folder) ? Directory.GetFiles(folder, "*.lock") : new string[0];
+                // The process tree is read only when a lock is there to be judged: most of the time none is.
+                var parents = files.Length > 0 ? SessionOrigin.Parents() : null;
+                foreach (string path in files) {
+                    string id = Path.GetFileNameWithoutExtension(path);
+                    if (SessionLocks.IsUuid(id)) fresh[id] = Inspect(id, parents, commands);
                 }
                 commands.Retain(new HashSet<int>(fresh.Values.Select(o => o.Pid)));
                 lock (gate) cached = fresh;
@@ -281,7 +281,12 @@ public sealed class CodexSessions {
         });
     }
     public Owner Get(string id) {
-        lock (gate) { Owner owner; return cached.TryGetValue(id, out owner) ? owner : new Owner { Known = !File.Exists(LockPath(id)), Reason = "正在确认电脑会话的归属，请稍后刷新" }; }
+        lock (gate) {
+            Owner owner;
+            if (cached != null) return cached.TryGetValue(id, out owner) ? owner : new Owner { Known = true, Host = "", Reason = "" };
+            // Before the first look has finished, only a conversation without a lock is known to be free.
+            return new Owner { Known = !File.Exists(LockPath(id)), Reason = "正在确认电脑会话的归属，请稍后刷新" };
+        }
     }
     public static void Takeover(string id, IEnumerable<int> protectedRoots, Dictionary<int, int> parents) {
         SessionLocks.Takeover(() => Inspect(id, parents), LockPath(id), protectedRoots, parents,

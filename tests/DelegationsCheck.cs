@@ -42,8 +42,50 @@ public static class DelegationsCheck {
     }
     static string Id(Dictionary<string, object> back) { Require(true.Equals(back["ok"]), "ok: " + (back.ContainsKey("error") ? back["error"] : "")); return (string)back["task_id"]; }
 
+    static void ModelSelection() {
+        var models = new Models(t => null, null);
+        models.RecordLive("codex", new[] {
+            new Models.Choice { Id = "gpt-6.1-sol", IsDefault = true, Efforts = new[] { "medium" } },
+            new Models.Choice { Id = "gpt-6-astra" },
+            new Models.Choice { Id = "gpt-6.2-astra", Label = "GPT-6.2 Astra", Efforts = new[] { "low", "high" } },
+            new Models.Choice { Id = "gpt-image-1" }
+        });
+        models.RecordLive("claude", new[] { new Models.Choice { Id = "claude-opus-5" }, new Models.Choice { Id = "opus", Label = "Opus 5.5" }, new Models.Choice { Id = "claude-fable-5-1" }, new Models.Choice { Id = "claude-fable-5" }, new Models.Choice { Id = "claude-fable-4-8-20251001" } });
+        string id, label, error;
+        foreach (string name in new[] { "GPT-6.2-ASTRA", "gpt-6.2 astra", "astra" })
+            Require(models.Resolve("codex", name, out id, out label, out error) && id == "gpt-6.2-astra" && label == "GPT-6.2 Astra", name);
+        Require(models.Resolve("claude", "Opus", out id, out label, out error) && id == "opus", "exact ID wins over family");
+        Require(models.Resolve("claude", "fable", out id, out label, out error) && id == "claude-fable-5-1", "hyphenated version family selects newest");
+        Require(!models.Resolve("codex", "gpt", out id, out label, out error) && error.Contains("多个系列") && error.Contains("gpt-6.1-sol") && !error.Contains("image"), "ambiguous family");
+        Require(!models.Resolve("codex", "image", out id, out label, out error) && error.Contains("可用模型"), "media excluded from aliases");
+        Require(!models.Summary("codex").Contains("image"), "media excluded from summary");
+        Require(models.Resolve("agy", "models/gemini", out id, out label, out error) && id == "models/gemini", "empty catalogue passes valid ID");
+        Require(!models.Resolve("agy", "bad id", out id, out label, out error), "empty catalogue validates ID");
+        Require(models.ResolveEffort("codex", "gpt-6.2-astra", "high", out id, out error) && id == "high", "supported effort");
+        Require(!models.ResolveEffort("codex", "gpt-6.2-astra", "max", out id, out error) && error.Contains("low、high"), "unsupported effort lists tiers");
+        Require(!models.ResolveEffort("codex", "", "high", out id, out error) && error.Contains("medium"), "default model effort");
+        var stand = new Stand();
+        stand.States["parent"] = "idle";
+        var hands = stand.Hands();
+        hands.Models = models;
+        var tasks = new Delegations(hands);
+        var args = Args("tool", "codex", "task", "审查", "model", "unknown");
+        Require(((string)tasks.Start("parent", "claude", args)["error"]).Contains("gpt-6.1-sol") && stand.Last == null, "unknown model refused before launch");
+        args["model"] = "astra";
+        args["effort"] = "high";
+        var back = tasks.Start("parent", "claude", args);
+        Id(back);
+        Require(stand.Last.Model == "gpt-6.2-astra" && stand.Last.Effort == "high", "resolved opening");
+        foreach (var shown in new[] { back, stand.Cards.Last() })
+            Require(shown["model"].Equals("gpt-6.2-astra") && shown["effort"].Equals("high"), "resolved card/status fields");
+        tasks.Turned("child-1", "done", "完成");
+        foreach (var text in new[] { Delegations.Said(Peers.DelegateToolName, back), (string)stand.Cards.Last()["title"], stand.Said.Last()[1] })
+            Require(text.Contains("gpt-6.2-astra") && text.Contains("high"), "selection visible: " + text);
+    }
+
     public static int Main() {
         try {
+            ModelSelection();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
             stand.States["parent"] = "busy";

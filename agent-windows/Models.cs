@@ -58,6 +58,92 @@ public sealed class Models {
     readonly Dictionary<string, Task> reading = new Dictionary<string, Task>();
 
     public Models(Func<string, string> find, Func<string, string, int, Choice[]> read) { this.find = find; this.read = read; }
+    internal Models() : this(tool => null, null) { }
+
+    public Choice[] Cached(string tool) {
+        Choice[] list;
+        lock (gate) return kept.TryGetValue(tool, out list) ? list : new Choice[0];
+    }
+
+    public void WarmAsync(params string[] only) {
+        Task.Run(() => {
+            if (only == null || only.Length == 0) Listed(0);
+            else foreach (string tool in only) Listed(0, tool);
+        });
+    }
+
+    static bool ChatModel(Choice c) {
+        return !Regex.IsMatch(c.Id, @"(?:^|[^a-z0-9])(image|audio|realtime|tts|whisper)(?:$|[^a-z0-9])", RegexOptions.IgnoreCase);
+    }
+
+    public string Summary(string tool) {
+        var list = Cached(tool);
+        var preferred = list.FirstOrDefault(c => c.IsDefault);
+        string ids = String.Join("、", list.Where(c => ChatModel(c) && c != preferred).Take(8).Select(c => c.Id));
+        return (preferred == null ? "" : "默认模型 " + preferred.Id + "。")
+            + (ids.Length == 0 ? "" : "可选模型 " + ids + "。") + "用 list_models 查看模型与思考深度。";
+    }
+
+    Choice[] ForSelection(string tool) {
+        var list = Cached(tool);
+        if (list.Length > 0) return list;
+        Listed(6000, tool);
+        return Cached(tool);
+    }
+
+    static Version ModelVersion(string id) {
+        // Ignore date suffixes (-20251001 / -2026-03-05) so hyphenated versions like claude-opus-4-8 parse as 4.8.
+        string clean = Regex.Replace(id ?? "", @"(?:^|[-_.])(?:20\d{6}|20\d{2}-\d{2}-\d{2})(?=$|[-_.])", "");
+        string number = Regex.Match(clean, @"\d+(?:[.-]\d+){0,3}").Value.Replace('-', '.');
+        Version version;
+        return number.Length > 0 && Version.TryParse(number.Contains(".") ? number : number + ".0", out version) ? version : new Version();
+    }
+
+    public bool Resolve(string tool, string requested, out string resolved, out string label, out string error) {
+        resolved = label = error = "";
+        string name = (requested ?? "").Trim();
+        if (name.Length == 0) return true;
+        var list = ForSelection(tool);
+        if (list.Length == 0) {
+            if (!Valid(name)) { error = "模型名称无效"; return false; }
+            resolved = label = name;
+            return true;
+        }
+        var exact = list.FirstOrDefault(c => String.Equals(c.Id, name, StringComparison.OrdinalIgnoreCase));
+        if (exact == null) {
+            var matches = list.Where(c => String.Equals(c.Label, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (matches.Length == 0) {
+                matches = list.Where(c => ChatModel(c) && Regex.Split(c.Id + " " + c.Label, @"[^a-zA-Z0-9]+")
+                    .Contains(name, StringComparer.OrdinalIgnoreCase)).ToArray();
+            }
+            if (matches.Length == 0) {
+                error = tool + " 没有模型“" + name + "”。可用模型：" + String.Join("、", list.OrderByDescending(ChatModel).Take(8).Select(c => c.Id));
+                return false;
+            }
+            // Strip numeric versions (dotted or hyphenated) only. Distinct variants (e.g. Sol and Astra) require an explicit choice.
+            if (matches.Select(c => Regex.Replace(c.Id.ToLowerInvariant(), @"\d+(?:[.-]\d+)*", "#")).Distinct().Count() > 1) {
+                error = "模型简称“" + name + "”匹配多个系列，请指定模型 ID：" + String.Join("、", matches.Select(c => c.Id));
+                return false;
+            }
+            exact = matches.OrderByDescending(c => ModelVersion(c.Id)).First();
+        }
+        resolved = exact.Id;
+        label = exact.Label;
+        return true;
+    }
+
+    public bool ResolveEffort(string tool, string modelId, string requested, out string resolved, out string error) {
+        resolved = (requested ?? "").Trim().ToLowerInvariant();
+        error = "";
+        if (resolved.Length == 0) return true;
+        if (!ValidEffort(resolved)) { error = "思考深度无效"; return false; }
+        var model = ForSelection(tool).FirstOrDefault(c => String.IsNullOrEmpty(modelId) ? c.IsDefault : c.Id == modelId);
+        if (model != null && model.Efforts.Length > 0 && !model.Efforts.Contains(resolved)) {
+            error = model.Id + " 不支持思考深度 " + resolved + "。支持的档位：" + String.Join("、", model.Efforts);
+            return false;
+        }
+        return true;
+    }
 
     /// Records models learned from a live conversation (especially `InSession` ACP tools that keep every session).
     public void RecordLive(string tool, IEnumerable<Choice> choices) {

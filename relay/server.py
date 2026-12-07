@@ -486,13 +486,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         self.close_connection = True
-        try:
-            while True:
-                self.wfile.write(b"data: " + json.dumps(item, ensure_ascii=False).encode("utf-8") + b"\n\n")
-                self.wfile.flush()
-                item = next(lines)
-        except (StopIteration, OSError, ValueError):
-            pass        # finished, the reader went away, or the terminal was removed meanwhile
+        with terminals.viewing():
+            try:
+                while True:
+                    self.wfile.write(b"data: " + json.dumps(item, ensure_ascii=False).encode("utf-8") + b"\n\n")
+                    self.wfile.flush()
+                    item = next(lines)
+            except (StopIteration, OSError, ValueError):
+                pass        # finished, the reader went away, or the terminal was removed meanwhile
 
     def _websocket(self, terminal, after):
         origin = urlsplit(self.headers.get("Origin", ""))
@@ -545,6 +546,7 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
 
+        terminals.enter_viewer()
         threading.Thread(target=output, daemon=True).start()
         try:
             while not channel.closed.is_set():
@@ -570,6 +572,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             channel.closed.set()
+            terminals.leave_viewer()
 
     def _rpc_websocket(self):
         origin = urlsplit(self.headers.get("Origin", ""))
@@ -616,6 +619,7 @@ class Handler(BaseHTTPRequestHandler):
             lambda: self.space.sessions.valid_hash(token_hash),
             relay.RemoteError,
         )
+        terminals.enter_viewer()
         try:
             session.run()
         except websocket.ProtocolError as error:
@@ -625,6 +629,7 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
         finally:
+            terminals.leave_viewer()
             session.close()
             if e2ee_attached:
                 terminals.e2ee.close_conn(conn_id)

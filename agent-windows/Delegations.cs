@@ -19,6 +19,7 @@ public sealed class Delegations {
     const int TaskChars = 20000, TitleChars = 40, StatusChars = 24000;
 
     public sealed class Hands {
+        public Models Models;
         /// Begins the task's conversation and says its first words; throws ArgumentException or
         /// InvalidOperationException with words for the AI that gave the work out.
         public Func<Opening, Began> Begin;
@@ -33,12 +34,12 @@ public sealed class Delegations {
         public Action<string, Dictionary<string, object>> Card;
     }
     public sealed class Opening {
-        public string Parent = "", ParentTool = "", Tool = "", Model = "", Words = "", Title = "";
+        public string Parent = "", ParentTool = "", Tool = "", Model = "", Effort = "", Words = "", Title = "";
         public bool Worktree;
     }
     public sealed class Began { public string Terminal = "", Worktree = "", Branch = ""; }
     public sealed class Task {
-        public string Id = "", Parent = "", ParentTool = "", Child = "", Tool = "", Model = "", Title = "", Worktree = "", Branch = "";
+        public string Id = "", Parent = "", ParentTool = "", Child = "", Tool = "", Model = "", Effort = "", DefaultModel = "", Title = "", Worktree = "", Branch = "";
         /// running, waiting (it asks a question), completed, failed, cancelled
         public string State = "running";
         public string Result = "", Error = "";
@@ -58,7 +59,8 @@ public sealed class Delegations {
     readonly Dictionary<string, List<string>> asked = new Dictionary<string, List<string>>();
     public event Action Changed;
 
-    public Delegations(Hands hands) { this.hands = hands; }
+    readonly Models models;
+    public Delegations(Hands hands) { this.hands = hands; models = hands.Models ?? new Models(); }
 
     public static readonly string[] Isolations = { "shared", "worktree" };
 
@@ -70,17 +72,20 @@ public sealed class Delegations {
         if (words.Length == 0) return Fail("请在 task 里写清子任务：背景、范围、负责的文件和要交回的验收证据");
         if (words.Length > TaskChars) return Fail("子任务说明太长（最多 " + TaskChars + " 字），请精简或改为指向项目里的文件");
         if (Array.IndexOf(Isolations, isolation) < 0) return Fail("isolation 只能是 shared 或 worktree");
-        if (model.Length > 0 && !Models.Valid(model)) return Fail("模型名称无效");
+        string label, effort, error;
+        if (!models.Resolve(tool, model, out model, out label, out error) ||
+            !models.ResolveEffort(tool, model, Word(args, "effort"), out effort, out error)) return Fail(error);
         if (title.Length == 0) title = Line(words);
         if (title.Length > TitleChars) title = title.Substring(0, TitleChars - 1) + "…";
         lock (gate) {
             if (tasks.Values.Count(t => t.Parent == parent && Open(t)) >= MostRunning)
                 return Fail("这段对话已有 " + MostRunning + " 个子任务在进行，请等其中一些完成或用 task_cancel 取消后再派");
         }
-        var task = new Task { Id = NewId(), Parent = parent, ParentTool = parentTool ?? "", Tool = tool, Model = model, Title = title, Started = Now() };
+        var task = new Task { Id = NewId(), Parent = parent, ParentTool = parentTool ?? "", Tool = tool, Model = model, Effort = effort, Title = title, Started = Now() };
+        if (model.Length == 0) task.DefaultModel = models.Cached(tool).Where(c => c.IsDefault).Select(c => c.Id).FirstOrDefault() ?? "";
         Began began;
         try {
-            began = hands.Begin(new Opening { Parent = parent, ParentTool = task.ParentTool, Tool = tool, Model = model, Title = title, Worktree = isolation == "worktree",
+            began = hands.Begin(new Opening { Parent = parent, ParentTool = task.ParentTool, Tool = tool, Model = model, Effort = effort, Title = title, Worktree = isolation == "worktree",
                 Words = Brief(task, words, isolation == "worktree") });
         } catch (ArgumentException ex) { return Fail(ex.Message); }
         catch (InvalidOperationException ex) { return Fail(ex.Message); }
@@ -295,7 +300,11 @@ public sealed class Delegations {
         if (done.Count > 0) text.Append("\n\n请据此继续原来的工作。");
         return text.ToString();
     }
-    static string Who(Task task) { return Tool.LabelOf(task.Tool) + (task.Model.Length > 0 ? " · " + task.Model : "") + " · " + task.Title; }
+    static string Selection(string model, string effort, string defaultModel) {
+        string display = model.Length > 0 ? model : defaultModel.Length > 0 ? "工具默认 " + defaultModel : "";
+        return (display.Length > 0 ? " · " + display : "") + (effort.Length > 0 ? " · " + effort : "");
+    }
+    static string Who(Task task) { return Tool.LabelOf(task.Tool) + " · " + task.Title + Selection(task.Model, task.Effort, task.DefaultModel); }
     static string Ending(Task task) {
         string took = Took(task);
         if (task.State == "completed") return "已完成" + (took.Length > 0 ? "，用时 " + took : "");
@@ -315,7 +324,7 @@ public sealed class Delegations {
     /// What a task tool (`delegate_task`, `task_status`, `task_cancel`, `task_answer`) answers, in words the AI reads.
     public static string Said(string tool, Dictionary<string, object> back) {
         Func<string, string> word = key => back.ContainsKey(key) && back[key] != null ? Convert.ToString(back[key], CultureInfo.InvariantCulture) : "";
-        string id = word("task_id"), state = word("state"), who = Tool.LabelOf(word("tool")) + (word("model").Length > 0 ? " · " + word("model") : "") + " · " + word("title");
+        string id = word("task_id"), state = word("state"), who = Tool.LabelOf(word("tool")) + " · " + word("title") + Selection(word("model"), word("effort"), word("default_model"));
         string stateWords = States.ContainsKey(state) ? States[state] : state;
         var text = new StringBuilder();
         if (tool == Peers.DelegateToolName) {
@@ -337,6 +346,8 @@ public sealed class Delegations {
             { "task_id", task.Id }, { "tool", task.Tool }, { "title", task.Title }, { "state", task.State }, { "terminal", task.Child },
             { "started", task.Started } };
         if (task.Model.Length > 0) shown["model"] = task.Model;
+        if (task.DefaultModel.Length > 0) shown["default_model"] = task.DefaultModel;
+        if (task.Effort.Length > 0) shown["effort"] = task.Effort;
         if (task.Ended > 0) shown["ended"] = task.Ended;
         if (task.Error.Length > 0) shown["error"] = task.Error;
         if (task.Worktree.Length > 0) { shown["worktree"] = task.Worktree; shown["branch"] = task.Branch; }
@@ -347,6 +358,7 @@ public sealed class Delegations {
         Dictionary<string, object> card;
         lock (gate) {
             card = Shown(task);
+            card["title"] = task.Title + Selection(task.Model, task.Effort, task.DefaultModel);
             card["t"] = "task";
             card["id"] = "task-" + task.Id;
             string said = task.State == "completed" ? Line(task.Result, 200) : "";
