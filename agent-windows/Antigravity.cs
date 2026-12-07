@@ -18,6 +18,8 @@ public static class Antigravity {
     static readonly Regex UserRequest = new Regex(@"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", RegexOptions.Singleline);
 
     public sealed class Summary {
+        internal string Preview = "";
+        internal Summary Copy() { return (Summary)MemberwiseClone(); }
         public string Id = "", Title = "", Folder = "", Status = "";
         public bool Named;
         public long Updated;
@@ -169,7 +171,7 @@ public static class Antigravity {
                     }
                 }
             }
-        } catch { }
+        } catch (IOException) { return null; } catch (UnauthorizedAccessException) { return null; }
         return map;
     }
 
@@ -234,7 +236,7 @@ public static class Antigravity {
     }
 
     /// Reads conversation summaries from conversation_summaries.db with optional CLI/desktop source filtering.
-    internal static Dictionary<string, Summary> ReadSummariesDb(string home, bool excludeDesktop, bool excludeCli, bool all) {
+    static Dictionary<string, Summary> ReadRows(string home, bool excludeDesktop, bool excludeCli, bool all) {
         var map = new Dictionary<string, Summary>(StringComparer.OrdinalIgnoreCase);
         string dbPath = Path.Combine(home, "conversation_summaries.db");
         if (!File.Exists(dbPath)) return map;
@@ -252,7 +254,8 @@ public static class Antigravity {
                     + "FROM conversation_summaries WHERE " + String.Join(" AND ", where.ToArray())
                     + " ORDER BY last_modified_time DESC" + (all ? "" : " LIMIT 200");
                 if (sqlite3_prepare_v2(db, Utf8Z(sql), -1, out stmt, IntPtr.Zero) == 0 && stmt != IntPtr.Zero) {
-                    while (sqlite3_step(stmt) == SQLITE_ROW) {
+                    int step;
+                    while ((step = sqlite3_step(stmt)) == SQLITE_ROW) {
                         string id = ColumnText(stmt, 0).Trim();
                         if (!Uuid.IsMatch(id)) continue;
                         string title = CleanTitle(ColumnText(stmt, 1));
@@ -260,13 +263,11 @@ public static class Antigravity {
                         DateTime modified = ParseTimestamp(ColumnText(stmt, 3), DateTime.UtcNow);
                         string folder = WorkspacePath(ColumnText(stmt, 4));
                         string status = MapStatus(ColumnText(stmt, 5), sqlite3_column_int(stmt, 6) != 0);
-                        if (title.Length == 0) title = AnnotationTitle(home, id);
                         bool named = title.Length > 0;
-                        if (title.Length == 0) title = preview;
-                        if (title.Length == 0) title = TranscriptTitle(home, id);
                         map[id] = new Summary {
                             Id = id,
                             Title = title,
+                            Preview = preview,
                             Named = named,
                             Folder = folder,
                             Status = status,
@@ -274,6 +275,7 @@ public static class Antigravity {
                             Created = modified
                         };
                     }
+                    if (step == 101) return map; // SQLITE_DONE
                 }
             }
         } catch (DllNotFoundException) { } catch (EntryPointNotFoundException) { } catch (BadImageFormatException) { } catch (IOException) { }
@@ -281,16 +283,42 @@ public static class Antigravity {
             if (stmt != IntPtr.Zero) try { sqlite3_finalize(stmt); } catch { }
             if (db != IntPtr.Zero) try { sqlite3_close_v2(db); } catch { }
         }
-        return map;
+        return null;
     }
 
+    internal sealed class SummaryCache {
+        readonly FileReadCache<Dictionary<string, Summary>> summaries = new FileReadCache<Dictionary<string, Summary>>(8);
+        readonly FileReadCache<Dictionary<string, string>> histories = new FileReadCache<Dictionary<string, string>>(4);
+        internal Dictionary<string, Summary> ReadSummariesDb(string home, bool excludeDesktop, bool excludeCli, bool all) {
+            var rows = summaries.Read(new FileInfo(Path.Combine(home, "conversation_summaries.db")),
+                () => ReadRows(home, excludeDesktop, excludeCli, all), true, "|" + excludeDesktop + excludeCli + all);
+            var map = new Dictionary<string, Summary>(StringComparer.OrdinalIgnoreCase);
+            if (rows == null) return map;
+            foreach (var row in rows.Values) {
+                var item = row.Copy();
+                if (!item.Named) {
+                    item.Title = AnnotationTitle(home, item.Id);
+                    item.Named = item.Title.Length > 0;
+                    if (!item.Named) item.Title = item.Preview.Length > 0 ? item.Preview : TranscriptTitle(home, item.Id);
+                }
+                map[item.Id] = item;
+            }
+            return map;
+        }
+        internal Dictionary<string, string> History(string home) {
+            return histories.Read(new FileInfo(Path.Combine(home, "history.jsonl")), () => HistoryWorkspaces(home));
+        }
+    }
     /// Reads recent Antigravity CLI conversations from conversation_summaries.db and supplements with live lock files.
     public static List<Summary> Summaries(string homeOverride = null, IEnumerable<string> liveIds = null, bool all = false) {
+        return Summaries(new SummaryCache(), homeOverride, liveIds, all);
+    }
+    internal static List<Summary> Summaries(SummaryCache cache, string homeOverride, IEnumerable<string> liveIds, bool all = false) {
         string home = String.IsNullOrWhiteSpace(homeOverride) ? Home : homeOverride;
-        var map = ReadSummariesDb(home, true, false, all);
+        var map = cache.ReadSummariesDb(home, true, false, all);
         // Supplement missing folders or brand-new live conversations that have not flushed to conversation_summaries.db yet.
         var history = (liveIds != null && liveIds.Any(id => !map.ContainsKey(id))) || map.Values.Any(s => s.Folder.Length == 0)
-            ? HistoryWorkspaces(home) : null;
+            ? cache.History(home) : null;
         if (liveIds != null) {
             foreach (string id in liveIds) {
                 if (!Uuid.IsMatch(id ?? "") || map.ContainsKey(id)) continue;

@@ -9,6 +9,64 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace RemoteCli {
+/// Per-instance cache. Reading or replacing an entry keeps it ahead of colder entries.
+internal sealed class RecentEntries<T> {
+    readonly int capacity;
+    readonly LinkedList<string> order = new LinkedList<string>();
+    sealed class Entry { public LinkedListNode<string> Node; public T Value; }
+    readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+    internal RecentEntries(int capacity) { this.capacity = capacity; }
+    internal bool TryGetValue(string key, out T value) {
+        lock (entries) {
+            Entry item;
+            if (!entries.TryGetValue(key, out item)) { value = default(T); return false; }
+            order.Remove(item.Node);
+            order.AddLast(item.Node);
+            value = item.Value;
+            return true;
+        }
+    }
+    internal T this[string key] {
+        set {
+            lock (entries) {
+                Entry item;
+                if (entries.TryGetValue(key, out item)) order.Remove(item.Node);
+                else if (entries.Count == capacity) { entries.Remove(order.First.Value); order.RemoveFirst(); }
+                entries[key] = new Entry { Value = value, Node = order.AddLast(key) };
+            }
+        }
+    }
+}
+
+internal sealed class FileReadCache<T> where T : class {
+    sealed class Entry { internal FileStamp File, Wal; internal T Value; }
+    readonly RecentEntries<Entry> entries;
+    internal FileReadCache(int capacity) { entries = new RecentEntries<Entry>(capacity); }
+    internal T Read(FileInfo file, Func<T> load, bool sqlite = false, string variant = "") {
+        lock (entries) {
+            var stamp = FileStamp.Of(file);
+            var wal = sqlite ? FileStamp.Of(file.FullName + "-wal") : new FileStamp();
+            string key = file.FullName + variant;
+            Entry saved;
+            if (entries.TryGetValue(key, out saved) && stamp.Equals(saved.File) && wal.Equals(saved.Wal)) return saved.Value;
+            T value = load();
+            if (value != null) entries[key] = new Entry { File = stamp, Wal = wal, Value = value };
+            return value;
+        }
+    }
+}
+
+internal struct FileStamp : IEquatable<FileStamp> {
+    internal bool Exists;
+    internal long Length, Modified;
+    internal static FileStamp Of(string path) { return Of(new FileInfo(path)); }
+    internal static FileStamp Of(FileInfo file) {
+        return file.Exists ? new FileStamp { Exists = true, Length = file.Length, Modified = file.LastWriteTimeUtc.Ticks } : new FileStamp();
+    }
+    public bool Equals(FileStamp other) { return Exists == other.Exists && Length == other.Length && Modified == other.Modified; }
+    public override bool Equals(object obj) { return obj is FileStamp && Equals((FileStamp)obj); }
+    public override int GetHashCode() { unchecked { return ((Exists ? 1 : 0) * 397 ^ Length.GetHashCode()) * 397 ^ Modified.GetHashCode(); } }
+}
 /// Isolated read-only SQLite query runner for third-party tool databases (OpenCode, Cursor, etc.).
 /// Runs each query in a short-lived external subprocess with a strict deadline, in-flight deduplication and a
 /// consecutive-failure circuit breaker so foreign SQLite WAL rebuilds never stall the main agent loop.
@@ -31,40 +89,48 @@ public sealed class ForeignSqlite {
     /// Executes a read-only SQL query against `dbPath` with strict timeout and in-flight deduplication.
     /// Returns an empty list when the database is missing, timed out, or circuit-broken (never blocks main thread).
     public List<Dictionary<string, object>> Query(string dbPath, string sql, int timeoutMs = 4000) {
+        return TryQuery(dbPath, sql, timeoutMs) ?? new List<Dictionary<string, object>>();
+    }
+
+    internal List<Dictionary<string, object>> TryQuery(string dbPath, string sql, int timeoutMs) {
         if (String.IsNullOrWhiteSpace(dbPath) || String.IsNullOrWhiteSpace(sql) || !File.Exists(dbPath))
-            return new List<Dictionary<string, object>>();
+            return null;
 
         string key = dbPath.ToLowerInvariant() + "\0" + sql;
         Task<List<Dictionary<string, object>>> task;
         lock (gate) {
             DateTime until;
             if (circuitUntil.TryGetValue(dbPath, out until) && DateTime.UtcNow < until)
-                return new List<Dictionary<string, object>>();
-            if (!inFlight.TryGetValue(key, out task)) {
+                return null;
+            if (!inFlight.TryGetValue(key, out task) || task.IsCompleted) {
                 task = Task.Run(() => ExecuteOnce(dbPath, sql, timeoutMs));
                 inFlight[key] = task;
-                task.ContinueWith(_ => { lock (gate) inFlight.Remove(key); });
+                task.ContinueWith(done => {
+                    lock (gate) {
+                        Task<List<Dictionary<string, object>>> current;
+                        if (inFlight.TryGetValue(key, out current) && current == done) inFlight.Remove(key);
+                    }
+                });
             }
         }
         try {
-            return task.Wait(timeoutMs + 500) ? task.Result : new List<Dictionary<string, object>>();
+            return task.Wait(timeoutMs + 500) ? task.Result : null;
         } catch (AggregateException) {
-            return new List<Dictionary<string, object>>();
+            return null;
         }
     }
 
     List<Dictionary<string, object>> ExecuteOnce(string dbPath, string sql, int timeoutMs) {
         try {
             string raw = runner(dbPath, sql, timeoutMs);
-            if (raw == null) { RecordFailure(dbPath); return new List<Dictionary<string, object>>(); }
-            RecordSuccess(dbPath);
-            if (String.IsNullOrWhiteSpace(raw)) return new List<Dictionary<string, object>>();
+            if (String.IsNullOrWhiteSpace(raw)) { RecordFailure(dbPath); return null; }
             var parsed = Json.DeserializeObject(raw) as object[];
-            if (parsed == null) return new List<Dictionary<string, object>>();
+            if (parsed == null) { RecordFailure(dbPath); return null; }
+            RecordSuccess(dbPath);
             return parsed.OfType<Dictionary<string, object>>().ToList();
         } catch (Exception) {
             RecordFailure(dbPath);
-            return new List<Dictionary<string, object>>();
+            return null;
         }
     }
 

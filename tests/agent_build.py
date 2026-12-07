@@ -12,11 +12,12 @@ AGENT = ["RemoteCliAgent", "ProcessText", "WorkspaceSnapshot", "RelayLink", "Rou
 REFERENCES = ["System.Management", "System.Net.Http", "System.Web.Extensions", "System.Web", "System.Security"]
 
 
-def compile_check(main, exe, extra=(), references=()):
+def compile_check(main, exe, extra=(), references=(), resources=()):
     """Compiles the agent's sources and `extra` (paths, or names of files in agent-windows/) into `exe`, entering at `main`."""
     sources = [str(ROOT / "agent-windows" / (name + ".cs")) for name in AGENT]
     for one in extra:
         sources.append(str(one) if ("/" in str(one) or "\\" in str(one)) else str(ROOT / "agent-windows" / (one + ".cs")))
     subprocess.run([str(COMPILER), "/nologo", "/target:exe", "/platform:x64", "/codepage:65001",
                     *["/reference:" + name + ".dll" for name in REFERENCES + list(references)],
+                    *["/resource:" + str(path) + "," + name for path, name in resources],
                     "/main:" + main, "/out:" + str(exe), *dict.fromkeys(sources)], check=True)

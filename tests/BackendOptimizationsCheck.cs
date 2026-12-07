@@ -41,6 +41,8 @@ public static class BackendOptimizationsCheck {
     }
 
     static int Run(string[] args) {
+        // Redirected stdin must start with the first byte of the Content-Length header.
+        Console.InputEncoding = new UTF8Encoding(false);
         string root = args[0];
         string selfExe = System.Reflection.Assembly.GetEntryAssembly().Location;
 

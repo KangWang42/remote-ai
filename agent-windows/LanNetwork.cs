@@ -16,9 +16,10 @@ internal static class LanNetwork {
     }
     internal static string Address() {
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
-            .OrderByDescending(n => n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))))
-            foreach (var ip in nic.GetIPProperties().UnicastAddresses)
-                if (Usable(ip.Address, nic.Name, nic.Description, nic.NetworkInterfaceType)) return ip.Address.ToString();
+            .Select(n => new { Adapter = n, Properties = n.GetIPProperties() })
+            .OrderByDescending(n => n.Properties.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))))
+            foreach (var ip in nic.Properties.UnicastAddresses)
+                if (Usable(ip.Address, nic.Adapter.Name, nic.Adapter.Description, nic.Adapter.NetworkInterfaceType)) return ip.Address.ToString();
         return "";
     }
     static bool Listening(string host, int port) {

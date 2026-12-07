@@ -42,6 +42,12 @@ public sealed class Quotas {
     const string ClaudeUsageKey = "claude-usage";
     readonly string folder;
     readonly object gate = new object();
+    sealed class Reading {
+        public FileStamp Stamp;
+        public DateTime CheckAfter;
+        public Dictionary<string, object> Raw;
+    }
+    readonly Dictionary<string, Reading> readings = new Dictionary<string, Reading>();
     DateTime nextClaude = DateTime.MinValue, nextCodex = DateTime.MinValue, nextAgy = DateTime.MinValue;
     bool askingClaude, askingCodex, askingAgy;
 
@@ -66,6 +72,7 @@ public sealed class Quotas {
             string fresh = FileOf(tool) + "." + Guid.NewGuid().ToString("N").Substring(0, 8);
             File.WriteAllText(fresh, json.Serialize(kept), new UTF8Encoding(false));
             if (File.Exists(FileOf(tool))) File.Replace(fresh, FileOf(tool), null); else File.Move(fresh, FileOf(tool));
+            lock (readings) readings.Remove(tool);
         } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
     public static readonly string[] ReportedTools = { "claude", "codex", "agy", "gemini", "copilot", "cursor", "opencode" };
@@ -104,15 +111,30 @@ public sealed class Quotas {
     }
     Dictionary<string, object> ReadKept(string tool) {
         try {
-            if (!File.Exists(FileOf(tool))) return null;
-            var kept = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(FileOf(tool), Encoding.UTF8));
+            Dictionary<string, object> kept;
+            lock (readings) {
+                Reading entry;
+                if (!readings.TryGetValue(tool, out entry)) readings[tool] = entry = new Reading();
+                if (DateTime.UtcNow >= entry.CheckAfter) {
+                    string path = FileOf(tool);
+                    var stamp = FileStamp.Of(path);
+                    if (!entry.Stamp.Equals(stamp)) {
+                        entry.Raw = stamp.Exists ? json.Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8)) : null;
+                        entry.Stamp = stamp;
+                    }
+                    entry.CheckAfter = DateTime.UtcNow.AddSeconds(2);
+                }
+                kept = entry.Raw;
+            }
+            if (kept == null) return null;
             long now = Milliseconds(DateTime.UtcNow) / 1000;
             object raw; kept.TryGetValue("windows", out raw);
             var windows = (raw as System.Collections.IEnumerable ?? new object[0]).Cast<object>().OfType<Dictionary<string, object>>()
-                .Where(w => { long resets = Convert.ToInt64(w["resets"]); return resets == 0 || resets > now; }).ToArray();
+                .Where(w => { long resets = Convert.ToInt64(w["resets"]); return resets == 0 || resets > now; })
+                .Select(w => new Dictionary<string, object>(w)).ToArray();
             var reading = new Dictionary<string, object> { { "tool", tool }, { "at", kept["at"] }, { "why", kept["why"] }, { "windows", windows } };
             var billing = At(kept, "billing") as Dictionary<string, object>;
-            if (tool == "codex" && billing != null) reading["billing"] = billing;
+            if (tool == "codex" && billing != null) reading["billing"] = new Dictionary<string, object>(billing);
             return reading;
         } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { } catch (InvalidOperationException) { } catch (KeyNotFoundException) { } catch (FormatException) { } catch (InvalidCastException) { }
         return null;

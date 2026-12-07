@@ -342,6 +342,7 @@ public sealed partial class App : Form {
     }
 
     void OnNetworkAddressChanged(object sender, EventArgs e) {
+        routeCatalog.InvalidateInterfaces();
         HandleEnvironmentWake();
     }
 

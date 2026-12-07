@@ -47,6 +47,30 @@ public sealed class ExternalRoots {
     public string CursorProjectsDir;
 }
 
+internal sealed class ProcessCommands {
+    readonly Dictionary<int, Tuple<long, string>> commands = new Dictionary<int, Tuple<long, string>>();
+    readonly Func<int, string> query;
+    internal ProcessCommands(Func<int, string> query = null) { this.query = query ?? CommandOf; }
+    static string CommandOf(int pid) {
+        using (var search = new ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE ProcessId=" + pid))
+        using (var rows = search.Get()) foreach (ManagementObject row in rows) using (row) return Convert.ToString(row["CommandLine"]);
+        return "";
+    }
+    internal string Read(int pid, long started) {
+        if (started <= 0) return "";
+        lock (commands) {
+            Tuple<long, string> saved;
+            if (commands.TryGetValue(pid, out saved) && saved.Item1 == started) return saved.Item2;
+            var text = query(pid);
+            commands[pid] = Tuple.Create(started, text);
+            return text;
+        }
+    }
+    internal void Retain(HashSet<int> live) {
+        lock (commands) foreach (var pid in commands.Keys.Where(p => !live.Contains(p)).ToArray()) commands.Remove(pid);
+    }
+}
+
 /// Immutable snapshot of relevant CLI processes captured once per scan or ownership check.
 public sealed class ProcessSnapshot {
     public sealed class Entry {
@@ -69,24 +93,18 @@ public sealed class ProcessSnapshot {
         entries = (items ?? new Entry[0]).ToArray();
     }
 
-    public static ProcessSnapshot Capture() {
+    public static ProcessSnapshot Capture() { return Capture(new ProcessCommands()); }
+    internal static ProcessSnapshot Capture(ProcessCommands commands) {
         var list = new List<Entry>();
-        try {
-            using (var search = new ManagementObjectSearcher("SELECT ProcessId, ParentProcessId, Name, CommandLine FROM Win32_Process"))
-            using (var rows = search.Get()) {
-                foreach (ManagementObject row in rows) {
-                    using (row) {
-                        string rawName = Convert.ToString(row["Name"] ?? "");
-                        string name = rawName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? rawName.Substring(0, rawName.Length - 4) : rawName;
-                        if (!InterestingNames.Contains(name)) continue;
-                        int pid = Convert.ToInt32(row["ProcessId"]);
-                        int parent = Convert.ToInt32(row["ParentProcessId"]);
-                        string cmd = Convert.ToString(row["CommandLine"] ?? "");
-                        list.Add(new Entry { Pid = pid, ParentPid = parent, Name = name, CommandLine = cmd });
-                    }
-                }
-            }
-        } catch { /* WMI unavailable: return partial or empty snapshot rather than stalling. */ }
+        SessionOrigin.Parents((pid, parent, file) => {
+            string name = Path.GetFileNameWithoutExtension(file);
+            if (InterestingNames.Contains(name)) list.Add(new Entry { Pid = pid, ParentPid = parent, Name = name });
+        });
+        commands.Retain(new HashSet<int>(list.Select(e => e.Pid)));
+        foreach (var entry in list) {
+            try { entry.CommandLine = commands.Read(entry.Pid, ResolveStartedUtc(entry)); }
+            catch (ManagementException) { } catch (UnauthorizedAccessException) { } catch (System.Runtime.InteropServices.COMException) { }
+        }
         return new ProcessSnapshot(list);
     }
 
@@ -115,6 +133,7 @@ public sealed class ExternalSessions {
 
     readonly ForeignSqlite sqlite;
     readonly ExternalRoots roots;
+    readonly ProcessCommands commands = new ProcessCommands();
 
     public ExternalSessions(ForeignSqlite sqlite = null, ExternalRoots roots = null) {
         this.sqlite = sqlite ?? new ForeignSqlite();
@@ -511,7 +530,7 @@ public sealed class ExternalSessions {
             return new ExternalOwner { Known = false, Reason = "会话编号无效" };
 
         var tree = parents ?? SessionOrigin.Parents();
-        var snap = snapshot ?? ProcessSnapshot.Capture();
+        var snap = snapshot ?? ProcessSnapshot.Capture(commands);
 
         // 1. Qoder exact session record files (~/.qoder/sessions/*.json)
         if (tool == "qoder") {
@@ -642,14 +661,14 @@ public sealed class ExternalSessions {
 
     /// Scans all supported external CLI tools (Qoder, OpenCode, Pi, Copilot, Gemini, plus live CLI processes for
     /// Cursor, Cline, Kiro) for saved and active conversations.
-    public List<ExternalSession> Scan(Dictionary<string, string> projectDirs, Dictionary<int, int> parents = null, ProcessSnapshot snapshot = null) {
+    public List<ExternalSession> Scan(Dictionary<string, string> projectDirs, Dictionary<int, int> parents = null, ProcessSnapshot snapshot = null, bool force = false) {
         var found = new List<ExternalSession>();
         var tree = parents ?? SessionOrigin.Parents();
-        var snap = snapshot ?? ProcessSnapshot.Capture();
+        var snap = snapshot ?? ProcessSnapshot.Capture(commands);
         var dirs = projectDirs ?? new Dictionary<string, string>();
 
         ScanQoder(dirs, tree, snap, found);
-        ScanOpenCode(dirs, tree, snap, found);
+        ScanOpenCode(dirs, tree, snap, found, force);
         ScanPi(dirs, tree, snap, found);
         ScanCopilot(dirs, tree, snap, found);
         ScanGemini(dirs, tree, snap, found);
@@ -722,12 +741,32 @@ public sealed class ExternalSessions {
         return list[0];
     }
 
-    void ScanOpenCode(Dictionary<string, string> dirs, Dictionary<int, int> parents, ProcessSnapshot snap, List<ExternalSession> found) {
+    readonly object dbGate = new object();
+    string openCodePath;
+    FileStamp dbStamp, walStamp;
+    DateTime nextQuery;
+    List<Dictionary<string, object>> openCodeRows;
+    internal List<Dictionary<string, object>> OpenCodeRows(string dbPath, bool force, DateTime now) {
+        lock (dbGate) {
+            var db = FileStamp.Of(dbPath);
+            var wal = FileStamp.Of(dbPath + "-wal");
+            bool samePath = String.Equals(dbPath, openCodePath, StringComparison.OrdinalIgnoreCase);
+            if (!db.Exists) { openCodeRows = null; openCodePath = null; return null; }
+            if (!force && samePath && (now < nextQuery ||
+                openCodeRows != null && db.Equals(dbStamp) && wal.Equals(walStamp))) return openCodeRows;
+            const string sql = "SELECT id, directory, title, time_created, time_updated FROM session WHERE parent_id IS NULL AND time_archived IS NULL ORDER BY time_updated DESC LIMIT 300";
+            openCodeRows = sqlite.TryQuery(dbPath, sql, 3000);
+            openCodePath = dbPath;
+            dbStamp = db;
+            walStamp = wal;
+            nextQuery = now.AddSeconds(15);
+            return openCodeRows;
+        }
+    }
+    void ScanOpenCode(Dictionary<string, string> dirs, Dictionary<int, int> parents, ProcessSnapshot snap, List<ExternalSession> found, bool force) {
         string dbPath = OpenCodeDbPath;
-        if (!File.Exists(dbPath)) return;
-        const string sql = "SELECT id, directory, title, time_created, time_updated FROM session WHERE parent_id IS NULL AND time_archived IS NULL ORDER BY time_updated DESC LIMIT 300";
-        var rows = sqlite.Query(dbPath, sql, 3000);
-        if (rows.Count == 0) return;
+        var rows = OpenCodeRows(dbPath, force, DateTime.UtcNow);
+        if (rows == null || rows.Count == 0) return;
 
         var countsByProject = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in rows) {
@@ -919,6 +958,36 @@ public sealed class ExternalSessions {
         return "";
     }
 
+    sealed class Header { internal string Id = "", Cwd = "", Title = ""; }
+    readonly FileReadCache<Header> headers = new FileReadCache<Header>(1024);
+    static Header CopilotHeader(FileInfo file) {
+        string head = Transcripts.ReadPart(file.FullName, false, 64 * 1024);
+        var header = new Header();
+        foreach (string line in head.Split('\n')) {
+            if (!line.StartsWith("{", StringComparison.Ordinal)) continue;
+            Dictionary<string, object> row;
+            try { row = Json.Deserialize<Dictionary<string, object>>(line); } catch { continue; }
+            string type = GetStr(row, "type");
+            object dataObj;
+            var data = row != null && row.TryGetValue("data", out dataObj) ? dataObj as Dictionary<string, object> : null;
+            if (type == "session.start" && data != null) {
+                header.Id = GetStr(data, "sessionId");
+                object ctxObj;
+                var ctx = data.TryGetValue("context", out ctxObj) ? ctxObj as Dictionary<string, object> : null;
+                header.Cwd = GetStr(ctx, "cwd");
+                if (header.Cwd.Length == 0) header.Cwd = GetStr(ctx, "gitRoot");
+            } else if (type == "user.message" && data != null && header.Title.Length == 0) {
+                header.Title = Transcripts.Tidy(GetStr(data, "content"));
+            }
+            if (header.Id.Length > 0 && header.Cwd.Length > 0 && header.Title.Length > 0) break;
+        }
+        return header;
+    }
+    static Header GeminiHeader(FileInfo file) {
+        var header = new Header();
+        ParseGeminiHeader(Transcripts.ReadPart(file.FullName, false, 128 * 1024), out header.Id, out header.Title, out header.Cwd);
+        return header;
+    }
     void ScanCopilot(Dictionary<string, string> dirs, Dictionary<int, int> parents, ProcessSnapshot snap, List<ExternalSession> found) {
         string root = CopilotSessionsDir;
         if (!Directory.Exists(root)) return;
@@ -934,26 +1003,8 @@ public sealed class ExternalSessions {
         var countsByProject = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (FileInfo file in files) {
             try {
-                string head = Transcripts.ReadPart(file.FullName, false, 64 * 1024);
-                string id = "", cwd = "", title = "";
-                foreach (string line in head.Split('\n')) {
-                    if (!line.StartsWith("{", StringComparison.Ordinal)) continue;
-                    Dictionary<string, object> row;
-                    try { row = Json.Deserialize<Dictionary<string, object>>(line); } catch { continue; }
-                    string type = GetStr(row, "type");
-                    object dataObj;
-                    var data = row != null && row.TryGetValue("data", out dataObj) ? dataObj as Dictionary<string, object> : null;
-                    if (type == "session.start" && data != null) {
-                        id = GetStr(data, "sessionId");
-                        object ctxObj;
-                        var ctx = data.TryGetValue("context", out ctxObj) ? ctxObj as Dictionary<string, object> : null;
-                        cwd = GetStr(ctx, "cwd");
-                        if (cwd.Length == 0) cwd = GetStr(ctx, "gitRoot");
-                    } else if (type == "user.message" && data != null && title.Length == 0) {
-                        title = Transcripts.Tidy(GetStr(data, "content"));
-                    }
-                    if (id.Length > 0 && cwd.Length > 0 && title.Length > 0) break;
-                }
+                var header = headers.Read(file, () => CopilotHeader(file));
+                string id = header.Id, cwd = header.Cwd, title = header.Title;
                 if (id.Length == 0) id = file.Directory != null ? file.Directory.Name : "";
                 if (!Tool.Copilot.ValidSession(id)) continue;
                 string folder = NormalizeFolder(cwd);
@@ -1021,9 +1072,8 @@ public sealed class ExternalSessions {
 
             foreach (FileInfo file in files) {
                 try {
-                    string raw = Transcripts.ReadPart(file.FullName, false, 128 * 1024);
-                    string id = "", title = "", embeddedFolder = "";
-                    ParseGeminiHeader(raw, out id, out title, out embeddedFolder);
+                    var header = headers.Read(file, () => GeminiHeader(file));
+                    string id = header.Id, title = header.Title, embeddedFolder = header.Cwd;
                     if (id.Length == 0) id = Path.GetFileNameWithoutExtension(file.Name);
                     if (!Tool.Gemini.ValidSession(id)) continue;
                     string effectiveFolder = folder.Length > 0 ? folder : NormalizeFolder(embeddedFolder);

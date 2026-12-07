@@ -201,23 +201,35 @@ public sealed class RouteCatalog {
     TailscaleDiscovery.Status tailscale = new TailscaleDiscovery.Status();
     DateTime lastProbe = DateTime.MinValue;
     int probing;
+    DateTime interfacesUntil;
+    string cachedLan, cachedInterface;
     readonly Func<string> lanAddress;
     readonly Func<TailscaleDiscovery.Status> probeTailscale;
+    readonly Func<string> interfaceIpv4;
+    readonly Func<DateTime> clock;
 
-    public RouteCatalog(Func<string> lanProvider = null, Func<TailscaleDiscovery.Status> tailscaleProvider = null) {
+    public RouteCatalog(Func<string> lanProvider = null, Func<TailscaleDiscovery.Status> tailscaleProvider = null,
+        Func<string> tailscaleInterfaceProvider = null, Func<DateTime> utcClock = null) {
         lanAddress = lanProvider ?? (() => "");
         probeTailscale = tailscaleProvider ?? (() => TailscaleDiscovery.ProbeCli());
+        interfaceIpv4 = tailscaleInterfaceProvider ?? TailscaleDiscovery.InterfaceIpv4;
+        clock = utcClock ?? (() => DateTime.UtcNow);
     }
 
+    internal void InvalidateInterfaces() { lock (gate) interfacesUntil = DateTime.MinValue; }
     public void RefreshAsync(bool force = false) {
-        if (!force && DateTime.UtcNow - lastProbe < TimeSpan.FromSeconds(45)) return;
+        DateTime now = clock();
+        lock (gate) {
+            if (force) interfacesUntil = DateTime.MinValue;
+            else if (now - lastProbe < TimeSpan.FromSeconds(45)) return;
+        }
         if (Interlocked.CompareExchange(ref probing, 1, 0) != 0) return;
         Task.Run(() => {
             try {
                 var found = probeTailscale();
-                lock (gate) { tailscale = found ?? new TailscaleDiscovery.Status(); lastProbe = DateTime.UtcNow; }
+                lock (gate) { tailscale = found ?? new TailscaleDiscovery.Status(); lastProbe = clock(); }
             } catch (Exception) {
-                lock (gate) { lastProbe = DateTime.UtcNow; }
+                lock (gate) { lastProbe = clock(); }
             } finally {
                 Interlocked.Exchange(ref probing, 0);
             }
@@ -241,11 +253,20 @@ public sealed class RouteCatalog {
         };
 
         if (localListening && localPort > 0) {
-            string lan = (lanAddress() ?? "").Trim();
-            if (lan.Length > 0) add("lan", "http://" + lan + ":" + localPort, 10, true);
-            string tsIp = TailscaleDiscovery.InterfaceIpv4();
+            string lan, tsIp;
             TailscaleDiscovery.Status ts;
-            lock (gate) ts = tailscale;
+            DateTime now = clock();
+            lock (gate) {
+                if (now >= interfacesUntil) {
+                    cachedLan = (lanAddress() ?? "").Trim();
+                    cachedInterface = (interfaceIpv4() ?? "").Trim();
+                    interfacesUntil = now.AddSeconds(12);
+                }
+                lan = cachedLan;
+                tsIp = cachedInterface;
+                ts = tailscale;
+            }
+            if (lan.Length > 0) add("lan", "http://" + lan + ":" + localPort, 10, true);
             if (ts != null && ts.Running) {
                 if (ts.Ipv4.Length > 0) tsIp = ts.Ipv4;
                 if (ts.MagicDns.Length > 0) add("tailscale", "http://" + ts.MagicDns + ":" + localPort, 19, true);

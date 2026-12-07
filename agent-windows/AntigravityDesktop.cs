@@ -340,9 +340,10 @@ public sealed class AntigravityDesktopClient {
 
     /// Lists desktop conversations by merging live RPC `GetAllCascadeTrajectories` with offline SQLite summaries,
     /// excluding CLI-only conversations (`CORTEX_TRAJECTORY_SOURCE_CLI` / `antigravity-cli`).
+    readonly Antigravity.SummaryCache summaryCache = new Antigravity.SummaryCache();
     public List<Antigravity.Summary> Summaries(string homeOverride = null, bool all = false) {
         string home = String.IsNullOrWhiteSpace(homeOverride) ? homeDir : homeOverride;
-        var map = Antigravity.ReadSummariesDb(home, false, true, all);
+        var map = summaryCache.ReadSummariesDb(home, false, true, all);
 
         if (Discover(false) != null) {
             try {
