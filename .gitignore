@@ -8,10 +8,6 @@ agent-windows/bin/
 relay/data/
 *.p12
 signing-password.txt
-
-# orbital_handoff: 交接文档只在本机流转，永不 commit/push/上传
-handoffs/
-=======
 xiaohongshu/bin/
 xiaohongshu/past/
 xiaohongshu/shots/
