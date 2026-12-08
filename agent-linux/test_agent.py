@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -988,8 +989,11 @@ class Pure(unittest.TestCase):
         sessions = agent.Sessions(marks)
         sessions.home = home
         # which conversations a program has open is read from /proc; here it is said
-        sessions._claude_open = lambda terminals: {outside: apart, silent: apart, scratch: passing, inside: project}
-        sessions._codex_open = lambda root: {files[codex_out]: 4000000}
+        open_claude = {outside: (apart, 4000001), silent: (apart, 4000002),
+                       scratch: (passing, 4000003), inside: (project, 4000004)}
+        sessions._claude_open = lambda terminals: {session: {"folder": folder, "pid": pid, "holders": [pid]}
+                                                   for session, (folder, pid) in open_claude.items()}
+        sessions._codex_open = lambda root: {files[codex_out]: [4000005]}
         sessions.exists = lambda folder: folder != gone
         before = os.environ.pop("CODEX_HOME", None)
         try:
@@ -1590,6 +1594,31 @@ class EndToEnd(unittest.TestCase):
             self.op({"action": "close", "terminal": chat})
         self.poll(lambda: self.overview(), lambda v: any(t["id"] == chat and t["state"] == "closed" for t in v["terminals"]))
 
+    def test_a_conversation_is_cold_restarted_in_place(self):
+        # v2 cold restart: restart:true keeps the way the conversation is shown, ends its process and
+        # begins it again on the same saved conversation. It must not fall through to the view-switch
+        # refusal (the same view is the point of a restart).
+        self.poll(lambda: self.overview(),
+                  lambda v: any(s.get("id") == self.saved for s in v.get("sessions", [])))
+        started = self.op({"action": "start", "tool": "claude", "dir": "项目", "session": self.saved})
+        screen = started["terminal"]
+        self.assertIn("STANDIN_CLAUDE[--resume %s]" % self.saved, self.read_until(screen, "STANDIN_CLAUDE["))
+        self.poll(lambda: self.overview(),
+                  lambda v: any(t["id"] == screen and t["state"] == "running" and t.get("session") == self.saved
+                                for t in v["terminals"]))
+        restarted = self.op({"action": "start", "tool": "claude", "dir": "项目", "reopen": screen, "restart": True})
+        again = restarted["terminal"]
+        try:
+            # the same conversation, a new process: resumed rather than refused as an existing view
+            self.assertIn("STANDIN_CLAUDE[--resume %s]" % self.saved, self.read_until(again, "STANDIN_CLAUDE["))
+            view = self.poll(lambda: self.overview(),
+                             lambda v: any(t["id"] == again and t["state"] == "running" for t in v["terminals"]))
+            self.assertFalse(any(t["id"] == screen and t["state"] == "running" for t in view["terminals"]))
+            self.assertEqual([t["id"] for t in view["terminals"] if t.get("session") == self.saved], [again])
+        finally:
+            self.op({"action": "close", "terminal": again})
+        self.poll(lambda: self.overview(), lambda v: any(t["id"] == again and t["state"] == "closed" for t in v["terminals"]))
+
     def test_close_kills_what_the_program_left_behind(self):
         # a background task that made a session of its own is past a kill of the process
         # group: closing the terminal takes it too, or it holds the screen open for ever
@@ -1869,6 +1898,136 @@ class InputNeverHolds(unittest.TestCase):
             live.dispose()
 
 
+class ToolTmpdir(unittest.TestCase):
+    """A tool's child unpacks its runtime in a TMPDIR of its own, unless one is already set well."""
+
+    CODE = ("import os\n"
+            "p = os.environ.get('TMPDIR', '')\n"
+            "print('TMP=' + p)\n"
+            "print('MODE=%o' % (os.stat(p).st_mode & 0o777) if p else 'MODE=')\n"
+            "print('WRITE=%d' % os.access(p, os.W_OK) if p else 'WRITE=')\n"
+            "print('DONE', flush=True)\n")
+
+    def setUp(self):
+        self.sandbox = tempfile.mkdtemp(prefix="rcli-tooltmp-")
+        self.runtime = os.path.join(self.sandbox, "run")
+        os.makedirs(self.runtime, mode=0o700)
+
+    def tearDown(self):
+        shutil.rmtree(self.sandbox, ignore_errors=True)
+
+    @staticmethod
+    def value(text, key):
+        for line in text.splitlines():
+            if line.startswith(key + "="):
+                return line[len(key) + 1:]
+        return None
+
+    def live_text(self, tool):
+        live = agent.Live("c" * 32, "p", tempfile.mkdtemp(), 80, 24,
+                          [sys.executable, "-c", self.CODE], lambda: None, tool=tool)
+        try:
+            deadline = time.time() + 10
+            text = ""
+            while time.time() < deadline and "DONE" not in text:
+                time.sleep(0.05)
+                text = plain("".join(live.pending))
+            return text
+        finally:
+            live.begin_close()
+            deadline = time.time() + 5
+            while time.time() < deadline and not live.closed:
+                time.sleep(0.05)
+            live.kill()
+            live.dispose()
+
+    def wait_gone(self, path):
+        deadline = time.time() + 5
+        while time.time() < deadline and os.path.exists(path):
+            time.sleep(0.05)
+        return not os.path.exists(path)
+
+    def test_a_tool_child_gets_a_private_tmpdir(self):
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime}, clear=False):
+            os.environ.pop("TMPDIR", None)
+            text = self.live_text("codex")
+        path = self.value(text, "TMP")
+        self.assertTrue(path and path.startswith(os.path.join(self.runtime, "remote-cli-tmp") + os.sep), text)
+        self.assertEqual(self.value(text, "MODE"), "700", text)
+        self.assertEqual(self.value(text, "WRITE"), "1", text)
+        self.assertTrue(self.wait_gone(path), "the tool's TMPDIR was left behind")
+
+    def test_a_shell_is_left_as_it_was(self):
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime}, clear=False):
+            os.environ.pop("TMPDIR", None)
+            text = self.live_text("shell")
+        self.assertEqual(self.value(text, "TMP"), "", text)
+        self.assertFalse(os.path.exists(os.path.join(self.runtime, "remote-cli-tmp")))
+        outside = os.path.join(self.sandbox, "outside")
+        os.makedirs(outside)
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime, "TMPDIR": outside}, clear=False):
+            text = self.live_text("shell")
+        self.assertEqual(self.value(text, "TMP"), outside, text)
+
+    def test_an_outside_tmpdir_is_kept(self):
+        outside = os.path.join(self.sandbox, "outside")
+        os.makedirs(outside)
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime, "TMPDIR": outside}, clear=False):
+            text = self.live_text("cline")
+        self.assertEqual(self.value(text, "TMP"), outside, text)
+        self.assertFalse(os.path.exists(os.path.join(self.runtime, "remote-cli-tmp")))
+
+    def test_a_broken_outside_tmpdir_is_passed_over(self):
+        gone = os.path.join(self.sandbox, "gone")
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime, "TMPDIR": gone}, clear=False):
+            text = self.live_text("opencode")
+        path = self.value(text, "TMP")
+        self.assertTrue(path and path.startswith(os.path.join(self.runtime, "remote-cli-tmp") + os.sep), text)
+        self.assertFalse(os.path.exists(gone), "an outside TMPDIR must not be created")
+
+    def test_the_cache_is_used_when_the_runtime_dir_is_gone(self):
+        home = os.path.join(self.sandbox, "home")
+        os.makedirs(home)
+        with mock.patch.dict(os.environ, {"HOME": home}, clear=False):
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            os.environ.pop("TMPDIR", None)
+            text = self.live_text("qoder")
+        path = self.value(text, "TMP")
+        base = os.path.join(home, ".cache", "remote-cli", "tmp")
+        self.assertTrue(path and path.startswith(base + os.sep), text)
+        self.assertEqual(self.value(text, "MODE"), "700", text)
+
+    def test_a_chat_child_gets_a_tmpdir_too(self):
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime}, clear=False):
+            os.environ.pop("TMPDIR", None)
+            chat = object.__new__(agent.Chat)
+            chat.id, chat.tool = "d" * 32, "codex"
+            chat.dir = tempfile.mkdtemp(prefix="rcli-chat-tmp-")
+            chat.lock, chat.gate = threading.Lock(), threading.RLock()
+            chat.pending, chat.gather = [], ["", "", ""]
+            chat.output, chat.out_bytes, chat.seq, chat.pending_bytes = [], 0, 0, 0
+            chat.status, chat.working_mode = "idle", ""
+            chat.asks, chat.errors = {}, []
+            chat.stopping, chat.closing_at, chat.drained, chat.on_close = False, None, False, None
+            chat.closed, chat.exit_code, chat.closed_at = False, None, None
+            chat.wake = lambda: None
+            chat.tool_tmp, chat.tool_tmp_ours = "", False
+            mark = os.path.join(chat.dir, "tmpdir.txt")
+            code = "import os; open(%r, 'w').write(os.environ.get('TMPDIR', ''))" % mark
+            try:
+                chat.run([sys.executable, "-c", code])
+                deadline = time.time() + 10
+                while time.time() < deadline and not (chat.closed and os.path.exists(mark)):
+                    time.sleep(0.05)
+                with open(mark, encoding="utf-8") as stream:
+                    path = stream.read()
+                self.assertTrue(path.startswith(os.path.join(self.runtime, "remote-cli-tmp") + os.sep), path)
+                self.assertTrue(self.wait_gone(path), "the chat's TMPDIR was left behind")
+            finally:
+                chat.dispose()
+                shutil.rmtree(chat.dir, ignore_errors=True)
+
+
 class Chats(unittest.TestCase):
     """A conversation run through its tool's structured mode, for both tools, against the stand-ins that speak their
     protocols (tests/chat_standin.py): the first words given back with the phone's number, the answer in pieces, a step
@@ -1964,6 +2123,188 @@ class Chats(unittest.TestCase):
                 finally:
                     chat.kill()
                     chat.dispose()
+
+
+class ChatEventChecks(unittest.TestCase):
+    """An ask says whether what it asks is dangerous and never shows a long prompt whole; a failed
+    turn says what kind of failure it was and never passes a token or a terminal escape on; the
+    outcome of the last turn and the busy sub-mode go out as the Windows program names them."""
+
+    def events(self, chat):
+        with chat.lock:
+            text = "".join(chat.pending)
+        return [json.loads(line) for line in text.split("\n") if line.strip()]
+
+    def last(self, chat, kind):
+        return [e for e in self.events(chat) if e["t"] == kind][-1]
+
+    def claude(self):
+        class Stub(agent.ClaudeChat):
+            def start(self, launcher, session, resume, mode):
+                self.message, self.streamed, self.blocks, self.steps, self.said_here, self.requests = "", set(), {}, {}, [], 0
+                self.status = "idle"
+
+            def send(self, message):
+                self.sent = getattr(self, "sent", []) + [message]
+
+        return Stub("c" * 32, "demo", "/tmp/demo", "claude", "/usr/bin/claude", lambda: None, "", False, "full")
+
+    def codex(self):
+        class Stub(agent.CodexChat):
+            def start(self, launcher, session, resume, mode):
+                self.next, self.waiting, self.turn, self.early, self.thoughts = 0, {}, "", [], set()
+                self.status = "idle"
+
+            def send(self, message):
+                self.sent = getattr(self, "sent", []) + [message]
+
+        return Stub("d" * 32, "demo", "/tmp/demo", "codex", "/usr/bin/codex", lambda: None, "", False, "full")
+
+    def tool_ask(self, chat, name, given):
+        chat.received({"type": "control_request", "request_id": secrets.token_hex(4),
+                       "request": {"subtype": "can_use_tool", "tool_name": name, "input": given}})
+        return self.last(chat, "ask")
+
+    def test_a_dangerous_command_is_marked_and_a_plain_one_is_not(self):
+        chat = self.claude()
+        ask = self.tool_ask(chat, "Bash", {"command": "rm -rf build"})
+        self.assertEqual((ask["risk"], ask["risk_reason"], ask["command"]), ("high", "包含强制递归删除命令", "rm -rf build"))
+        self.assertNotIn("preview", ask)                        # it fits: nothing to trim
+        self.assertEqual(ask["text"], "rm -rf build")
+        self.assertIn("rm -rf build", chat.asking)
+
+        plain = self.tool_ask(chat, "Bash", {"command": "npm test"})
+        self.assertEqual(plain["command"], "npm test")
+        for absent in ("risk", "risk_reason", "preview"):
+            self.assertNotIn(absent, plain)
+
+    def test_an_edit_ask_carries_no_command_or_risk(self):
+        chat = self.claude()
+        ask = self.tool_ask(chat, "Edit", {"file_path": "src/main.py", "old_string": "a", "new_string": "b"})
+        self.assertEqual(ask["kind"], "tool")
+        self.assertEqual(ask["text"], "src/main.py")
+        for absent in ("risk", "risk_reason", "command", "preview"):
+            self.assertNotIn(absent, ask)
+
+    def test_a_long_command_says_it_is_cut_before_it_is_expanded(self):
+        chat = self.claude()
+        command = "\n".join("echo %d" % n for n in range(6))
+        ask = self.tool_ask(chat, "Bash", {"command": command})
+        self.assertEqual(ask["text"], command)
+        self.assertEqual(ask["preview"], "\n".join("echo %d" % n for n in range(4)) + "…")
+        self.assertNotIn("risk", ask)
+
+    def test_a_failed_turn_is_classified_and_its_token_never_passes(self):
+        chat = self.claude()
+        token = "sk-abcdefghijklmnop1234"
+        chat.received({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                       "result": "\x1b[31minvalid api key\x1b[0m " + token})
+        turn = self.last(chat, "turn")
+        self.assertEqual((turn["end"], turn["failure_kind"]), ("failed", "auth"))
+        self.assertIn("登录凭据已失效或未认证", turn["error"])
+        self.assertIn("[REDACTED]", turn["error"])
+        self.assertTrue(turn["error"].endswith("（请在电脑端重新登录该工具后再试）"))
+        self.assertNotIn("\x1b", turn["error"])
+        self.assertNotIn(token, json.dumps(self.events(chat), ensure_ascii=False))
+        self.assertEqual(chat.outcome, "failed")
+
+    def test_an_unknown_failure_keeps_its_error_but_no_kind(self):
+        chat = self.claude()
+        chat.received({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                       "result": "something odd happened"})
+        turn = self.last(chat, "turn")
+        self.assertEqual((turn["end"], turn["error"]), ("failed", "something odd happened"))
+        self.assertNotIn("failure_kind", turn)
+
+    def test_a_done_turn_has_no_failure_kind(self):
+        chat = self.claude()
+        chat.received({"type": "result", "subtype": "success", "is_error": False, "result": "done"})
+        turn = self.last(chat, "turn")
+        self.assertEqual(turn["end"], "done")
+        self.assertNotIn("failure_kind", turn)
+        self.assertNotIn("error", turn)
+        self.assertEqual(chat.outcome, "done")
+
+    def test_a_stopped_turn_says_so(self):
+        chat = self.claude()
+        chat.halting = True
+        chat.received({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                       "result": "interrupted"})
+        turn = self.last(chat, "turn")
+        self.assertEqual(turn["end"], "stopped")
+        self.assertNotIn("failure_kind", turn)
+        self.assertNotIn("error", turn)
+        self.assertEqual(chat.outcome, "stopped")
+
+    def test_a_turn_cut_short_by_an_exit_names_its_code(self):
+        chat = self.claude()
+        chat.turn_ended("failed", "", 9)
+        turn = self.last(chat, "turn")
+        self.assertEqual((turn["end"], turn["failure_kind"]), ("failed", "process_crash"))
+        self.assertEqual(turn["error"], "工具进程意外退出（代码 9）（可以重试或重新打开对话）")
+        self.assertEqual(chat.outcome, "failed")
+
+    def test_background_work_says_monitoring_until_it_is_over(self):
+        chat = self.claude()
+        chat.received({"type": "result", "subtype": "success", "is_error": False, "result": "lead done"})
+        self.assertEqual(chat.outcome, "done")
+        self.assertEqual(chat.working_mode, "")
+        chat.received({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "tests"}]})
+        chat.received({"type": "result", "subtype": "success", "is_error": False, "result": "lead done"})
+        state = self.last(chat, "state")
+        self.assertEqual((state["state"], state["working_mode"]), ("busy", "monitoring"))
+        self.assertEqual(chat.working_mode, "monitoring")
+        chat.received({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"ambient": True}]})
+        chat.received({"type": "result", "subtype": "success", "is_error": False})
+        self.assertEqual((chat.status, chat.working_mode, chat.outcome), ("idle", "", "done"))
+        self.assertNotIn("working_mode", self.last(chat, "state"))
+
+    def test_codex_turns_are_done_stopped_or_failed_and_never_monitor(self):
+        chat = self.codex()
+        chat.received({"method": "turn/started", "params": {"turn": {"id": "turn-1"}}})
+        self.assertEqual((chat.status, chat.working_mode), ("busy", ""))
+        self.assertNotIn("working_mode", self.last(chat, "state"))
+        chat.received({"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+        turn = self.last(chat, "turn")
+        self.assertEqual((turn["end"], chat.outcome), ("done", "done"))
+        chat.received({"method": "turn/started", "params": {"turn": {"id": "turn-2"}}})
+        chat.received({"method": "turn/completed", "params": {"turn": {"id": "turn-2", "status": "interrupted"}}})
+        self.assertEqual(self.last(chat, "turn")["end"], "stopped")
+        self.assertEqual(chat.outcome, "stopped")
+        chat.received({"method": "turn/started", "params": {"turn": {"id": "turn-3"}}})
+        chat.received({"method": "turn/completed", "params": {"turn": {"id": "turn-3", "status": "failed",
+                                                                     "error": {"message": "model not found: gpt-99"}}}})
+        turn = self.last(chat, "turn")
+        self.assertEqual((turn["end"], turn["failure_kind"]), ("failed", "model_unavailable"))
+        self.assertEqual(chat.outcome, "failed")
+
+    def test_the_report_carries_outcome_and_working_mode_for_a_conversation_only(self):
+        chat = self.claude()
+        self.assertEqual(agent.chat_fields(chat),
+                         {"form": "chat", "said": "", "ask": "", "outcome": "", "working_mode": ""})
+        chat.ask("r", "command", "运行命令", "ls", False)
+        chat.turn_ended("done")
+        fields = agent.chat_fields(chat)
+        self.assertEqual((fields["outcome"], fields["working_mode"]), ("done", ""))
+        self.assertIn("ls", fields["ask"])
+        self.assertEqual(agent.chat_fields(object()), {})        # a plain terminal adds none
+
+
+class InstallerTests(unittest.TestCase):
+    def test_the_installer_copies_every_module_the_agent_imports(self):
+        """An installed agent has no repository around it: a module imported but not copied would
+        stop it at its first line. Every .py beside agent.py that it imports must be copied."""
+        with open(os.path.abspath(agent.__file__), encoding="utf-8") as stream:
+            source = stream.read()
+        with open(os.path.join(HERE, "install.sh"), encoding="utf-8") as stream:
+            script = stream.read()
+        imported = re.findall(r"^import ([A-Za-z_]\w*)(?: as \w+)?$", source, re.M)
+        local = sorted(name for name in imported if os.path.exists(os.path.join(HERE, name + ".py")))
+        self.assertIn("chat_checks", local)
+        self.assertIn("ownership", local)
+        for name in local:
+            with self.subTest(module=name):
+                self.assertIn('cp "$repo/agent-linux/%s.py" "$share/%s.py"' % (name, name), script)
 
 
 class SingletonLock(unittest.TestCase):
@@ -2492,3 +2833,82 @@ class HandoversTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TeamsQuiet(unittest.TestCase):
+    """A team member on a pty tool has no turn events of its own: its turn is over when its
+    conversation record has gone quiet after growing (agent.Agent.teams_step)."""
+
+    def _bot(self, store, said, begun):
+        live = agent.Live.__new__(agent.Live)
+        live.closed, live.session, live.tool = False, "s1", "opencode"
+        bot = agent.Agent.__new__(agent.Agent)
+        bot.teams = store
+        bot.team_seen = {}
+        bot.team_seen_lock = threading.RLock()
+        bot.terminals = {"t1": live}
+        bot.work = threading.RLock()
+
+        class Sessions:
+            found = [{"tool": "opencode", "id": "s1", "updated": int((time.time() - 60) * 1000)}]
+
+            @staticmethod
+            def read(session, tool, dir_name, dirs):
+                return {"messages": [{"role": "assistant", "text": "第一轮完成了"}]}
+
+        bot.sessions = Sessions
+        return bot
+
+    def _team(self, store):
+        team = agent.teams.Team()
+        team.id, team.dir, team.mode, team.goal = "b" * 24, "demo", "review", "写一个加法函数"
+        team.tools = ["claude", "opencode"]
+        team.state = "running"
+        team.members = {"reviewer": "t1"}
+        team.awaited = ["reviewer"]
+        store.items = [team]
+        return team
+
+    def _store(self, said, begun):
+        return agent.teams.Teams(os.path.join(tempfile.mkdtemp(), "teams.json"), agent.teams.Hands(
+            begin_in=lambda tool, dir_name, words, read, folder=None: begun.append(
+                (tool, dir_name, read, words)) or "t%d" % (len(begun)),
+            say=lambda terminal, words: said.append((terminal, words)),
+            stop=lambda terminal: None, changes=lambda dir_name: "",
+            available=lambda: ["claude", "opencode"]))
+
+    def test_a_growing_then_quiet_record_ends_the_turn_with_its_last_answer(self):
+        said, begun = [], []
+        store = self._store(said, begun)
+        team = self._team(store)
+        bot = self._bot(store, said, begun)
+        now = time.time()
+        bot.sessions.found[0]["updated"] = int((now - 2) * 1000)
+        bot.teams_step({"demo": "/tmp"}, now)                   # first look: a baseline, nothing yet
+        self.assertEqual(said, [])
+        self.assertEqual(store.of(team.id).state, "running")
+
+        # it wrote once more, and its record has been quiet for longer than the turn window
+        bot.sessions.found[0]["updated"] = int((now - 60) * 1000)
+        bot.teams_step({"demo": "/tmp"}, now)
+        self.assertEqual(said, [])
+        self.assertEqual(store.of(team.id).state, "running")
+
+        bot.teams_step({"demo": "/tmp"}, now)                   # still quiet: the turn is over
+        self.assertEqual(store.of(team.id).state, "running")    # the review now goes to the writer
+        self.assertEqual([one[0] for one in begun], ["claude"])  # the writer is begun anew for round 2
+        self.assertIn("审查意见", begun[0][3])
+
+    def test_a_record_still_growing_does_not_end_the_turn(self):
+        said, begun = [], []
+        store = self._store(said, begun)
+        team = self._team(store)
+        bot = self._bot(store, said, begun)
+        now = time.time()
+        bot.sessions.found[0]["updated"] = int((now - 5) * 1000)
+        bot.teams_step({"demo": "/tmp"}, now)                   # first look
+        bot.sessions.found[0]["updated"] = int((now - 2) * 1000)
+        bot.teams_step({"demo": "/tmp"}, now)                   # it grew again: the turn is at hand
+        self.assertEqual(said, [])
+        self.assertEqual(begun, [])
+        self.assertEqual(store.of(team.id).state, "running")

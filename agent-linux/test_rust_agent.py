@@ -41,6 +41,10 @@ class RustAgentContract(test_agent.EndToEnd):
     def test_a_conversation_is_reopened_the_other_way(self):
         pass
 
+    @unittest.skip("the Rust agent runs shell only and does not offer `reopen` or restart; the Python agent's")
+    def test_a_conversation_is_cold_restarted_in_place(self):
+        pass
+
     def test_end_to_end(self):
         # 0. the binary under test is the Rust agent
         started = self.op({"action": "start", "tool": "shell", "dir": "项目"})
