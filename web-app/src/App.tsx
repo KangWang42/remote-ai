@@ -203,7 +203,7 @@ export function App() {
   const findThread = (key: string, terminal: string): Thread | null =>
     model.byKey.get(key) || (terminal ? [...model.byKey.values()].find((t) => t.terminal?.id === terminal) || null : null);
   const current = center.kind === 'thread' ? findThread(sel.key, sel.terminal) : null;
-  const splitThread = split && current ? model.byKey.get(split) || null : null;
+  const splitThread = split && current ? findThread(split, split.startsWith('t:') ? split.slice(2) : '') : null;
 
   // a conversation that got its name (or moved to another terminal) is followed under its new key
   useEffect(() => {
@@ -915,6 +915,11 @@ export function App() {
         onToggleTerminal={() => setTermOpen((v) => !v)}
         onCloseSplit={() => setSplit('')}
         onChanged={refresh}
+        onModelReplacement={(terminal) => {
+          if (isSplit) setSplit(`t:${terminal}`);
+          else setSel({ key: `t:${terminal}`, terminal });
+          refresh();
+        }}
       />
     );
   };

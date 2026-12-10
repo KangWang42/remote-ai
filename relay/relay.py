@@ -1060,7 +1060,7 @@ class Relay:
         if restart:
             allowed.add("restart")
         if tune:
-            allowed.update(("model", "effort"))
+            allowed.update(("model", "effort", "mode"))
         valid_tools = SESSION_TOOLS if restart else (CHAT_TOOLS if tune else ("claude", "codex"))
         if set(payload) - allowed or tool not in valid_tools:
             raise RemoteError("重启对话的选项无效" if restart else "切换视图的选项无效")
@@ -1075,11 +1075,12 @@ class Relay:
             if source.get("team"):
                 raise RemoteError("协作任务中的对话请在协作页重启成员")
             return source
-        if tune and (not chat or source.get("form") != "chat" or source.get("phase") in ("busy", "confirm", "starting")):
+        if tune and (not chat or source.get("form") != "chat" or source.get("phase") in ("busy", "confirm", "starting")
+                     or source.get("status") in ("busy", "confirm", "starting")):
             raise RemoteError("请等对话空闲后再切换模型")
         if not tune and (source.get("form") == "chat") == chat:
             raise RemoteError("这段对话已经是这种视图")
-        if not source.get("session"):
+        if not tune and not source.get("session"):
             raise RemoteError(f"{LABELS[tool]} 还没有给这段对话编号，发一条消息后再切换")
         if source.get("team"):
             raise RemoteError("协作任务中的对话不能切换视图")
@@ -1410,7 +1411,7 @@ class Relay:
                     called = " ".join(_words(payload["text"]).split())[:40]
                 given = source or payload
                 if source and "model" in payload:
-                    given = dict(source, model=payload["model"], effort=payload.get("effort", ""))
+                    given = dict(source, model=payload["model"], effort=payload.get("effort", ""), mode=payload.get("mode") or source.get("mode"))
                 term = {"id": terminal, "tool": tool, "dir": folder, "folder": where,
                         # one outside every project is called what its conversation is: the computer lists that conversation only while it is open
                         "title": (called[:60] if (apart or chat or source) and called else self._device.get("shell") or LABELS[tool] if tool == "shell" else LABELS[tool]) + (" · 副本" if fork else ""), "session": "" if fork else session, "status": "",
@@ -2317,8 +2318,9 @@ class Relay:
                     continue
                 op = self._pending.get(ack.get("id"))
                 if op and op["state"] == "queued":
-                    if op["payload"]["action"] in ANSWERED:
-                        op["result"] = ack.get("result") if isinstance(ack.get("result"), dict) else {}
+                    answer = ack.get("result")
+                    if op["payload"]["action"] in ANSWERED or (op["payload"]["action"] == "start" and isinstance(answer, dict)):
+                        op["result"] = answer if isinstance(answer, dict) else {}
                     answered = True        # wake any held HTTP or WS RPC waiter as soon as the ack lands
                     op.update(state="error" if ack.get("error") else "done", error=str(ack.get("error", ""))[:300])
                     self._pending.queued.pop(op["id"], None)
@@ -2336,6 +2338,10 @@ class Relay:
                         term.update(state="closed", error=op["error"])
                         _trim(term)
                         dirty = True
+                    elif term and op["payload"]["action"] == "start" and "reopen" in op["payload"] and op.get("result", {}).get("replaced_empty") is True:
+                        state["threads"].pop(op["payload"]["reopen"], None)
+                        term["session"] = ""
+                        dirty = list_dirty = True
                     elif term and op["payload"]["action"] == "start" and not op["error"] and "from" in op["payload"]:
                         from_tool, from_id = op["payload"].get("from_tool"), str(op["payload"].get("from") or "").lower()
                         for old_id in [tid for tid, old in state["threads"].items()

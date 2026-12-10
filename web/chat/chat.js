@@ -939,6 +939,17 @@
   async function reopen(form, more = {}) {
     const { tool, dir, session, id: was } = terminal;
     const tail = () => bridge().teamQuery ? bridge().teamQuery() : (new URLSearchParams(location.search).get('from') === 'bench' ? '&from=bench' : '');
+    if (form === 'chat' && terminal.state !== 'closed' && 'model' in more && work.has('chat-model') && work.has('reopen')) {
+      const { model, effort, mode } = more;
+      const started = await work.terminal({
+        action: 'start', tool, dir, form, reopen: was, model, effort: effort || '',
+        ...(mode && mode !== terminal.mode ? { mode } : {})
+      });
+      new RemoteConversation.Draft(location.pathname + ':' + started.terminal).set(box.value);
+      draft.clear(box.value);
+      location.replace('?id=' + encodeURIComponent(started.terminal) + tail());
+      return;
+    }
     // shown the other way as it is: the computer ends this one and goes on with it in one step (`reopen`)
     if (!Object.keys(more).length && form !== 'chat' && session && terminal.state !== 'closed' && work.has('reopen') && (tool === 'claude' || tool === 'codex')) {
       const { status, body } = await bridge().post({ action: 'start', id: newId(), tool, dir, reopen: was });

@@ -57,6 +57,7 @@ function extractMentionQuery(text: string, caret: number): string | null {
 interface Props {
   /** Drafts are kept per conversation under this key. */
   draftKey: string;
+  terminalDraftKey?: string;
   /** Project name used for `@` file mention autocomplete. */
   project?: string;
   placeholder: string;
@@ -98,7 +99,14 @@ export function Composer(p: Props) {
   useEffect(() => {
     try {
       const fromCrossTab = consoleDraftStore.get(p.draftKey);
-      const saved = fromCrossTab || sessionStorage.getItem(p.draftKey) || '';
+      let saved = fromCrossTab || sessionStorage.getItem(p.draftKey) || '';
+      if (!saved && p.terminalDraftKey && p.terminalDraftKey !== p.draftKey) {
+        saved = consoleDraftStore.get(p.terminalDraftKey) || '';
+        if (saved) {
+          consoleDraftStore.set(p.draftKey, saved);
+          consoleDraftStore.set(p.terminalDraftKey, '');
+        }
+      }
       setText(saved);
       setCaret(saved.length);
     } catch {

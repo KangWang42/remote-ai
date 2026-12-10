@@ -153,8 +153,8 @@ export async function restart(t: Thread, features: string[] = []): Promise<strin
   }
 }
 
-export async function changeModel(t: Thread, model: string, effort: string): Promise<void> {
-  if (t.busy || t.needs === 'confirm' || !t.session) throw new Error('请等当前对话空闲后再切换模型');
+export async function changeModel(t: Thread, model: string, effort: string): Promise<string | undefined> {
+  if (t.busy || t.needs === 'confirm') throw new Error('请等当前对话空闲后再切换模型');
   if (t.team) {
     const { teams } = await workAction('teams');
     const team = teams?.find((entry: { id: string }) => entry.id === t.team);
@@ -164,8 +164,8 @@ export async function changeModel(t: Thread, model: string, effort: string): Pro
     return;
   }
   if (t.runtime === 'chat' && t.terminal) {
-    await terminalOp({ action: 'start', reopen: t.terminal.id, dir: t.project, tool: t.tool, form: 'chat', model, effort });
-    return;
+    const started = await terminalOp({ action: 'start', reopen: t.terminal.id, dir: t.project, tool: t.tool, form: 'chat', model, effort });
+    return started.result?.replaced_empty ? started.terminal : undefined;
   }
   if (t.runtime !== 'idle') throw new Error('请在运行这段对话的窗口切换模型');
   await terminalOp({ ...recordPayload(t, 'start'), form: 'chat', model, effort, ...(t.terminal?.mode ? { mode: t.terminal.mode } : {}) });

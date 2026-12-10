@@ -164,12 +164,31 @@ class TerminalRelayTests(unittest.TestCase):
             with self.assertRaises(RemoteError):
                 self.relay.command(tune, now=1006)
         self.relay.agent({"info": self.info, "terminals": [original]}, now=1007)
-        for extra in (dict(mode="full"), dict(form=""), dict(session=session), dict(worktree=True)):
+        for extra in (dict(mode="invalid"), dict(form=""), dict(session=session), dict(worktree=True)):
             with self.assertRaises(RemoteError):
                 self.relay.command(dict(tune, **extra), now=1008)
         reopened = self.relay.command(tune, now=1009)["terminal"]
         result = next(t for t in self.relay.overview(now=1009)["terminals"] if t["id"] == reopened)
         self.assertEqual((result["session"], result["mode"], result["model"], result["effort"]), (session, "read", "sonnet", "high"))
+
+    def test_model_change_can_replace_an_unsaved_chat(self):
+        self.info["features"] = ["chat", "reopen", "chat-model"]
+        self.relay.agent({"info": self.info}, now=1001)
+        start = dict(action="start", id="a" * 32, tool="codex", dir="demo", form="chat")
+        original = self.relay.command(start, now=1002)["terminal"]
+        self.relay.agent({"info": self.info, "terminals": [
+            dict(id=original, state="running", status="idle", mode="read"),
+        ], "acks": [{"id": start["id"]}]}, now=1003)
+        tune = dict(start, id="b" * 32, reopen=original, model="gpt-5.4", mode="edit")
+        replacement = self.relay.command(tune, now=1004)["terminal"]
+        session = "11111111-2222-3333-4444-555555555555"
+        answer = {"replaced_empty": True}
+        self.relay.agent({"info": self.info, "terminals": [
+            dict(id=replacement, session=session, state="running", status="idle", mode="edit", model="gpt-5.4"),
+        ], "acks": [{"id": tune["id"], "result": answer}]}, now=1005)
+        self.assertEqual(self.relay.command(tune, now=1006)["result"], answer)
+        terminals = self.relay.overview(now=1006)["terminals"]
+        self.assertEqual([(t["id"], t["session"], t["mode"]) for t in terminals], [(replacement, session, "edit")])
 
     def test_cold_restart_reopens_same_form_and_preserves_session_model_and_mode(self):
         self.info["features"] = ["chat", "reopen", "chat-model"]

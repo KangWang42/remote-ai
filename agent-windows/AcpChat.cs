@@ -189,7 +189,7 @@ public class AcpChat : JsonRpcChat {
         else Call("session/set_model", new Dictionary<string, object> { { "sessionId", Session }, { "modelId", model } }, answered);
     }
 
-    public override void Say(string text, string id, IList<Attachment> attachments = null) {
+    protected override void SayCore(string text, string id, IList<Attachment> attachments) {
         lock (gate) {
             if (Closed || Status == "ended") throw new InvalidOperationException("对话已结束");
             if (refused != null) throw new InvalidOperationException(refused);

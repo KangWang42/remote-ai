@@ -899,9 +899,12 @@ without `teams-flex-rounds` is refused `rounds` 0, so a team never starts silent
 ## Chats
 
 With the `chat-model` and `reopen` capabilities, a viewer may also send `start` with `reopen`, the original
-`dir` and `tool`, `form: "chat"`, `model` (empty for the tool default) and optional `effort`. This reopens a saved,
-idle, standalone Claude Code, Codex or Antigravity chat in its original workspace, with the same session and
-permission mode. Passing `restart: true` with `reopen` (keeping the same `form` on any idle standalone session tool,
+`dir` and `tool`, `form: "chat"`, `model` (empty for the tool default), optional `effort` and optional `mode`.
+This reopens an idle standalone chat in its original workspace and continues its saved session. The permission
+mode carries over unless the viewer specifies another mode within the computer's permission limit. If the chat
+has never received a message and has no saved session, the computer opens a fresh chat with the requested
+parameters. Its acknowledgment includes `result.replaced_empty: true` so the viewer can follow the returned
+terminal ID even when the tool assigns a new session ID. Passing `restart: true` with `reopen` (keeping the same `form` on any idle standalone session tool,
 even before a brand-new chat has received a saved session ID) cold-restarts the underlying CLI process in place, retires
 any warm pooled shared server for that tool (`SharedServerPool.Retire`), reloads cold-loaded configs (MCP servers, skills,
 rules, environment variables, credentials), preserves `model`, `effort`, `mode` and `worktree`, and emits a confirmation

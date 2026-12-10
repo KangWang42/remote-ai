@@ -84,6 +84,7 @@ public abstract class Chat : IRunning {
     public string Folder { get; private set; }
     /// The conversation's id in its tool, once it is known.
     public string Session { get; protected set; }
+    public bool IsEmpty { get; private set; }
     /// starting, busy (at work), idle, confirm (it asks), ended.
     public string Status { get; private set; }
     /// Sub-mode while Status == "busy": "monitoring" when the lead turn ended and only background tasks run, else "".
@@ -134,6 +135,7 @@ public abstract class Chat : IRunning {
         chat.mcp = mcp;
         chat.model = model;
         chat.effort = effort;
+        chat.IsEmpty = !resume;
         try { chat.Begin(launcher, session ?? "", resume, mode ?? ""); }
         catch { chat.Dispose(); throw; }
         return chat;
@@ -209,7 +211,11 @@ public abstract class Chat : IRunning {
     protected abstract void Begin(string launcher, string session, bool resume, string mode);
     /// Hands what was written on the phone to the conversation: at once when it waits, else as soon as the tool takes
     /// it while it works. `id` is the phone's number for it, given back with the message once the tool has it.
-    public abstract void Say(string text, string id, IList<Attachment> attachments = null);
+    public void Say(string text, string id, IList<Attachment> attachments = null) {
+        IsEmpty = false;
+        SayCore(text, id, attachments);
+    }
+    protected abstract void SayCore(string text, string id, IList<Attachment> attachments);
     /// Stops what it is at now. The conversation stays, and is told the next thing as before.
     public abstract void Stop();
     /// Answers what it asks: allow, always (allow, and from now on the same without asking), deny; or, where it
@@ -600,7 +606,7 @@ public sealed class ClaudeChat : Chat {
         Send(new Dictionary<string, object> { { "type", "control_request" }, { "request_id", "init-" + (++requests) }, { "request", new Dictionary<string, object> { { "subtype", "initialize" } } } });
         lock (gate) State("idle");
     }
-    public override void Say(string text, string id, IList<Attachment> attachments = null) {
+    protected override void SayCore(string text, string id, IList<Attachment> attachments) {
         string shown = Attachments.WithText(text, attachments);
         lock (gate) {
             if (Closed || Status == "ended") throw new InvalidOperationException("对话已结束");
@@ -1033,7 +1039,7 @@ public sealed class CodexChat : JsonRpcChat {
         string shown = Attachments.WithText(text, attachments);
         return new List<object> { new Dictionary<string, object> { { "type", "text" }, { "text", shown }, { "text_elements", new object[0] } } };
     }
-    public override void Say(string text, string id, IList<Attachment> attachments = null) {
+    protected override void SayCore(string text, string id, IList<Attachment> attachments) {
         lock (gate) {
             if (Closed || Status == "ended") throw new InvalidOperationException("对话已结束");
             if (Session.Length == 0) { early.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments }); State("busy"); return; }

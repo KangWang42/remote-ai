@@ -6,6 +6,7 @@ import { buildConversationOutline } from '../runtime/composerHelpers';
 import { normalizeMs } from '../runtime/time';
 import { canAutoTakeOver, canReopen, canRestart, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
+import { consoleDraftStore } from '../runtime/uiPrimitives';
 import { toolBadgeStyle, toolLabel, toolMeta, type ChatMessageItem, type DeviceInfo } from '../runtime/types';
 import { BranchMenu } from './BranchMenu';
 import { Composer } from './Composer';
@@ -66,6 +67,7 @@ interface Props {
   onToggleTerminal: () => void;
   onCloseSplit?: () => void;
   onChanged: () => void;
+  onModelReplacement: (terminal: string) => void;
 }
 
 /** One conversation: what was said and done in it, and saying more, however it runs now. */
@@ -844,6 +846,7 @@ export function ThreadView(p: Props) {
           )}
           <Composer
             draftKey={`rcli-draft:${t.key}`}
+            terminalDraftKey={t.terminal ? `rcli-draft:t:${t.terminal.id}` : undefined}
             project={t.project}
             placeholder={
               pendingSwitch
@@ -869,7 +872,13 @@ export function ThreadView(p: Props) {
                 blocked={working || phase === 'confirm' || phase === 'starting' || pending.length > 0 || queued.length > 0}
                 pending={pendingSwitch}
                 onStageSwitch={setPendingSwitch}
-                onChanged={p.onChanged}
+                onChanged={(replacement) => {
+                  if (!replacement) return p.onChanged();
+                  const key = `rcli-draft:${t.key}`;
+                  const draft = consoleDraftStore.get(key);
+                  if (draft) consoleDraftStore.set(`rcli-draft:t:${replacement}`, draft);
+                  p.onModelReplacement(replacement);
+                }}
                 onHandOff={p.onHandOff}
               />
             }

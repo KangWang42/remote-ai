@@ -50,7 +50,7 @@ public sealed class PiChat : Chat {
         return cid;
     }
 
-    public override void Say(string text, string id, IList<Attachment> attachments = null) {
+    protected override void SayCore(string text, string id, IList<Attachment> attachments) {
         string shown = Attachments.WithText(text, attachments);
         lock (gate) {
             if (Closed || Status == "ended") throw new InvalidOperationException("对话已结束");

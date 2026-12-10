@@ -508,6 +508,44 @@ def main():
             assert value("document.documentElement.scrollWidth <= innerWidth"), "nothing wider than the window"
             browser.picture(out / "narrow.png")
             assert errors() == "[]", errors()
+
+            # An empty Claude chat has an ID but no transcript until its first message.
+            browser.ask("Emulation.setDeviceMetricsOverride", **WIDE)
+            until("getComputedStyle(document.querySelector('.col-side')).display !== 'none'", "desktop sidebar visible again")
+            value("document.querySelector('.new-btn').click()")
+            until("!!document.querySelector('.new-page')", "new empty chat form")
+            press(".new-page button", "开始")
+            until("document.querySelector('.run-status')?.textContent === '等待消息' && document.querySelector('.tool-switch-btn')?.textContent.includes('Claude')", "empty Claude chat ready")
+            original, = listed()
+            assert original[2], original
+            until("""(() => {
+              const button = document.querySelector('.composer .tool-switch-btn');
+              if (button?.getAttribute('aria-expanded') === 'false') button.click();
+              return !!document.querySelector('.tool-switch-pop .tsp-row[data-model="sonnet"]');
+            })()""", "empty chat model choices")
+            value("(b => { b.value = '首条消息草稿'; b.dispatchEvent(new Event('input', {bubbles:true})); })(document.querySelector('.composer textarea'))")
+            value("document.querySelector('.tool-switch-pop .tsp-row[data-model=\"sonnet\"]').click()")
+            until("fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.some(t => t.id !== %s && t.session && t.state === 'running' && t.model === 'sonnet'))" % q(original[0]),
+                  "computer opened the empty conversation on Sonnet")
+            until("!document.querySelector('.tool-switch-pop') && document.querySelector('.tool-switch-btn')?.textContent.includes('Sonnet') && document.querySelector('.composer textarea')?.value === '首条消息草稿'", "console follows the new model and keeps the draft")
+            desktop_chat, = listed()
+            assert desktop_chat[0] != original[0] and desktop_chat[2] != original[2], (original, desktop_chat)
+            browser.picture(out / "empty-model-console.png")
+            assert errors() == "[]", errors()
+
+            browser.open(origin + "/chat/?id=" + desktop_chat[0], "document.getElementById('params-btn')?.hidden === false", "empty chat on phone",
+                         width=390, height=844, deviceScaleFactor=1, mobile=True)
+            until("document.getElementById('standing')?.textContent === '等你的消息'", "phone chat ready")
+            value("(b => { b.value = '手机首条消息草稿'; b.dispatchEvent(new Event('input')); })(document.getElementById('box'))")
+            value("document.getElementById('params-btn').click()")
+            press("dialog.rs[open] .rs-row", "工具默认")
+            until("new URLSearchParams(location.search).get('id') !== %s && document.getElementById('box')?.value === '手机首条消息草稿'" % q(desktop_chat[0]),
+                  "phone follows the new model and keeps the draft")
+            assert value("document.documentElement.scrollWidth <= innerWidth")
+            browser.picture(out / "empty-model-phone.png")
+            value("document.getElementById('write').requestSubmit()")
+            until("document.querySelector('.user:not(.going)')?.textContent.includes('手机首条消息草稿')", "first message reaches the switched chat")
+            assert errors() == "[]", errors()
         finally:
             if browser:
                 browser.close()

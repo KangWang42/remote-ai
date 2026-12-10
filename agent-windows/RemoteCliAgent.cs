@@ -663,7 +663,7 @@ public sealed class TerminalAgent {
             if ((left.Chat != null) == (Get(op, "form") == "chat")) throw new ArgumentException("这段对话已经是这种视图");
         }
         string session = left.Chat != null ? left.Chat.Session : left.Session;
-        if (!restart && session.Length == 0) throw new InvalidOperationException(Label(tool) + " 还没有给这段对话编号，发一条消息后再切换");
+        if (!restart && !(tune && left.Chat.IsEmpty) && session.Length == 0) throw new InvalidOperationException(Label(tool) + " 还没有给这段对话编号，发一条消息后再切换");
         if (Teams.TeamOf(left.Id, left.Tool, session).Length > 0) throw new InvalidOperationException(restart ? "协作任务中的对话请在协作页重启成员" : "协作任务中的对话不能切换视图");
         string status = left.Chat != null ? left.Chat.Status : left.Status;
         if (status == "busy" || status == "confirm") throw new InvalidOperationException("对话正在执行或等待确认，请等这一轮结束或先停止");
@@ -2737,10 +2737,11 @@ public sealed class TerminalAgent {
                 string tool = Get(op, "tool"), dir = Get(op, "dir"), previous = Get(op, "previous"), session = Get(op, "session");
                 // The same conversation shown the other way: what it goes on with is what the terminal it leaves had.
                 LiveTerminal left = op.ContainsKey("reopen") ? Reopening(op, tool, dir) : null;
+                bool tune = left != null && op.ContainsKey("model");
                 if (left != null) {
                     session = left.Chat != null ? left.Chat.Session : left.Session;
                     if (!op.ContainsKey("model")) { op["model"] = left.Model; op["effort"] = left.Effort; }
-                    op["mode"] = left.Mode;
+                    if (!tune || !op.ContainsKey("mode") || Get(op, "mode").Length == 0) op["mode"] = left.Mode;
                 }
                 // Another AI goes on with a conversation in-place: its source, and the phone's terminal running it if any.
                 SessionInfo handed = (op.ContainsKey("from") || op.ContainsKey("from_tool")) ? Handed(op, tool, dir, session) : null;
@@ -2763,13 +2764,17 @@ public sealed class TerminalAgent {
                 string launcher = FindTool(tool);
                 if (launcher == null) throw new ArgumentException("电脑未安装这个工具");
                 bool coldRestart = left != null && Get(op, "restart") == "True";
+                bool hasSavedRecord = left != null && session.Length > 0 && ConversationFile(tool, session, Place(left, dirs)) != null;
+                bool replaceEmpty = tune && !coldRestart && left.Chat.IsEmpty && !hasSavedRecord;
                 if (left != null) {
                     if (coldRestart) {
                         // Retire warm shared server pool entries for this tool so MCP/skills/rules/env reload fresh from disk.
                         SharedServers.Retire(k => k.StartsWith(tool + "\0", StringComparison.OrdinalIgnoreCase));
                     }
-                    bool hasSavedRecord = session.Length > 0 && ConversationFile(tool, session, Place(left, dirs)) != null;
-                    if (!hasSavedRecord) {
+                    if (replaceEmpty) {
+                        // The tool may have assigned a session ID before it has a record to resume.
+                        session = "";
+                    } else if (!hasSavedRecord) {
                         if (!coldRestart) throw new InvalidOperationException(Label(tool) + " 还没有保存这段对话，发一条消息后再切换");
                         // Restarting a brand-new conversation with no turns yet simply replaces its empty process cleanly.
                         session = "";
@@ -2848,6 +2853,11 @@ public sealed class TerminalAgent {
                     live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
                     live.Chat.ModelsObserved = Models.RecordLive;
                     Heard(live);
+                    if (replaceEmpty) {
+                        left.Pty.Dispose();
+                        terminals.Remove(left.Id);
+                        result = new Dictionary<string, object> { { "replaced_empty", true } };
+                    }
                     if (handedRuns != null) { handedRuns.Pty.Dispose(); terminals.Remove(handedRuns.Id); }
                     if (handed != null) {
                         foreach (string stale in terminals.Where(kv => kv.Key != terminal && kv.Value.Pty.Closed && kv.Value.Tool == handed.Tool && String.Equals(kv.Value.Session, handed.Id, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToArray()) {

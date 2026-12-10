@@ -22,7 +22,7 @@ interface Props {
   /** Staged in-place AI switch for the next message, or null. */
   pending: PendingSwitch | null;
   onStageSwitch: (next: PendingSwitch | null) => void;
-  onChanged: () => void;
+  onChanged: (replacement?: string) => void;
   /** Opens the collaboration member hand-off dialog when switching AI inside a team task. */
   onHandOff: () => void;
 }
@@ -65,7 +65,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
   const canModel = ['chat', 'idle'].includes(thread.runtime);
   const supported = features.includes('teams-models') && (thread.runtime === 'idle' || !!thread.team || features.includes('chat-model'));
   const modelReason = !canModel ? '请在运行这段对话的窗口切换模型' : !supported ? '请更新电脑端和中转后再选择模型' :
-    !thread.session ? '等待工具分配会话编号' : blocked ? '这一轮结束、待发送消息处理完后再切换' : '';
+    blocked ? '这一轮结束、待发送消息处理完后再切换' : '';
 
   const canSwitchAi = Boolean(thread.project && features.includes('chat') && (features.includes('handover') || thread.team));
   const availableTools = canSwitchAi
@@ -105,8 +105,8 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     const effort = thread.terminal?.effort || '';
     run(`m:${id}`, async () => {
       if (pending) onStageSwitch(null);
-      await act.changeModel(thread, id, list?.find((m) => m.id === id)?.efforts?.includes(effort) ? effort : '');
-      onChanged();
+      const replacement = await act.changeModel(thread, id, list?.find((m) => m.id === id)?.efforts?.includes(effort) ? effort : '');
+      onChanged(replacement);
     });
   };
 
