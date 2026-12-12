@@ -147,6 +147,24 @@ def main():
             assert value("document.querySelectorAll('.home-hub .hub-tile').length") >= 3, "overview task hub shows teams, schedules and chains"
             until("!document.querySelector('.home-hub').innerText.includes('读取中')", "loaded workspace counts")
             browser.picture(out / "list.png")
+            # The hover checkbox must never replace the tool badge or move the title.
+            for row in (".home-card", ".home-list-row"):
+                browser.ask("Input.dispatchMouseEvent", type="mouseMoved", x=1, y=1)
+                value(f"document.querySelector('{row}').scrollIntoView({{block:'center'}})")
+                badge = f"""(() => {{
+                    const row = document.querySelector('{row}'), mark = row.querySelector('.tool-mark');
+                    const r = mark.getBoundingClientRect(), style = getComputedStyle(mark);
+                    return [r.x, r.y, r.width, r.height, style.color, style.backgroundColor,
+                            row.querySelector('.hc-title,.hl-title').getBoundingClientRect().x];
+                }})()"""
+                before = value(badge)
+                x, y, width, height = before[:4]
+                assert width and height, before
+                browser.ask("Input.dispatchMouseEvent", type="mouseMoved", x=x+width/2, y=y+height/2)
+                until(f"document.querySelector('{row}').matches(':hover')", "hover overview row")
+                assert value(badge) == before and on_top(row + " .tool-mark"), (row, before, value(badge))
+                assert on_top(row + " .hc-check"), row
+            value("document.querySelector('.resume-thread').scrollIntoView({block:'center'})")
             assert on_top(".resume-thread")
             value("window.resumeTitle = document.querySelector('.resume-thread strong').textContent; document.querySelector('.resume-thread').click()")
             until("document.querySelector('.head-title')?.textContent.includes(resumeTitle)", "resume the displayed conversation")

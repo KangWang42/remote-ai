@@ -1536,20 +1536,14 @@ nav.home-task-bar {
 .home-card .hc-status { height: 24px; font-size: 12px; }
 
 .hc-check {
-  flex: none; width: 17px; height: 17px; border-radius: 5px; padding: 0;
-  border: 1.5px solid var(--line); background: var(--panel); color: transparent;
-  font-size: 11px; font-weight: 700; line-height: 1; display: none; place-items: center; cursor: pointer;
+  order: 1; flex: none; width: 20px; height: 20px; border-radius: 6px; padding: 0;
+  border: 1.5px solid var(--muted); background: transparent; color: transparent;
+  font-size: 13px; font-weight: 700; line-height: 1; display: grid; place-items: center; cursor: pointer;
+  visibility: hidden;
 }
-.home-card.is-selecting .hc-check,
-.home-card.is-picked .hc-check,
-.home-list-row.is-selecting .hc-check,
-.home-list-row.is-picked .hc-check { display: grid; }
+:is(.home-card, .home-list-row):is(.is-selecting, .is-picked, :focus-within) .hc-check { visibility: visible; }
 @media (hover: hover) {
-  .home-card:hover:not(.is-selecting) .hc-check, .home-list-row:hover:not(.is-selecting) .hc-check {
-    display: grid; width: 25px; height: 25px;
-  }
-  .home-card:hover:not(.is-selecting) .hc-check + .tool-mark,
-  .home-list-row:hover:not(.is-selecting) .hc-check + .tool-mark { display: none; }
+  :is(.home-card, .home-list-row):hover .hc-check { visibility: visible; }
 }
 .hc-check:hover { border-color: var(--accent); }
 .hc-check.on { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
