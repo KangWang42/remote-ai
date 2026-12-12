@@ -288,7 +288,18 @@ def main():
             assert value(titles).count("结算页金额多一位小数") == 1, value(titles)
             chats = [t for t in listed() if t[2] == SAVED]
             assert len(chats) == 1 and chats[0][1] == "chat", chats
+            # With a conversation open, no overview item needs to be selected.
+            check_skin_colors(value, [
+                (".side-nav", "backgroundColor", "panel"),
+                (".side-nav", "borderRightColor", "divider"),
+                (".nav-item:not(.on) .nav-label", "color", "muted"),
+                (".thread-head", "backgroundColor", "chat-bg"),
+            ])
+            original_skin = value("document.documentElement.dataset.skin")
+            value("RemoteCliPaint('paper')")
+            until("!document.getAnimations().some(a => a instanceof CSSTransition)", "paper colours settled")
             browser.picture(out / "chat.png")
+            value("RemoteCliPaint(%s)" % json.dumps(original_skin))
             assert value("document.querySelectorAll('.sidebar .th-row').length === 3")
             value("document.querySelector('.side-filters button:nth-child(2)').click()")
             until("document.querySelector('.side-filters .on')?.textContent === '待处理1' && document.querySelectorAll('.proj .th-row').length === 1", "confirmation filter")

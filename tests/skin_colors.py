@@ -15,11 +15,13 @@ def check_skin_colors(value, rules):
           }
           for (const [selector, property, token] of rules) {
             probe.style.color = `var(--${token})`;
-            const expected = getComputedStyle(probe).color;
+            let expected = getComputedStyle(probe).color;
             const actual = getComputedStyle(document.querySelector(selector))[property];
-            // Pond lets moving fish show through the header using the same chat colour.
-            if (skin === 'pond' && token === 'chat-bg' &&
-                actual === expected.replace('rgb(', 'rgba(').replace(')', ', 0.88)')) continue;
+            // Pond can still be opaque while its animation stylesheet loads.
+            if (skin === 'pond' && token === 'chat-bg' && actual.startsWith('rgba(')) {
+              const alpha = selector === '.thread-head' ? 0.78 : 0.88;
+              expected = expected.replace('rgb(', 'rgba(').replace(')', `, ${alpha})`);
+            }
             if (actual !== expected) errors.push({skin, selector, property, expected, actual});
           }
         }
