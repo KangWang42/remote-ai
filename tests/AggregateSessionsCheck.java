@@ -230,10 +230,12 @@ public final class AggregateSessionsCheck {
         for (AggregateSessions.Entry entry : Arrays.asList(shell, gone, alone, past1, past2, past3, asks, waits, works, outside, held)) things.add(on.apply(entry));
         java.util.function.Function<List<AggregateSessions.Thing>, String> ids = list -> { StringBuilder all = new StringBuilder(); for (AggregateSessions.Thing thing : list) all.append(thing.entry.terminal ? thing.entry.shownTitle() : thing.entry.id).append(' '); return all.toString().trim(); };
         AggregateSessions.Board board = AggregateSessions.board(things, "", "", "");
-        require(board.pendingCount() == 2 && board.nextTask().entry == asks, "confirmation precedes waiting replies and running tasks");
+        require(board.pendingCount() == 2 && board.nextPending().entry == asks, "confirmation precedes waiting replies and running tasks");
         AggregateSessions.Board waitingBoard = AggregateSessions.board(Arrays.asList(on.apply(waits), on.apply(works)), "", "", "");
-        require(waitingBoard.pendingCount() == 1 && waitingBoard.nextTask().entry == waits, "reply remains actionable when work is running");
-        require(AggregateSessions.board(things, "no-such-record", "", "").nextTask() == null, "no shortcut outside search results");
+        require(waitingBoard.pendingCount() == 1 && waitingBoard.nextPending().entry == waits, "reply remains actionable when work is running");
+        AggregateSessions.Board quiet = AggregateSessions.board(Arrays.asList(on.apply(works), on.apply(shell), on.apply(past1), on.apply(past2)), "", "", "");
+        require(quiet.pendingCount() == 0 && quiet.nextPending() == null, "running, open, recent and pinned tasks do not add a shortcut");
+        require(AggregateSessions.board(things, "no-such-record", "", "").nextPending() == null, "no shortcut outside search results");
         require("a".equals(ids.apply(board.needs)), "only confirmation requests enter needs");
         require("past-2".equals(ids.apply(board.pinned)), "saved pinned records remain in pinned: " + ids.apply(board.pinned));
         require("c out".equals(ids.apply(board.active)), "pinned running tasks remain in the running group");
@@ -297,7 +299,8 @@ public final class AggregateSessionsCheck {
         past2.organizeSummary = "验证断线重连"; past2.followUp = true;
         require("past-2 past-1".equals(ids.apply(AggregateSessions.board(things, "断线重连", "", "", true).found)), "topic and summary search can span projects");
         require("past-1".equals(ids.apply(AggregateSessions.board(things, "摘要翻译", "", "").found)), "search retains the original title");
-        require(AggregateSessions.board(Collections.singletonList(on.apply(finished)), "", "", "").unseen.size() == 1, "finished and unread work has its own group");
+        AggregateSessions.Board unread = AggregateSessions.board(Collections.singletonList(on.apply(finished)), "", "", "");
+        require(unread.unseen.size() == 1 && unread.pendingCount() == 1 && unread.nextPending().entry == finished, "unread results have a shortcut");
         require("out".equals(outside.conversation()) && "past-1".equals(gone.conversation()) && shell.conversation().isEmpty(), "the conversation a mark is kept of");
         // A single identity moves between groups; pinning must not change its state category.
         for (String status : Arrays.asList("confirm", "busy", "waiting", "idle", "closed")) {

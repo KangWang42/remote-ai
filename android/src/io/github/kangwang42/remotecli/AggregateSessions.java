@@ -343,11 +343,10 @@ final class AggregateSessions {
 
         int pendingCount() { return needs.size() + replies.size() + unseen.size(); }
 
-        Thing nextTask() {
-            for (List<Thing> group : Arrays.asList(needs, replies, unseen, active, opened, pinned, recent)) {
-                if (!group.isEmpty()) return group.get(0);
-            }
-            return null;
+        Thing nextPending() {
+            if (!needs.isEmpty()) return needs.get(0);
+            if (!replies.isEmpty()) return replies.get(0);
+            return unseen.isEmpty() ? null : unseen.get(0);
         }
 
         int lastPage(int size) { return Math.max(0, found.size() - 1) / size; }

@@ -346,20 +346,8 @@ final class Workbench {
             page.addView(kit.button("扫码添加电脑", 0, activity::scan), kit.below(20));
             page.addView(kit.button("手动输入地址", 1, () -> activity.add("")), kit.below(10));
         } else if (tasks) {
-            monitorCard = kit.column();
-            monitorCard.setBackground(kit.shape(0xff1c3156, 0, 18));
-            monitorCard.setPadding(kit.dp(6), kit.dp(6), kit.dp(6), kit.dp(6));
-            shortcut = kit.row();
-            shortcut.setPadding(kit.dp(10), kit.dp(6), kit.dp(10), kit.dp(12));
-            LinearLayout description = kit.column();
-            shortcutDetail = kit.line("", 12.5f, 0xffccdaf3, false);
-            shortcutTitle = kit.line("", 17, 0xffffffff, true);
-            description.addView(shortcutDetail);
-            description.addView(shortcutTitle, kit.below(3));
-            shortcut.addView(description, new LinearLayout.LayoutParams(0, -2, 1));
-            shortcut.addView(kit.semibold("  打开 →", 14, 0xff89f3e1));
-            shortcut.setVisibility(View.GONE);
-            monitorCard.addView(shortcut);
+            monitorCard = kit.cardBox(18);
+            monitorCard.setPadding(kit.dp(5), kit.dp(5), kit.dp(5), kit.dp(5));
             LinearLayout monitor = kit.row();
             String[] labels = {"待处理", "运行中", "已打开"};
             metrics = new TextView[labels.length];
@@ -367,15 +355,24 @@ final class Workbench {
             metricLabels = new TextView[labels.length];
             for (int i = 0; i < labels.length; i++) {
                 final String key = FOCUS_KEYS[i];
+                if (i > 0) {
+                    View divider = new View(activity);
+                    divider.setBackgroundColor(kit.dividerColor());
+                    LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(kit.hairline(), kit.dp(26));
+                    line.leftMargin = line.rightMargin = kit.dp(3);
+                    monitor.addView(divider, line);
+                }
                 LinearLayout cell = kit.column();
                 cell.setGravity(Gravity.CENTER);
-                cell.setMinimumHeight(kit.dp(58));
+                cell.setMinimumHeight(kit.dp(56));
                 StateListDrawable background = new StateListDrawable();
-                background.addState(new int[]{android.R.attr.state_selected}, kit.shape(0xffb6f4e9, 0, 12));
-                background.addState(new int[0], kit.shape(0xff2b4269, 0, 12));
+                background.addState(new int[]{android.R.attr.state_selected}, kit.shape(kit.accentSoft(), 0, 13));
+                background.addState(new int[0], kit.shape(kit.PANEL, 0, 13));
                 cell.setBackground(background);
-                metrics[i] = kit.figure("—", 19, 0xffffffff);
-                metricLabels[i] = kit.medium(labels[i], 12.5f, 0xffdbe6ff);
+                metrics[i] = kit.figure("—", 19, kit.INK);
+                metrics[i].setGravity(Gravity.CENTER);
+                metricLabels[i] = kit.medium(labels[i], 12.5f, kit.MUTED);
+                metricLabels[i].setGravity(Gravity.CENTER);
                 cell.addView(metrics[i]);
                 cell.addView(metricLabels[i]);
                 metricCells[i] = cell;
@@ -387,11 +384,25 @@ final class Workbench {
                     }
                     drawTasks();
                 });
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-                if (i > 0) lp.leftMargin = kit.dp(4);
-                monitor.addView(cell, lp);
+                monitor.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
             }
             monitorCard.addView(monitor);
+            shortcut = kit.column();
+            shortcut.setPadding(kit.dp(11), 0, kit.dp(11), 0);
+            shortcut.addView(kit.insetDivider(0));
+            LinearLayout pendingRow = kit.row();
+            pendingRow.setMinimumHeight(kit.dp(52));
+            pendingRow.setPadding(0, kit.dp(6), 0, kit.dp(6));
+            LinearLayout description = kit.column();
+            shortcutDetail = kit.line("", 12.5f, kit.accentInk(), false);
+            shortcutTitle = kit.line("", 15, kit.INK, true);
+            description.addView(shortcutDetail);
+            description.addView(shortcutTitle, kit.below(2));
+            pendingRow.addView(description, new LinearLayout.LayoutParams(0, -2, 1));
+            pendingRow.addView(kit.icon(R.drawable.ic_chevron, kit.MUTED, 16));
+            shortcut.addView(pendingRow);
+            shortcut.setVisibility(View.GONE);
+            monitorCard.addView(shortcut);
             page.addView(monitorCard, kit.below(8));
             external = kit.medium("", 13, kit.accentInk());
             external.setMinHeight(kit.dp(48)); external.setGravity(Gravity.CENTER_VERTICAL);
@@ -907,17 +918,16 @@ final class Workbench {
         for (int i = 0; i < counts.length; i++) {
             boolean picked = FOCUS_KEYS[i].equals(focusState);
             metricCells[i].setSelected(picked);
-            metricLabels[i].setTextColor(picked ? 0xff192c4f : 0xffdbe6ff);
-            metrics[i].setTextColor(picked ? 0xff192c4f : i == 0 && counts[i] > 0 ? 0xffffcf91 : 0xffffffff);
+            metricLabels[i].setTextColor(picked ? kit.accentInk() : kit.MUTED);
+            metrics[i].setTextColor(picked || (i == 0 && counts[i] > 0) ? kit.accentInk() : kit.INK);
             if (onlineCount == 0) metrics[i].setText("—");
             else Motion.countTo(metrics[i], counts[i]);
         }
-        AggregateSessions.Thing next = focusState.isEmpty() ? board.nextTask() : null;
+        AggregateSessions.Thing next = focusState.isEmpty() ? board.nextPending() : null;
         shortcut.setVisibility(next == null ? View.GONE : View.VISIBLE);
         if (next == null) return;
         AggregateSessions.Entry entry = next.entry;
-        String action = AggregateSessions.needs(next.kind) ? "等你确认" : "waiting".equals(next.kind) ? "等你回复"
-            : "done".equals(next.kind) ? "查看回复" : AggregateSessions.working(next.kind) ? "查看进度" : "继续查看";
+        String action = AggregateSessions.needs(next.kind) ? "等你确认" : "waiting".equals(next.kind) ? "等你回复" : "查看回复";
         String place = entry.place();
         shortcutDetail.setText(action + (computerCount > 1 ? " · " + next.computer : "") + (place.isEmpty() ? "" : " / " + place));
         shortcutTitle.setText(entry.shownTitle());
