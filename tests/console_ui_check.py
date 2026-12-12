@@ -184,6 +184,20 @@ def main():
             until("!document.querySelector('.ctx-menu')", "the menu closed")
 
             # ---- a saved conversation is gone on with by a message: a chat that runs it, listed once; thought expands without clipping
+            value("""window.reads = [];
+                const fetchRecord = window.fetch;
+                window.fetch = async (path, options) => {
+                    const response = await fetchRecord(path, options);
+                    if (String(path).endsWith('/api/conversation') && options?.body) {
+                        const request = JSON.parse(options.body);
+                        if (request.action === 'read') {
+                            const raw = await response.clone().arrayBuffer(), body = JSON.parse(new TextDecoder().decode(raw));
+                            reads.push({since:request.since, stamp:body.stamp, same:body.same,
+                                        count:body.messages?.length, bytes:raw.byteLength});
+                        }
+                    }
+                    return response;
+                }""")
             value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes('结算页')).click()")
             until("document.querySelectorAll('.tl-item').length === 3 && !!document.querySelector('.thought-card')", "its saved messages with thought")
             assert value("""(() => {
@@ -205,6 +219,12 @@ def main():
             assert "思考步骤 1：" in thought_info["text"] and "思考步骤 20：" in thought_info["text"], thought_info
             assert thought_info["maxHeight"] == "none" and not thought_info["clipped"], thought_info
             assert value("!!document.querySelector('.thought-foot')"), "long thought has bottom collapse button"
+            value("document.dispatchEvent(new Event('visibilitychange'))")
+            until("reads.length >= 2 && reads.at(-1).same", "conditional read of unchanged transcript")
+            assert value("reads[0].stamp && reads.at(-1).since === reads[0].stamp && !reads.at(-1).count && reads.at(-1).bytes < reads[0].bytes")
+            assert value("document.querySelectorAll('.tl-item').length === 3 && !!document.querySelector('.thought-body.is-full')")
+            print("Saved conversation, response bytes for full and conditional reads:", value("[reads[0].bytes, reads.at(-1).bytes]"), flush=True)
+            value("window.fetch = fetchRecord")
             browser.picture(out / "thought.png")
             value("document.querySelector('.thought-foot').click()")
             until("document.querySelector('.thought-head')?.getAttribute('aria-expanded') === 'false' && !document.querySelector('.thought-body')", "collapsed thought")

@@ -7,6 +7,7 @@
       this.deferred = new Map();
       this.selectionChanged = () => {
         if (!this.root.isConnected) return this.dispose();
+        if (!this.deferred.size) return;
         this.change(() => {
           for (const [node, update] of this.deferred) {
             if (!node.isConnected) this.deferred.delete(node);
@@ -22,18 +23,38 @@
       return selection.getRangeAt(0).intersectsNode(node);
     }
     atEnd() { return this.root.scrollHeight - this.root.scrollTop - this.root.clientHeight < 80; }
-    change(update, initial = false) {
-      const root = this.root, follow = (initial || this.atEnd()) && !this.selected();
+    // Both readers lay out their rows in document order. Keep a neighbouring row too,
+    // so a replaced answer at the top of the viewport doesn't move the rest of the page.
+    anchors() {
+      const root = this.root, rows = root.children;
       const edge = root.getBoundingClientRect().top;
-      const anchors = Array.from(root.children).filter(node => node.getBoundingClientRect().bottom > edge)
-        .map(node => [node, node.getBoundingClientRect().top]);
-      const previous = root.scrollTop;
+      let lo = 0, hi = rows.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (rows[mid].getBoundingClientRect().bottom <= edge) lo = mid + 1;
+        else hi = mid;
+      }
+      const result = [];
+      for (let i = lo; i < rows.length && i < lo + 3; i++) {
+        result.push([rows[i], rows[i].getBoundingClientRect().top - edge]);
+      }
+      return result;
+    }
+    change(update, initial = false) {
+      const root = this.root;
+      if ((initial || this.atEnd()) && !this.selected()) {
+        update();
+        root.scrollTop = root.scrollHeight;
+        return;
+      }
+      const previous = root.scrollTop, anchors = this.anchors();
       update();
-      if (follow) root.scrollTop = root.scrollHeight;
-      else {
-        const anchor = anchors.find(([node]) => node.parentNode === root);
-        if (anchor) root.scrollTop += anchor[0].getBoundingClientRect().top - anchor[1];
-        else root.scrollTop = previous;
+      const anchor = anchors.find(([node]) => node.parentNode === root);
+      if (anchor) {
+        const offset = anchor[0].getBoundingClientRect().top - root.getBoundingClientRect().top;
+        if (offset !== anchor[1]) root.scrollTop += offset - anchor[1];
+      } else if (root.scrollTop !== previous) {
+        root.scrollTop = previous;
       }
     }
     paint(node, update) {

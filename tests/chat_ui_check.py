@@ -299,6 +299,15 @@ def main():
             def picture(name):
                 (out / name).write_bytes(base64.b64decode(ask("Page.captureScreenshot", format="png")["data"]))
 
+            def find(text):
+                value("""(text => {
+                  if (document.getElementById('find').hidden) document.getElementById('find-open').click();
+                  const field = document.getElementById('find-query');
+                  field.value = text;
+                  field.dispatchEvent(new Event('input', {bubbles: true}));
+                })(%s)""" % json.dumps(text))
+                return value("document.getElementById('find-count').textContent")
+
             ask("Page.enable"); ask("Runtime.enable"); ask("Network.enable")
             ask("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=2, mobile=True)
             name, cookie = phone.cookie.split("=", 1)
@@ -331,6 +340,14 @@ def main():
             entry = next(t for t in listed["terminals"] if t["id"] == terminal)
             assert entry["phase"] == "confirm" and entry["asks"] == ["Edit", "src/cart/formatPrice.js"] and entry["form"] == "chat", entry
             picture("chat-ask.png")
+            assert find('differs in 3') == '1/1'
+            assert value("document.activeElement.id === 'find-query' && !document.querySelector('.step[data-found] pre').hidden")
+            picture('chat-find-output.png')
+            ask("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13)
+            value("history.back()")
+            until("document.getElementById('find').hidden && document.activeElement.id === 'find-open'", "Back closes find and restores focus")
+            assert value("document.querySelector('.step pre').hidden && !document.getElementById('asks').hidden")
+            assert not [op for op in computer.seen if op['action'] in ('say', 'answer')]
             value("Array.from(document.querySelectorAll('.ask button')).find(b => b.textContent === '允许').click()")
             until("document.getElementById('asks').hidden", "the question gone once answered")
             answered = [op for op in computer.seen if op["action"] == "answer"]
@@ -343,6 +360,10 @@ def main():
             value("document.querySelector('.step button').click()")
             assert value("document.querySelector('.step button').getAttribute('aria-expanded')") == "true"
             assert value("!document.querySelector('.step pre').hidden")
+            assert find('differs in 3') == '1/1'
+            value("document.getElementById('find-close').click()")
+            until("!history.state?.chatFind", "close find over a manually opened step")
+            assert value("!document.querySelector('.step pre').hidden"), "manual expansion must survive find"
             value("document.querySelector('.step button').click()")
             # the steps stand in one list, each with the icon of its kind; the step named by a tool's English word in Chinese
             assert value("Array.from(document.querySelectorAll('.steps')).map(list => Array.from(list.querySelectorAll('.step')).map(s => s.dataset.kind))") == [["term", "pen"]]
@@ -353,11 +374,34 @@ def main():
             assert value("document.querySelectorAll('.text')[0].nextElementSibling?.matches('.meta')") is False
             # a file of the project the answer names opens in its files, at that file
             assert value("document.querySelector('.text code.file-ref')?.dataset.path") == "src/cart/formatPrice.js"
+            value("document.getElementById('box').focus(); window.originalRef = document.querySelector('.text code.file-ref')")
+            ask("Input.dispatchKeyEvent", type="keyDown", key="f", code="KeyF", modifiers=2, windowsVirtualKeyCode=70)
+            assert value("document.activeElement.id") == 'find-query'
+            assert find('FORMATprice') == '1/2'
+            assert value("document.querySelector('.step[data-found] .what').textContent") == '修改 src/cart/formatPrice.js'
+            ask("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13)
+            assert value("document.querySelector('.text[data-found] code.file-ref') === originalRef && document.getElementById('find-count').textContent === '2/2'")
+            assert value("!CSS.highlights || [...CSS.highlights.get('chat-find')][0].toString() === 'formatPrice'")
+            ask("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", modifiers=8, windowsVirtualKeyCode=13)
+            assert value("document.getElementById('find-count').textContent") == "1/2"
+            value("document.getElementById('find-prev').click()")
+            assert value("document.getElementById('find-count').textContent") == "2/2"
+            value("document.getElementById('find-next').click(); document.getElementById('find-query').dispatchEvent(new CompositionEvent('compositionstart'))")
+            assert find('暂时无匹配') == '1/2'
+            value("document.getElementById('find-query').dispatchEvent(new CompositionEvent('compositionend'))")
+            assert value("document.getElementById('find-count').textContent === '无匹配' && document.getElementById('find-next').disabled && !document.querySelector('[data-found]')")
+            assert find('问题在 formatPrice') == '1/1'
+            ask("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+            until("document.activeElement.id === 'box' && !history.state?.chatFind", "Escape restores the composer")
+            assert value("document.querySelector('.text code.file-ref') === originalRef && !document.querySelector('[data-found]')")
+            assert not [op for op in computer.seen if op['action'] == 'say']
             # the model button at the end of the box: the tool's icon
             assert value("(b => !b.hidden && b.classList.contains('tool-claude') && !!b.querySelector('#params-icon svg'))(document.getElementById('params-btn'))") is True
             # pressed, it opens the switcher: horizontal AI tabs on top, and only the selected AI's models below
             value("document.getElementById('params-btn').click()")
             until("document.querySelector('dialog.rs[open] h2, dialog.rs[open] .rs-title')?.textContent === '切换 AI 与模型' && document.querySelectorAll('dialog.rs[open] .rs-agent-tab').length === 2", "the switcher")
+            value("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'f', ctrlKey:true, bubbles:true}))")
+            assert value("document.getElementById('find').hidden")
             assert value("Array.from(document.querySelectorAll('dialog.rs[open] .rs-agent-tab .rs-agent-name')).map(n => n.textContent)") == ["Claude", "Codex"]
             assert value("Array.from(document.querySelectorAll('dialog.rs[open] .rs-label')).map(n => n.textContent)") == ["Claude Code"]
             assert value("Array.from(document.querySelectorAll('dialog.rs[open] .rs-row[aria-checked=true] b')).map(n => n.textContent)") == ["工具默认"]
@@ -509,6 +553,10 @@ def main():
             until("document.querySelectorAll('.step').length === 3", "reloaded in the dark skin")
             value("document.getElementById('said').scrollTop = 0")
             picture("chat-dark.png")
+            assert find("上传") == "1/1"
+            picture("chat-find-dark.png")
+            value("document.getElementById('find-close').click()")
+            until("!history.state?.chatFind", "closed find in dark mode")
             value("localStorage.setItem('rcli-skin', 'paper')")
 
             # A draft belongs to this conversation and survives page recreation.
@@ -517,7 +565,11 @@ def main():
             until("document.getElementById('box')?.value === '还没发出的草稿' && document.querySelectorAll('.step').length === 3", "draft after reload")
 
             # Transport receipts clear only the draft they actually acknowledged, not a newer edit.
-            value("window.savedSend = ProjectTerminal.send; window.sentOps = []; ProjectTerminal.send = op => sentOps.push(op); document.getElementById('write').requestSubmit()")
+            value("window.savedSend = ProjectTerminal.send; window.sentOps = []; ProjectTerminal.send = op => sentOps.push(op)")
+            for flag in ("isComposing: true", "repeat: true", "keyCode: 229"):
+                value("document.getElementById('box').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', ctrlKey:true, bubbles:true, %s}))" % flag)
+            assert value("sentOps.length === 0 && document.getElementById('box').value === '还没发出的草稿'")
+            value("document.getElementById('write').requestSubmit()")
             assert value("document.getElementById('box').value") == '还没发出的草稿'
             value("document.getElementById('box').value = '下一条消息'; document.getElementById('box').dispatchEvent(new Event('input')); TerminalUI.inputState('retrying', sentOps[0])")
             assert value("document.querySelector('.user.going').textContent.includes('正在确认送达')")
@@ -551,6 +603,24 @@ def main():
             assert value("getComputedStyle(selectedAnswer, '::after').content === 'none' && getComputedStyle(selectedAnswer.lastElementChild, '::after').borderLeftWidth === '2px'")
             computer.emit(terminal, t="item", id="after-selection", kind="step", text="读取项目文件")
             until("!selectedAnswer.classList.contains('writing')", "cursor removed when a tool starts")
+            assert find('保留这段') == '1/1'
+            computer.emit(terminal, t="out", id="after-selection", text="保留这段输出")
+            until("document.getElementById('find-count').textContent === '1/2' && selectedAnswer.hasAttribute('data-found')", "streaming updates keep the active match")
+            value("document.getElementById('find-next').click()")
+            assert value("document.querySelector('.step[data-found] pre').textContent") == '保留这段输出'
+            computer.emit(terminal, t="out", id="after-selection", text="\n" + "前半段\n" * 60 + "中间定位行\n" + "后半段\n" * 60)
+            until("document.querySelector('.step[data-found] pre').textContent.includes('后半段')", "long output")
+            assert find("中间定位行") == "1/1"
+            assert value("""(() => {
+              const pre = document.querySelector('.step[data-found] pre');
+              const frame = pre.getBoundingClientRect(), viewport = document.getElementById('said').getBoundingClientRect();
+              if (!pre.scrollTop || pre.scrollTop + pre.clientHeight >= pre.scrollHeight) return false;
+              if (!CSS.highlights) return true;
+              const word = [...CSS.highlights.get('chat-find')][0].getBoundingClientRect();
+              return word.top >= Math.max(frame.top, viewport.top) && word.bottom <= Math.min(frame.bottom, viewport.bottom);
+            })()"""), "both the output and the conversation must scroll to the match"
+            value("document.getElementById('find-close').click()")
+            until("!history.state?.chatFind", "close find before reading")
 
             # The shared reader retains unchanged native-message nodes, open details and focus.
             assert value("""(() => {
@@ -564,6 +634,41 @@ def main():
               reader.dispose(); root.remove(); return good;
             })()""")
 
+            # The reader should only measure a few rows when reading and none when following output.
+            reading = value("""(() => {
+              const root = document.createElement('div');
+              root.style.cssText = 'position:fixed;top:0;width:240px;height:290px;overflow:auto;overflow-anchor:none';
+              document.body.append(root);
+              const reader = new RemoteConversation.Reader(root);
+              let measures = 0;
+              function row() {
+                const el = document.createElement('div');
+                el.style.height = '20px';
+                const rect = el.getBoundingClientRect.bind(el);
+                el.getBoundingClientRect = () => { measures++; return rect(); };
+                return el;
+              }
+              root.append(...Array.from({length:3000}, row));
+              root.scrollTop = root.scrollHeight;
+              reader.change(() => root.append(row()));
+              const bottom = [measures, root.scrollHeight - root.scrollTop - root.clientHeight];
+              root.scrollTop = 30009;
+              const first = root.children[1500], neighbour = first.nextSibling;
+              const top = neighbour.getBoundingClientRect().top;
+              measures = 0;
+              reader.change(() => root.prepend(...Array.from({length:30}, row)));
+              const prepend = [measures, neighbour.getBoundingClientRect().top - top];
+              measures = 0;
+              reader.change(() => { const newer = row(); newer.style.height = '97px'; first.replaceWith(newer); });
+              const replace = [measures, neighbour.getBoundingClientRect().top - top];
+              reader.dispose(); root.remove();
+              return {bottom, prepend, replace};
+            })()""")
+            assert reading["bottom"] == [0, 0], reading
+            for action in ("prepend", "replace"):
+                measures, shift = reading[action]
+                assert 0 < measures < 24 and abs(shift) < 1, reading
+
             # Narrow phones, large text and desktop share the same readable column.
             for width in (320, 390, 430, 1440):
                 ask("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=width < 500)
@@ -572,6 +677,12 @@ def main():
                 assert sizes['viewport'] == width and sizes['client'] == width, sizes
                 assert max(sizes['html'], sizes['body']) <= width, sizes
                 picture('chat-width-%d.png' % width)
+                if width == 320:
+                    assert find('保留这段') == '1/2'
+                    assert value("document.getElementById('find-close').getBoundingClientRect().right <= innerWidth && document.getElementById('find-query').clientWidth >= 84")
+                    picture("chat-find-320.png")
+                    value("document.getElementById('find-close').click()")
+                    until("!history.state?.chatFind", "find on a narrow phone")
             ask("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=2, mobile=True)
             value("document.documentElement.style.fontSize = '15.5px'")
 
@@ -636,6 +747,9 @@ def main():
             shown = value("document.getElementById('said').innerText")
             assert "结算页的金额有时多出一位小数" in shown and "暂无可读内容" not in shown, shown
             assert value("document.getElementById('standing').textContent") == "未启动 · 发消息即继续"
+            assert find('优惠券的金额') == '1/1'
+            value("document.getElementById('find-close').click()")
+            until("!history.state?.chatFind", "find in saved history")
             assert value("!document.getElementById('write').hidden && document.getElementById('again').hidden") is True
             assert any(op["action"] == "session_read" and op.get("session") == SESSION for op in computer.seen[before:])
             assert not [op for op in computer.seen[before:] if op["action"] == "start"], "opening saved chat in standby mode must not start a process"

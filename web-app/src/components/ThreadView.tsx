@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { terminalEmbedUrl } from '../runtime/api';
 import { chatOutbox, usePending } from '../runtime/chatOutbox';
@@ -6,10 +6,12 @@ import { buildConversationOutline } from '../runtime/composerHelpers';
 import { normalizeMs } from '../runtime/time';
 import { canAutoTakeOver, canReopen, canRestart, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
+import { modalOpen } from '../runtime/useModal';
 import { consoleDraftStore } from '../runtime/uiPrimitives';
 import { toolBadgeStyle, toolLabel, toolMeta, type ChatMessageItem, type DeviceInfo } from '../runtime/types';
 import { BranchMenu } from './BranchMenu';
 import { Composer } from './Composer';
+import { PagedGrid } from './PagedGrid';
 import { Dots } from './Sidebar';
 import { VirtualTimeline } from './VirtualTimeline';
 import { ToolSwitch, type PendingSwitch } from './ToolSwitch';
@@ -49,6 +51,7 @@ interface Props {
   terminalOpen: boolean;
   insert?: { nonce: number; text: string; mode?: 'cite' | 'return' } | null;
   split?: boolean;
+  onBackToList?: () => void;
   onDraftDirtyChange?: (dirty: boolean) => void;
   onTurnSettled?: () => void;
   onMenu: (e: MouseEvent) => void;
@@ -102,7 +105,10 @@ export function ThreadView(p: Props) {
   const [editingPending, setEditingPending] = useState<{ id: string; text: string; pictures: string[]; group: 'waiting' | 'paused' } | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
   const [workerDockOpen, setWorkerDockOpen] = useState(false);
+  const owner = useRef<HTMLElement>(null);
   const searchBox = useRef<HTMLInputElement | null>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const outlineButton = useRef<HTMLButtonElement>(null);
   const prevPhaseRef = useRef(phase);
 
   const waitingPending = pending.filter((m) => m.state === 'waiting');
@@ -165,38 +171,72 @@ export function ThreadView(p: Props) {
       .catch((err: any) => setProblem(err?.message || '合并发送待发消息失败'));
   }, [t.key, t.runtime, t.terminal?.id, phase, waitingPending.length, editingPending]);
 
-  // Ctrl+F automatically relaxes Zen/Compact activity filter to `all` so hidden tool matches surface.
+  const closeSearch = () => {
+    setSearching(false);
+    setQuery('');
+    setCursor(0);
+    searchButton.current?.focus();
+  };
+  useLayoutEffect(() => {
+    if (searching) searchBox.current?.focus();
+  }, [searching]);
+
   useEffect(() => {
-    if (t.runtime === 'screen') return;
+    if (t.runtime === 'screen' || p.split) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !p.split) {
-        e.preventDefault();
-        setActivityLevel('all');
-        setSearching(true);
-        window.setTimeout(() => searchBox.current?.focus(), 20);
-      }
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey) return;
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'f') return;
+      if (!owner.current?.getClientRects().length || modalOpen()) return;
+      e.preventDefault();
+      setOutlineOpen(false);
+      setSearching(true);
+      searchBox.current?.select();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [t.key, t.runtime, p.split]);
 
+  useEffect(() => {
+    if (!outlineOpen) return;
+    const away = (e: PointerEvent) => {
+      if (!outlineButton.current?.parentElement?.contains(e.target as Node)) setOutlineOpen(false);
+    };
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.key !== 'Escape' || modalOpen()) return;
+      e.preventDefault();
+      setOutlineOpen(false);
+      outlineButton.current?.focus();
+    };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      document.removeEventListener('keydown', dismiss);
+    };
+  }, [outlineOpen]);
+
+  const displayLevel = searching && query.trim() ? 'all' : activityLevel;
   const displayedMessages = useMemo(
-    () => filterByActivity(conv.messages, searching && query.trim() ? 'all' : activityLevel),
-    [conv.messages, activityLevel, searching, query],
+    () => filterByActivity(conv.messages, displayLevel),
+    [conv.messages, displayLevel],
   );
   const hasFilterableSteps = useMemo(
     () => conv.messages.some((m) => m.role === 'tool' || m.role === 'thought' || m.role === 'note'),
     [conv.messages],
   );
 
-  const outline = useMemo(() => buildConversationOutline(displayedMessages), [displayedMessages]);
+  // Formatting every reply on each streamed token is only useful while the outline is open.
+  const turnCount = useMemo(() => displayedMessages.reduce(
+    (count, m) => count + Number(m.role === 'user' && !!m.text.trim()), 0,
+  ), [displayedMessages]);
+  const outline = useMemo(() => outlineOpen ? buildConversationOutline(displayedMessages) : [], [outlineOpen, displayedMessages]);
 
   const hits = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [] as number[];
     const out: number[] = [];
     displayedMessages.forEach((m, i) => {
-      if ([m.text, m.title, m.output].some((s) => (s || '').toLowerCase().includes(q))) out.push(i);
+      if (m.text.toLowerCase().includes(q) || m.title?.toLowerCase().includes(q) || m.output?.toLowerCase().includes(q)) out.push(i);
     });
     return out;
   }, [displayedMessages, query]);
@@ -361,9 +401,16 @@ export function ThreadView(p: Props) {
   };
 
   return (
-    <main class="thread" data-focus-region="thread">
+    <main ref={owner} class="thread" data-focus-region="thread">
       <header class="thread-head">
         <div class="head-main">
+          {p.onBackToList && (
+            <button type="button" class="back-to-list" onClick={p.onBackToList} aria-label="返回对话列表">
+              <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+                <path d="M12.5 4 6.5 10l6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+          )}
           <span class="tool-mark" style={toolBadgeStyle(t.tool)} title={meta.label}>
             {meta.mono}
           </span>
@@ -374,8 +421,8 @@ export function ThreadView(p: Props) {
             <span class="hc-dot" aria-hidden="true" />
             {headState.label}
           </span>
-          {viewSwitch}
         </div>
+        {viewSwitch}
         <div class="head-meta">
           {(t.project || t.folder) && (
             <button type="button" class="chip" onClick={p.onOpenFiles} title={`打开项目文件：${t.folder || t.project}`}>
@@ -399,29 +446,30 @@ export function ThreadView(p: Props) {
                   onClick={cycleActivityLevel}
                   title="切换活动过程显示密度：全部 / 关键 / 精简 / 仅对话（搜索时自动展开全部）"
                 >
-                  视图：{ACTIVITY_LEVEL_LABEL[activityLevel]}
+                  <span class="view-label">视图：</span>{ACTIVITY_LEVEL_LABEL[displayLevel]}
                 </button>
               )}
-              {t.runtime !== 'screen' && outline.length >= 2 && (
+              {t.runtime !== 'screen' && turnCount >= 2 && (
                 <div class="outline-wrap">
                   <button
+                    ref={outlineButton}
                     type="button"
+                    aria-expanded={outlineOpen}
                     class={`btn quiet small${outlineOpen ? ' on' : ''}`}
                     onClick={() => setOutlineOpen((v) => !v)}
-                    title={`对话大纲（共 ${outline.length} 轮提问）`}
+                    title={`对话大纲（共 ${turnCount} 轮提问）`}
                   >
-                    大纲 {outline.length}
+                    大纲<span class="outline-count"> {turnCount}</span>
                   </button>
                   {outlineOpen && (
-                    <div class="outline-pop" role="menu" aria-label="对话大纲">
+                    <div class="outline-pop" role="region" aria-label="对话大纲">
                       <div class="outline-pop-head">
                         <span>对话大纲 · {outline.length} 轮</span>
-                        <button type="button" class="link-btn" onClick={() => setOutlineOpen(false)}>
+                        <button type="button" class="link-btn" onClick={() => { setOutlineOpen(false); outlineButton.current?.focus(); }}>
                           关闭
                         </button>
                       </div>
-                      <div class="outline-pop-list">
-                        {outline.map((entry, idx) => (
+                      <PagedGrid items={outline} className="outline-pop-list" scrollSection={false} render={(entry, idx) => (
                           <button
                             key={entry.id}
                             type="button"
@@ -429,6 +477,7 @@ export function ThreadView(p: Props) {
                             onClick={() => {
                               setJump({ index: entry.index, nonce: Date.now() });
                               setOutlineOpen(false);
+                              outlineButton.current?.focus();
                             }}
                           >
                             <span class="outline-idx">{idx + 1}</span>
@@ -437,28 +486,18 @@ export function ThreadView(p: Props) {
                               {entry.reply && <span class="outline-a">{entry.reply}</span>}
                             </span>
                           </button>
-                        ))}
-                      </div>
+                      )} />
                     </div>
                   )}
                 </div>
               )}
               {t.runtime !== 'screen' && (
                 <button
+                  ref={searchButton}
                   type="button"
                   class={`icon-btn${searching ? ' on' : ''}`}
-                  onClick={() => {
-                    setSearching((v) => {
-                      const next = !v;
-                      if (next) {
-                        setActivityLevel('all');
-                        window.setTimeout(() => searchBox.current?.focus(), 20);
-                      } else {
-                        setQuery('');
-                      }
-                      return next;
-                    });
-                  }}
+                  aria-expanded={searching}
+                  onClick={() => searching ? closeSearch() : setSearching(true)}
                   title="在对话里查找 (Ctrl+F)"
                   aria-label="在对话里查找"
                 >
@@ -471,7 +510,7 @@ export function ThreadView(p: Props) {
               {p.onRestart && (t.runtime === 'chat' || t.runtime === 'screen') && (
                 <button
                   type="button"
-                  class="btn quiet small"
+                  class="btn quiet small head-secondary"
                   disabled={restarting || !restartAbility.ok}
                   onClick={handleRestart}
                   title={restartAbility.ok ? '重启对话进程以生效新修改的 MCP、Skills、规则或环境变量（保留当前上下文）' : restartAbility.why}
@@ -480,7 +519,7 @@ export function ThreadView(p: Props) {
                 </button>
               )}
               {p.canForward && (
-                <button type="button" class="btn quiet small" onClick={p.onHandOff} title="把当前进展摘要发给另一段开着的对话">
+                <button type="button" class="btn quiet small head-secondary" onClick={p.onHandOff} title="把当前进展摘要发给另一段开着的对话">
                   转发
                 </button>
               )}
@@ -488,6 +527,8 @@ export function ThreadView(p: Props) {
                 type="button"
                 class={`icon-btn head-tool-btn${p.terminalOpen ? ' on' : ''}`}
                 onClick={p.onToggleTerminal}
+                aria-label="项目终端"
+                aria-pressed={p.terminalOpen}
                 title="项目终端 (Ctrl+J)"
               >
                 <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
@@ -500,6 +541,8 @@ export function ThreadView(p: Props) {
                 type="button"
                 class={`icon-btn head-tool-btn${p.inspectorOpen ? ' on' : ''}`}
                 onClick={p.onToggleInspector}
+                aria-label="变更与文件"
+                aria-expanded={p.inspectorOpen}
                 title="变更与文件 (Ctrl+B)"
               >
                 <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
@@ -545,18 +588,23 @@ export function ThreadView(p: Props) {
             type="search"
             placeholder="在这段对话里查找"
             value={query}
-            onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+            aria-label="在这段对话里查找"
+            onInput={(e) => {
+              setQuery(e.currentTarget.value);
+              setCursor(0);
+            }}
             onKeyDown={(e) => {
+              if (e.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 step(e.shiftKey ? -1 : 1);
               } else if (e.key === 'Escape') {
-                setSearching(false);
-                setQuery('');
+                e.preventDefault();
+                closeSearch();
               }
             }}
           />
-          <span class="find-count">{query.trim() ? (hits.length ? `${cursor + 1} / ${hits.length}` : '没有找到') : ''}</span>
+          <span class="find-count" role="status">{query.trim() ? (hits.length ? `${cursor + 1} / ${hits.length}` : '没有找到') : ''}</span>
           <button type="button" class="icon-btn" disabled={!hits.length} onClick={() => step(-1)} title="上一个">
             ↑
           </button>
@@ -566,10 +614,7 @@ export function ThreadView(p: Props) {
           <button
             type="button"
             class="icon-btn"
-            onClick={() => {
-              setSearching(false);
-              setQuery('');
-            }}
+            onClick={closeSearch}
             title="关闭"
           >
             ×
@@ -587,6 +632,7 @@ export function ThreadView(p: Props) {
           <VirtualTimeline
             threadKey={conv.source || t.key}
             messages={displayedMessages}
+            displayLevel={displayLevel}
             loading={conv.loading}
             isBusy={working}
             sessionAsk={t.runtime === 'elsewhere' ? t.record?.ask : null}

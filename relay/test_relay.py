@@ -24,6 +24,43 @@ class TerminalRelayTests(unittest.TestCase):
         self.relay.agent({"info": self.info, "acks": [{"id": payload["id"]}], "terminals": [{"id": self.terminal, "state": "running"}]}, now=1003)
         return payload
 
+    def test_history_pages_follow_sequence_gaps_and_keep_nearest_bytes(self):
+        self.start()
+        terminal = self.terminal
+        self.assertFalse(self.relay.thread_history_window(terminal, before_seq=1)["has_more"])
+        seqs = [n * 3 for n in range(1, 18)]
+        # Twelve chunks of 90,000 UTF-8 bytes exceed the 1 MiB response budget.
+        self.relay.agent({"info": self.info, "output": [
+            {"terminal": terminal, "seq": seq, "data": "字" * 30000} for seq in seqs
+        ]}, now=1004)
+        window = self.relay.thread_history_window(terminal, before_seq=50)
+        self.assertEqual([c["seq"] for c in window["items"]], seqs[5:16])
+        self.assertTrue(window["has_more"])
+        self.assertEqual(window["after"], 51)
+        previous = self.relay.thread_history_window(terminal, before_seq=window["items"][0]["seq"])
+        self.assertEqual([c["seq"] for c in previous["items"]], seqs[:5])
+        self.assertFalse(previous["has_more"])
+        self.assertEqual(self.relay.thread_history_window(terminal, before_seq=3)["items"], [])
+        for invalid in (0, -1, 1.5, "12", True):
+            with self.assertRaises(RemoteError):
+                self.relay.thread_history_window(terminal, before_seq=invalid)
+
+    def test_chat_turn_boundary_keeps_whole_mixed_and_split_chunks(self):
+        busy = '{"t":"state","state":"busy"}\n'
+        user = '{"t":"item","kind":"user","text":"next"}\n'
+        text = '{"t":"item","kind":"text","text":"reply"}\n'
+        mixed = {"data": busy + user + text}
+        # A single flush can carry two turns. Never split one sequence between pages.
+        pair = {"data": busy + user + text + user + text}
+        self.assertEqual(tr._recent_chat_start([mixed] * 5 + [pair] + [mixed] * 8), 5)
+        self.assertEqual(tr._recent_chat_start([mixed] * 14), 4)
+        self.assertEqual(tr._recent_chat_start([mixed] * 9), 0)
+        for prefix in ('{"t":"out","text":"continued"}\n', '{"t":"answered","id":"prior"}\n', text, 'broken\n'):
+            self.assertEqual(tr._recent_chat_start([{"data": text}] * 75 + [{"data": prefix + user}]), 0)
+        split = [{"data": text}] * 74 + [{"data": user[:-2]}, {"data": user[-2:] + user}]
+        self.assertEqual(tr._recent_chat_start(split), 0)
+        self.assertEqual(tr._recent_chat_start(split + [mixed]), len(split))
+
     def test_agy_processes_are_separate_from_interactive_terminals(self):
         request = {"action": "start", "id": "a" * 32, "tool": "agy", "dir": "demo"}
         sid = "11111111-2222-3333-4444-555555555555"
@@ -1317,6 +1354,15 @@ class TerminalRelayTests(unittest.TestCase):
         self.relay.agent({"info": info, "acks": [{"id": again["id"], "error": "", "result": {"same": True, "stamp": again["since"], "status": "busy"}}]}, now=1004)
         waiting.join(5)
         self.assertEqual(answers["same"], {"same": True, "stamp": again["since"], "status": "busy"})
+        for key, stamp in (("4", "u1700000000000"), ("5", "2048.638000000000000000,u1700000000000.h3")):
+            follow = dict(again, id=key * 32, since=stamp)
+            waiting = threading.Thread(target=lambda: answers.update(follow=self.relay.conversation(follow, now=1004, wait=5)))
+            waiting.start()
+            request = self.relay.pull({"instance": self.info["instance"], "wait": 3})["operations"][0]
+            self.assertEqual(request["since"], stamp)
+            self.relay.agent({"info": info, "acks": [{"id": follow["id"], "error": "", "result": {"same": True}}]}, now=1004)
+            waiting.join(5)
+            self.assertEqual(answers.pop("follow"), {"same": True})
         # anything else in its place is not passed on
         waiting = threading.Thread(target=lambda: answers.update(odd=self.relay.conversation(dict(ask, id="e" * 32, since="x; rm"), now=1005, wait=5)))
         waiting.start()

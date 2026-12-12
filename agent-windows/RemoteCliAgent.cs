@@ -1834,6 +1834,18 @@ public sealed class TerminalAgent {
         t.ModesRest = data.Substring(end);
     }
     static long Number(Dictionary<string, object> piece) { return Convert.ToInt64(piece["seq"]); }
+    // Chunks are ordered by sequence, including after a replay. The usual report has nothing new.
+    internal static int FirstAfter(List<Dictionary<string, object>> pieces, long have) {
+        int low = 0, high = pieces.Count;
+        if (high == 0 || Number(pieces[high - 1]) <= have) return high;
+        if (Number(pieces[0]) > have) return 0;
+        while (low < high) {
+            int mid = low + (high - low) / 2;
+            if (Number(pieces[mid]) <= have) low = mid + 1;
+            else high = mid;
+        }
+        return low;
+    }
     /// What a relay says it has of a terminal's output, up to the piece `have`. Pieces it has are kept as history,
     /// the last `keep` characters of them. A relay that has less than it was given (the computer turned to another
     /// relay, or this one lost what it had not written down) is given the history again from where it is; when the
@@ -1841,13 +1853,17 @@ public sealed class TerminalAgent {
     /// beginning of a sequence that the piece before it ended in the middle of).
     /// Returns whether history goes out again.
     public static bool Settle(LiveTerminal t, long have, int keep) {
-        int done = 0;
-        while (done < t.Output.Count && Number(t.Output[done]) <= have) done++;
-        foreach (var piece in t.Output.Take(done)) { piece.Remove("restart"); t.History.Add(piece); t.HistorySize += ((string)piece["data"]).Length; }
-        t.Output.RemoveRange(0, done);
+        int done = FirstAfter(t.Output, have);
+        for (int i = 0; i < done; i++) {
+            var piece = t.Output[i];
+            piece.Remove("restart");
+            t.History.Add(piece);
+            t.HistorySize += ((string)piece["data"]).Length;
+        }
+        if (done > 0) t.Output.RemoveRange(0, done);
         long next = t.Output.Count > 0 ? Number(t.Output[0]) : t.Seq + 1;
-        int from = t.History.FindIndex(piece => Number(piece) > have);
-        bool again = have < next - 1 && from >= 0;
+        int from = have < next - 1 ? FirstAfter(t.History, have) : t.History.Count;
+        bool again = from < t.History.Count;
         if (again) {
             var pieces = t.History.GetRange(from, t.History.Count - from);
             t.History.RemoveRange(from, pieces.Count);

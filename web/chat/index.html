@@ -25,6 +25,7 @@
   <script defer src="../ui/attachment-names.js"></script>
   <script defer src="../ui/attach.js"></script>
   <script defer src="chat.js"></script>
+  <script defer src="find.js"></script>
   <script defer src="../terminal/bridge.js"></script>
 </head>
 <body>
@@ -38,12 +39,22 @@
         <p id="where"><span id="dot" aria-hidden="true"></span><span id="where-text">正在连接…</span></p>
       </div>
       <div class="tools">
+        <button type="button" class="icon" id="find-open" aria-label="查找对话" aria-controls="find" aria-expanded="false" aria-keyshortcuts="Control+f Meta+f"></button>
         <button type="button" class="icon" id="files" aria-label="查看项目文件" hidden>
           <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
         <button type="button" class="icon" id="menu" aria-label="对话选项">
           <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg>
         </button>
+      </div>
+      <div id="find" role="search" aria-label="查找已加载的消息和操作" hidden>
+        <div class="find-field">
+          <input id="find-query" type="search" placeholder="查找对话" aria-label="查找已加载的消息和操作" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+          <span id="find-count" role="status" aria-live="polite"></span>
+        </div>
+        <button type="button" class="icon" id="find-prev" aria-label="上一条" disabled></button>
+        <button type="button" class="icon" id="find-next" aria-label="下一条" disabled></button>
+        <button type="button" class="icon" id="find-close" aria-label="关闭查找"></button>
       </div>
     </header>
     <button type="button" id="team-bar" hidden>

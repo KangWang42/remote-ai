@@ -301,6 +301,8 @@ export function Composer(p: Props) {
   };
 
   const canSteerNow = Boolean(p.busy && p.canStop && p.onStopAndSend && hasDraft);
+  const shortHint = uploading ? '上传中…' : p.stopping ? '已请求停止' : p.queueMode
+    ? '本轮结束后发送' : p.busy ? '可以继续补充' : '/ 命令 · @ 文件';
   const hintText = uploading
     ? '正在上传附件…'
     : p.stopping
@@ -390,12 +392,13 @@ export function Composer(p: Props) {
             if (!e.ctrlKey && !e.metaKey && !e.altKey) {
               consoleTypingGuard.markTyped();
             }
+            if (e.isComposing || e.keyCode === 229) return;
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && !e.shiftKey && !e.altKey) {
               e.preventDefault();
               stashDraft();
               return;
             }
-            if (autocomplete.mode !== 'none' && !e.isComposing) {
+            if (autocomplete.mode !== 'none' && autocomplete.items.length) {
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setMenuIdx((i) => (i + 1) % autocomplete.items.length);
@@ -417,13 +420,12 @@ export function Composer(p: Props) {
                 return;
               }
             }
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || e.altKey) && !e.isComposing && canSteerNow) {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || e.altKey) && canSteerNow) {
               e.preventDefault();
               stopAndSend();
               return;
             }
-            // (Enter that ends an input method's composition is the method's, not a send)
-            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               send();
             }
@@ -501,7 +503,10 @@ export function Composer(p: Props) {
                 </button>
               </>
             )}
-            <span class="composer-hint">{hintText}</span>
+            <span class="composer-hint" title={hintText}>
+              <span class="hint-keys">{hintText}</span>
+              <span class="hint-short">{shortHint}</span>
+            </span>
           </div>
           <div class="composer-right">
             {p.tail}

@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AgentAttentionState } from '@remote-ai/contracts';
-import { formatExactTime, formatRelativeTime, getRecencyTier, isToday } from '../runtime/time';
+import { formatExactTime, formatRelativeTime, getRecencyTier, isToday, startOfToday } from '../runtime/time';
+import { SearchResults } from './SearchResults';
+import { PagedGrid } from './PagedGrid';
 import {
   canArchive,
   canEnd,
@@ -77,7 +79,7 @@ export function Sidebar(p: Props) {
   const [more, setMore] = useState<Record<string, boolean>>({});
   const [moreStatusSaved, setMoreStatusSaved] = useState(false);
   const [listEngaged, setListEngaged] = useState(false);
-  const [pressingKey, setPressingKey] = useState('');
+  const searchBox = useRef<HTMLInputElement>(null);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -103,26 +105,24 @@ export function Sidebar(p: Props) {
     [teamCards],
   );
 
+  const today = startOfToday(now);
   const matchesFilter = (t: Thread) => {
     if (filter === 'running') return isRunningThread(t);
     if (filter === 'open') return isOpenIdleThread(t);
-    if (filter === 'today') return isToday(t.at, now);
+    if (filter === 'today') return t.at >= today;
     return true;
   };
 
-  const runningTotal = useMemo(() => p.model.all.filter(isRunningThread).length, [p.model.all]);
+  const runningTotal = p.model.running.length;
   const openTotal = useMemo(() => p.model.all.filter(isOpenIdleThread).length, [p.model.all]);
-  const todayTotal = useMemo(() => p.model.all.filter((t) => isToday(t.at, now)).length, [p.model.all, now]);
+  const todayTotal = useMemo(() => p.model.all.filter((t) => t.at >= today).length, [p.model.all, today]);
 
   const q = query.trim().toLowerCase();
   const found = useMemo(() => {
     if (!q) return null;
-    return p.model.all.filter(
-      (t) =>
-        matchesFilter(t) &&
-        [t.title, t.project, t.folder, t.preview, toolMeta(t.tool).label].some((s) => (s || '').toLowerCase().includes(q)),
-    );
-  }, [p.model.all, q, filter, now]);
+    const results = p.model.search(q);
+    return filter === 'all' ? results : results.filter(matchesFilter);
+  }, [p.model, q, filter, today]);
 
   const isProjectFolded = (name: string) => (filter === 'all' ? !!folded[name] : !!filterFolded[name]);
 
@@ -146,8 +146,7 @@ export function Sidebar(p: Props) {
     });
   };
 
-  const isIdleEndable = (t: Thread) => canEnd(t).ok && !t.busy && t.needs !== 'confirm';
-  const isActiveEndable = (t: Thread) => canEnd(t).ok && (t.busy || t.needs === 'confirm');
+  const isIdleEndable = (t: Thread) => !t.busy && t.needs !== 'confirm';
 
   const pickedList = useMemo(() => p.model.all.filter((t) => p.picked[t.key]), [p.model.all, p.picked]);
   const pickingActive = p.selectMode || pickedList.length > 0;
@@ -155,26 +154,31 @@ export function Sidebar(p: Props) {
   const pickedArchivable = useMemo(() => pickedList.filter((t) => canArchive(t).ok).length, [pickedList]);
   const pickedEndable = useMemo(() => pickedList.filter((t) => canEnd(t).ok).length, [pickedList]);
 
-  const allEndable = useMemo(() => p.model.all.filter((t) => canEnd(t).ok), [p.model.all]);
+  const allEndable = useMemo(() => p.model.all.filter((t) => t.runtime !== 'idle' && canEnd(t).ok), [p.model.all]);
   const scopedThreads = useMemo(
-    () => (found ? found : p.model.all.filter(matchesFilter)),
-    [found, p.model.all, filter, now],
+    () => found ?? (filter === 'all' ? p.model.all : p.model.all.filter(matchesFilter)),
+    [found, p.model.all, filter, today],
   );
-  const scopedEndable = useMemo(() => scopedThreads.filter((t) => canEnd(t).ok), [scopedThreads]);
+  const scopedEndable = useMemo(
+    () => scopedThreads === p.model.all || !allEndable.length ? allEndable : scopedThreads.filter((t) => canEnd(t).ok),
+    [scopedThreads, p.model.all, allEndable],
+  );
   const scopedIdleEndable = useMemo(() => scopedEndable.filter(isIdleEndable), [scopedEndable]);
-  const scopedActiveEndable = useMemo(() => scopedEndable.filter(isActiveEndable), [scopedEndable]);
+  const scopedActiveEndable = useMemo(() => scopedEndable.filter((t) => !isIdleEndable(t)), [scopedEndable]);
 
   const showLiveBar =
     !pickingActive &&
     (allEndable.length >= 2 || ((filter === 'running' || filter === 'open') && scopedEndable.length >= 1));
 
-  const visibleOrder: string[] = [];
-  const visibleOrderSet = new Set<string>();
-  const trackOrder = (key: string) => {
-    if (!visibleOrderSet.has(key)) {
-      visibleOrderSet.add(key);
-      visibleOrder.push(key);
-    }
+  // Keep selection in visual order across pages, including the shortcuts above project groups.
+  const urgent = useOrderHeldWhileEngaged(p.model.urgent, (t) => t.key, listEngaged);
+  const running = useOrderHeldWhileEngaged(p.model.running, (t) => t.key, listEngaged);
+  const doneThreads = useOrderHeldWhileEngaged(p.model.done, (t) => t.key, listEngaged);
+  const groups: Thread[][] = [];
+  const selectionOrder = () => {
+    if (found) return found.map((item) => item.key);
+    const sections = p.groupMode === 'project' && filter === 'all' ? [urgent, running, doneThreads, ...groups] : groups;
+    return [...new Set(sections.flatMap((items) => items.map((t) => t.key)))];
   };
 
   const exitSelectMode = () => {
@@ -215,7 +219,6 @@ export function Sidebar(p: Props) {
 
   const row = (t: Thread, opts: { withPreview?: boolean; showProject?: boolean } = {}) => {
     const { withPreview = false, showProject = false } = opts;
-    trackOrder(t.key);
     const meta = toolMeta(t.tool);
     const active = p.selectedKey === t.key;
     const picked = !!p.picked[t.key];
@@ -247,15 +250,13 @@ export function Sidebar(p: Props) {
       >
         <button
           type="button"
-          class={`th-row${active ? ' active' : ''}${pressingKey === t.key ? ' is-pressing' : ''}${picked ? ' picked' : ''}${todayHit ? ` is-${tier}` : ''}`}
-          onPointerDown={() => setPressingKey(t.key)}
-          onPointerUp={() => setPressingKey('')}
-          onPointerLeave={() => pressingKey === t.key && setPressingKey('')}
-          onPointerCancel={() => setPressingKey('')}
+          class={`th-row${active ? ' active' : ''}${picked ? ' picked' : ''}${todayHit ? ` is-${tier}` : ''}`}
+          aria-current={active ? 'page' : undefined}
+          aria-pressed={pickingActive ? picked : undefined}
           onClick={(e) => {
-            setPressingKey('');
-            if (pickingActive || e.ctrlKey || e.metaKey || e.shiftKey) p.onPick(t, e.shiftKey, visibleOrder);
-            else p.onOpen(t);
+            if (pickingActive || e.ctrlKey || e.metaKey || e.shiftKey) {
+              p.onPick(t, e.shiftKey, e.shiftKey ? selectionOrder() : undefined);
+            } else p.onOpen(t);
           }}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -325,6 +326,15 @@ export function Sidebar(p: Props) {
     );
   };
 
+  const rows = (items: Thread[], opts = {}, shortcut = false) => {
+    if (!items.length) return null;
+    if (!shortcut) groups.push(items);
+    const render = (t: Thread) => row(t, opts);
+    if (items.length <= 12) return items.map(render);
+    return <PagedGrid key={filter} className="side-page" items={items} render={render} />;
+  };
+  const shortcuts = (items: Thread[]) => rows(items, { withPreview: true, showProject: true }, true);
+
   const teamRow = (card: TeamCardEntry, members: Thread[]) => {
     const active = p.teamOpen === card.id;
     const state = card.confirm ? 'confirm' : card.state === 'running' ? 'busy' : 'idle';
@@ -353,7 +363,7 @@ export function Sidebar(p: Props) {
             </span>
           </span>
         </button>
-        {members.length > 0 && <div class="th-members">{members.map((m) => row(m))}</div>}
+        {members.length > 0 && <div class="th-members">{rows(members)}</div>}
       </div>
     );
   };
@@ -362,32 +372,32 @@ export function Sidebar(p: Props) {
 
   const group = (g: ProjectGroup) => {
     const isFolded = isProjectFolded(g.name);
-    const teamIds = new Set(g.teams.map((c) => c.id));
-    const filteredTeams =
-      filter === 'all'
-        ? g.teams
-        : g.teams.filter((c) => {
-            if (filter === 'today') return isToday(c.updated, now) || g.threads.some((t) => t.team === c.id && isToday(t.at, now));
-            if (filter === 'running') return c.state === 'running' || g.threads.some((t) => t.team === c.id && isRunningThread(t));
-            return (
-              c.state === 'paused' ||
-              !!c.confirm ||
-              g.threads.some((t) => t.team === c.id && isOpenIdleThread(t))
-            );
-          });
-    const solo = g.threads.filter((t) => (!t.team || !teamIds.has(t.team)) && matchesFilter(t));
-    if (filter !== 'all' && solo.length === 0 && filteredTeams.length === 0) return null;
+    const members = new Map<string, Thread[]>(g.teams.map((c) => [c.id, []]));
+    const live: Thread[] = [], history: Thread[] = [];
+    let todayInProj = 0;
+    for (const t of g.threads) {
+      if (t.at >= today) todayInProj++;
+      if (!matchesFilter(t)) continue;
+      const team = t.team && members.get(t.team);
+      if (team) team.push(t);
+      else if (t.runtime !== 'idle' || t.needs) live.push(t);
+      else history.push(t);
+    }
+    const filteredTeams = g.teams.filter((card) => {
+      if (filter === 'all' || members.get(card.id)?.length) return true;
+      if (filter === 'today') return isToday(card.updated, now);
+      if (filter === 'running') return card.state === 'running';
+      return card.state === 'paused' || !!card.confirm;
+    });
+    if (filter !== 'all' && !live.length && !history.length && !filteredTeams.length) return null;
 
     visibleProjectNames.push(g.name);
 
-    const todayInProj = g.threads.filter((t) => isToday(t.at, now)).length;
-    const live = solo.filter((t) => t.runtime !== 'idle' || t.needs);
-    const history = solo.filter((t) => t.runtime === 'idle' && !t.needs);
     const showAllHistory = filter !== 'all' || !!more[g.name];
     const shownHistory = showAllHistory ? history : history.slice(0, Math.max(0, HISTORY_SHOWN - live.length));
     const hidden = history.length - shownHistory.length;
     const projTitle = g.latestAt ? `${g.name} · 最近活跃：${formatRelativeTime(g.latestAt, now)}` : g.name;
-    const projSelectable = g.threads.filter(matchesFilter);
+    const projSelectable = pickingActive && filter !== 'all' ? g.threads.filter(matchesFilter) : g.threads;
 
     return (
       <section key={g.name} class={`proj${todayInProj > 0 ? ' has-today' : ''}`}>
@@ -448,20 +458,14 @@ export function Sidebar(p: Props) {
         </div>
         {!isFolded && (
           <div class="proj-body">
-            {filteredTeams.map((card) =>
-              teamRow(
-                card,
-                g.threads.filter((t) => t.team === card.id && matchesFilter(t)),
-              ),
-            )}
-            {live.map((t) => row(t))}
-            {shownHistory.map((t) => row(t))}
+            {filteredTeams.map((card) => teamRow(card, members.get(card.id)!))}
+            {rows(live.concat(shownHistory))}
             {hidden > 0 && (
               <button type="button" class="th-more" onClick={() => setMore((m) => ({ ...m, [g.name]: true }))}>
                 更早的 {hidden} 个对话
               </button>
             )}
-            {filter === 'all' && more[g.name] && history.length > HISTORY_SHOWN && (
+            {filter === 'all' && more[g.name] && history.length > Math.max(0, HISTORY_SHOWN - live.length) && (
               <button type="button" class="th-more" onClick={() => setMore((m) => ({ ...m, [g.name]: false }))}>
                 收起
               </button>
@@ -477,11 +481,9 @@ export function Sidebar(p: Props) {
     );
   };
 
-  const urgent = useOrderHeldWhileEngaged(p.model.urgent, (t) => t.key, listEngaged);
-  const running = useOrderHeldWhileEngaged(p.model.running, (t) => t.key, listEngaged);
-  const doneThreads = useOrderHeldWhileEngaged(p.model.done, (t) => t.key, listEngaged);
-  const renderedProjects = p.model.projects.map(group).filter(Boolean);
-  const filteredLoose = p.model.loose.filter(matchesFilter);
+  const showProjects = !found && p.groupMode === 'project';
+  const renderedProjects = showProjects ? p.model.projects.map(group).filter(Boolean) : [];
+  const filteredLoose = showProjects ? p.model.loose.filter(matchesFilter) : [];
   const allVisibleFolded = visibleProjectNames.length > 0 && visibleProjectNames.every((name) => isProjectFolded(name));
 
   const toggleAllVisibleProjects = () => {
@@ -506,7 +508,7 @@ export function Sidebar(p: Props) {
   // and hover/pointer-down sort freeze so rows never jump out from under the cursor.
   const rawStatusBuckets = useMemo(() => {
     const stamp = Date.now();
-    const filtered = p.model.all.filter(matchesFilter);
+    const filtered = !found && p.groupMode === 'status' ? scopedThreads : [];
     const urg: Thread[] = [];
     const run: Thread[] = [];
     const don: Thread[] = [];
@@ -523,7 +525,7 @@ export function Sidebar(p: Props) {
       else sav.push(t);
     }
     return { urg, run, don, opn, pin, sav, total: filtered.length };
-  }, [p.model.all, filter, now]);
+  }, [scopedThreads, found, p.groupMode, now]);
 
   const statusBuckets = {
     urg: useOrderHeldWhileEngaged(rawStatusBuckets.urg, (t) => t.key, listEngaged),
@@ -576,7 +578,7 @@ export function Sidebar(p: Props) {
         </div>
         {!isFolded && (
           <div class="proj-body">
-            {shown.map((t) => row(t, { withPreview: tone === 'need' || tone === 'busy' || tone === 'done', showProject: true }))}
+            {rows(shown, { withPreview: tone === 'need' || tone === 'busy' || tone === 'done', showProject: true })}
             {hidden > 0 && (
               <button type="button" class="th-more" onClick={() => setMoreStatusSaved(true)}>
                 更早的 {hidden} 个对话
@@ -716,17 +718,34 @@ export function Sidebar(p: Props) {
         <div class="side-search-wrap">
           <SearchIcon />
           <input
+            ref={searchBox}
             type="search"
             class="side-search"
-            placeholder="搜索对话、项目…"
+            aria-label="搜索对话、项目、工具或消息"
+            placeholder="搜索对话、项目或消息"
             value={query}
             onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') setQuery('');
+              if (e.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Escape' && query) {
+                e.preventDefault();
+                setQuery('');
+              } else if (found?.length && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+                e.preventDefault();
+                if (e.key === 'Enter') {
+                  if (pickingActive) p.onPick(found[0], false);
+                  else p.onOpen(found[0]);
+                } else {
+                  e.currentTarget.closest('aside')?.querySelector<HTMLElement>('.search-scroll .th-row')?.focus();
+                }
+              }
             }}
           />
           {query && (
-            <button type="button" class="search-clear" aria-label="清除搜索" onClick={() => setQuery('')}>
+            <button type="button" class="search-clear" aria-label="清除搜索" onClick={() => {
+              setQuery('');
+              searchBox.current?.focus();
+            }}>
               ×
             </button>
           )}
@@ -915,22 +934,20 @@ export function Sidebar(p: Props) {
         )}
       </div>
 
-      <div
-        class="side-scroll"
-        onPointerEnter={() => setListEngaged(true)}
-        onPointerLeave={() => {
-          setListEngaged(false);
-          setPressingKey('');
-        }}
-        onPointerDown={() => setListEngaged(true)}
-      >
-        {found ? (
-          <section class="side-sec">
-            <div class="side-label">搜索结果 · {found.length}</div>
-            {found.length === 0 ? <div class="side-empty">没有找到匹配的对话</div> : found.map((t) => row(t, { withPreview: true, showProject: true }))}
-          </section>
-        ) : (
-          <>
+      {found ? (
+        <SearchResults
+          key={`${filter}:${q}`}
+          items={found}
+          onReturn={() => searchBox.current?.focus()}
+          renderRow={(t) => row(t, { withPreview: true, showProject: true })}
+        />
+      ) : (
+        <div
+          class="side-scroll"
+          onPointerEnter={() => setListEngaged(true)}
+          onPointerLeave={() => setListEngaged(false)}
+          onPointerDown={() => setListEngaged(true)}
+        >
             {p.groupMode === 'project' && filter === 'all' && urgent.length > 0 && (
               <section class="side-sec need-sec">
                 <div class="side-label">
@@ -941,7 +958,7 @@ export function Sidebar(p: Props) {
                     </button>
                   )}
                 </div>
-                {urgent.map((t) => row(t, { withPreview: true, showProject: true }))}
+                {shortcuts(urgent)}
               </section>
             )}
 
@@ -950,7 +967,7 @@ export function Sidebar(p: Props) {
                 <div class="side-label">
                   <span>正在运行 · {running.length}</span>
                 </div>
-                {running.map((t) => row(t, { withPreview: true, showProject: true }))}
+                {shortcuts(running)}
               </section>
             )}
 
@@ -962,7 +979,7 @@ export function Sidebar(p: Props) {
                     全部已读
                   </button>
                 </div>
-                {doneThreads.map((t) => row(t, { withPreview: true, showProject: true }))}
+                {shortcuts(doneThreads)}
               </section>
             )}
 
@@ -1100,12 +1117,11 @@ export function Sidebar(p: Props) {
                 <div class="side-label">
                   <span>其它文件夹</span>
                 </div>
-                {filteredLoose.map((t) => row(t, { showProject: true }))}
+                {rows(filteredLoose, { showProject: true })}
               </section>
             )}
-          </>
-        )}
-      </div>
+        </div>
+      )}
 
       <div class="side-foot">
         <button type="button" class="foot-btn" onClick={p.onSettings} title="外观、版本更新、连接与 AI 工具">
@@ -1120,7 +1136,7 @@ export function Sidebar(p: Props) {
           title="查看连接线路与手机扫码配对"
         >
           <span class="conn-dot" />
-          {p.connected ? (p.device?.enabled === false ? '远控已关闭' : p.route) : '正在重连'}
+          {!p.connected ? '正在重连' : !p.device?.online ? '电脑离线' : p.device.enabled === false ? '远控已关闭' : p.route}
         </button>
       </div>
     </aside>

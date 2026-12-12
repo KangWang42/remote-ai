@@ -278,6 +278,13 @@ class RpcV2EndToEndTest(unittest.TestCase):
             full_hist, _ = self._rpc_call(sock, buf, "thread.history", {"terminal": tid, "limit": 10})
             self.assertTrue(full_hist["ok"])
             self.assertIn('"output_omitted":true', full_hist["result"]["items"][1]["data"])
+            previous, _ = self._rpc_call(sock, buf, "thread.history", {"terminal": tid, "beforeSeq": 3, "limit": 1})
+            self.assertEqual([c["seq"] for c in previous["result"]["items"]], [2])
+            self.assertTrue(previous["result"]["has_more"])
+            self.assertEqual(previous["result"]["after"], 3)
+            oldest, _ = self._rpc_call(sock, buf, "thread.history", {"terminal": tid, "beforeSeq": 2})
+            self.assertEqual([c["seq"] for c in oldest["result"]["items"]], [1])
+            self.assertFalse(oldest["result"]["has_more"])
 
             # 4. Out-of-band CommandOutputHub delivers the full settled output on demand.
             co_res, pushes = self._rpc_call(sock, buf, "commandOutput.subscribe", {"sub": "co1", "terminal": tid, "itemId": "step1"})
@@ -356,6 +363,44 @@ class RpcV2EndToEndTest(unittest.TestCase):
         finally:
             s1.close()
             s2.close()
+
+    def test_recent_turns_paging_resume_and_confirmation(self) -> None:
+        tid = secrets.token_hex(16)
+        info = {"instance": self.instance, "enabled": True, "workspaces": ["demo"], "tools": ["claude"], "features": ["chat"]}
+        terminal = {"id": tid, "tool": "claude", "dir": "demo", "form": "chat", "state": "running",
+                    "status": "idle", "phase": "idle", "created": int(time.time() * 1000)}
+        chunks = [
+            {"terminal": tid, "seq": seq, "data": json.dumps({
+                "t": "item", "id": f"m{seq}", "kind": "user" if seq % 2 else "text", "text": str(seq),
+            }) + "\n"} for seq in range(101, 141)
+        ]
+        self._post("/api/terminal/agent", {"info": info, "terminals": [terminal], "output": chunks})
+        sock, status, _, buf = _ws_connect(self.port, "/api/rpc/ws", self.token)
+        try:
+            self.assertEqual(status, 101)
+
+            def subscribe(sub, after):
+                response, _ = self._rpc_call(sock, buf, "thread.subscribe", {
+                    "terminal": tid, "sub": sub, "after": after, "recentTurns": True,
+                })
+                self.assertTrue(response["ok"])
+                return response["result"]["initial"]
+
+            recent = subscribe("recent", 0)
+            self.assertTrue(recent["reset"])
+            self.assertEqual(recent["first_seq"], 101)
+            self.assertEqual([c["seq"] for c in recent["chunks"]], list(range(121, 141)))
+            page, _ = self._rpc_call(sock, buf, "thread.history", {"terminal": tid, "beforeSeq": 121})
+            self.assertEqual([c["seq"] for c in page["result"]["items"]], list(range(101, 121)))
+            self.assertFalse(page["result"]["has_more"])
+            resumed = subscribe("resumed", 105)
+            self.assertFalse(resumed["reset"])
+            self.assertEqual(resumed["chunks"][0]["seq"], 106)
+            self._post("/api/terminal/agent", {"info": info, "terminals": [dict(terminal, phase="confirm", status="confirm")]})
+            pending = subscribe("waiting", 0)
+            self.assertEqual(pending["chunks"][0]["seq"], 101)
+        finally:
+            sock.close()
 
     def test_large_thread_subscribe_strict_order_and_stream_rollover(self) -> None:
         tid = secrets.token_hex(16)

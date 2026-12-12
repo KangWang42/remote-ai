@@ -421,7 +421,10 @@ hooks and the configuration backup. Codex may require reviewing the changed defi
   "title": "...", "stamp": "<the computer's word for how its file was>", "status": "busy"}`. A page that follows a
   conversation asks again every moment and says what it has, `"since": "<that stamp>"`: the computer then answers
   `{"same": true, "stamp": "...", "status": "..."}` unless the file has changed. `status` is how the conversation
-  stands now, as in the list. A computer of an earlier version gives no stamp and answers in full every time.
+  stands now, as in the list. The console keeps the messages and `asked` when `same` is true. It pauses
+  polling in a hidden tab and refreshes on return. The relay accepts numeric stamps with dots, Linux
+  `u<updated>` stamps and handover stamps with up to 32 comma-separated parts followed by `.h<turns>`.
+  A computer of an earlier version gives no stamp and answers in full every time.
 - `{"action": "answer", "ask": "<id of the request>", "allow": true|false}` answers the request for permission the
   conversation waits on. → `{}`. A request that was answered meanwhile, on the computer or the phone, is refused.
 - `{"action": "say", "text": "<1 to 8000 characters>"}` leaves a message for it. → `{"now": true}` when the tool
@@ -1678,10 +1681,11 @@ High-churn activity state is decoupled from heavy project/session payloads acros
 
 Raw command execution output bypasses durable chat transcripts and default thread snapshots so busy builds cannot flood storage or stall every viewer:
 
-- `thread.subscribe` cold snapshots enforce `maxUserTurns=10`, `maxItems=75`, `maxEncodedBytes=1 MiB`, and omit raw command bodies (`output_omitted: true`) and inline file-change diffs.
+- With `recentTurns: true`, a cold `thread.subscribe` or a reset can start at a complete user turn within the latest 75 chat chunks and up to 10 recent turn boundaries. Sequence numbers identify whole chunks. If multiple turns share the boundary chunk, all of them are replayed together. A pending confirmation or a missing safe boundary keeps the full retained stream. The relay sets `reset` when it skips earlier chunks. `first_seq` reports the oldest retained sequence, so only a first chunk later than that sequence offers history paging. Reconnects with a valid `after` continue from that cursor. Other subscribers retain the existing stream behavior. Large command bodies are omitted by default (`output_omitted: true`).
 - `commandOutput.subscribe(terminal, item_id)` streams live output **only while a command row is expanded**, throttled to `100 ms` per frame. Slow subscribers accumulating more than `16 KiB` degrade to a `replace` tail frame and back off to `500 ms`; memory is strictly bounded (`64` active + `16` finished LRU entries).
 - Live thread events coalesce streaming text/thought/step updates over a `50 ms` window with an `8 MiB` / `1,000`-item backpressure cap.
 - `thread.history(terminal, anchor, detach: true)` returns a window around an older ordinal and records skipped rows as a `{"kind":"gap","afterOrdinal","beforeOrdinal","omittedCount"}` seam instead of downloading thousands of intermediate items.
+- `thread.history(terminal, beforeSeq, limit)` reads the retained chunks immediately preceding the exclusive sequence cursor. `beforeSeq` takes precedence over the ordinal `anchor`. The response contains ascending `items` (`seq`, `data`), `has_more` for earlier retained chunks, and `after` for the live tail. Use the first returned `seq` as the next history cursor. The byte limit is applied from the cursor backwards so consecutive pages meet even when output is large.
 
 ### Zero-Trust 0-RTT E2EE v2 (Public & Self-Hosted Relays)
 

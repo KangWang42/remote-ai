@@ -9,7 +9,7 @@
 
 [![最新版本](https://img.shields.io/github/v/release/KangWang42/remote-ai?label=Release)](https://github.com/KangWang42/remote-ai/releases/latest)
 [![下载量](https://img.shields.io/github/downloads/KangWang42/remote-ai/total?label=Downloads)](https://github.com/KangWang42/remote-ai/releases)
-![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Android%20%7C%20Linux-2f6fe4)
+![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-2f6fe4)
 [![许可：MIT](https://img.shields.io/github/license/KangWang42/remote-ai)](LICENSE)
 
 [下载](https://github.com/KangWang42/remote-ai/releases/latest) · [三步开始](#三步开始) · [能做什么](#能做什么) · [模型选择](docs/MODELS.md) · [使用说明](docs/GUIDE.md) · [常见问题](docs/FAQ.md)
@@ -25,7 +25,7 @@
 - **发现方向走偏了。** 在手机上停止当前一轮，保留原对话与进程，再发修改要求。
 - **需要多个 AI 配合或亲手敲命令。** 发起分工协作、写审、比稿，或直接打开与电脑共用的真实终端。
 
-Remote AI 由电脑端程序（Windows EXE 安装包 / Linux 后台电脑端）和 Android App 组成，不提供模型服务，也不托管账号，直接使用电脑上已安装并登录的 Claude Code、Codex 和 Antigravity CLI。App 底部有**任务、项目、协作、我的**四个栏目，汇总所有已连接电脑的对话、项目、协作安排与统计设置；完整交互细节见 [使用说明](docs/GUIDE.md)。
+Remote AI 由电脑端程序（Windows 或 Linux）和手机 App（Android 或 iOS）组成，直接使用电脑上已安装并登录的 Claude Code、Codex 和 Antigravity CLI，不提供模型服务，也不托管账号。Android 的**任务、项目、协作、我的**四个栏目汇总各台电脑上的工作。iPhone 点选电脑进入总控台，长按电脑可切换到经典移动视图。详见[使用说明](docs/GUIDE.md)。
 
 ## 怎样工作
 
@@ -33,18 +33,19 @@ Remote AI 由电脑端程序（Windows EXE 安装包 / Linux 后台电脑端）�
 
 ## 三步开始
 
-在 [最新 Release](https://github.com/KangWang42/remote-ai/releases/latest) 下载两个安装包：
+从[最新版本](https://github.com/KangWang42/remote-ai/releases/latest)下载电脑和手机各自对应的安装包。
 
 | 设备 | 文件 | 要求 |
 | --- | --- | --- |
 | Windows 电脑 | `RemoteCli-Setup-x.y.z.exe` | Windows 10 / 11，64 位；安装到当前用户目录，无需管理员权限 |
 | Android 手机 | `RemoteCli-Android.apk` | Android 8.0 及以上 |
+| iPhone | `RemoteCli-iOS.ipa` | iOS 16.0 及以上，IPA 未签名，需通过 AltStore、SideStore 等工具签名安装 |
 
 **1. 安装电脑端，选一种连接方式。** 打开 Remote AI，在“连接”页选择线路，等二维码出现。首次启动时会建议安装缺少的终端工具，也可稍后在“设置 → 安装终端工具”中安装。
 
 <p align="center"><img src="docs/images/windows.png" alt="Windows 电脑端：选择连接方式，显示配对二维码" width="70%"></p>
 
-**2. 手机扫码。** 打开 App，点“扫码添加电脑”，扫电脑端的二维码。工作台随即列出这台电脑上的 Claude Code、Codex、Antigravity CLI 对话和终端；已打开的对话无需先加项目即可查看和发消息。
+**2. 手机扫码。** Android 点“扫码添加电脑”，iPhone 点“扫码连接电脑”，扫描电脑端的二维码。连接后可以查看已有对话和终端，无需先添加项目。
 
 **3. 添加项目（可选）。** 要从手机新建对话或查看、上传项目文件，在电脑端“项目”页或手机上添加文件夹。需要离屏通知时，在“我的 → 提醒与权限”检查权限并开启“任务提醒”。
 
@@ -175,7 +176,7 @@ Remote AI 由电脑端程序（Windows EXE 安装包 / Linux 后台电脑端）�
 - **提醒不是服务器推送。** App 约每 10 秒检查一次，深度休眠或后台限制可能推迟通知。
 - **文件传输。** Windows 电脑端和 Linux 电脑端（Python 版）支持向当前项目文件夹上传手机本地文件，可多选；上传、下载单个文件上限 300 MB。同名文件不覆盖，不支持在线编辑或删除。
 - **协作和统计由电脑端完成**，需要 1.6.0 及以上的电脑端；交给新对话和按星期的定时提问需要 1.7.16 及以上的电脑端，经中转使用时中转服务也要同步更新。Windows 电脑端的接力依赖 Claude Code 和 Codex 的钩子；Linux 电脑端根据来源对话的记录判断一轮结束（记录增长后静止 45 秒），会晚一些转交。Linux 电脑端的接力、交接和定时提问只能发给手机终端里的对话。
-- 暂无 iOS App 和 macOS 电脑端；界面目前为中文。
+- 暂无 macOS 电脑端。界面目前为中文。
 - UU 桌面入口使用独立的 UU 客户端和账号，不要求 Remote AI 电脑端在线。全屏连接结果在 UU 中查看，小窗回执只确认启动结果；不提供持续连接监测。此入口不支持 Linux 或手机作为被控端。关联只保存在当前手机，移除关联不会撤销 UU 中的设备授权。
 
 各项行为的细节和等待时限见[使用说明](docs/GUIDE.md)。

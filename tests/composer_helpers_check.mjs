@@ -123,4 +123,36 @@ reducer.append([
 assert.equal(reducer.phase.state, 'idle');
 assert.equal(reducer.phase.workingMode, undefined);
 
+// A page can end mid-line and an older prompt can already have been answered.
+{
+  const history = new parser.ChatTimelineReducer();
+  const line = (event) => JSON.stringify(event) + '\n';
+  const early = { seq: 3, data: line({ t: 'item', kind: 'user', text: '前一轮', id: 'u' }) };
+  const cut = { seq: 6, data: line({ t: 'ask', id: 'ask', title: '查看文件' }) + '{"t":"item","kind":"step","id":"s",' };
+  const tail = { seq: 7, data: '"name":"读取文件"}\n' + line({ t: 'out', id: 's', text: '完成' })
+    + line({ t: 'answered', id: 'ask', decision: 'allow' }) + line({ t: 'done', id: 's', ok: true }) };
+  const latest = { seq: 10, data: line({ t: 'item', id: 'reply', kind: 'text', text: '回到最新' }) };
+  history.reset([tail], true);
+  assert.equal(history.historyCursor, 7);
+  history.append([latest]);
+  const page = history.prepend([cut, tail], true);
+  assert.equal(page[0].role, 'note');
+  assert.equal(page[0].text, '查看文件：已允许');
+  assert.equal(page[1].title, '读取文件');
+  assert.equal(page[1].output, '完成');
+  assert.equal(page[1].status, 'done');
+  assert.equal(history.prepend([cut, tail], true), page);
+  assert.equal(history.historyCursor, 6);
+  history.prepend([early], false);
+  assert.equal(history.historyCursor, 0);
+  const complete = history.append([latest, { seq: 12, data: line({ t: 'more', id: 'reply', text: '消息' }) }]);
+  assert.deepEqual(complete.map((m) => m.text), ['前一轮', '查看文件：已允许', '', '回到最新消息']);
+  assert.equal(history.prepend([early], false), complete);
+  assert.equal(history.reset([latest]).length, 1);
+  assert.equal(history.historyCursor, 0, 'a trimmed stream does not offer unavailable pages');
+  history.reset([latest], true);
+  history.append([], 10);
+  assert.equal(history.historyCursor, 0, 'discard replay data once the relay has trimmed past the gap');
+}
+
 console.log('ALL COMPOSER HELPERS & TIMELINE CHECKS PASSED');

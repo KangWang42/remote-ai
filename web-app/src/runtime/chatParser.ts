@@ -36,31 +36,51 @@ export class ChatTimelineReducer {
   /** A task's card (by its event id) and the item it is shown as. */
   private cards = new Map<string, string>();
   private lastSeq = 0;
+  private detached: ChatChunk[] | null = null;
   private rest = '';
   private cache: ChatMessageItem[] = [];
   private dirty = false;
 
-  reset(chunks: ChatChunk[] = []): ChatMessageItem[] {
+  reset(chunks: ChatChunk[] = [], hasOlder = false): ChatMessageItem[] {
     this.phase = null;
     this.turnStarted = 0;
     this.items = [];
     this.index.clear();
     this.cards.clear();
     this.lastSeq = 0;
+    this.detached = hasOlder ? [] : null;
     this.rest = '';
     this.cache = [];
     this.dirty = false;
     return this.append(chunks);
   }
 
-  append(chunks: ChatChunk[]): ChatMessageItem[] {
+  append(chunks: ChatChunk[], firstSeq?: number): ChatMessageItem[] {
+    // A high sequence number alone can just mean the relay evicted older data.
+    if (firstSeq && this.historyCursor && firstSeq >= this.historyCursor) this.detached = null;
     for (const chunk of chunks || []) {
       if (chunk.seq <= this.lastSeq) continue;
+      this.detached?.push(chunk);
       this.lastSeq = chunk.seq;
       const lines = (this.rest + (chunk.data || '')).split('\n');
       this.rest = lines.pop() || '';
       lines.forEach((line, i) => this.line(line, `${chunk.seq}:${i}`));
     }
+    return this.snapshot();
+  }
+
+  get historyCursor(): number {
+    return this.detached?.[0]?.seq || 0;
+  }
+
+  /** A JSON line, a tool step or a permission decision can cross a page boundary.
+   * Replay the joined stream only when paging, and release raw chunks once it is complete. */
+  prepend(chunks: ChatChunk[], hasMore: boolean): ChatMessageItem[] {
+    if (!this.detached) return this.snapshot();
+    const before = this.historyCursor;
+    const older = chunks.filter((c) => c.seq < before);
+    if (older.length) this.reset(older.concat(this.detached), hasMore);
+    else if (!hasMore) this.detached = null;
     return this.snapshot();
   }
 

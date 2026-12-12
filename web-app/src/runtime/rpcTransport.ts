@@ -73,14 +73,14 @@ export class ConsoleRpcHub {
       const sub = await this.rpc.subscribe<{ sub: string; initial?: any }>(
         subId,
         'thread.subscribe',
-        { terminal: terminalId, after: getAfter() },
+        { terminal: terminalId, after: getAfter(), recentTurns: true },
         (frame: RpcPushFrame) => {
           if ((frame.event === 'thread.update' || frame.event === 'thread.chunks') && frame.data && typeof frame.data === 'object') {
             onPush(frame.data as any);
           }
         },
         {
-          getParams: () => ({ terminal: terminalId, after: getAfter() }),
+          getParams: () => ({ terminal: terminalId, after: getAfter(), recentTurns: true }),
           onResubscribed: (res) => {
             const payload = res?.initial ?? res;
             if (payload && typeof payload === 'object') {

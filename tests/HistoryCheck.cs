@@ -67,6 +67,26 @@ public static class HistoryCheck {
             var replayed = link2.SelectChunks(trimmed, 30);
             Require(replayed.Count == 1 && true.Equals(replayed[0]["restart"]) && ((string)replayed[0]["data"]).StartsWith("\x1b[?1049h"), "trimmed history replays with modes and restart");
         }
+        // An acknowledgement can fall between retained sequence numbers. One limited read can span both lists.
+        var sparse = Terminal("a", "b", "c", "d", "e", "f");
+        long[] seqs = { 1, 4, 8, 9, 14, 18 };
+        for (int i = 0; i < seqs.Length; i++) sparse.Output[i]["seq"] = seqs[i];
+        sparse.Seq = 18;
+        Require(!TerminalAgent.Settle(sparse, 8, 1000) && sparse.HistorySize == 3, "partial acknowledgement");
+        using (var slow = new RelayLink(new RelayEndpoint { Name = "slow", Origin = "http://127.0.0.1:8789", Password = "p" })) {
+            slow.NoteOutputAck(new Dictionary<string, object> { { sparse.Id, 2 } });
+            var batch = slow.SelectChunks(sparse, 3);
+            Require(Numbers(batch) == "4,8,9" && batch.Take(2).All(p => true.Equals(p["old"])) && !batch[2].ContainsKey("old"), "bounded replay across lists");
+            batch[0]["data"] = "changed";
+            batch[2]["restart"] = true;
+            Require((string)sparse.History[1]["data"] == "b" && !sparse.History[1].ContainsKey("old") && !sparse.Output[0].ContainsKey("restart"), "links receive independent copies");
+            slow.NoteOutputAck(new Dictionary<string, object> { { sparse.Id, 12 } });
+            Require(Numbers(slow.SelectChunks(sparse, 1)) == "14" && Numbers(slow.SelectChunks(sparse)) == "14,18", "seek inside pending output");
+            Require(slow.SelectChunks(sparse, 0).Count == 0, "zero limit");
+            slow.NoteOutputAck(new Dictionary<string, object> { { sparse.Id, 18 } });
+            Require(slow.SelectChunks(sparse).Count == 0, "caught up");
+        }
+        Require(TerminalAgent.Settle(sparse, 5, 1000) && Numbers(sparse.History) == "1,4" && Numbers(sparse.Output) == "8,9,14,18" && sparse.HistorySize == 2, "replay after a gap");
         Console.WriteLine("history: kept after the relay has it, given again to a relay that has less, with the terminal modes in front when it begins later");
         return 0;
     }

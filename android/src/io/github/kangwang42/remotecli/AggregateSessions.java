@@ -296,19 +296,26 @@ final class AggregateSessions {
         final Entry entry;
         Thing(String url, String computer, Entry entry, String kind) { this.url = url; this.computer = computer; this.entry = entry; this.kind = kind; }
         boolean running() { return entry.running(); }
-        /** What a search looks through. */
-        String words() {
+        /** The title is indexed separately so title matches can be listed first. */
+        String searchDetails() {
+            StringBuilder sb = new StringBuilder(128);
             if (entry.team) {
-                StringBuilder sb = new StringBuilder();
-                sb.append(entry.shownTitle()).append('\n').append(entry.place()).append('\n').append("协作任务\n")
-                  .append(teamModeLabel(entry.teamMode)).append('\n').append(entry.teamNote).append('\n')
-                  .append(computer).append('\n').append(label(kind)).append('\n').append(sourceLabel(entry.source()));
+                sb.append(entry.place()).append("\n协作任务\n")
+                  .append(teamModeLabel(entry.teamMode)).append('\n').append(entry.teamNote);
                 for (String t : entry.teamTools) sb.append('\n').append(toolName(t)).append('\n').append(t);
                 for (String m : entry.teamModels.values()) sb.append('\n').append(m);
-                return sb.toString().toLowerCase(java.util.Locale.ROOT);
+            } else {
+                sb.append(entry.project).append('\n').append(entry.folder).append('\n').append(entry.said)
+                  .append('\n').append(entry.toolName()).append('\n').append(entry.origin).append('\n').append(entry.kind)
+                  .append('\n').append(entry.organizeSummary);
+                for (String tag : entry.organizeTags) sb.append('\n').append(tag);
+                if (entry.terminal && entry.running()) sb.append(entry.chat ? "\n手机对话" : "\n手机终端");
+                if (entry.apart()) sb.append("\n未加入项目");
+                if (entry.pinned) sb.append("\n置顶");
+                if (entry.hidden) sb.append("\n已隐藏");
             }
-            return (entry.shownTitle() + '\n' + entry.originalTitle + '\n' + entry.organizeSummary + '\n' + String.join("\n", entry.organizeTags) + '\n' + entry.place() + '\n' + entry.toolName() + '\n' + sourceLabel(entry.source()) + '\n' + (entry.terminal && entry.running() ? (entry.chat ? "手机对话\n" : "手机终端\n") : "") + entry.origin + '\n' + entry.kind + '\n' + computer + '\n' + label(kind)
-                + (entry.apart() ? "\n未加入项目" : "") + (entry.pinned ? "\n置顶" : "") + (entry.hidden ? "\n已隐藏" : "")).toLowerCase(java.util.Locale.ROOT);
+            return sb.append('\n').append(computer).append('\n').append(label(kind)).append('\n')
+                .append(sourceLabel(entry.source())).toString().toLowerCase(java.util.Locale.ROOT);
         }
     }
     static boolean needs(String kind) { return "confirm".equals(kind) || "team-choose".equals(kind); }
@@ -328,60 +335,148 @@ final class AggregateSessions {
      */
     static final class Board {
         final List<Thing> needs = new ArrayList<>(), replies = new ArrayList<>(), unseen = new ArrayList<>(), pinned = new ArrayList<>(), active = new ArrayList<>(), opened = new ArrayList<>(), recent = new ArrayList<>(), found = new ArrayList<>();
+        private final String[] words;
         boolean searched;
+        Board(String[] words) { this.words = words; searched = words.length > 0; }
+        int followCount;
         final Set<String> tools = new java.util.LinkedHashSet<>(), sources = new java.util.LinkedHashSet<>();     // what there is to tell apart by, before narrowing
+
+        int lastPage(int size) { return Math.max(0, found.size() - 1) / size; }
+        List<Thing> page(int page, int size) {
+            int start = Math.max(0, Math.min(page, lastPage(size))) * size;
+            return found.subList(start, Math.min(start + size, found.size()));
+        }
+
+        /** Explain a match in a secondary field. Live cards already show their latest message. */
+        String preview(Entry entry) {
+            if (words.length == 0) return entry.organizeSummary;
+            List<String> topics = new ArrayList<>();
+            for (String tag : entry.organizeTags) if (mentions(tag)) topics.add(tag);
+            if (!topics.isEmpty()) return "主题 · " + String.join("、", topics);
+            if (mentions(entry.organizeSummary)) return entry.organizeSummary;
+            if (!entry.team && !entry.terminal && !entry.reached && mentions(entry.said)) return entry.said;
+            if (mentions(entry.originalTitle) && !entry.originalTitle.equals(entry.shownTitle())) return "原标题 · " + entry.originalTitle;
+            if (mentions(entry.folder)) return entry.folder;
+            return entry.organizeSummary;
+        }
+
+        private boolean mentions(String text) {
+            if (text.isEmpty()) return false;
+            String lower = text.toLowerCase(java.util.Locale.ROOT);
+            for (String word : words) if (lower.contains(word)) return true;
+            return false;
+        }
     }
     static Board board(List<Thing> things, String query, String tool, String source) {
         return board(things, query, tool, source, false);
     }
     static Board board(List<Thing> things, String query, String tool, String source, boolean followOnly) {
-        Board board = new Board();
-        // an ended terminal whose conversation is listed is found there, to be gone on with: it is not listed twice
-        Set<String> saved = new HashSet<>();
-        for (Thing thing : things) if (!thing.entry.terminal && !thing.entry.team) saved.add(thing.url + '\n' + thing.entry.tool + '\n' + thing.entry.id);
-        List<String> words = new ArrayList<>();
-        for (String word : query.trim().toLowerCase(java.util.Locale.ROOT).split("\\s+")) if (!word.isEmpty()) words.add(word);
-        board.searched = !words.isEmpty() || followOnly;
-        for (String known : new String[]{"claude", "codex", "agy", "opencode", "qoder", "cline", "pi", "shell"}) for (Thing thing : things) if (thing.entry.matchesTool(known)) { board.tools.add(known); break; }
-        for (String known : new String[]{"term", "app"}) for (Thing thing : things) if (known.equals(thing.entry.source())) { board.sources.add(known); break; }
-        for (Thing thing : things) {
-            Entry entry = thing.entry;
-            if (!entry.matchesTool(tool) || !source.isEmpty() && !source.equals(entry.source())) continue;
-            if (followOnly && !entry.followUp) continue;
-            if (entry.terminal && !entry.running() && !entry.session.isEmpty() && saved.contains(thing.url + '\n' + entry.tool + '\n' + entry.session)) continue;
-            boolean past = isPast(thing.kind);
-            if (board.searched) {
-                String all = thing.words();
-                boolean has = true;
-                for (String word : words) has &= all.contains(word);
-                if (has) board.found.add(thing);
-            }
-            else if (thing.running() && needs(thing.kind)) board.needs.add(thing);
-            else if (entry.open() && "waiting".equals(thing.kind)) board.replies.add(thing);
-            else if (entry.open() && "done".equals(thing.kind)) board.unseen.add(thing);
-            else if (entry.open() && working(thing.kind)) board.active.add(thing);
-            else if (entry.open()) board.opened.add(thing);
-            else if (entry.pinned && past) board.pinned.add(thing);
-            else if (past && !entry.hidden) board.recent.add(thing);
-        }
-        Comparator<Thing> standing = (a, b) -> rank(a.kind) != rank(b.kind) ? rank(a.kind) - rank(b.kind) : Long.compare(recent(b.entry), recent(a.entry));
-        Comparator<Thing> lately = (a, b) -> Long.compare(recent(b.entry), recent(a.entry));
-        // what is open comes before what is only saved
-        Comparator<Thing> open = (a, b) -> a.entry.open() != b.entry.open() ? (a.entry.open() ? -1 : 1) : a.entry.open() ? standing.compare(a, b) : lately.compare(a, b);
-        Comparator<Thing> pinnedFirst = (a, b) -> a.entry.pinned != b.entry.pinned ? (a.entry.pinned ? -1 : 1) : standing.compare(a, b);
-        Comparator<Thing> opened = (a, b) -> compareOpened(a.entry, b.entry);
-        Collections.sort(board.needs, pinnedFirst); Collections.sort(board.replies, pinnedFirst); Collections.sort(board.unseen, pinnedFirst);
-        Collections.sort(board.active, pinnedFirst); Collections.sort(board.opened, opened);
-        Collections.sort(board.pinned, open);
-        board.found.sort(Comparator.comparing((Thing item) -> !titleMatches(item.entry, words)).thenComparing(open));
-        Collections.sort(board.recent, lately);
-        return board;
+        return new BoardIndex(things).filter(query, tool, source, followOnly);
     }
 
-    private static boolean titleMatches(Entry entry, List<String> words) {
-        String title = (entry.shownTitle() + '\n' + entry.originalTitle).toLowerCase(java.util.Locale.ROOT);
-        for (String word : words) if (!title.contains(word)) return false;
-        return true;
+    /** One index per inventory. Typing and changing filters reuse it until the next computer update. */
+    static final class BoardIndex {
+        private final List<Thing> entries = new ArrayList<>();
+        private final List<String> tools = new ArrayList<>(), sources = new ArrayList<>();
+        private final Comparator<Thing> lately = (a, b) -> Long.compare(recent(b.entry), recent(a.entry));
+        private final Comparator<Thing> standing = Comparator.comparingInt((Thing t) -> rank(t.kind)).thenComparing(lately);
+        private final Comparator<Thing> open = (a, b) -> a.entry.open() != b.entry.open()
+            ? (a.entry.open() ? -1 : 1) : a.entry.open() ? standing.compare(a, b) : lately.compare(a, b);
+        private final Comparator<Thing> pinnedFirst = Comparator.comparing((Thing t) -> !t.entry.pinned).thenComparing(standing);
+        private List<Thing> ordered;
+        private String[] titles, details;
+
+        BoardIndex(List<Thing> things) {
+            Set<String> ended = new HashSet<>(), available = new HashSet<>(), origins = new HashSet<>();
+            for (Thing thing : things) {
+                Entry entry = thing.entry;
+                if (entry.terminal && !entry.running() && !entry.session.isEmpty())
+                    ended.add(thing.url + '\n' + entry.tool + '\n' + entry.session);
+                if (entry.team) available.addAll(entry.teamTools);
+                else available.add(entry.displayTool());
+                origins.add(entry.source());
+            }
+            for (String name : new String[]{"claude", "codex", "agy", "opencode", "qoder", "cline", "pi", "shell"})
+                if (available.contains(name)) tools.add(name);
+            for (String name : new String[]{"term", "app"}) if (origins.contains(name)) sources.add(name);
+            if (ended.isEmpty()) {
+                entries.addAll(things);
+                return;
+            }
+            // Only a saved conversation on this same computer can replace its ended terminal.
+            for (Thing thing : things) {
+                Entry entry = thing.entry;
+                if (!entry.terminal && !entry.team) ended.remove(thing.url + '\n' + entry.tool + '\n' + entry.id);
+            }
+            for (Thing thing : things) {
+                Entry entry = thing.entry;
+                if (entry.terminal && !entry.running() && !entry.session.isEmpty()
+                    && !ended.contains(thing.url + '\n' + entry.tool + '\n' + entry.session)) continue;
+                entries.add(thing);
+            }
+        }
+
+        Board filter(String query, String tool, String source, boolean followOnly) {
+            String text = query.trim().toLowerCase(java.util.Locale.ROOT);
+            String[] words = text.isEmpty() ? new String[0] : text.split("\\s+");
+            Board board = new Board(words);
+            board.tools.addAll(tools);
+            board.sources.addAll(sources);
+            if (followOnly) board.searched = true;
+            if (board.searched && ordered == null) {
+                ordered = new ArrayList<>(entries);
+                ordered.sort(open);
+                titles = new String[ordered.size()];
+                details = new String[ordered.size()];
+            }
+            List<Thing> secondary = new ArrayList<>();
+            List<Thing> items = board.searched ? ordered : entries;
+            for (int i = 0; i < items.size(); ++i) {
+                Thing thing = items.get(i);
+                Entry entry = thing.entry;
+                if (!entry.matchesTool(tool) || !source.isEmpty() && !source.equals(entry.source())) continue;
+                if (entry.followUp) board.followCount++;
+                else if (followOnly) continue;
+                if (board.searched) {
+                    if (words.length == 0) {
+                        board.found.add(thing);
+                        continue;
+                    }
+                    if (titles[i] == null) {
+                        String title = entry.shownTitle();
+                        if (!entry.originalTitle.isEmpty()) title += '\n' + entry.originalTitle;
+                        titles[i] = title.toLowerCase(java.util.Locale.ROOT);
+                    }
+                    boolean titleOnly = true, match = true;
+                    for (String word : words) {
+                        if (titles[i].contains(word)) continue;
+                        titleOnly = false;
+                        if (details[i] == null) details[i] = thing.searchDetails();
+                        if (!details[i].contains(word)) { match = false; break; }
+                    }
+                    if (match) (titleOnly ? board.found : secondary).add(thing);
+                } else if (thing.running() && needs(thing.kind)) board.needs.add(thing);
+                else if (entry.open() && "waiting".equals(thing.kind)) board.replies.add(thing);
+                else if (entry.open() && "done".equals(thing.kind)) board.unseen.add(thing);
+                else if (entry.open() && working(thing.kind)) board.active.add(thing);
+                else if (entry.open()) board.opened.add(thing);
+                else if (entry.pinned && isPast(thing.kind)) board.pinned.add(thing);
+                else if (!entry.hidden && isPast(thing.kind)) board.recent.add(thing);
+            }
+            if (board.searched) {
+                board.found.addAll(secondary);
+                return board;
+            }
+            board.needs.sort(pinnedFirst);
+            board.replies.sort(pinnedFirst);
+            board.unseen.sort(pinnedFirst);
+            board.active.sort(pinnedFirst);
+            board.opened.sort((a, b) -> compareOpened(a.entry, b.entry));
+            board.pinned.sort(open);
+            board.recent.sort(lately);
+            return board;
+        }
+
     }
 
     static final class Project {

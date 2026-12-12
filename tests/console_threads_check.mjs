@@ -319,4 +319,25 @@ const device = {
   assert.equal(canRestart({ ...idleChat, team: 'team1' }, ['reopen', 'teams-v2']).ok, true);
 }
 
-console.log('console_threads_check: all 8 suites passed');
+// Search across fields shares the sorted thread objects, scoped to one snapshot.
+{
+  const rows = [
+    { id: 'a', title: 'ReadMe 细节', folder: 'D:/Repo/Tools', dir: 'alpha', tool: 'claude', last: 'Output LOG', updated: NOW },
+    { id: 'b', title: 'readme', folder: 'D:/Docs', dir: 'beta', tool: 'codex', last: 'Version', updated: NOW - 1000 },
+  ];
+  const terminal = { id: 'd'.repeat(32), tool: 'codex', state: 'running', session: 'b', dir: 'beta', title: 'README', created: NOW };
+  const model = buildThreads(device, [terminal], rows, {}, {}, NOW);
+  assert.equal(model.byTerminal.get(terminal.id), model.byKey.get('codex:b'));
+  assert.equal(model.byTerminal.get(terminal.id).record, rows[1]);
+  assert.deepEqual(model.search('ReAdMe'), model.all);
+  assert.deepEqual(model.search(' readME   CLAUDE    log     Alpha   d:/repo   细节 '), [model.byKey.get('claude:a')]);
+  assert.deepEqual(model.search('readMe', 1), [model.all[0]]);
+  assert.deepEqual(model.search('', 0), []);
+  assert.deepEqual(model.search('beta alpha'), []);
+  const replacement = buildThreads(device, [], [{ ...rows[0], last: '新预览' }], {}, {}, NOW);
+  assert.equal(replacement.search('output').length, 0);
+  assert.equal(replacement.search('新预览').length, 1);
+  assert.equal(model.search('output').length, 1);
+}
+
+console.log('console_threads_check: all 9 suites passed');

@@ -22,12 +22,15 @@ export type RecencyTier = 'recent' | 'today' | 'yesterday' | 'older';
 /** Within 60 minutes counts as freshly modified / just active. */
 const RECENT_WINDOW_MS = 60 * 60 * 1000;
 
+export function startOfToday(now = Date.now()): number {
+  return new Date(now).setHours(0, 0, 0, 0);
+}
+
 /** Classifies a timestamp into a calm visual recency tier relative to local calendar days. */
 export function getRecencyTier(raw?: number | null, now = Date.now()): RecencyTier {
   const ms = normalizeMs(raw);
   if (!ms) return 'older';
-  const cur = new Date(now);
-  const startToday = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate()).getTime();
+  const startToday = startOfToday(now);
   if (ms >= startToday) {
     const diff = now - ms;
     if (diff >= -5 * 60 * 1000 && diff < RECENT_WINDOW_MS) return 'recent';
@@ -39,8 +42,8 @@ export function getRecencyTier(raw?: number | null, now = Date.now()): RecencyTi
 }
 
 export function isToday(raw?: number | null, now = Date.now()): boolean {
-  const tier = getRecencyTier(raw, now);
-  return tier === 'recent' || tier === 'today';
+  const ms = normalizeMs(raw);
+  return ms > 0 && ms >= startOfToday(now);
 }
 
 export function isRecent(raw?: number | null, now = Date.now()): boolean {

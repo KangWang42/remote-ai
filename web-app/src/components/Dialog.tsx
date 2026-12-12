@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect } from 'preact/hooks';
+import { useModal } from '../runtime/useModal';
 
 interface Props {
   title: string;
@@ -11,17 +11,11 @@ interface Props {
 
 /** A dialog over the window: Escape or a click outside closes it. */
 export function Dialog({ title, wide, onClose, foot, children }: Props) {
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [onClose]);
+  const panel = useModal(onClose);
 
   return (
     <div class="dlg-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div class={`dlg${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={panel} class={`dlg${wide ? ' wide' : ''}`} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}>
         <div class="dlg-head">
           <h2>{title}</h2>
           <button type="button" class="icon-btn" onClick={onClose} aria-label="关闭">

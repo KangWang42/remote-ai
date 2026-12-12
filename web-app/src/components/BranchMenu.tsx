@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { gitBranches, gitCheckout } from '../runtime/api';
+import { modalOpen } from '../runtime/useModal';
 import type { GitBranchEntry } from '../runtime/types';
 
 interface Props {
@@ -19,6 +20,7 @@ export function BranchMenu({ project, worktree, known, onChanged }: Props) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const host = useRef<HTMLDivElement | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
 
   const load = async () => {
     try {
@@ -38,11 +40,21 @@ export function BranchMenu({ project, worktree, known, onChanged }: Props) {
 
   useEffect(() => {
     if (!open) return;
-    const away = (e: MouseEvent) => {
+    const away = (e: PointerEvent) => {
       if (host.current && !host.current.contains(e.target as Node)) setOpen(false);
     };
-    window.addEventListener('mousedown', away);
-    return () => window.removeEventListener('mousedown', away);
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || modalOpen()) return;
+      e.preventDefault();
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener('pointerdown', away);
+    document.addEventListener('keydown', dismiss);
+    return () => {
+      document.removeEventListener('pointerdown', away);
+      document.removeEventListener('keydown', dismiss);
+    };
   }, [open]);
 
   if (!project || !current) return null;
@@ -69,9 +81,11 @@ export function BranchMenu({ project, worktree, known, onChanged }: Props) {
   return (
     <div class="branch" ref={host}>
       <button
+        ref={trigger}
         type="button"
         class="chip mono"
-        title={worktree ? '这段对话独立工作区的分支' : '项目当前分支'}
+        aria-expanded={open}
+        title={`${worktree ? '独立工作区分支' : '项目当前分支'} ${current}`}
         onClick={() => {
           setOpen((v) => !v);
           if (!open) load();
@@ -83,7 +97,7 @@ export function BranchMenu({ project, worktree, known, onChanged }: Props) {
           <circle cx="14" cy="7" r="1.8" fill="none" stroke="currentColor" stroke-width="1.5" />
           <path d="M6 7v6M14 9c0 3-4 3-8 4" fill="none" stroke="currentColor" stroke-width="1.5" />
         </svg>
-        {current}
+        <span class="branch-name">{current}</span>
         {worktree ? <span class="chip-note">独立</span> : null}
       </button>
       {open && (
@@ -114,7 +128,7 @@ export function BranchMenu({ project, worktree, known, onChanged }: Props) {
                 class={`pop-item${b.current ? ' on' : ''}`}
                 disabled={busy || b.current}
                 onClick={() => go(b.name, false)}
-                title={b.subject}
+                title={b.subject ? `${b.name} · ${b.subject}` : b.name}
               >
                 <span class="mono">{b.name}</span>
                 <span class="pop-sub">{b.head}</span>

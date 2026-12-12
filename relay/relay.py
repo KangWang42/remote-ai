@@ -107,7 +107,9 @@ def _name(value, limit=40):
     return isinstance(value, str) and 0 < len(value.strip()) <= limit and not any(ord(c) < 32 for c in value)
 
 
-_stamp = re.compile(r"[0-9.]{1,48}")         # how the file of a conversation was when it was read, in the words of the computer
+# Linux also uses u<updated> for database records. A handover joins the participating files' stamps.
+_part_stamp = r"(?:[0-9.]{1,48}|u[0-9]{1,20})"
+_stamp = re.compile(_part_stamp + r"(?:," + _part_stamp + r"){0,31}(?:\.h[0-9]{1,10})?")
 
 def _words(text, most=8000, allow_empty=False):
     """What a person wrote, as it may be handed on: without carriage returns, within the length limit, and with no
@@ -301,6 +303,42 @@ def _resume(term, chunks):
     if any(then.get(key) for key in _ALTERNATE) and any(modes.get(key) for key in _ALTERNATE):
         return at, _preamble(then)
     return whole
+
+
+def _turns_from_boundary(data):
+    """A flush may group status, input and several replies under a single sequence."""
+    if '"user"' not in data:
+        return 0
+    turns = 0
+    for line in data.split("\n")[:-1]:  # the last line may continue in the next chunk
+        if turns and '"user"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            break
+        if not isinstance(event, dict):
+            break
+        if event.get("t") == "item" and event.get("kind") == "user":
+            turns += 1
+        elif not turns and event.get("t") != "state":
+            break  # never replay an orphaned tool update or decision from a previous turn
+    return turns
+
+
+def _recent_chat_start(chunks):
+    """Start at a whole user turn. A long tool call or split JSON line must stay intact."""
+    start, turns = 0, 0
+    for idx in range(len(chunks) - 1, max(0, len(chunks) - 76), -1):
+        if not chunks[idx - 1]["data"].endswith("\n"):
+            continue
+        count = _turns_from_boundary(chunks[idx]["data"])
+        if count:
+            start = idx
+            turns += count
+            if turns >= 10:
+                return start
+    return start if len(chunks) > 75 else 0
 
 
 def _trim(term):
@@ -793,7 +831,7 @@ class Relay:
             return {"deleted": self.review_notes.delete([str(x) for x in ids[:200]])}
         raise RemoteError("不支持此批注操作")
 
-    def thread_history_window(self, terminal, anchor=None, limit=75, detach=False, strip_command_output=True):
+    def thread_history_window(self, terminal, anchor=None, limit=75, detach=False, strip_command_output=True, before_seq=None):
         """Bounded thread history window with optional detach gap paging and raw command body omission."""
         if not isinstance(terminal, str) or not _terminal.fullmatch(terminal):
             raise RemoteError("终端编号无效")
@@ -803,29 +841,37 @@ class Relay:
             term = state["threads"].get(terminal)
             if term is None:
                 raise RemoteError("没有这个终端")
-            raw_chunks = list(term.get("output") or [])
+            raw_chunks = term.get("output") or []
             total = len(raw_chunks)
-        if not raw_chunks:
-            return {"terminal": terminal, "items": [], "total": 0, "after": 0, "has_more": False, "gap": None}
-        if detach and anchor is not None:
-            idx = max(0, min(total - 1, int(anchor)))
-            half = cap // 2
-            start = max(0, idx - half)
-            end = min(total, start + cap)
+            after = raw_chunks[-1]["seq"] if total else 0
+            gap = None
+            if before_seq is not None:
+                if type(before_seq) is not int or before_seq < 1:
+                    raise RemoteError("历史记录序号无效")
+                # Ordinals shift as the retained log is trimmed. Sequence numbers do not.
+                lo, end = 0, total
+                while lo < end:
+                    mid = (lo + end) // 2
+                    if raw_chunks[mid]["seq"] < before_seq:
+                        lo = mid + 1
+                    else:
+                        end = mid
+                start = max(0, end - cap)
+            elif detach and anchor is not None:
+                idx = max(0, min(total - 1, int(anchor)))
+                start = max(0, idx - cap // 2)
+                end = min(total, start + cap)
+                if end < total:
+                    gap = {"kind": "gap", "id": f"gap:{end}:{total}", "afterOrdinal": end, "beforeOrdinal": total, "omittedCount": total - end}
+            else:
+                start, end = max(0, total - cap), total
             window = raw_chunks[start:end]
-            gap = None
-            if end < total:
-                gap = {"kind": "gap", "id": f"gap:{end}:{total}", "afterOrdinal": end, "beforeOrdinal": total, "omittedCount": total - end}
-            has_more = start > 0
-        else:
-            start = max(0, total - cap)
-            window = raw_chunks[start:total]
-            gap = None
-            has_more = start > 0
+        has_more = start > 0
         items = []
         used_bytes = 0
         max_bytes = 1024 * 1024
-        for chunk in window:
+        # Under the byte cap keep the chunks adjacent to the caller's cursor.
+        for chunk in reversed(window) if before_seq is not None else window:
             data = chunk.get("data", "")
             if strip_command_output and data:
                 data = self._strip_heavy_chat_output(data)
@@ -835,7 +881,9 @@ class Relay:
                 has_more = True
                 break
             items.append(piece)
-        return {"terminal": terminal, "items": items, "total": total, "after": raw_chunks[-1].get("seq", 0), "has_more": has_more, "gap": gap}
+        if before_seq is not None:
+            items.reverse()
+        return {"terminal": terminal, "items": items, "total": total, "after": after, "has_more": has_more, "gap": gap}
 
     @staticmethod
     def _strip_heavy_chat_output(raw_jsonl):
@@ -1188,14 +1236,14 @@ class Relay:
     def _wake_ops(self):
         self._ops_changed.notify_all()
 
-    def stream(self, terminal, after=0, seconds=55, beat=15):
+    def stream(self, terminal, after=0, seconds=55, beat=15, recent_turns=False):
         """Yields a terminal's output as it arrives, for about `seconds`; the reader then asks again from where it is.
         A line without output goes out when the terminal's state changes, and every `beat` seconds so that the reader
         and anything between it and the relay can tell the response is alive."""
         deadline = time.monotonic() + seconds
         sent, last = None, time.monotonic()
         while True:
-            result = self._overview(terminal, after, time.time())
+            result = self._overview(terminal, after, time.time(), recent_turns)
             tick = result.pop("tick")
             mark = (result["terminal"], result["device"]["online"], result["device"]["enabled"])
             now = time.monotonic()
@@ -1208,7 +1256,7 @@ class Relay:
                 return
             self._wait(tick, min(deadline - now, beat - (now - last)) + 0.01)
 
-    def _overview(self, terminal, after, now):
+    def _overview(self, terminal, after, now, recent_turns=False):
         with self._lock:
             self._expire(now)
             state = self._state()
@@ -1229,7 +1277,10 @@ class Relay:
             start, lead = len(chunks), ""
             if chunks and (reset or after == 0):
                 # A reader that has nothing: it may be given the last of the output only, and is told so.
-                start, lead = _resume(term, chunks)
+                if recent_turns and term.get("form") == "chat" and term.get("phase") != "confirm":
+                    start = _recent_chat_start(chunks)
+                else:
+                    start, lead = _resume(term, chunks)
                 reset = reset or start > 0
             else:
                 # A reader is nearly always at the end: the new pieces are found from there, not by going through all of them.
@@ -1246,7 +1297,8 @@ class Relay:
                 out[0]["data"] = lead + out[0]["data"]
             # A terminal's page needs to know only whether the computer is there; the lists of folders stay with the list.
             return {"device": {"online": now - self._device["seen"] < 15, "enabled": self._device["enabled"], "shell": self._device.get("shell", "")}, "terminal": self._public(term), "chunks": out, "reset": reset,
-                    "after": out[-1]["seq"] if out else term.get("seq", 0), "tick": self._tick[0]}
+                    "after": out[-1]["seq"] if out else term.get("seq", 0), "tick": self._tick[0],
+                    **({"first_seq": chunks[0]["seq"]} if recent_turns and chunks else {})}
 
     def command(self, payload, now=None):
         now = time.time() if now is None else now

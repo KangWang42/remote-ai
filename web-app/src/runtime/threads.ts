@@ -1,5 +1,5 @@
 import { normalizeMs } from './time';
-import { toolShort, type DeviceInfo, type SessionEntry, type TeamCardEntry, type TerminalEntry } from './types';
+import { toolLabel, toolShort, type DeviceInfo, type SessionEntry, type TeamCardEntry, type TerminalEntry } from './types';
 
 /**
  * One conversation, wherever it runs. A conversation is its tool and its id in that tool; the terminals the computer
@@ -90,6 +90,8 @@ export interface ProjectGroup {
 export interface ThreadModel {
   all: Thread[];
   byKey: Map<string, Thread>;
+  byTerminal: Map<string, Thread>;
+  search: ReturnType<typeof threadSearchIndex>;
   /** Needs immediate decision or action (confirm / recent unread error). */
   urgent: Thread[];
   /** Recently finished conversations not yet viewed by the user. */
@@ -125,6 +127,25 @@ export function threadKey(tool: string, session: string, terminalId: string): st
   return session ? `${tool}:${session}` : `t:${terminalId}`;
 }
 
+/** Each snapshot owns its index so a renamed conversation or a new preview is immediately searchable. */
+export function threadSearchIndex(threads: Thread[]) {
+  const text: string[] = [];
+  return (query: string, limit = Infinity) => {
+    const terms = query.trim().toLowerCase().split(/\s+/);
+    const found: Thread[] = [];
+    for (let i = 0; i < threads.length && found.length < limit; i++) {
+      const t = threads[i];
+      if (terms.length === 1 && t.title.includes(terms[0])) {
+        found.push(t);
+        continue;
+      }
+      const fields = text[i] ??= [t.title, t.project, t.folder, t.preview, t.tool, toolLabel(t.tool)].join('\n').toLowerCase();
+      if (terms.every((term) => fields.includes(term))) found.push(t);
+    }
+    return found;
+  };
+}
+
 export function buildThreads(
   device: DeviceInfo | null,
   terminals: TerminalEntry[],
@@ -134,6 +155,7 @@ export function buildThreads(
   now = Date.now(),
 ): ThreadModel {
   const byKey = new Map<string, Thread>();
+  const byTerminal = new Map<string, Thread>();
   const shells: TerminalEntry[] = [];
 
   // Terminals first: a running one is how its conversation runs now; of ended ones the relay keeps the last.
@@ -149,7 +171,9 @@ export function buildThreads(
     const key = threadKey(t.tool, t.session || '', t.id);
     if (byKey.has(key)) continue;
     const seenAt = Math.max(seen[key] || 0, seen[`t:${t.id}`] || 0, normalizeMs(t.seen_at));
-    byKey.set(key, fromTerminal(key, t, seenAt, now));
+    const thread = fromTerminal(key, t, seenAt, now);
+    byKey.set(key, thread);
+    byTerminal.set(t.id, thread);
   }
 
   for (const s of records) {
@@ -177,12 +201,11 @@ export function buildThreads(
 
   // (opened from the card; not listed)
   const all = [...byKey.values()].filter((t) => !(t.terminal && givenOut.has(t.terminal.id))).sort(order);
-  const urgent = all.filter((t) => t.needs === 'confirm' || t.needs === 'failed');
-  const running = all.filter((t) => t.needs !== 'confirm' && t.busy);
-  const done = all.filter((t) => t.needs === 'done');
-  const attention = [...urgent, ...done];
-  const open = all.filter((t) => !t.needs && !t.busy && t.runtime !== 'idle');
-  const saved = all.filter((t) => !t.needs && t.runtime === 'idle');
+  const urgent: Thread[] = [];
+  const running: Thread[] = [];
+  const done: Thread[] = [];
+  const open: Thread[] = [];
+  const saved: Thread[] = [];
 
   const groups = new Map<string, ProjectGroup>();
   const group = (name: string) => {
@@ -197,6 +220,12 @@ export function buildThreads(
   for (const name of device?.workspaces || []) group(name);
   const loose: Thread[] = [];
   for (const t of all) {
+    t.preview = plain(t.preview);
+    if (t.needs === 'confirm' || t.needs === 'failed') urgent.push(t);
+    else if (t.busy) running.push(t);
+    else if (t.needs === 'done') done.push(t);
+    else if (t.runtime !== 'idle') open.push(t);
+    else saved.push(t);
     if (!t.project) {
       if (t.runtime !== 'idle' || t.needs) loose.push(t);
       continue;
@@ -227,8 +256,10 @@ export function buildThreads(
       b.latestAt - a.latestAt,
   );
 
-  for (const t of all) t.preview = plain(t.preview);
-  return { all, byKey, urgent, done, attention, running, open, saved, projects, loose, shells };
+  return {
+    all, byKey, byTerminal, search: threadSearchIndex(all), urgent, done, attention: [...urgent, ...done],
+    running, open, saved, projects, loose, shells,
+  };
 }
 
 function blank(key: string, tool: string, session: string): Thread {

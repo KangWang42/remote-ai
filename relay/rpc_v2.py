@@ -905,6 +905,7 @@ class RpcSession:
             return r.thread_history_window(
                 str(params.get("terminal") or ""),
                 anchor=params.get("anchor"),
+                before_seq=params.get("beforeSeq"),
                 limit=int(params.get("limit") or 75),
                 detach=params.get("detach") is True,
                 strip_command_output=params.get("stripCommandOutput") is not False,
@@ -918,6 +919,7 @@ class RpcSession:
                 params.get("stripCommandOutput") is not False,
                 after_send,
                 stream_seconds=float(params.get("_streamSeconds") or 3600),
+                recent_turns=params.get("recentTurns") is True,
             )
         if method == "commandOutput.subscribe":
             sub_id = str(params.get("sub") or f"co:{secrets.token_hex(6)}")
@@ -1041,10 +1043,11 @@ class RpcSession:
         strip_command_output: bool,
         after_send: list | None = None,
         stream_seconds: float = 3600.0,
+        recent_turns: bool = False,
     ) -> dict:
         stop = self._register_sub(sub_id)
         window_seconds = max(0.05, min(3600.0, float(stream_seconds)))
-        stream_iter = self._relay.stream(terminal, after, seconds=window_seconds)
+        stream_iter = self._relay.stream(terminal, after, seconds=window_seconds, recent_turns=recent_turns)
         first = next(stream_iter)
         if strip_command_output and isinstance(first.get("chunks"), list):
             first = dict(first, chunks=[
@@ -1078,7 +1081,7 @@ class RpcSession:
                     if stop.is_set() or self._closed.is_set():
                         return
                     # Renew the underlying stream iterator seamlessly when its window rolls over.
-                    cur_iter = self._relay.stream(terminal, cur_after, seconds=window_seconds)
+                    cur_iter = self._relay.stream(terminal, cur_after, seconds=window_seconds, recent_turns=recent_turns)
                     first_rollover_item = True
             except (StopIteration, OSError, ValueError, self._remote_error):
                 pass

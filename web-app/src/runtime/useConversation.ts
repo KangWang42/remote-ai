@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { API_BASE, fetchTerminalChunks, fetchThreadHistoryWindow, readConversation } from './api';
 import { ChatTimelineReducer, parseTranscriptMessages } from './chatParser';
 import { getConsoleRpcHub } from './rpcTransport';
@@ -8,6 +8,14 @@ import type { ChatChunk, ChatMessageItem } from './types';
 import { consoleStreamStore } from './uiPrimitives';
 
 const cache = new ThreadCache(16);
+
+interface ChatReply {
+  chunks?: ChatChunk[];
+  after?: number;
+  first_seq?: number;
+  reset?: boolean;
+  terminal?: { state?: string };
+}
 
 /** Where a conversation's words are read from now: a chat's events, or the computer's record of it. */
 export function sourceOf(t: Thread | null): string {
@@ -49,9 +57,9 @@ export function useConversation(t: Thread | null): Conversation {
   const [asked, setAsked] = useState(0);
   const [hasOlderHistory, setHasOlderHistory] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const oldestSeqRef = useRef(0);
+  const olderRef = useRef<(() => Promise<void>) | null>(null);
   const afterRef = useRef(0);
-  const applyRef = useRef<((reply: { chunks?: ChatChunk[]; after?: number; reset?: boolean; terminal?: any }) => boolean) | null>(null);
+  const applyRef = useRef<((reply: ChatReply) => boolean) | null>(null);
   const thread = useRef(t);
   thread.current = t;
 
@@ -68,7 +76,6 @@ export function useConversation(t: Thread | null): Conversation {
     setAsked(0);
     setHasOlderHistory(false);
     setLoadingOlder(false);
-    oldestSeqRef.current = 0;
     afterRef.current = 0;
     applyRef.current = null;
     setPhase(cache.get(source)?.reducer.phase || null);
@@ -87,27 +94,32 @@ export function useConversation(t: Thread | null): Conversation {
       const terminal = source.slice(5);
       const reducer = kept?.reducer || new ChatTimelineReducer();
       afterRef.current = kept?.after || 0;
+      setHasOlderHistory(!!reducer.historyCursor);
       let deferred: ChatMessageItem[] | null = null;
+      let historyRequest = 0;
+      let readingHistory = false;
       let unsubscribeRpc: (() => void) | null = null;
       const hub = getConsoleRpcHub(API_BASE);
 
-      const applyReply = (reply: { chunks?: ChatChunk[]; after?: number; reset?: boolean; terminal?: any }) => {
+      const applyReply = (reply: ChatReply) => {
         if (!alive) return false;
         const chunks = reply.chunks || [];
-        if (chunks.length > 0 && oldestSeqRef.current === 0) {
-          oldestSeqRef.current = chunks[0].seq;
+        if (reply.reset) {
+          historyRequest++;
+          readingHistory = false;
+          setLoadingOlder(false);
+          setProblem('');
         }
         const next = reply.reset
-          ? reducer.reset(chunks)
-          : chunks.length
-            ? reducer.append(chunks)
-            : reducer.snapshot();
+          ? reducer.reset(chunks, !!reply.first_seq && chunks[0]?.seq > reply.first_seq)
+          : reducer.append(chunks, reply.first_seq);
         if (reply.reset) {
           afterRef.current = typeof reply.after === 'number' ? reply.after : chunks.length ? chunks[chunks.length - 1].seq : 0;
         } else if (typeof reply.after === 'number' && reply.after > afterRef.current) {
           afterRef.current = reply.after;
         }
         cache.upsert(source, { after: afterRef.current, reducer, messages: next });
+        setHasOlderHistory(!!reducer.historyCursor);
         mirrorTailToLeafStore(source, next);
         const urgent =
           reply.reset ||
@@ -128,6 +140,26 @@ export function useConversation(t: Thread | null): Conversation {
         return reply.terminal?.state === 'closed';
       };
       applyRef.current = applyReply;
+      olderRef.current = async () => {
+        if (!alive || readingHistory || !reducer.historyCursor) return;
+        const request = ++historyRequest;
+        readingHistory = true;
+        setLoadingOlder(true);
+        setProblem('');
+        try {
+          const page = await fetchThreadHistoryWindow(terminal, reducer.historyCursor);
+          if (!alive || request !== historyRequest) return;
+          reducer.prepend(page.items, page.has_more);
+          applyReply({});
+        } catch (err: any) {
+          if (alive && request === historyRequest) setProblem(err?.message || '读取更早的记录失败，请重试');
+        } finally {
+          if (alive && request === historyRequest) {
+            readingHistory = false;
+            setLoadingOlder(false);
+          }
+        }
+      };
 
       const flushVisible = () => {
         if (!alive) return;
@@ -165,9 +197,6 @@ export function useConversation(t: Thread | null): Conversation {
         if (sub) {
           unsubscribeRpc = sub.unsubscribe;
           const closed = applyReply(sub.initial || {});
-          if (oldestSeqRef.current > 1) {
-            setHasOlderHistory(true);
-          }
           if (closed) {
             sub.unsubscribe();
             unsubscribeRpc = null;
@@ -193,6 +222,7 @@ export function useConversation(t: Thread | null): Conversation {
       return () => {
         alive = false;
         applyRef.current = null;
+        olderRef.current = null;
         stop.abort();
         unsubscribeRpc?.();
         document.removeEventListener('visibilitychange', flushVisible);
@@ -200,31 +230,45 @@ export function useConversation(t: Thread | null): Conversation {
         window.removeEventListener('online', onOnline);
       };
     } else {
+      let reading = false;
+      let stamp = '';
       const read = async () => {
         const now = thread.current;
-        if (!now || !now.session) return;
+        if (reading || document.hidden || !now?.session) return;
+        reading = true;
         try {
-          const reply = await readConversation(now.tool, now.session, now.project, now.folder);
+          const reply = await readConversation(now.tool, now.session, now.project, now.folder, stamp, stop.signal);
           if (!alive) return;
           if (reply?.unsupported) {
+            stamp = '';
+            cache.delete(source);
             setProblem('这个工具的记录不能在这里阅读');
+            setAsked(0);
             setMessages([]);
-          } else {
-            const next = parseTranscriptMessages(reply);
-            setAsked(Number(reply.asked) || 0);
-            cache.upsert(source, { messages: next });
-            setMessages(next);
+            return;
           }
+          setProblem('');
+          // A conditional read carries the current status but omits the unchanged transcript and turn time.
+          if (reply?.same) return;
+          stamp = typeof reply?.stamp === 'string' ? reply.stamp : '';
+          const next = parseTranscriptMessages(reply);
+          setAsked(Number(reply.asked) || 0);
+          cache.upsert(source, { messages: next });
+          setMessages(next);
         } catch (err: any) {
           if (alive) setProblem(err?.message || '读不到这段对话');
         } finally {
+          reading = false;
           if (alive) setLoading(false);
         }
       };
       read();
+      document.addEventListener('visibilitychange', read);
       const timer = window.setInterval(read, 4000);
       return () => {
         alive = false;
+        stop.abort();
+        document.removeEventListener('visibilitychange', read);
         window.clearInterval(timer);
       };
     }
@@ -286,32 +330,6 @@ export function useConversation(t: Thread | null): Conversation {
     }, 1200);
   }, [source, overviewSeq, overviewState, overviewPhase, phase?.state]);
 
-  const loadOlderHistory = useCallback(async () => {
-    if (!source.startsWith('chat:') || loadingOlder || oldestSeqRef.current <= 1) return;
-    setLoadingOlder(true);
-    try {
-      const terminal = source.slice(5);
-      const page = await fetchThreadHistoryWindow(terminal, 60, oldestSeqRef.current);
-      if (!page || page.chunks.length === 0) {
-        setHasOlderHistory(false);
-        return;
-      }
-      oldestSeqRef.current = page.oldestSeq || Math.min(oldestSeqRef.current, page.chunks[0].seq);
-      setHasOlderHistory(page.hasMoreBefore);
-      const olderReducer = new ChatTimelineReducer();
-      const olderItems = olderReducer.reset(page.chunks);
-      if (olderItems.length > 0) {
-        setMessages((prev) => {
-          const seenIds = new Set(prev.map((m) => m.id));
-          const uniqueOlder = olderItems.filter((m) => !seenIds.has(m.id));
-          return uniqueOlder.length ? [...uniqueOlder, ...prev] : prev;
-        });
-      }
-    } finally {
-      setLoadingOlder(false);
-    }
-  }, [source, loadingOlder]);
-
   const kept = cache.get(source);
   return {
     source,
@@ -321,7 +339,7 @@ export function useConversation(t: Thread | null): Conversation {
     loading,
     hasOlderHistory,
     loadingOlder,
-    loadOlderHistory,
+    loadOlderHistory: async () => { await olderRef.current?.(); },
     problem,
     scroll: { top: kept?.scrollTop || 0, stick: kept?.stickBottom ?? true },
     saveScroll: (top, stick) => cache.saveScroll(source, top, stick),

@@ -88,7 +88,9 @@
     if (node.readText === text && node.readRich === mode) return;
     node.readText = text; node.readRich = mode;
     // a long answer is set as plain text while it is written, and in full once it is
-    if (!canRich || (writing && text.length > 24000)) { node.className = node.className.replace(/\bmd\b/, '').trim() + ' plain'; node.style.whiteSpace = 'pre-wrap'; node.textContent = text; return; }
+    node.classList.toggle('md', mode);
+    node.classList.toggle('plain', !mode);
+    if (!mode) { node.style.whiteSpace = 'pre-wrap'; node.textContent = text; return; }
     node.style.whiteSpace = '';
     node.innerHTML = DOMPurify.sanitize(RemoteReplyMarkdown.parse(text),
       { FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select', 'input', 'img', 'iframe', 'video', 'audio'], FORBID_ATTR: ['style', 'src'] });
@@ -196,6 +198,15 @@
 
   function clear() {
     items = new Map(); asks = new Map(); rest = ''; writing = ''; lastEnd = '';
+    state = 'starting'; workingMode = ''; since = 0; lastError = ''; lastSeenPhase = '';
+    reader.deferred.clear();
+    lastWords = null;
+    tasks.clear();
+    dirty.clear();
+    expandedAsks.clear();
+    answering.clear();
+    $('asks').replaceChildren();
+    $('asks').hidden = true;
     said.replaceChildren();
     mine.forEach(p => { p.node = null; });
   }
@@ -214,12 +225,15 @@
     const body = el('div', { className: 'text md', hidden: true });
     const head = el('button', { type: 'button', ariaExpanded: 'false' }, el('span', { className: 'mark', ariaHidden: 'true', html: icon('many', 16) }),
       el('span', { className: 'what', textContent: kind === '结果' ? '子任务的结果已送回' : '子任务在等回答' }), chev());
-    head.onclick = () => {
-      const open = body.hidden;
+    let expanded = false;
+    const show = open => {
       if (open && !body.readText) setText(body, text, false);
       body.hidden = !open; head.setAttribute('aria-expanded', String(open)); node.classList.toggle('shut', !open);
     };
     const node = el('div', { className: 'relayed shut' }, head, body);
+    node.findText = text;
+    node.showMatch = active => show(active || expanded);
+    head.onclick = () => { expanded = body.hidden; show(expanded); };
     return node;
   }
   // ---- the tasks this conversation gave out (`task` events): one card each, brought up to date in place; a tap opens
@@ -304,32 +318,36 @@
     const out = el('pre', { hidden: true });
     const node = el('div', { className: 'step run' }, head, code, out);
     node.dataset.kind = look.icon;
-    head.onclick = () => { item.open = !stepOpen(item); reader.change(() => drawStep(item)); };
+    head.onclick = () => { item.open = !stepOpen(item); item.findOpen = false; reader.change(() => drawStep(item)); };
+    node.showMatch = active => { item.findOpen = active; drawStep(item); };
     Object.assign(item, { node, what, more, code, outNode: out, out: item.out || '' });
     return node;
   }
-  const stepOpen = item => item.open === undefined ? item.state !== 'ok' : item.open;
+  const stepOpen = item => item.findOpen || (item.open === undefined ? item.state !== 'ok' : item.open);
   function drawStep(item) {
     const output = item.out.replace(/\s+$/, '');
-    const open = stepOpen(item), end = item.outNode.scrollHeight - item.outNode.scrollTop - item.outNode.clientHeight < 40;
+    const open = stepOpen(item), end = open && !item.findOpen && item.state === 'run' &&
+      item.outNode.scrollHeight - item.outNode.scrollTop - item.outNode.clientHeight < 40;
     item.node.className = 'step ' + item.state + (open ? '' : ' shut');
     item.node.firstChild.setAttribute('aria-expanded', String(open));
     item.outNode.hidden = !open || !output;
     reader.paint(item.outNode, () => { if (item.outNode.textContent !== output) item.outNode.textContent = output; });
-    item.more.textContent = item.state === 'fail' ? '未完成' : '';
-    if (end && !reader.selected(item.outNode) && item.state === 'run' && !item.outNode.hidden) item.outNode.scrollTop = item.outNode.scrollHeight;
+    const label = item.state === 'fail' ? '未完成' : '';
+    if (item.more.textContent !== label) item.more.textContent = label;
+    if (end && !reader.selected(item.outNode) && !item.outNode.hidden) item.outNode.scrollTop = item.outNode.scrollHeight;
   }
   // A thought: open while it is written, then its first line, opened by a tap.
   function thoughtNode(item) {
     const what = el('span', { className: 'what' });
     const head = el('button', { type: 'button', ariaExpanded: 'false' }, el('span', { className: 'mark', ariaHidden: 'true', html: icon('think', 16) }), what, chev());
     const node = el('div', { className: 'thought' }, head);
-    head.onclick = () => { item.open = !thoughtOpen(item); reader.change(() => drawThought(item)); };
+    head.onclick = () => { item.open = !thoughtOpen(item); item.findOpen = false; reader.change(() => drawThought(item)); };
+    node.showMatch = active => { item.findOpen = active; drawThought(item); };
     Object.assign(item, { node, what });
     drawThought(item);
     return node;
   }
-  const thoughtOpen = item => item.open === undefined ? !!item.id && item.id === writing : item.open;
+  const thoughtOpen = item => item.findOpen || (item.open === undefined ? !!item.id && item.id === writing : item.open);
   function drawThought(item) {
     const open = thoughtOpen(item), words = item.text.trim();
     item.node.hidden = !words;
@@ -389,22 +407,19 @@
   // what came for an item this page has not seen (its beginning was before what the relay still keeps)
   const found = (id, kind) => items.get(id) || add({ id, kind, text: '' });
   const dirty = new Set();
-  let frame = 0;
-  function later(item) { dirty.add(item); if (!frame) frame = requestAnimationFrame(redraw); }
+  // receive() already groups each batch in one reader change.
   function redraw() {
-    frame = 0;
-    reader.change(() => { dirty.forEach(item => {
+    dirty.forEach(item => {
       if (item.kind === 'step') drawStep(item);
       else if (item.kind === 'text') setText(item.node, item.text, item.id === writing);
       else if (item.kind === 'thought') drawThought(item);
       else item.node.textContent = item.text;
-    }); });
+    });
     dirty.clear();
   }
   function earlier(messages, more, showDivide = true) {
     // what was said before it was gone on with here: above, as the conversation's window shows it
-    const box = el('div', { className: 'before' });
-    box.style.display = 'contents';
+    const box = document.createDocumentFragment();
     if (more) box.append(el('p', { className: 'earlier', textContent: '更早的内容在电脑上' }));
     let words = null;      // the last answer before the next message, which gets the meta line
     const close = () => { if (words) words.node.after(metaNode(words.text, 0, false)); words = null; };
@@ -432,22 +447,22 @@
       case 'state': state = e.state; workingMode = state === 'busy' && e.working_mode ? String(e.working_mode) : ''; since = e.at || Date.now(); if (state !== 'busy' && state !== 'confirm') write(''); break;
       case 'history': earlier(e.messages, e.more); break;
       case 'item': add(e); break;
-      case 'more': { const item = found(e.id, 'text'); item.text += e.text; if (writing !== e.id) write(e.id); later(item); break; }
-      case 'set': { const item = found(e.id, 'text'); item.text = e.text; later(item); break; }
+      case 'more': { const item = found(e.id, 'text'); item.text += e.text; if (writing !== e.id) write(e.id); dirty.add(item); break; }
+      case 'set': { const item = found(e.id, 'text'); item.text = e.text; dirty.add(item); break; }
       case 'out': {
         const item = found(e.id, 'step');
         item.out += e.text;
         if (item.out.length > OUT_MOST) item.out = '…\n' + item.out.slice(-OUT_MOST);
-        later(item); break;
+        dirty.add(item); break;
       }
       case 'done': {
         const item = found(e.id, 'step');
         item.state = e.ok ? 'ok' : 'fail';
         if (e.result && !item.out) item.out = e.result;
-        later(item); break;
+        dirty.add(item); break;
       }
       case 'ask': asks.set(e.id, e); drawAsks(); break;
-      case 'answered': asks.delete(e.id); drawAsks(); break;
+      case 'answered': asks.delete(e.id); answering.delete(e.id); expandedAsks.delete(e.id); drawAsks(); break;
       case 'turn':
         write('');
         endTurn(lastWords); lastWords = null;
@@ -616,10 +631,15 @@
   $('latest').onclick = () => said.scrollTo({ top: said.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 
   // ---- what the bridge gives: the terminal, and the pieces of its output
-  let lastSeenAck = '';
+  let lastSeenAck = '', lastSeenPhase = '';
   function markSeen() {
     if (!terminal || !terminal.id || document.hidden) return;
     const phaseAt = Number(terminal.phase_at) || 0;
+    const key = terminal.id + ':' + phaseAt;
+    const phase = key + ':' + terminal.phase + ':' + !!terminal.done;
+    if (lastSeenPhase === phase) return;
+    lastSeenPhase = phase;
+    if (!phaseAt && !terminal.done && terminal.phase !== 'done') lastSeenAck = '';
     const stamp = Math.max(phaseAt, Number(terminal.created) || 0, Date.now());
     try {
       const map = JSON.parse(localStorage.getItem('rcli-seen') || '{}') || {};
@@ -629,7 +649,6 @@
       }
     } catch (error) { /* private window */ }
     if (native && native.seen) native.seen(terminal.id, String(Math.floor(stamp)));
-    const key = terminal.id + ':' + phaseAt;
     if ((terminal.done || terminal.phase === 'done') && lastSeenAck !== key) {
       lastSeenAck = key;
       fetch('../api/terminal', {
@@ -730,7 +749,11 @@
       if (document.activeElement === box && atEnd()) toEnd();
     }, { passive: true });
   }
-  box.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); $('write').requestSubmit(); } });
+  box.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat) $('write').requestSubmit();
+  });
   // The picture button, shown where the computer takes pictures with a message and the conversation is in a project.
   let sendingPictures = false, pictureAsked = false;
   const picker = new RemoteAttach.Picker({ form: $('write'), before: $('box'), base: '../', dir: () => terminal ? terminal.dir : '', toast, changed: () => stands() });

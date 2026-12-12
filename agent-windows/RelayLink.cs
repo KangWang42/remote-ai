@@ -181,33 +181,27 @@ public sealed class RelayLink : IDisposable {
     /// History + Output buffers without mutating the terminal's shared lists.
     public List<Dictionary<string, object>> SelectChunks(TerminalAgent.LiveTerminal t, int limit = 30) {
         long have = AckedSeq(t.Id);
-        var all = new List<Dictionary<string, object>>(t.History.Count + t.Output.Count);
-        all.AddRange(t.History);
-        all.AddRange(t.Output);
-        if (all.Count == 0) return new List<Dictionary<string, object>>();
-
-        int from = -1;
-        for (int i = 0; i < all.Count; i++) {
-            if (Convert.ToInt64(all[i]["seq"]) > have) { from = i; break; }
-        }
-        if (from < 0) return new List<Dictionary<string, object>>();
-
-        var result = new List<Dictionary<string, object>>();
-        long firstSeq = Convert.ToInt64(all[from]["seq"]);
-        bool replay = from < t.History.Count;
+        int history = t.History.Count;
+        int from = TerminalAgent.FirstAfter(t.History, have);
+        bool replay = from < history;
+        if (!replay) from += TerminalAgent.FirstAfter(t.Output, have);
+        int count = Math.Min(limit, history + t.Output.Count - from);
+        if (count <= 0) return new List<Dictionary<string, object>>();
+        var result = new List<Dictionary<string, object>>(count);
+        long firstSeq = replay ? Convert.ToInt64(t.History[from]["seq"]) : 0;
         // Only synthesize a restart reset when replaying trimmed history from this process (`firstSeq > t.BaseSeq + 1`).
         // A terminal returned after an update starts with `BaseSeq = kept["seq"]` and empty History; marking its first
         // post-update chunk as `restart` before the relay acks would wipe all pre-update history stored on the relay.
         bool gap = replay && from == 0 && firstSeq > have + 1 && firstSeq > t.BaseSeq + 1;
-        int count = Math.Min(limit, all.Count - from);
         for (int i = 0; i < count; i++) {
-            var src = all[from + i];
+            int at = from + i;
+            var src = at < history ? t.History[at] : t.Output[at - history];
             var copy = new Dictionary<string, object> {
                 { "terminal", src["terminal"] },
                 { "seq", src["seq"] },
                 { "data", src["data"] }
             };
-            if (replay && (from + i) < t.History.Count) copy["old"] = true;
+            if (at < history) copy["old"] = true;
             if (i == 0 && gap) {
                 string preamble = String.Concat(t.Modes.Select(m => "\x1b[?" + m.Key + (m.Value ? "h" : "l"))) + t.ModesRest;
                 if (preamble.Length > 0 && t.Led != firstSeq) copy["data"] = preamble + Convert.ToString(copy["data"]);
