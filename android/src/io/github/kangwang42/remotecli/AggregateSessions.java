@@ -341,6 +341,15 @@ final class AggregateSessions {
         int followCount;
         final Set<String> tools = new java.util.LinkedHashSet<>(), sources = new java.util.LinkedHashSet<>();     // what there is to tell apart by, before narrowing
 
+        int pendingCount() { return needs.size() + replies.size() + unseen.size(); }
+
+        Thing nextTask() {
+            for (List<Thing> group : Arrays.asList(needs, replies, unseen, active, opened, pinned, recent)) {
+                if (!group.isEmpty()) return group.get(0);
+            }
+            return null;
+        }
+
         int lastPage(int size) { return Math.max(0, found.size() - 1) / size; }
         List<Thing> page(int page, int size) {
             int start = Math.max(0, Math.min(page, lastPage(size))) * size;

@@ -90,6 +90,7 @@ export function ThreadView(p: Props) {
   const since = normalizeMs(t.runtime === 'elsewhere' ? conv.asked : livePhase?.at || t.terminal?.phase_at);
   const working = phase === 'busy';
 
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [activityLevel, setActivityLevel] = useState<ActivityLevel>('all');
@@ -402,7 +403,7 @@ export function ThreadView(p: Props) {
 
   return (
     <main ref={owner} class="thread" data-focus-region="thread">
-      <header class="thread-head">
+      <header class={`thread-head${toolsOpen ? ' tools-open' : ' tools-closed'}`}>
         <div class="head-main">
           {p.onBackToList && (
             <button type="button" class="back-to-list" onClick={p.onBackToList} aria-label="返回对话列表">
@@ -421,6 +422,13 @@ export function ThreadView(p: Props) {
             <span class="hc-dot" aria-hidden="true" />
             {headState.label}
           </span>
+          <button type="button" class="tools-toggle" aria-expanded={toolsOpen}
+            onClick={() => setToolsOpen(!toolsOpen)}>
+            {toolsOpen ? '收起' : '工具'}
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M3 6l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.6" />
+            </svg>
+          </button>
         </div>
         {viewSwitch}
         <div class="head-meta">

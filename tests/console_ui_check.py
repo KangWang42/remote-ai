@@ -104,6 +104,11 @@ def main():
             browser.open(origin + "/console/#p=" + PASSWORD, "document.querySelectorAll('.proj .th-row').length === 3", "the console's list", **WIDE)
             assert sorted(value(titles)) == sorted(["整理周报", "补充单元测试", "结算页金额多一位小数"]), value(titles)
             assert value("document.querySelectorAll('.proj-name').length") == 2
+            assert value("document.querySelectorAll('.sidebar .th-row').length") == 3
+            press(".side-filters button", "待处理")
+            until("document.querySelector('.side-empty')?.textContent.includes('没有待处理') && !document.querySelector('.th-row')", "empty attention filter")
+            press(".side-filters button", "待处理")
+            until("document.querySelectorAll('.proj .th-row').length === 3", "toggle off attention filter")
             assert value("Array.from(document.querySelectorAll('.proj .th-row')).filter(n => n.querySelector('.rec-tag')).map(n => n.querySelector('.th-title').textContent).sort()") == sorted(["补充单元测试", "结算页金额多一位小数"])
             assert value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'web-shop')?.querySelector('.proj-today')?.textContent") == "今日 2"
             assert not value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'notes')?.querySelector('.proj-today')")
@@ -140,7 +145,13 @@ def main():
             assert home_geom["earlier"] == ["整理周报"], home_geom
             assert home_geom["stripes"] == 0, ("no left accent stripes on rows/cards", home_geom)
             assert value("document.querySelectorAll('.home-hub .hub-tile').length") >= 3, "overview task hub shows teams, schedules and chains"
+            until("!document.querySelector('.home-hub').innerText.includes('读取中')", "loaded workspace counts")
             browser.picture(out / "list.png")
+            assert on_top(".resume-thread")
+            value("window.resumeTitle = document.querySelector('.resume-thread strong').textContent; document.querySelector('.resume-thread').click()")
+            until("document.querySelector('.head-title')?.textContent.includes(resumeTitle)", "resume the displayed conversation")
+            press(".side-nav .nav-item", "总览")
+            until("!!document.querySelector('.home-kpi-strip')", "back from resumed conversation")
             # Multi-select batch mode right in Overview
             press(".home-head-acts button", "多选")
             until("!!document.querySelector('.home-batch-bar')", "overview batch selection bar")
@@ -200,6 +211,13 @@ def main():
                 }""")
             value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes('结算页')).click()")
             until("document.querySelectorAll('.tl-item').length === 3 && !!document.querySelector('.thought-card')", "its saved messages with thought")
+            value("document.querySelector('[aria-label=快捷命令]').click()")
+            until("!!document.querySelector('.composer-ac-item') && document.querySelector('.composer textarea').value === '/'", "command picker")
+            value("document.querySelector('.composer textarea').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))")
+            value("(b => { b.value = '参考 文件'; b.dispatchEvent(new Event('input',{bubbles:true})); b.setSelectionRange(2,2); })(document.querySelector('.composer textarea'))")
+            value("document.querySelector('[aria-label=引用项目文件]').click()")
+            until("document.querySelector('.composer textarea').value === '参考 @ 文件' && document.querySelector('.composer textarea').selectionStart === 4", "file trigger at the caret")
+            value("(b => { b.value = ''; b.dispatchEvent(new Event('input',{bubbles:true})); })(document.querySelector('.composer textarea'))")
             assert value("""(() => {
               const md = document.querySelector('.msg-assistant .md-root');
               return md?.querySelector('h3')?.textContent === '检查结果' &&
@@ -243,6 +261,11 @@ def main():
             chats = [t for t in listed() if t[2] == SAVED]
             assert len(chats) == 1 and chats[0][1] == "chat", chats
             browser.picture(out / "chat.png")
+            assert value("document.querySelectorAll('.sidebar .th-row').length === 3")
+            value("document.querySelector('.side-filters button:nth-child(2)').click()")
+            until("document.querySelector('.side-filters .on')?.textContent === '待处理1' && document.querySelectorAll('.proj .th-row').length === 1", "confirmation filter")
+            assert value(titles) == ["结算页金额多一位小数"]
+            press(".side-filters button", "全部")
             value("""(() => {
               const input = document.querySelector('.composer input[type=file]');
               const transfer = new DataTransfer();

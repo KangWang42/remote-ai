@@ -429,6 +429,14 @@ def main():
             time.sleep(0.5)
             ask("Page.reload")
             until("!document.querySelector('#write .attach-pick')?.hidden && document.querySelectorAll('.user').length === 2", "the picture button where the computer takes pictures")
+            assert value("document.getElementById('model-label').textContent.length > 0")
+            value("document.getElementById('questions').click()")
+            until("document.querySelector('.rs-row')?.id === 'question-1' && document.querySelector('#question-0')?.textContent.includes('结算页')", "my questions newest first")
+            until("document.querySelector('#question-0').getBoundingClientRect().bottom <= innerHeight && !document.querySelector('dialog.rs').getAnimations({subtree:true}).length", "both question rows visible")
+            picture('chat-questions.png')
+            value("document.getElementById('question-0').click()")
+            until("!document.querySelector('dialog[open]') && document.querySelector('.user').getBoundingClientRect().top >= document.querySelector('#said').getBoundingClientRect().top - 1", "jump to first question")
+            value("document.querySelector('#said').scrollTop = document.querySelector('#said').scrollHeight")
             pick = """(async colours => {
               const files = [];
               for (const colour of colours) {
@@ -676,6 +684,7 @@ def main():
                 sizes = value("({viewport:innerWidth, client:document.documentElement.clientWidth, html:document.documentElement.scrollWidth, body:document.body.scrollWidth})")
                 assert sizes['viewport'] == width and sizes['client'] == width, sizes
                 assert max(sizes['html'], sizes['body']) <= width, sizes
+                assert value("document.querySelector('#box').clientWidth > document.querySelector('#write').clientWidth * .9 && document.querySelector('#write').scrollWidth <= document.querySelector('#write').clientWidth && document.querySelector('#questions').offsetHeight >= 40")
                 picture('chat-width-%d.png' % width)
                 if width == 320:
                     assert find('保留这段') == '1/2'

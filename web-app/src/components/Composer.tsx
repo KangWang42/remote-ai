@@ -184,6 +184,21 @@ export function Composer(p: Props) {
     setMenuIdx(0);
   }, [autocomplete.mode === 'none' ? '' : autocomplete.triggerKey, autocomplete.mode === 'none' ? '' : autocomplete.query]);
 
+  const openSuggestions = (trigger: '/' | '@') => {
+    const field = box.current;
+    if (!field) return;
+    const at = field.selectionStart;
+    const prefix = text.slice(0, at);
+    const insert = prefix && !/\s$/.test(prefix) ? ` ${trigger}` : trigger;
+    // Keep selected text and unsent drafts intact when opening the picker.
+    keep(prefix + insert + text.slice(at));
+    const next = at + insert.length;
+    setCaret(next);
+    setDismissedKey(null);
+    field.focus();
+    requestAnimationFrame(() => field.setSelectionRange(next, next));
+  };
+
   const pickAutocomplete = (item: AutocompleteItem) => {
     if (autocomplete.mode === 'none') return;
     const applied = applyAutocompleteChoice(text, caret, autocomplete.triggerStart, item);
@@ -302,7 +317,7 @@ export function Composer(p: Props) {
 
   const canSteerNow = Boolean(p.busy && p.canStop && p.onStopAndSend && hasDraft);
   const shortHint = uploading ? '上传中…' : p.stopping ? '已请求停止' : p.queueMode
-    ? '本轮结束后发送' : p.busy ? '可以继续补充' : '/ 命令 · @ 文件';
+    ? '本轮结束后发送' : p.busy ? '可以继续补充' : '';
   const hintText = uploading
     ? '正在上传附件…'
     : p.stopping
@@ -313,7 +328,7 @@ export function Composer(p: Props) {
           ? 'Enter 加入待发（本轮结束后合并一次发出）'
           : p.busy
             ? '可以继续补充'
-            : 'Enter 发送 · Shift+Enter 换行 · Ctrl+S 暂存 · / 命令 · @ 文件';
+            : 'Enter 发送 · Shift+Enter 换行 · Ctrl+S 暂存';
 
   return (
     <form
@@ -502,6 +517,12 @@ export function Composer(p: Props) {
                   </svg>
                 </button>
               </>
+            )}
+            {!p.disabled && !uploading && !sending && (
+              <div class="compose-actions">
+                {!text && <button type="button" aria-label="快捷命令" onClick={() => openSuggestions('/')}>/<span>命令</span></button>}
+                {p.project && <button type="button" aria-label="引用项目文件" onClick={() => openSuggestions('@')}>@<span>文件</span></button>}
+              </div>
             )}
             <span class="composer-hint" title={hintText}>
               <span class="hint-keys">{hintText}</span>

@@ -26,15 +26,18 @@ button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent);
 button:disabled { opacity: .45; cursor: default; }
 h1, p { margin: 0; }
 
-/* the page is one column: frosted bar, editorial message stream, approvals, status, pill composer */
 main { position: fixed; inset: var(--vv-top, 0px) 0 auto 0; height: var(--vv-h, 100%); max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
 main > * { flex: none; }
-header { display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 6px; background: color-mix(in srgb, var(--chat-bg, var(--reader-bg, var(--bg))) 90%, transparent); border-bottom: 1px solid var(--divider, var(--line)); backdrop-filter: saturate(1.4) blur(20px); -webkit-backdrop-filter: saturate(1.4) blur(20px); }
+header { display: flex; align-items: center; gap: 4px; padding: 7px 8px 7px 6px; background: #192c4f; color: #fff; }
 header .who { flex: 1; min-width: 0; padding: 0 4px; }
-header .tools { flex: none; display: flex; align-items: center; padding: 2px; border-radius: 999px; border: 1px solid var(--card-border, var(--line)); background: color-mix(in srgb, var(--panel) 80%, transparent); }
+header .tools { flex: none; display: flex; align-items: center; border-radius: 12px; background: #ffffff12; }
+header .icon { color: #f2f6ff; }
+header .icon:active { background: #ffffff26; }
+header #dot.on { background: #78e6cd; box-shadow: none; }
+header #find { color: var(--ink); }
 header .tools .icon { width: 40px; height: 40px; }
 header h1 { font-size: 1rem; font-weight: 600; line-height: 1.3; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#where { display: flex; align-items: center; gap: 6px; margin-top: 2px; color: var(--muted); font-size: .78rem; line-height: 1.35; white-space: nowrap; overflow: hidden; }
+#where { display: flex; align-items: center; gap: 6px; margin-top: 2px; color: #cedaf3; font-size: .78rem; line-height: 1.35; white-space: nowrap; overflow: hidden; }
 #where-text { overflow: hidden; text-overflow: ellipsis; }
 #dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
 #dot.on { background: var(--good-dot, var(--good)); box-shadow: 0 0 0 3px var(--good-soft); }
@@ -177,16 +180,20 @@ main > .attach-tray { margin: 4px 12px 0; padding-left: 4px; }
 #switch-bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
 #switch-cancel { flex: none; padding: 3px 9px; border-radius: 999px; font-size: .78rem; font-weight: 600; color: var(--muted); background: color-mix(in srgb, var(--panel) 80%, transparent); }
 #switch-cancel:active { background: var(--raised); }
-/* the composer: one rounded box; pictures at its start, the words, then at its end the model (the tool's icon) and one
-   round button, the arrow that sends or the square that stops */
-#write { display: flex; align-items: flex-end; gap: 2px; margin: 6px 12px 12px; padding: 4px; border: 1px solid var(--chat-composer-border, var(--card-border, var(--line))); border-radius: 24px; background: var(--chat-composer-bg, var(--bg)); transition: border-color .15s, box-shadow .15s; }
+/* Keep the full writing width even when attachments and model switching are available. */
+#write { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin: 4px 10px 10px; padding: 6px; border: 1px solid var(--chat-composer-border, var(--line)); border-radius: 18px; background: var(--chat-composer-bg, var(--bg)); box-shadow: 0 3px 14px #1729480d; }
 #write:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
 #write .attach-pick { align-self: flex-end; width: 40px; height: 40px; }
-#box { flex: 1 1 auto; width: auto; min-width: 0; min-height: 40px; max-height: 160px; padding: 8px 6px 8px 10px; border: 0; border-radius: 18px; background: transparent; caret-color: var(--accent); line-height: 1.5; resize: none; overflow-y: auto; overscroll-behavior: contain; user-select: text; -webkit-user-select: text; touch-action: auto; font-size: .96rem; }
-#write .attach-pick:not([hidden]) + #box { padding-left: 2px; }
-#box:focus, #box:focus-visible { outline: none; }
-#write-end { flex: none; display: flex; align-items: center; gap: 4px; min-height: 40px; }
-#params-btn { display: inline-flex; align-items: center; gap: 1px; height: 36px; padding: 0 4px 0 8px; border-radius: 18px; color: var(--muted); transition: transform .12s ease, background-color .15s ease, color .15s ease; }
+#box { flex: 0 0 100%; width: 100%; min-width: 0; min-height: 40px; max-height: min(160px, 25vh); padding: 8px 6px 8px 10px; border: 0; border-radius: 18px; background: transparent; caret-color: var(--accent); line-height: 1.5; resize: none; overflow-y: auto; overscroll-behavior: contain; user-select: text; -webkit-user-select: text; touch-action: auto; font-size: max(16px, 1rem); }
+#questions, #params-btn { display: inline-flex; justify-content: center; align-items: center; gap: 4px; min-height: 40px; padding: 0 8px; border-radius: 12px; color: var(--accent-ink, var(--accent)); background: var(--accent-soft); font-size: .8rem; font-weight: 600; white-space: nowrap; }
+#questions:active { background: var(--raised); }
+#write-end { margin-left: auto; min-width: 0; display: flex; align-items: center; gap: 5px; }
+#params-btn { min-width: 0; background: transparent; color: var(--ink); }
+#model-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: min(26vw, 160px); }
+@media (max-width: 360px) {
+  #questions svg { display: none; }
+  #model-label { max-width: 18vw; }
+}
 #params-btn:active { transform: scale(.94); background: var(--raised); }
 #params-icon { display: grid; place-items: center; color: var(--tool-tint, var(--accent)); }
 #params-icon svg { display: block; }
@@ -195,7 +202,7 @@ main > .attach-tray { margin: 4px 12px 0; padding-left: 4px; }
 #params-btn.tool-agy { --tool-tint: #6366f1; }
 #params-btn.custom { background: color-mix(in srgb, var(--tool-tint) 12%, transparent); }
 .params-chev { flex: none; opacity: .75; }
-#write .round { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; transition: transform .1s, opacity .15s, background-color .15s, color .15s; }
+#write .round { flex: none; width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; transition: transform .1s, opacity .15s, background-color .15s, color .15s; }
 #write .round:active { transform: scale(.92); }
 #send { position: relative; background: var(--raised); color: var(--muted); }
 #send.ready, #send.going { background: var(--accent); color: var(--on-accent); }

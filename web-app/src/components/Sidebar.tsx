@@ -27,7 +27,7 @@ function toAttentionState(t: Thread): AgentAttentionState {
   return 'idle';
 }
 
-export type SideFilter = 'all' | 'running' | 'open' | 'today';
+export type SideFilter = 'all' | 'attention' | 'running' | 'open' | 'today';
 export type SideGroupMode = 'project' | 'status';
 export type SideNavSection = 'overview' | 'board' | 'teams' | 'automations' | '';
 
@@ -107,6 +107,7 @@ export function Sidebar(p: Props) {
 
   const today = startOfToday(now);
   const matchesFilter = (t: Thread) => {
+    if (filter === 'attention') return !!t.needs;
     if (filter === 'running') return isRunningThread(t);
     if (filter === 'open') return isOpenIdleThread(t);
     if (filter === 'today') return t.at >= today;
@@ -170,15 +171,11 @@ export function Sidebar(p: Props) {
     !pickingActive &&
     (allEndable.length >= 2 || ((filter === 'running' || filter === 'open') && scopedEndable.length >= 1));
 
-  // Keep selection in visual order across pages, including the shortcuts above project groups.
-  const urgent = useOrderHeldWhileEngaged(p.model.urgent, (t) => t.key, listEngaged);
-  const running = useOrderHeldWhileEngaged(p.model.running, (t) => t.key, listEngaged);
-  const doneThreads = useOrderHeldWhileEngaged(p.model.done, (t) => t.key, listEngaged);
+  const { urgent, done: doneThreads, attention } = p.model;
   const groups: Thread[][] = [];
   const selectionOrder = () => {
     if (found) return found.map((item) => item.key);
-    const sections = p.groupMode === 'project' && filter === 'all' ? [urgent, running, doneThreads, ...groups] : groups;
-    return [...new Set(sections.flatMap((items) => items.map((t) => t.key)))];
+    return groups.flatMap((items) => items.map((t) => t.key));
   };
 
   const exitSelectMode = () => {
@@ -326,15 +323,13 @@ export function Sidebar(p: Props) {
     );
   };
 
-  const rows = (items: Thread[], opts = {}, shortcut = false) => {
+  const rows = (items: Thread[], opts = {}) => {
     if (!items.length) return null;
-    if (!shortcut) groups.push(items);
+    groups.push(items);
     const render = (t: Thread) => row(t, opts);
     if (items.length <= 12) return items.map(render);
     return <PagedGrid key={filter} className="side-page" items={items} render={render} />;
   };
-  const shortcuts = (items: Thread[]) => rows(items, { withPreview: true, showProject: true }, true);
-
   const teamRow = (card: TeamCardEntry, members: Thread[]) => {
     const active = p.teamOpen === card.id;
     const state = card.confirm ? 'confirm' : card.state === 'running' ? 'busy' : 'idle';
@@ -385,6 +380,7 @@ export function Sidebar(p: Props) {
     }
     const filteredTeams = g.teams.filter((card) => {
       if (filter === 'all' || members.get(card.id)?.length) return true;
+      if (filter === 'attention') return !!card.confirm;
       if (filter === 'today') return isToday(card.updated, now);
       if (filter === 'running') return card.state === 'running';
       return card.state === 'paused' || !!card.confirm;
@@ -602,8 +598,15 @@ export function Sidebar(p: Props) {
   const statusRunEndable = useMemo(() => statusBuckets.run.filter((t) => canEnd(t).ok), [statusBuckets.run]);
   const statusOpenEndable = useMemo(() => statusBuckets.opn.filter((t) => canEnd(t).ok), [statusBuckets.opn]);
 
+  const filters: { key: SideFilter; name: string; count?: number }[] = [
+    { key: 'all', name: '全部' },
+    { key: 'attention', name: '待处理', count: attention.length },
+    { key: 'running', name: '运行中', count: runningTotal },
+    { key: 'open', name: '已打开', count: openTotal },
+    { key: 'today', name: '今日', count: todayTotal },
+  ];
   const filterHeading =
-    filter === 'running'
+    filter === 'attention' ? '待处理' : filter === 'running'
       ? '正在运行'
       : filter === 'open'
         ? '已打开'
@@ -615,6 +618,75 @@ export function Sidebar(p: Props) {
 
   return (
     <aside class="sidebar" data-focus-region="sidebar">
+      <nav class="side-nav" aria-label="工作区导航">
+        <button
+          type="button"
+          class={`nav-item${p.activeNav === 'overview' ? ' on' : ''}`}
+          aria-current={p.activeNav === 'overview' ? 'page' : undefined}
+          onClick={p.onHome}
+        >
+          <HomeIcon />
+          <span class="nav-label">总览</span>
+          {urgent.length > 0 ? (
+            <span class="nav-badge is-bad" title={`${urgent.length} 项待处理`}>
+              {urgent.length}
+            </span>
+          ) : doneThreads.length > 0 ? (
+            <span class="nav-badge is-good" title={`${doneThreads.length} 段刚完成`}>
+              {doneThreads.length}
+            </span>
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          class={`nav-item${p.activeNav === 'board' ? ' on' : ''}`}
+          aria-current={p.activeNav === 'board' ? 'page' : undefined}
+          onClick={p.onOpenBoard}
+          title="同屏查看多个进行中与已打开的对话，快速批准确认与追问"
+        >
+          <BoardIcon />
+          <span class="nav-label">并行看板</span>
+          {runningTotal > 0 ? (
+            <span class="nav-badge is-busy" title={`${runningTotal} 段正在运行`}>
+              {runningTotal}
+            </span>
+          ) : openTotal > 0 ? (
+            <span class="nav-badge" title={`${openTotal} 段已打开`}>
+              {openTotal}
+            </span>
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          class={`nav-item${p.activeNav === 'teams' ? ' on' : ''}`}
+          aria-current={p.activeNav === 'teams' ? 'page' : undefined}
+          onClick={p.onOpenTeams}
+        >
+          <TeamIcon />
+          <span class="nav-label">多 AI 协作</span>
+          {activeTeamCount > 0 ? (
+            <span class="nav-badge is-busy">{activeTeamCount}</span>
+          ) : teamCards.length > 0 ? (
+            <span class="nav-badge">{teamCards.length}</span>
+          ) : null}
+        </button>
+
+        {(hasWork || hasChains) && (
+          <button
+            type="button"
+            class={`nav-item${p.activeNav === 'automations' ? ' on' : ''}`}
+            aria-current={p.activeNav === 'automations' ? 'page' : undefined}
+            onClick={p.onOpenAutomations}
+          >
+            <ClockIcon />
+            <span class="nav-label">定时与接力</span>
+            {p.autoCount > 0 ? <span class="nav-badge">{p.autoCount}</span> : null}
+          </button>
+        )}
+      </nav>
+
       <div class="side-top">
         <div class="side-brand-row">
           <button type="button" class="brand" onClick={p.onHome} title="返回总览 (Ctrl+0)">
@@ -645,75 +717,6 @@ export function Sidebar(p: Props) {
             </button>
           )}
         </div>
-
-        <nav class="side-nav" aria-label="工作区导航">
-          <button
-            type="button"
-            class={`nav-item${p.activeNav === 'overview' ? ' on' : ''}`}
-            aria-current={p.activeNav === 'overview' ? 'page' : undefined}
-            onClick={p.onHome}
-          >
-            <HomeIcon />
-            <span class="nav-label">总览</span>
-            {urgent.length > 0 ? (
-              <span class="nav-badge is-bad" title={`${urgent.length} 项待处理`}>
-                {urgent.length}
-              </span>
-            ) : doneThreads.length > 0 ? (
-              <span class="nav-badge is-good" title={`${doneThreads.length} 段刚完成`}>
-                {doneThreads.length}
-              </span>
-            ) : null}
-          </button>
-
-          <button
-            type="button"
-            class={`nav-item${p.activeNav === 'board' ? ' on' : ''}`}
-            aria-current={p.activeNav === 'board' ? 'page' : undefined}
-            onClick={p.onOpenBoard}
-            title="同屏查看多个进行中与已打开的对话，快速批准确认与追问"
-          >
-            <BoardIcon />
-            <span class="nav-label">并行看板</span>
-            {runningTotal > 0 ? (
-              <span class="nav-badge is-busy" title={`${runningTotal} 段正在运行`}>
-                {runningTotal}
-              </span>
-            ) : openTotal > 0 ? (
-              <span class="nav-badge" title={`${openTotal} 段已打开`}>
-                {openTotal}
-              </span>
-            ) : null}
-          </button>
-
-          <button
-            type="button"
-            class={`nav-item${p.activeNav === 'teams' ? ' on' : ''}`}
-            aria-current={p.activeNav === 'teams' ? 'page' : undefined}
-            onClick={p.onOpenTeams}
-          >
-            <TeamIcon />
-            <span class="nav-label">多 AI 协作</span>
-            {activeTeamCount > 0 ? (
-              <span class="nav-badge is-busy">{activeTeamCount}</span>
-            ) : teamCards.length > 0 ? (
-              <span class="nav-badge">{teamCards.length}</span>
-            ) : null}
-          </button>
-
-          {(hasWork || hasChains) && (
-            <button
-              type="button"
-              class={`nav-item${p.activeNav === 'automations' ? ' on' : ''}`}
-              aria-current={p.activeNav === 'automations' ? 'page' : undefined}
-              onClick={p.onOpenAutomations}
-            >
-              <ClockIcon />
-              <span class="nav-label">定时与接力</span>
-              {p.autoCount > 0 ? <span class="nav-badge">{p.autoCount}</span> : null}
-            </button>
-          )}
-        </nav>
 
         <div class="side-search-wrap">
           <SearchIcon />
@@ -751,45 +754,14 @@ export function Sidebar(p: Props) {
           )}
         </div>
 
-        <div class="side-filters" role="tablist" aria-label="对话筛选">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filter === 'all'}
-            class={`filter-pill${filter === 'all' ? ' on' : ''}`}
-            onClick={() => changeFilter('all')}
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filter === 'running'}
-            class={`filter-pill${filter === 'running' ? ' on' : ''}`}
-            onClick={() => changeFilter(filter === 'running' ? 'all' : 'running')}
-            title="AI 正在执行中的对话"
-          >
-            运行中{runningTotal > 0 ? <span class="pill-n">{runningTotal}</span> : null}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filter === 'open'}
-            class={`filter-pill${filter === 'open' ? ' on' : ''}`}
-            onClick={() => changeFilter(filter === 'open' ? 'all' : 'open')}
-            title="已打开、当前空闲等待消息的对话"
-          >
-            已打开{openTotal > 0 ? <span class="pill-n">{openTotal}</span> : null}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filter === 'today'}
-            class={`filter-pill${filter === 'today' ? ' on' : ''}`}
-            onClick={() => changeFilter(filter === 'today' ? 'all' : 'today')}
-          >
-            今日{todayTotal > 0 ? <span class="pill-n">{todayTotal}</span> : null}
-          </button>
+        <div class="side-filters" role="group" aria-label="对话筛选">
+          {filters.map(({ key, name, count }) => (
+            <button key={key} type="button" aria-pressed={filter === key}
+              class={`filter-pill${filter === key ? ' on' : ''}`}
+              onClick={() => changeFilter(filter === key ? 'all' : key)}>
+              {name}{count ? <span class="pill-n">{count}</span> : null}
+            </button>
+          ))}
         </div>
 
         {showLiveBar && (
@@ -948,41 +920,9 @@ export function Sidebar(p: Props) {
           onPointerLeave={() => setListEngaged(false)}
           onPointerDown={() => setListEngaged(true)}
         >
-            {p.groupMode === 'project' && filter === 'all' && urgent.length > 0 && (
-              <section class="side-sec need-sec">
-                <div class="side-label">
-                  <span>需要你处理 · {urgent.length}</span>
-                  {urgent.some((t) => t.needs === 'failed') && (
-                    <button type="button" class="link-btn" onClick={p.onSeenAll}>
-                      全部已读
-                    </button>
-                  )}
-                </div>
-                {shortcuts(urgent)}
-              </section>
-            )}
-
-            {p.groupMode === 'project' && filter === 'all' && running.length > 0 && (
-              <section class="side-sec run-sec">
-                <div class="side-label">
-                  <span>正在运行 · {running.length}</span>
-                </div>
-                {shortcuts(running)}
-              </section>
-            )}
-
-            {p.groupMode === 'project' && filter === 'all' && doneThreads.length > 0 && (
-              <section class="side-sec done-sec">
-                <div class="side-label">
-                  <span>刚完成 · {doneThreads.length}</span>
-                  <button type="button" class="link-btn" onClick={p.onSeenAll}>
-                    全部已读
-                  </button>
-                </div>
-                {shortcuts(doneThreads)}
-              </section>
-            )}
-
+            {filter === 'attention' && p.groupMode === 'project' && (doneThreads.length || urgent.some(t => t.needs === 'failed')) ? (
+              <button type="button" class="link-btn" onClick={p.onSeenAll}>全部已读</button>
+            ) : null}
             <section class="side-sec">
               <div class="side-label side-list-head">
                 <span>{filterHeading}</span>
@@ -1036,7 +976,7 @@ export function Sidebar(p: Props) {
               {p.groupMode === 'status' ? (
                 statusBuckets.total === 0 ? (
                   <div class="side-empty">
-                    {filter === 'running' ? (
+                    {filter === 'attention' ? '没有待处理的对话' : filter === 'running' ? (
                       <>
                         <span>当前没有正在运行的对话</span>
                         {openTotal > 0 && (
@@ -1090,9 +1030,9 @@ export function Sidebar(p: Props) {
                 <button type="button" class="th-more" onClick={p.onAddProject}>
                   添加第一个项目文件夹
                 </button>
-              ) : renderedProjects.length === 0 ? (
+              ) : renderedProjects.length === 0 && !filteredLoose.length ? (
                 <div class="side-empty">
-                  {filter === 'running' ? (
+                  {filter === 'attention' ? '没有待处理的对话' : filter === 'running' ? (
                     <>
                       <span>当前没有正在运行的对话</span>
                       {openTotal > 0 && (

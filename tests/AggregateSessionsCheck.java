@@ -230,6 +230,10 @@ public final class AggregateSessionsCheck {
         for (AggregateSessions.Entry entry : Arrays.asList(shell, gone, alone, past1, past2, past3, asks, waits, works, outside, held)) things.add(on.apply(entry));
         java.util.function.Function<List<AggregateSessions.Thing>, String> ids = list -> { StringBuilder all = new StringBuilder(); for (AggregateSessions.Thing thing : list) all.append(thing.entry.terminal ? thing.entry.shownTitle() : thing.entry.id).append(' '); return all.toString().trim(); };
         AggregateSessions.Board board = AggregateSessions.board(things, "", "", "");
+        require(board.pendingCount() == 2 && board.nextTask().entry == asks, "confirmation precedes waiting replies and running tasks");
+        AggregateSessions.Board waitingBoard = AggregateSessions.board(Arrays.asList(on.apply(waits), on.apply(works)), "", "", "");
+        require(waitingBoard.pendingCount() == 1 && waitingBoard.nextTask().entry == waits, "reply remains actionable when work is running");
+        require(AggregateSessions.board(things, "no-such-record", "", "").nextTask() == null, "no shortcut outside search results");
         require("a".equals(ids.apply(board.needs)), "only confirmation requests enter needs");
         require("past-2".equals(ids.apply(board.pinned)), "saved pinned records remain in pinned: " + ids.apply(board.pinned));
         require("c out".equals(ids.apply(board.active)), "pinned running tasks remain in the running group");

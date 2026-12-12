@@ -595,6 +595,7 @@ export function Home({
     { view: 'today', label: '今日活跃', count: todayAll.length, tone: 'accent' },
     { view: 'all', label: '总览', count: model.all.length, tone: '' },
   ];
+  const nextThread = urgent[0] || doneThreads[0] || running[0] || openThreads[0] || todayIdle[0] || earlier[0];
   const hasTeams = canTeam || teamCards.length > 0;
   const hasTasks = hasTeams || hasWork || hasChains;
   const nextSchedule = activeSchedules.reduce((next, s) => s.next && (!next || s.next < next) ? s.next : next, 0);
@@ -652,7 +653,7 @@ export function Home({
                       ? '定时任务'
                       : view === 'chains'
                         ? '对话接力'
-                        : '总览'}
+                        : '工作台'}
                 </h1>
                 <p class="home-sub">
                   {model.projects.length} 个项目 ·{' '}
@@ -687,6 +688,21 @@ export function Home({
                   {autoLoading ? '正在重试…' : '重试'}
                 </button>
               </div>
+            )}
+
+            {view === 'all' && nextThread && !pickingActive && (
+              <button type="button" class="resume-thread" onClick={() => onOpen(nextThread)}>
+                <span class="resume-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M5 6l6 6-6 6M13 18h6" />
+                  </svg>
+                </span>
+                <span class="resume-info">
+                  <span>{nextThread.needs === 'confirm' ? '等待你确认' : nextThread.needs === 'failed' ? '查看错误' : nextThread.needs === 'done' ? '查看回复' : nextThread.busy ? '查看进度' : '继续对话'} · {toolLabel(nextThread.tool)}{nextThread.project && ` / ${nextThread.project}`}</span>
+                  <strong>{nextThread.title}</strong>
+                </span>
+                <span class="resume-go">打开 <span aria-hidden="true">→</span></span>
+              </button>
             )}
 
             {!tasks && (

@@ -1,6 +1,7 @@
 package io.github.kangwang42.remotecli;
 
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.CookieManager;
@@ -90,9 +91,11 @@ final class Workbench {
     private final Runnable tick = this::refresh;
     private JSONObject seen;
     private LinearLayout attention, recent, statusPillHost;
+    private static final String[] FOCUS_KEYS = {"needs", "active", "opened"};
+    private LinearLayout monitorCard, shortcut;
+    private TextView shortcutTitle, shortcutDetail;
     private LinearLayout[] metricCells;
     private TextView[] metricLabels, metrics;
-    private View[] metricDots;
     private TextView summary, pillName, pillState;
     private View pillDotWrap;
     private TextView external;
@@ -287,7 +290,8 @@ final class Workbench {
         JSONArray list = activity.computers();
         LinearLayout page = kit.page(16);
         holders.clear(); marks.clear(); attentionMark = null; filtersMark = null; filters = null; attention = null; recent = null;
-        metrics = null; metricCells = null; metricLabels = null; metricDots = null; external = null;
+        monitorCard = shortcut = null; shortcutTitle = shortcutDetail = null;
+        metrics = null; metricCells = null; metricLabels = null; external = null;
         summary = null; statusPillHost = null; pillName = null; pillState = null; pillDotWrap = null; searchBox = null;
         organizeButton = null; taskRows.clear(); taskScroll = null; peeks.clear();
         searchBar = null; taskIndex = null;
@@ -309,7 +313,7 @@ final class Workbench {
                 topBar.addView(addBtn, addLp);
                 page.addView(topBar);
 
-                TextView heroTitle = kit.bold("任务", 31, kit.INK);
+                TextView heroTitle = kit.bold("工作台", 26, kit.INK);
                 heroTitle.setIncludeFontPadding(false);
                 heroTitle.setLetterSpacing(-0.02f);
                 LinearLayout heading = kit.row();
@@ -321,7 +325,7 @@ final class Workbench {
                 page.addView(heading, kit.below(10));
             } else {
                 summary = kit.standing("还没有添加电脑");
-                page.addView(kit.head("任务", summary));
+                page.addView(kit.head("工作台", summary));
             }
         } else {
             summary = kit.standing(list.length() == 0 ? "还没有添加电脑" : "正在连接…");
@@ -342,61 +346,59 @@ final class Workbench {
             page.addView(kit.button("扫码添加电脑", 0, activity::scan), kit.below(20));
             page.addView(kit.button("手动输入地址", 1, () -> activity.add("")), kit.below(10));
         } else if (tasks) {
-            // 3-column segmented KPI bar matching the design
-            LinearLayout monitorCard = kit.cardBox(20);
+            monitorCard = kit.column();
+            monitorCard.setBackground(kit.shape(0xff1c3156, 0, 18));
+            monitorCard.setPadding(kit.dp(6), kit.dp(6), kit.dp(6), kit.dp(6));
+            shortcut = kit.row();
+            shortcut.setPadding(kit.dp(10), kit.dp(6), kit.dp(10), kit.dp(12));
+            LinearLayout description = kit.column();
+            shortcutDetail = kit.line("", 12.5f, 0xffccdaf3, false);
+            shortcutTitle = kit.line("", 17, 0xffffffff, true);
+            description.addView(shortcutDetail);
+            description.addView(shortcutTitle, kit.below(3));
+            shortcut.addView(description, new LinearLayout.LayoutParams(0, -2, 1));
+            shortcut.addView(kit.semibold("  打开 →", 14, 0xff89f3e1));
+            shortcut.setVisibility(View.GONE);
+            monitorCard.addView(shortcut);
             LinearLayout monitor = kit.row();
-            monitor.setPadding(kit.dp(4), kit.dp(4), kit.dp(4), kit.dp(4));
-            String[] labels = {"待确认", "执行中", "已打开"};
-            final String[] foldTargets = {null, "active", "opened"};
+            String[] labels = {"待处理", "运行中", "已打开"};
             metrics = new TextView[labels.length];
             metricCells = new LinearLayout[labels.length];
             metricLabels = new TextView[labels.length];
-            metricDots = new View[labels.length];
             for (int i = 0; i < labels.length; i++) {
+                final String key = FOCUS_KEYS[i];
                 LinearLayout cell = kit.column();
-                cell.setPadding(kit.dp(12), kit.dp(10), kit.dp(10), kit.dp(10));
-                cell.setBackground(kit.shape(0, 0, 16));
-                LinearLayout labelRow = kit.row();
-                View dot = kit.dot(kit.busyDot(), 6);
-                LinearLayout.LayoutParams dotLp = (LinearLayout.LayoutParams) dot.getLayoutParams();
-                dotLp.rightMargin = kit.dp(6);
-                dot.setVisibility(View.GONE);
-                if (i == 0 || i == 1) Motion.pulse(dot, 0.35f, 1.3f, 1550);
-                labelRow.addView(dot, dotLp);
-                TextView lbl = kit.text(labels[i], 12.5f, kit.MUTED);
-                lbl.setSingleLine(true);
-                labelRow.addView(lbl);
-                cell.addView(labelRow);
-                metrics[i] = kit.figure("—", 24, kit.MUTED);
-                cell.addView(metrics[i], kit.below(2));
+                cell.setGravity(Gravity.CENTER);
+                cell.setMinimumHeight(kit.dp(58));
+                StateListDrawable background = new StateListDrawable();
+                background.addState(new int[]{android.R.attr.state_selected}, kit.shape(0xffb6f4e9, 0, 12));
+                background.addState(new int[0], kit.shape(0xff2b4269, 0, 12));
+                cell.setBackground(background);
+                metrics[i] = kit.figure("—", 19, 0xffffffff);
+                metricLabels[i] = kit.medium(labels[i], 12.5f, 0xffdbe6ff);
+                cell.addView(metrics[i]);
+                cell.addView(metricLabels[i]);
                 metricCells[i] = cell;
-                metricLabels[i] = lbl;
-                metricDots[i] = dot;
-                final String[] focusKeys = {"needs", "active", "opened"};
-                final String focusKey = focusKeys[i];
-                final String target = foldTargets[i];
                 kit.press(cell, () -> {
-                    focusState = focusKey.equals(focusState) ? "" : focusKey;
-                    followOnly = false;
-                    if (searchBox != null) {
-                        closeKeyboard();
-                        if (!query.isEmpty()) searchBox.setText("");
+                    focusState = key.equals(focusState) ? "" : key;
+                    closeKeyboard();
+                    if (!focusState.isEmpty() && !"needs".equals(key) && folded(key)) {
+                        activity.prefs.edit().putBoolean("fold-" + key, false).apply();
                     }
-                    if (target != null && !focusState.isEmpty() && folded(target)) {
-                        activity.prefs.edit().putBoolean("fold-" + target, false).apply();
-                    }
-                    draw();
+                    drawTasks();
                 });
-                monitor.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+                if (i > 0) lp.leftMargin = kit.dp(4);
+                monitor.addView(cell, lp);
             }
             monitorCard.addView(monitor);
+            page.addView(monitorCard, kit.below(8));
             external = kit.medium("", 13, kit.accentInk());
             external.setMinHeight(kit.dp(48)); external.setGravity(Gravity.CENTER_VERTICAL);
             external.setPadding(kit.dp(16), kit.dp(6), kit.dp(16), kit.dp(6));
-            external.setBackgroundColor(kit.accentSoft());
+            external.setBackground(kit.shape(kit.accentSoft(), 0, 12));
             external.setVisibility(View.GONE);
-            monitorCard.addView(external);
-            page.addView(monitorCard, kit.below(18));
+            page.addView(external, kit.below(6));
 
             // Inline search bar (revealed by Search circle button, or stays open while query is active)
             page.setFocusable(true); page.setFocusableInTouchMode(true);
@@ -871,33 +873,7 @@ final class Workbench {
             pillDotWrap.setBackground(kit.shape(anyOnline ? kit.goodSoft() : kit.badSoft(), 0, 7));
             ((FrameLayout) pillDotWrap).getChildAt(0).setBackground(kit.shape(anyOnline ? kit.goodDot() : kit.BAD, 0, 4));
         }
-        if (metrics != null) {
-            int[] counts = {total[0], total[2], total[1]};
-            String[] focusKeys = {"needs", "active", "opened"};
-            for (int i = 0; i < metrics.length; i++) {
-                boolean active = online > 0 && counts[i] > 0;
-                boolean picked = focusKeys[i].equals(focusState);
-                if (online == 0) metrics[i].setText("—");
-                else Motion.countTo(metrics[i], counts[i]);
-                if (i == 0) {
-                    metricCells[i].setBackground(kit.shape(active || picked ? kit.badSoft() : 0, picked ? kit.BAD : 0, 16));
-                    metricLabels[i].setTextColor(active || picked ? kit.BAD : kit.MUTED);
-                    metrics[i].setTextColor(active || picked ? kit.BAD : Kit.tint(kit.MUTED, 155));
-                    metricDots[i].setBackground(kit.shape(kit.BAD, 0, 3));
-                    metricDots[i].setVisibility(active ? View.VISIBLE : View.GONE);
-                } else if (i == 1) {
-                    metricCells[i].setBackground(kit.shape(active || picked ? kit.busySoft() : 0, picked ? kit.busyInk() : 0, 16));
-                    metricLabels[i].setTextColor(active || picked ? kit.busyInk() : kit.MUTED);
-                    metrics[i].setTextColor(active || picked ? kit.busyInk() : Kit.tint(kit.MUTED, 155));
-                    metricDots[i].setBackground(kit.shape(kit.busyDot(), 0, 3));
-                    metricDots[i].setVisibility(active ? View.VISIBLE : View.GONE);
-                } else {
-                    metricCells[i].setBackground(kit.shape(picked ? kit.accentSoft() : 0, picked ? kit.ACCENT : 0, 16));
-                    metricLabels[i].setTextColor(picked ? kit.accentInk() : kit.MUTED);
-                    metrics[i].setTextColor(active || picked ? kit.INK : Kit.tint(kit.MUTED, 155));
-                    metricDots[i].setVisibility(View.GONE);
-                }
-            }
+        if (external != null) {
             external.setVisibility(agyProcesses.isEmpty() ? View.GONE : View.VISIBLE);
             if (!agyProcesses.isEmpty()) {
                 external.setText("电脑上的 Antigravity CLI · " + agyProcesses.size() + " 个进程  ›");
@@ -924,9 +900,34 @@ final class Workbench {
         } else drawTasks();
     }
 
+    private void drawMonitor(AggregateSessions.Board board) {
+        monitorCard.setVisibility(board.searched ? View.GONE : View.VISIBLE);
+        if (board.searched) return;
+        int[] counts = {board.pendingCount(), board.active.size(), board.opened.size()};
+        for (int i = 0; i < counts.length; i++) {
+            boolean picked = FOCUS_KEYS[i].equals(focusState);
+            metricCells[i].setSelected(picked);
+            metricLabels[i].setTextColor(picked ? 0xff192c4f : 0xffdbe6ff);
+            metrics[i].setTextColor(picked ? 0xff192c4f : i == 0 && counts[i] > 0 ? 0xffffcf91 : 0xffffffff);
+            if (onlineCount == 0) metrics[i].setText("—");
+            else Motion.countTo(metrics[i], counts[i]);
+        }
+        AggregateSessions.Thing next = focusState.isEmpty() ? board.nextTask() : null;
+        shortcut.setVisibility(next == null ? View.GONE : View.VISIBLE);
+        if (next == null) return;
+        AggregateSessions.Entry entry = next.entry;
+        String action = AggregateSessions.needs(next.kind) ? "等你确认" : "waiting".equals(next.kind) ? "等你回复"
+            : "done".equals(next.kind) ? "查看回复" : AggregateSessions.working(next.kind) ? "查看进度" : "继续查看";
+        String place = entry.place();
+        shortcutDetail.setText(action + (computerCount > 1 ? " · " + next.computer : "") + (place.isEmpty() ? "" : " / " + place));
+        shortcutTitle.setText(entry.shownTitle());
+        kit.press(shortcut, () -> press(next));
+    }
+
     private void drawTasks() {
         if (taskIndex == null) return;
         AggregateSessions.Board board = taskIndex.filter(query, tool, source, followOnly);
+        drawMonitor(board);
         drawFilters(board, supportsOrganize, board.followCount);
         boolean several = computerCount > 1;
         boolean showNeeds = focusState.isEmpty() || "needs".equals(focusState);
@@ -1026,11 +1027,15 @@ final class Workbench {
             if (!folded("opened") && board.opened.size() > TASKS) attention.addView(kit.text("另外 " + (board.opened.size() - TASKS) + " 个可以搜索到，也在对应的项目里。", 12.5f, kit.MUTED), kit.below(8));
         }
         if (!focusState.isEmpty()) {
+            if (attention.getChildCount() == 0 && onlineCount > 0) {
+                String empty = "needs".equals(focusState) ? "没有待处理的任务" : "active".equals(focusState) ? "没有正在运行的任务" : "没有已打开的空闲任务";
+                attention.addView(kit.text(empty, 14, kit.MUTED), kit.below(14));
+            }
             TextView resetFocus = kit.semibold("显示全部任务与历史", 13.5f, kit.accentInk());
             resetFocus.setGravity(Gravity.CENTER);
             resetFocus.setMinHeight(kit.dp(44));
             resetFocus.setBackground(kit.shape(kit.PANEL, kit.cardBorder(), 14));
-            kit.press(resetFocus, () -> { focusState = ""; draw(); });
+            kit.press(resetFocus, () -> { focusState = ""; drawTasks(); });
             attention.addView(resetFocus, kit.below(14));
             return;
         }

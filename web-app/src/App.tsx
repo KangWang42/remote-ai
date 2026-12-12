@@ -1106,7 +1106,7 @@ export function App() {
 
   return (
     <div class={`shell${narrowList ? ' show-list' : ' show-main'}`}>
-      <div class="col-side" style={{ width: `${sideWidth}px` }}>
+      <div class="col-side" style={{ width: `calc(${sideWidth}px + var(--rail-width))` }}>
         <Sidebar
           device={device}
           model={model}
@@ -1279,7 +1279,7 @@ export function App() {
             aria-modal={compact || undefined}
             aria-label={compact ? '变更与文件' : undefined}
             tabIndex={compact ? -1 : undefined}
-            style={{ width: compact ? undefined : `min(${inspWidth}px, 100vw - ${sideWidth + 440}px)` }}
+            style={{ width: compact ? undefined : `min(${inspWidth}px, 100vw - var(--rail-width) - ${sideWidth + 440}px)` }}
             onKeyDown={(e) => {
               if (compact && !e.isComposing && !isEditing(e.target) && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
                 e.preventDefault();

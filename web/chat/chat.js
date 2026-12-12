@@ -572,6 +572,9 @@
     button.className = 'tool-' + (['claude', 'codex', 'agy'].includes(tool) ? tool : 'codex') + (label || pendingSwitch ? ' custom' : '');
     button.setAttribute('aria-label', (TOOLS[tool] || tool) + ' · ' + (label || '默认模型'));
     button.title = label || TOOLS[tool];
+    const model = (pendingSwitch || terminal).model;
+    const name = model && window.RemoteTeamDefaults ? RemoteTeamDefaults.modelLabel(tool, model, modelCatalog) : model;
+    if ($('model-label').textContent !== (name || TOOLS[tool] || tool)) $('model-label').textContent = name || TOOLS[tool] || tool;
     if (paramsDrawn !== tool) { $('params-icon').innerHTML = icon(iconOf(tool), 18); paramsDrawn = tool; }
   }
   function teamUrl(teamId) {
@@ -629,6 +632,31 @@
     if (ref && !reader.selected(ref)) openFile(ref.dataset.path || ref.title);
   });
   $('latest').onclick = () => said.scrollTo({ top: said.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  $('questions').onclick = async () => {
+    const prompts = said.querySelectorAll('.user:not(.going)');
+    if (!prompts.length) return toast('还没有已发送的提问');
+    const { ui } = RemoteSheet;
+    const target = await RemoteSheet.open({ title: '我的提问', build(p) {
+      const list = ui.group();
+      let end = prompts.length;
+      function earlier() {
+        const start = Math.max(0, end - 20);
+        while (end > start) {
+          const node = prompts[--end];
+          const words = (node.querySelector('.words') || node).textContent.trim();
+          list.append(ui.row({ id: 'question-' + end, label: `${end + 1}. ${words.slice(0, 80) || '附件'}`,
+            go: () => p.sheet.close(node) }));
+        }
+        if (end) {
+          const more = ui.row({ label: '更早的提问', go: () => { more.remove(); earlier(); } });
+          list.append(more);
+        }
+      }
+      earlier();
+      p.body.append(list);
+    } }).result;
+    if (target && said.contains(target)) target.scrollIntoView({ block: 'start' });
+  };
 
   // ---- what the bridge gives: the terminal, and the pieces of its output
   let lastSeenAck = '', lastSeenPhase = '';
@@ -756,7 +784,7 @@
   });
   // The picture button, shown where the computer takes pictures with a message and the conversation is in a project.
   let sendingPictures = false, pictureAsked = false;
-  const picker = new RemoteAttach.Picker({ form: $('write'), before: $('box'), base: '../', dir: () => terminal ? terminal.dir : '', toast, changed: () => stands() });
+  const picker = new RemoteAttach.Picker({ form: $('write'), before: $('questions'), base: '../', dir: () => terminal ? terminal.dir : '', toast, changed: () => stands() });
   function canPicture() {
     if (pictureAsked || !terminal) return;
     pictureAsked = true;
