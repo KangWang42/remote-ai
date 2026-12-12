@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tools"))
 from made_up import Homes          # noqa: E402
+from skin_colors import check_skin_colors  # noqa: E402
 import readme_pictures as pictures  # noqa: E402
 
 PASSWORD = "console-1234"
@@ -146,6 +147,15 @@ def main():
             assert home_geom["stripes"] == 0, ("no left accent stripes on rows/cards", home_geom)
             assert value("document.querySelectorAll('.home-hub .hub-tile').length") >= 3, "overview task hub shows teams, schedules and chains"
             until("!document.querySelector('.home-hub').innerText.includes('读取中')", "loaded workspace counts")
+            check_skin_colors(value, [
+                (".side-nav", "backgroundColor", "panel"),
+                (".nav-item.on", "backgroundColor", "accent-soft"),
+                (".nav-item.on", "color", "accent-ink"),
+                (".resume-thread", "backgroundColor", "panel"),
+                (".resume-info strong", "color", "ink"),
+                (".resume-info span", "color", "muted"),
+                (".resume-go", "color", "accent-ink"),
+            ])
             browser.picture(out / "list.png")
             # The hover checkbox must never replace the tool badge or move the title.
             for row in (".home-card", ".home-list-row"):

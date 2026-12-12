@@ -638,7 +638,7 @@ html[data-theme="dark"] .tool-mark { background: var(--tb-dbg); color: var(--tb-
 .side-nav {
   position: absolute; inset: 0 auto 0 0; width: var(--rail-width); overflow: auto;
   display: flex; flex-direction: column; gap: 10px; padding: 14px 6px;
-  background: #172440; color: #ced9f0;
+  background: var(--panel); color: var(--muted); border-right: 1px solid var(--divider);
 }
 .nav-item {
   position: relative; flex: none; min-width: 0; border: 0; border-radius: 12px; cursor: pointer;
@@ -646,9 +646,8 @@ html[data-theme="dark"] .tool-mark { background: var(--tb-dbg); color: var(--tb-
   background: transparent; color: inherit; font-size: 12px; font-weight: 550; height: 72px; padding: 0;
 }
 .nav-item > svg { width: 21px; height: 21px; }
-.nav-item:hover { background: #24365a; color: white; }
-.nav-item.on { background: #304771; color: #fff; }
-.nav-item:focus-visible { outline-color: #fff; }
+.nav-item:hover { background: var(--raised); color: var(--ink); }
+.nav-item.on { background: var(--accent-soft); color: var(--accent-ink); }
 .nav-label { white-space: nowrap; }
 .nav-item .nav-badge { position: absolute; top: 2px; right: 1px; }
 .nav-badge {
@@ -1330,16 +1329,16 @@ html[data-theme="dark"] .quota-bar:not(.high):not(.elevated) span { background: 
 
 /* Next conversation and task inbox */
 .resume-thread {
-  display: flex; align-items: center; gap: 16px; text-align: left; border: none; border-radius: 16px;
-  background: #1d3156; color: white; padding: 20px 22px; cursor: pointer;
+  display: flex; align-items: center; gap: 16px; text-align: left; border: 1px solid var(--card-border); border-radius: 16px;
+  background: var(--panel); color: var(--ink); padding: 20px 22px; cursor: pointer;
 }
-.resume-thread:hover { background: #253e6b; }
-.resume-icon { display: grid; place-items: center; flex: none; width: 46px; height: 46px; color: #a9f1e3; background: #32496e; border-radius: 12px; }
+.resume-thread:hover { border-color: var(--accent); }
+.resume-icon { display: grid; place-items: center; flex: none; width: 46px; height: 46px; color: var(--accent-ink); background: var(--accent-soft); border-radius: 12px; }
 .resume-info { min-width: 0; display: grid; gap: 3px; }
 .resume-info > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.resume-info span { color: #ced9f0; font-size: 13px; }
+.resume-info span { color: var(--muted); font-size: 13px; }
 .resume-info strong { font-size: 19px; font-weight: 650; }
-.resume-go { flex: none; margin-left: auto; color: #a9f1e3; font-weight: 600; }
+.resume-go { flex: none; margin-left: auto; color: var(--accent-ink); font-weight: 600; }
 
 .home { overflow-y: auto; overscroll-behavior: contain; container-type: inline-size; }
 .home-inner {
@@ -1868,6 +1867,7 @@ html[data-skin="pond"] .pond-toggle {
   .shell { --rail-width: 0px; }
   .side-nav {
     position: static; order: 1; flex-direction: row; flex: none; width: 100%; gap: 2px;
+    border-right: none; border-top: 1px solid var(--divider);
     padding: 5px 4px max(5px, env(safe-area-inset-bottom));
   }
   .nav-item { flex: 1; height: 54px; gap: 3px; }

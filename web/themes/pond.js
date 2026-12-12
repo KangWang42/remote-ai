@@ -66,7 +66,9 @@ export class PondTheme {
       this.active = !document.hidden;
       document.body.prepend(this.background);
       const header = document.querySelector('main header, header');
-      if (header) header.insertBefore(this.button, header.querySelector('#menu'));
+      const menu = header?.querySelector('#menu');
+      if (menu) menu.before(this.button);
+      else header?.append(this.button);
       this.reduced.addEventListener('change', this.onState);
       this.forced.addEventListener('change', this.onState);
       document.addEventListener('visibilitychange', this.onState);

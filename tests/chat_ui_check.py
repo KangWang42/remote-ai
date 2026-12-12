@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from ws_client import Socket        # noqa: E402
+from skin_colors import check_skin_colors  # noqa: E402
 
 SESSION = "0199cccc-dddd-7eee-8fff-000000000001"
 PROJECT = "D:\\work\\web-shop"
@@ -339,8 +340,23 @@ def main():
             listed = json.loads(http_get(port, "/api/terminal", phone.cookie))
             entry = next(t for t in listed["terminals"] if t["id"] == terminal)
             assert entry["phase"] == "confirm" and entry["asks"] == ["Edit", "src/cart/formatPrice.js"] and entry["form"] == "chat", entry
+            check_skin_colors(value, [
+                ("header", "backgroundColor", "chat-bg"),
+                ("#title", "color", "ink"),
+                ("#where-text", "color", "muted"),
+                ("#dot.on", "backgroundColor", "good-dot"),
+                ("#back", "color", "ink"),
+                ("#find-open", "color", "ink"),
+                ("#files", "color", "ink"),
+                ("#menu", "color", "ink"),
+            ])
             picture("chat-ask.png")
             assert find('differs in 3') == '1/1'
+            check_skin_colors(value, [
+                ("header.finding", "backgroundColor", "chat-bg"),
+                ("#find-close", "color", "ink"),
+                (".find-field", "backgroundColor", "chat-composer-bg"),
+            ])
             assert value("document.activeElement.id === 'find-query' && !document.querySelector('.step[data-found] pre').hidden")
             picture('chat-find-output.png')
             ask("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13)
