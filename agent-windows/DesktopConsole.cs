@@ -73,9 +73,14 @@ internal sealed class DesktopConsole : Form {
     readonly Action<string> onSkinChanged;
     readonly Action<Rectangle, FormWindowState> saveBounds;
     readonly Label loadingLabel;
+    readonly Timer trayTimer = new Timer { Interval = 120000 };
     WebView2 webView;
     bool initialized;
     bool initializing;
+    bool pageReady;
+    bool background;
+    int visibilityRevision;
+    string restoreTerminal = "";
     bool forceClose;
     FormWindowState lastWindowState = FormWindowState.Normal;
     string currentOrigin = "";
@@ -152,22 +157,24 @@ internal sealed class DesktopConsole : Form {
         };
         Controls.Add(loadingLabel);
 
-        webView = new WebView2 {
-            Dock = DockStyle.Fill,
-            Visible = false,
-            DefaultBackgroundColor = Theme.Bg
+        trayTimer.Tick += (s, e) => {
+            trayTimer.Stop();
+            if (!Visible) RestPage(true);
         };
-        Controls.Add(webView);
-
+        Disposed += (s, e) => trayTimer.Dispose();
+        VisibleChanged += (s, e) => UpdatePageVisibility();
         FormClosing += (s, e) => {
             PersistWindowGeometry();
             if (!forceClose && e.CloseReason == CloseReason.UserClosing) {
                 e.Cancel = true;
+                // Once the parent is hidden, WinForms can skip the child's visibility notification.
+                if (webView != null) webView.Visible = false;
                 Hide();
             }
         };
         ResizeEnd += (s, e) => PersistWindowGeometry();
         SizeChanged += (s, e) => {
+            if ((WindowState == FormWindowState.Minimized) != background && Visible) UpdatePageVisibility();
             if (IsDisposed || WindowState == FormWindowState.Minimized) return;
             if (WindowState != lastWindowState) {
                 lastWindowState = WindowState;
@@ -187,8 +194,83 @@ internal sealed class DesktopConsole : Form {
                 if (!IsDisposed && webView != null && !webView.IsDisposed) webView.Bounds = ClientRectangle;
             }));
         };
-        // Start initializing WebView2 immediately when the window is created so first paint is instant.
-        Shown += async (s, e) => { await EnsureInitializedAsync(); };
+    }
+
+    void CreateWebView() {
+        webView = new WebView2 {
+            Dock = DockStyle.Fill,
+            Visible = false,
+            DefaultBackgroundColor = Theme.Bg
+        };
+        Controls.Add(webView);
+    }
+
+    void PageReady(WebView2 view) {
+        if (view != webView || IsDisposed || pageReady) return;
+        pageReady = true;
+        view.Bounds = ClientRectangle;
+        loadingLabel.Visible = false;
+        UpdatePageVisibility();
+    }
+
+    void UpdatePageVisibility() {
+        if (forceClose || IsDisposed || !pageReady || webView == null) return;
+        visibilityRevision++;
+        trayTimer.Stop();
+        bool wasBackground = background;
+        background = !Visible || WindowState == FormWindowState.Minimized;
+        // WinForms does not hide child windows on minimize. Showing WebView2 also resumes it.
+        webView.Visible = !background;
+        if (!background) {
+            if (wasBackground) NotifyRefresh();
+            return;
+        }
+        if (!Visible) trayTimer.Start();
+        RestPage(false);
+    }
+
+    async void RestPage(bool release) {
+        int revision = visibilityRevision;
+        var view = webView;
+        try {
+            // Let the visibility change reach the controller and skip brief task switches.
+            if (!release) await Task.Delay(750);
+            if (revision != visibilityRevision || view != webView || IsDisposed || !background) return;
+            var core = view.CoreWebView2;
+            if (core.IsSuspended) {
+                if (!release) return;
+                core.Resume(); // Recheck the live page before discarding any state.
+            }
+            string state = await core.ExecuteScriptAsync("window.RemoteAiConsoleIdle?.()");
+            if (revision != visibilityRevision || view != webView || IsDisposed || !background) return;
+            bool home = state == "\"home\"";
+            bool thread = System.Text.RegularExpressions.Regex.IsMatch(state ?? "", "^\"[0-9a-f]{32}\"$");
+            // Unknown pages and pages with work in flight must keep running.
+            if (!home && !thread && state != "\"keep\"") {
+                if (release && !Visible && state == "\"busy\"") trayTimer.Start();
+                return;
+            }
+            if (release && !Visible && (home || thread)) {
+                restoreTerminal = thread ? state.Substring(1, 32) : "";
+                pageReady = initialized = background = false;
+                pendingUrl = "";
+                webView = null;
+                view.Dispose();
+                loadingLabel.Text = "正在打开 Remote AI 总控台…";
+                loadingLabel.Visible = true;
+                return;
+            }
+            await core.TrySuspendAsync();
+            if (view == webView && !IsDisposed && !background && core.IsSuspended) core.Resume();
+        } catch (COMException) {
+            // Suspension is best effort and can race a native window restore.
+        } catch (ArgumentException) {
+            // A visible controller rejects TrySuspendAsync.
+        } catch (InvalidOperationException) {
+            // The window may have closed during the async request.
+        } catch (NotImplementedException) {
+            // Older installed WebView2 runtimes still benefit from hiding the control.
+        }
     }
 
     protected override void OnHandleCreated(EventArgs e) {
@@ -305,12 +387,12 @@ internal sealed class DesktopConsole : Form {
     }
 
     internal async void NotifyRefresh() {
-        if (!initialized || webView == null || webView.CoreWebView2 == null || IsDisposed) return;
+        if (background || !initialized || webView == null || webView.CoreWebView2 == null || IsDisposed) return;
         try { await webView.ExecuteScriptAsync("window.RemoteAiConsoleRefresh && window.RemoteAiConsoleRefresh();"); } catch { }
     }
 
     internal async void ShowToast(string text, bool bad = false) {
-        if (!initialized || webView == null || webView.CoreWebView2 == null || IsDisposed || String.IsNullOrEmpty(text)) return;
+        if (background || !initialized || webView == null || webView.CoreWebView2 == null || IsDisposed || String.IsNullOrEmpty(text)) return;
         try {
             string js = "window.RemoteAiConsoleToast && window.RemoteAiConsoleToast(" + JsQuote(text) + "," + (bad ? "true" : "false") + ");";
             await webView.ExecuteScriptAsync(js);
@@ -328,6 +410,8 @@ internal sealed class DesktopConsole : Form {
 
     internal void ForceClose() {
         forceClose = true;
+        trayTimer.Stop();
+        visibilityRevision++;
         PersistWindowGeometry();
         try {
             if (webView != null) { webView.Dispose(); webView = null; }
@@ -337,7 +421,14 @@ internal sealed class DesktopConsole : Form {
 
     internal async void NavigateTo(string origin, string ticket, string openId = "", string tab = "", string skin = "") {
         string cleanOrigin = (origin ?? "").TrimEnd('/');
-        if (cleanOrigin.Length == 0) return;
+        if (cleanOrigin.Length == 0 || forceClose || IsDisposed) return;
+        if (webView == null) {
+            if (String.IsNullOrEmpty(openId) && String.IsNullOrEmpty(tab)
+                    && String.Equals(currentOrigin, cleanOrigin, StringComparison.OrdinalIgnoreCase))
+                openId = restoreTerminal;
+            restoreTerminal = "";
+            CreateWebView();
+        }
 
         // If already loaded on the desktop console of the same origin, jump directly in-place without reloading.
         // If WebView2 ever navigated away from /console/, force a reload back into /console/.
@@ -387,7 +478,8 @@ internal sealed class DesktopConsole : Form {
             await webView.EnsureCoreWebView2Async(env);
             if (IsDisposed || webView == null || webView.CoreWebView2 == null) return;
 
-            var core = webView.CoreWebView2;
+            var view = webView;
+            var core = view.CoreWebView2;
             core.Settings.AreDevToolsEnabled = Environment.GetEnvironmentVariable("REMOTECLI_DEVTOOLS") == "1";
             core.Settings.AreDefaultContextMenusEnabled = true;
             core.Settings.IsStatusBarEnabled = false;
@@ -417,14 +509,7 @@ internal sealed class DesktopConsole : Form {
                 }
             };
 
-            core.NavigationCompleted += (s, args) => {
-                if (IsDisposed) return;
-                if (webView != null) {
-                    webView.Bounds = ClientRectangle;
-                    webView.Visible = true;
-                }
-                if (loadingLabel != null) loadingLabel.Visible = false;
-            };
+            core.NavigationCompleted += (s, args) => PageReady(view);
 
             core.NewWindowRequested += (s, args) => {
                 args.Handled = true;
@@ -438,11 +523,7 @@ internal sealed class DesktopConsole : Form {
                 try {
                     string msg = args.TryGetWebMessageAsString() ?? "";
                     if (msg == "page-painted") {
-                        BeginInvoke(new Action(() => {
-                            if (IsDisposed) return;
-                            if (webView != null) { webView.Bounds = ClientRectangle; webView.Visible = true; }
-                            if (loadingLabel != null) loadingLabel.Visible = false;
-                        }));
+                        BeginInvoke(new Action(() => PageReady(view)));
                     } else if (msg == "open-classic") BeginInvoke(new Action(openClassic));
                     else if (msg == "open-settings") BeginInvoke(new Action(openSettings));
                     else if (msg == "check-update") BeginInvoke(new Action(checkUpdate));

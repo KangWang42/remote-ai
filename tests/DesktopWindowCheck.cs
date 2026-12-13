@@ -65,6 +65,7 @@ static class DesktopWindowCheck {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         string mode = args.Length > 0 ? args[0] : "hidden";
+        if (mode == "idle") return DesktopIdleCheck.Run(args[1], args[2]);
         if (mode == "console") return RunCase(true, false);
         return RunCase(false, true);
     }

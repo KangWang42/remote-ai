@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as act from './runtime/actions';
 import { bootstrapAuthFromHash, checkSession, fetchOverview, loginWithPassword, markTerminalsSeen, postDesktopMessage, terminalOp } from './runtime/api';
 import { chatOutbox } from './runtime/chatOutbox';
@@ -788,6 +788,22 @@ export function App() {
   useEffect(() => {
     if (signedIn !== null) notifyShellPagePainted();
   }, [signedIn]);
+
+  // The desktop host can suspend a retained page, but can only rebuild the overview or a live chat.
+  // Read child state and the whole outbox at probe time, including the second pane and other threads.
+  useLayoutEffect(() => {
+    (window as any).RemoteAiConsoleIdle = () => {
+      if (!signedIn || !connected || adding || endingBatch || document.querySelector('[data-console-idle="busy"]') ||
+          chatOutbox.items.some((item) => item.state === 'waiting' || item.state === 'sending')) return 'busy';
+      if (chatOutbox.items.length || split || termOpen || drawer || browse || inspectorTab !== 'changes' ||
+          menu || sideSelect || Object.keys(picked).length || modalOpen() ||
+          document.querySelector('iframe, [data-console-idle="keep"]')) return 'keep';
+      if (center.kind === 'home' && homeView === 'all') return 'home';
+      const id = current?.terminal?.id;
+      return current?.runtime === 'chat' && id && /^[a-f0-9]{32}$/.test(id) ? id : 'keep';
+    };
+    return () => { delete (window as any).RemoteAiConsoleIdle; };
+  });
 
   useEffect(() => {
     return registerSwapSafetyProbe(() => {

@@ -604,7 +604,7 @@ export function Home({
   if (!device) return <div class="boot" role="status">正在读取对话…</div>;
 
   return (
-    <main ref={home} class="home">
+    <main ref={home} class="home" data-console-idle={pickingActive ? 'keep' : undefined}>
       <div class="home-inner">
         {empty ? (
           <div class="welcome">

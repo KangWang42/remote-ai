@@ -103,11 +103,13 @@ def main():
 
             # ---- the list: conversations by project, each once; today badges and sidebar filters
             browser.open(origin + "/console/#p=" + PASSWORD, "document.querySelectorAll('.proj .th-row').length === 3", "the console's list", **WIDE)
+            assert value("RemoteAiConsoleIdle()") == "home"
             assert sorted(value(titles)) == sorted(["整理周报", "补充单元测试", "结算页金额多一位小数"]), value(titles)
             assert value("document.querySelectorAll('.proj-name').length") == 2
             assert value("document.querySelectorAll('.sidebar .th-row').length") == 3
             press(".side-filters button", "待处理")
             until("document.querySelector('.side-empty')?.textContent.includes('没有待处理') && !document.querySelector('.th-row')", "empty attention filter")
+            assert value("RemoteAiConsoleIdle()") == "keep"
             press(".side-filters button", "待处理")
             until("document.querySelectorAll('.proj .th-row').length === 3", "toggle off attention filter")
             assert value("Array.from(document.querySelectorAll('.proj .th-row')).filter(n => n.querySelector('.rec-tag')).map(n => n.querySelector('.th-title').textContent).sort()") == sorted(["补充单元测试", "结算页金额多一位小数"])
@@ -183,6 +185,7 @@ def main():
             # Multi-select batch mode right in Overview
             press(".home-head-acts button", "多选")
             until("!!document.querySelector('.home-batch-bar')", "overview batch selection bar")
+            assert value("RemoteAiConsoleIdle()") == "keep"
             value("document.querySelectorAll('.home-grid .home-card')[0].click()")
             value("document.querySelectorAll('.home-grid .home-card')[1].click()")
             until("document.querySelector('.batch-count')?.textContent === '已选 2 个对话' && document.querySelectorAll('.home-card.is-picked .hc-check.on').length === 2", "two overview cards selected")
@@ -239,6 +242,7 @@ def main():
                 }""")
             value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes('结算页')).click()")
             until("document.querySelectorAll('.tl-item').length === 3 && !!document.querySelector('.thought-card')", "its saved messages with thought")
+            assert value("RemoteAiConsoleIdle()") == "keep", "history has no live terminal to restore"
             value("document.querySelector('[aria-label=快捷命令]').click()")
             until("!!document.querySelector('.composer-ac-item') && document.querySelector('.composer textarea').value === '/'", "command picker")
             value("document.querySelector('.composer textarea').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))")
@@ -288,6 +292,7 @@ def main():
             assert value(titles).count("结算页金额多一位小数") == 1, value(titles)
             chats = [t for t in listed() if t[2] == SAVED]
             assert len(chats) == 1 and chats[0][1] == "chat", chats
+            until("RemoteAiConsoleIdle() === " + q(chats[0][0]), "active chat has a restore target")
             # With a conversation open, no overview item needs to be selected.
             check_skin_colors(value, [
                 (".side-nav", "backgroundColor", "panel"),
@@ -312,6 +317,7 @@ def main():
               input.files = transfer.files; input.dispatchEvent(new Event('change', {bubbles: true}));
             })()""")
             until("document.querySelector('.pic-chip')?.textContent.includes('会议记录.txt')", "document attached in the desktop composer")
+            until("RemoteAiConsoleIdle() === 'keep'", "retain attached file")
             uploaded, = (shop / ".remote-ai" / "attachments").glob("*-会议记录.txt")
             assert uploaded.read_bytes() == b"sample"
             value("document.querySelector('.pic-chip button').click()")
@@ -353,6 +359,7 @@ def main():
             until("document.querySelectorAll('.pending-list li').length === 2", "removed mistaken pending message")
             value("Array.from(document.querySelectorAll('.proj .th-row')).find(n=>n.textContent.includes('补充单元测试')).click()")
             until("document.querySelector('.head-title')?.textContent === '补充单元测试' && !document.querySelector('.pending-panel')", "another conversation has its own status")
+            assert value("RemoteAiConsoleIdle()") == "busy", "a queue in another thread must keep running"
             value("Array.from(document.querySelectorAll('.proj .th-row')).find(n=>n.textContent.includes('结算页')).click()")
             until("document.querySelectorAll('.pending-list li').length === 2 && document.querySelector('.pending-panel')?.textContent.includes('随后检查第二项') && document.querySelector('.pending-panel')?.textContent.includes('顺便核对第三项') && !!document.querySelector('[role=timer]')", "pending batch and timer restored")
             browser.picture(out / "pending.png")
@@ -372,6 +379,7 @@ def main():
             until("!!document.querySelector('.pending-group.is-paused') && Array.from(document.querySelectorAll('.tl-item')).some(n => n.textContent.includes('先改这个紧急项'))", "stopped and ran new instruction while pausing old queue")
             press(".ask-card button", "允许")
             until("document.querySelector('.run-status')?.textContent === '等待消息' && !document.querySelector('[role=timer]')", "finished emergency instruction")
+            assert value("RemoteAiConsoleIdle()") == "keep", "paused messages survive tray close"
             press(".pending-group.is-paused button", "清空")
             until("!document.querySelector('.pending-panel')", "cleared paused queue")
 

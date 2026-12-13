@@ -402,7 +402,9 @@ export function ThreadView(p: Props) {
   };
 
   return (
-    <main ref={owner} class="thread" data-focus-region="thread">
+    <main ref={owner} class="thread" data-focus-region="thread"
+      data-console-idle={switching || restarting || stoppingNow || flushingNow ? 'busy'
+        : editingPending || pendingSwitch || searching || outlineOpen || activityLevel !== 'all' || workerDockOpen ? 'keep' : undefined}>
       <header class={`thread-head${toolsOpen ? ' tools-open' : ' tools-closed'}`}>
         <div class="head-main">
           {p.onBackToList && (

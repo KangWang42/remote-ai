@@ -333,6 +333,7 @@ export function Composer(p: Props) {
   return (
     <form
       class="composer"
+      data-console-idle={uploading || sending ? 'busy' : hasDraft || stashed ? 'keep' : undefined}
       onSubmit={(e) => {
         e.preventDefault();
         send();

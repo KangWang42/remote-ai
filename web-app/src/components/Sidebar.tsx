@@ -617,7 +617,7 @@ export function Sidebar(p: Props) {
             : '项目';
 
   return (
-    <aside class="sidebar" data-focus-region="sidebar">
+    <aside class="sidebar" data-focus-region="sidebar" data-console-idle={query || filter !== 'all' ? 'keep' : undefined}>
       <nav class="side-nav" aria-label="工作区导航">
         <button
           type="button"

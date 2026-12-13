@@ -149,7 +149,7 @@ export function ChangesPanel({ project, worktree: given, openFile, refreshNonce 
     });
 
   return (
-    <div class="changes">
+    <div class="changes" data-console-idle={busy ? 'busy' : message || menu || Object.values(chosen).includes(false) ? 'keep' : undefined}>
       <div class="changes-head">
         <div class="changes-where">
           {worktrees.length > 0 ? (

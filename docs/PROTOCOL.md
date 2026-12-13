@@ -1700,3 +1700,16 @@ Public relay spaces (`/c/<20-hex>/`) and optional self-hosted relays support end
 - `POST /api/git` (and WS RPC `review.*`) adds `review_notes_list`, `review_note_upsert`, `review_note_mark_sent`, and `review_note_delete` scoped by `(project, worktree)` so line/range/whole-file diff and Markdown annotations survive file switches and sync across devices. Editing a sent note clears `sentAt`.
 - Standalone PTY bridge hosts (`agent-linux/pty_host.py`, `remoted/crates/pty-host`) speak `pty-bridge-v1` (`8B` header `[u32be length][u16be opcode][u16be flags]`) with a bounded `4 MiB` UTF-8-safe circular replay buffer, monotonic `CMD_FENCED_WRITE` input barriers, and `CMD_HANDOVER` zero-downtime controller swaps so daemon restarts preserve live PTYs.
 - Native shells (Android, iOS, Windows WebView2) inject `window.RemoteCliShellDescriptor` with declarative `grants` (`native.clipboard`, `native.haptics`, `native.speech.dictation`, `native.fold.hinge`, `native.terminal.keyrail`, etc.) and coordinate double-rAF first-paint splash dismissal (`RemoteCliNative.pagePainted`) plus safe hot-swap gating (`window.RemoteAiConsoleSwapSafe`).
+
+### Windows desktop console lifecycle
+
+Windows hides the WebView2 control on minimize or close to tray. After 750 ms in the background it calls the page's synchronous `window.RemoteAiConsoleIdle()` function. The return value covers both panes and the entire outgoing message queue.
+
+| Return value | Host action |
+| --- | --- |
+| `busy` | Keep the page running during sign-in, upload, sending or queued delivery. |
+| `keep` | Allow suspension but retain the page, including drafts, attachments and other temporary state. |
+| `home` | Allow suspension and restore the overview after disposal. |
+| A terminal ID matching `^[0-9a-f]{32}$` | Allow suspension and restore that live chat after disposal. |
+
+Only closing to the tray starts the two-minute disposal timer. At the deadline the host resumes a suspended page and checks again. It disposes the control only for `home` or a terminal ID, and schedules another check in two minutes for `busy`. A missing function or an unknown result leaves the page running. Bringing the window back cancels pending disposal and refreshes a retained page. A disposed page opens with a fresh login ticket. The saved terminal ID applies only to the same origin when no explicit destination was requested.

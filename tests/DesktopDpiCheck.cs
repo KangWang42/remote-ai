@@ -73,17 +73,19 @@ static class DesktopDpiCheck {
         }
     }
 
-    static int CheckDesktopConsole(string profileDir) {
+    static int CheckDesktopConsole(string profileDir, string origin) {
         var form = new DesktopConsole(profileDir, Rectangle.Empty, FormWindowState.Normal, null, null, null, null, null, null, null);
         int result = 1;
         form.ShowInTaskbar = false;
         form.Opacity = 0;
         form.Shown += async (s, e) => {
             try {
+                Assert(!form.Controls.OfType<WebView2>().Any(), "WebView2 started before first navigation");
+                form.NavigateTo(origin, "");
                 var web = form.Controls.OfType<WebView2>().Single();
-                for (int i = 0; web.CoreWebView2 == null && i < 100; i++) await Task.Delay(100);
-                Assert(web.CoreWebView2 != null, "WebView2 did not start");
-                web.CoreWebView2.NavigateToString("<html><body style='margin:0'>Remote AI DPI test</body></html>");
+                for (int i = 0; !web.Visible && i < 100; i++) await Task.Delay(100);
+                Assert(web.CoreWebView2 != null && web.Visible, "WebView2 did not become visible");
+                Assert(await web.ExecuteScriptAsync("document.title") == "\"DPI test\"", "Missing DPI test page");
                 var screens = Screen.AllScreens;
                 foreach (var screen in screens.Concat(screens.Take(1))) {
                     uint monDpiX, monDpiY;
@@ -179,7 +181,7 @@ static class DesktopDpiCheck {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         if (args.Length > 0 && args[0] == "--app") return CheckClassicApp();
-        return CheckDesktopConsole(args[0]);
+        return CheckDesktopConsole(args[0], args[1]);
     }
 }
 }

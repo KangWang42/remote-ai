@@ -4,6 +4,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from agent_build import AGENT, COMPILER, REFERENCES, ROOT
@@ -46,7 +49,18 @@ def main():
         ], check=True)
 
         # 1. DesktopConsole + WebView2 across all connected monitors
-        subprocess.run([str(exe), str(out / "profile")], check=True, timeout=45)
+        web = out / "web"
+        (web / "console").mkdir(parents=True)
+        (web / "console/index.html").write_text(
+            "<title>DPI test</title><link rel='icon' href='data:,'><body style='margin:0'>Remote AI DPI test</body>",
+            encoding="utf-8",
+        )
+        with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=web)) as srv:
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                subprocess.run([str(exe), str(out / "profile"), f"http://127.0.0.1:{srv.server_port}"], check=True, timeout=45)
+            finally:
+                srv.shutdown()
 
         # 2. Classic App across native DPI, multi-monitor transitions, and 175% scaling
         data = out / "data"

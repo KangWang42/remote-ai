@@ -95,6 +95,7 @@ public sealed partial class App : Form {
     static string ComputerName = Environment.MachineName;
     readonly NotifyIcon tray = new NotifyIcon();
     DesktopConsole desktopConsole;
+    int consoleOpenRequest;
     bool consoleAutoOpened;
     bool startHidden, autoShowConsoleOnStart, runtimeStarted;
     bool quitting, hinted, updating;
@@ -944,6 +945,7 @@ public sealed partial class App : Form {
             return;
         }
         var console = EnsureDesktopConsoleVisible();
+        int request = ++consoleOpenRequest;
         if (origin.Length == 0 || secret.Length == 0) {
             console.SetStatusText("正在启动本机服务，稍后自动进入总控台…");
             return;
@@ -953,12 +955,13 @@ public sealed partial class App : Form {
                 string token = Convert.ToString(Ask(origin + "/api/login", new Dictionary<string, object> { { "password", secret } }, "")["token"]);
                 string ticket = Convert.ToString(Ask(origin + "/api/ticket", new Dictionary<string, object>(), token)["ticket"]);
                 BeginInvoke(new Action(() => {
-                    if (quitting) return;
-                    EnsureDesktopConsoleVisible().NavigateTo(origin, ticket, openId, tab, Convert.ToString(config["Skin"]));
+                    if (quitting || request != consoleOpenRequest || console.IsDisposed || !console.Visible) return;
+                    console.NavigateTo(origin, ticket, openId, tab, Convert.ToString(config["Skin"]));
                 }));
             } catch (Exception error) {
                 BeginInvoke(new Action(() => {
-                    if (desktopConsole != null && !desktopConsole.IsDisposed) desktopConsole.SetStatusText("桌面总控台没有打开：" + error.Message);
+                    if (quitting || request != consoleOpenRequest || console.IsDisposed || !console.Visible) return;
+                    console.SetStatusText("桌面总控台没有打开：" + error.Message);
                     Toast("桌面总控台没有打开：" + error.Message);
                 }));
             }
