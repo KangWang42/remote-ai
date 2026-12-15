@@ -169,6 +169,14 @@ def main():
                     browser.picture(out / (page.split('/')[0] + "-%d.png" % width))
                     value("document.querySelector('.pond-toggle').click()")
                     report.append({"page": page.split('/')[0], "width": width, **geometry})
+                    paint = "TerminalUI.setSkin" if page.startswith("terminal") else "RemoteCliPaint"
+                    value(f"{paint}('pixel')")
+                    until("getComputedStyle(document.documentElement).getPropertyValue('--px-face').includes('Valley')", "pixel stylesheet")
+                    value("document.fonts.ready.then(()=>true)")
+                    assert value("!document.querySelector('.pond-background') && Math.max(document.body.scrollWidth,document.documentElement.scrollWidth)<=innerWidth")
+                    browser.picture(out / ("pixel-" + page.split('/')[0] + "-%d.png" % width))
+                    value(f"{paint}('pond')")
+                    until("document.querySelector('.pond-fish')?.naturalWidth > 0", "return from pixel")
                     if page.startswith("terminal"):
                         value("document.querySelector('[data-key=tab]').click()")
                         for _ in range(40):
@@ -238,6 +246,17 @@ def main():
             # Palette contrast, including the maximum possible white pond pixel at .42 opacity behind terminal .4 tint.
             contrast = value("(() => {const p=RemoteCliSkins.pond;const rgb=h=>h.slice(1).match(/../g).map(v=>parseInt(v,16));const lum=c=>c.map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);const ratio=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);const bg=rgb(p.t.background);return {text:ratio(rgb(p.t.foreground),bg.map(v=>v+(255-v)*.42*.6)),muted:ratio(rgb(p.muted),rgb(p.raised)),button:ratio(rgb(p.onAccent),rgb(p.accent))}})()")
             assert min(contrast.values()) >= 4.5, contrast
+            pixel = value("RemoteCliSkins.pixel")
+            def luminance(color):
+                channels = [v / 255 for v in bytes.fromhex(color[1:])]
+                return sum(weight * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4)
+                           for c, weight in zip(channels, (.2126, .7152, .0722)))
+            for name in ("foreground", "green", "red", "yellow", "muted", "accent"):
+                ink = pixel.get(name) or pixel["t"][name]
+                backdrop = pixel["raised"] if name == "muted" else pixel["panel"]
+                ratio = (luminance(backdrop) + .05) / (luminance(ink) + .05)
+                assert ratio >= 4.5, (name, ratio)
+                contrast["pixel-" + name] = ratio
             assert not browser.problems, browser.problems
             if bundled:
                 assert {'terminal/skins.js', 'terminal/index.html', 'themes/pond.js', 'themes/assets/koi-amber.png', 'themes/assets/koi-pearl.png', 'chat/index.html'} <= browser.intercepted, browser.intercepted

@@ -8,7 +8,7 @@ const context = { window: {}, URL, document: { currentScript: { src: 'https://lo
 vm.runInNewContext(fs.readFileSync(path.join(root, 'web/terminal/skins.js'), 'utf8'), context);
 const skins = context.window.RemoteCliSkins;
 // Keep Android's existing picker order and its light/default fallback indexes stable.
-const names = ['night', 'slate', 'pine', 'dusk', 'paper', 'dawn', 'pond'];
+const names = ['night', 'slate', 'pine', 'dusk', 'paper', 'dawn', 'pond', 'pixel'];
 if (names.length !== Object.keys(skins).length || names.some(name => !skins[name])) throw new Error('Update the Android theme order for the changed palette catalog');
 const colors = names.map(name => {
   const s = skins[name];

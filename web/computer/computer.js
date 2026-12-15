@@ -77,7 +77,7 @@
       const s = skins[key], preview = el('i');
       preview.style.background = 'linear-gradient(135deg, ' + ((s.chat && s.chat.bg) || s.bg) + ' 52%, ' + s.t.background + ' 52%)';
       [[(s.chat && s.chat.userBg) || s.accentSoft, 22], [s.accent, 30], [s.t.green, 16], [s.t.yellow, 24], [s.t.red, 14]].forEach(([colour, height]) => { const bar = el('span'); bar.style.background = colour; bar.style.height = height + 'px'; preview.append(bar); });
-      const button = el('button', { type: 'button', onclick: () => { keep('skin', key); paint(); mark(); } }, preview, s.name + (s.light ? ' · 明亮' : ''));
+      const button = el('button', { type: 'button', onclick: () => { keep('skin', key); paint(); mark(); } }, preview, s.name + (s.light && key !== 'pixel' ? ' · 明亮' : ''));
       button.dataset.key = key; $('skins').append(button);
     });
     Object.keys(TEXT).forEach(key => { const button = el('button', { type: 'button', textContent: TEXT[key][0], onclick: () => { keep('text', key); paint(); mark(); } }); button.dataset.key = key; $('sizes').append(button); });

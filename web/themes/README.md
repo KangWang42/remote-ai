@@ -1,4 +1,12 @@
-# 锦鲤池塘主题
+# 界面主题
+
+## 像素山谷
+
+在总控台设置里选择「像素山谷」后，`terminal/skins.js` 加载 `pixel.css`。样式仅在 `data-skin="pixel"` 时生效。主题沿用探针代理管理界面的白芥猫、山谷和导航图标。标题使用本地 Station UI 字体，许可见 `assets/station-font-license.txt`。对话正文、代码和终端保留原字体。窄屏工作台隐藏宽幅插画，为操作按钮和标题留出空间。
+
+修改配色后运行 `node tools/sync_palettes.js` 同步 Android 配色。用 `python tests/console_scale_check.py <chrome.exe> <输出目录>` 检查主题切换与工作台布局，用 `python tests/pond_ui_check.py <chrome.exe> <输出目录> <APK>` 检查打包后的对话、终端和电脑页面。
+
+## 锦鲤池塘
 
 `terminal/skins.js` 是页面配色与主题选择的入口。只有选择 `pond` 时才加载 `pond.js` 和本地资源；普通主题不启动背景绘制。Android 原生列表使用 `Kit.java` 的对应配色，对话、终端和电脑提供的内嵌页面显示池塘。
 

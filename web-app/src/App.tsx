@@ -50,7 +50,7 @@ type Center =
   | { kind: 'diff'; target: DiffTarget }
   | { kind: 'file'; target: FilePreviewTarget };
 
-const SKINS = new Set(['auto', 'paper', 'dawn', 'night', 'slate', 'pine', 'dusk', 'pond']);
+const SKINS = new Set(['auto', 'paper', 'dawn', 'night', 'slate', 'pine', 'dusk', 'pond', 'pixel']);
 
 export function App() {
   const [signedIn, setSignedIn] = useState<boolean | null>(null);

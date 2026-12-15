@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "2.2.3"
-    CURRENT_PROJECT_VERSION: "152"
+    MARKETING_VERSION: "2.2.4"
+    CURRENT_PROJECT_VERSION: "153"
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
 targets:
@@ -19,6 +19,8 @@ targets:
     sources:
       - path: Sources
       - path: Resources/Assets.xcassets
+      - path: ../web/themes/assets/village-day.webp
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.kangwang42.remotecli

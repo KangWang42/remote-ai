@@ -26,6 +26,11 @@ struct ActiveSessionTarget: Identifiable {
 
 struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("rcli.pref.skin") private var skin = "auto"
+    private var pixel: Bool { skin == "pixel" }
+    private let paper = Color(red: 246/255, green: 238/255, blue: 220/255)
+    private let panel = Color(red: 1, green: 250/255, blue: 240/255)
+    private let teal = Color(red: 19/255, green: 108/255, blue: 112/255)
     @ObservedObject var store: ComputerStore
     @State private var showScanner = false
     @State private var showManualAdd = false
@@ -42,6 +47,7 @@ struct HomeView: View {
     var body: some View {
         NavigationStack {
             mainContent
+                .background(pixel ? paper.ignoresSafeArea() : Color.clear.ignoresSafeArea())
                 .navigationTitle("Remote AI")
                 .toolbar { toolbarContent }
                 .task {
@@ -85,6 +91,8 @@ struct HomeView: View {
                     activeSessionCover(target)
                 }
         }
+        .tint(pixel ? teal : nil)
+        .preferredColorScheme(pixel ? .light : nil)
     }
 
     @ViewBuilder
@@ -112,6 +120,7 @@ struct HomeView: View {
                             }
                         }
                     )
+                    .listRowBackground(pixel ? panel : nil)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             store.remove(computer)
@@ -121,12 +130,20 @@ struct HomeView: View {
                     }
                 }
             } header: {
+                if pixel, let path = Bundle.main.path(forResource: "village-day", ofType: "webp"),
+                   let image = UIImage(contentsOfFile: path) {
+                    Image(uiImage: image).resizable().interpolation(.none)
+                        .scaledToFit().frame(maxWidth: 440)
+                        .overlay(Rectangle().stroke(teal, lineWidth: 1))
+                        .accessibilityHidden(true)
+                }
                 Text("我的电脑")
             } footer: {
                 Text("点击电脑直接进入统一总控台（支持 Diff 审查、Worktree 隔离、多 AI 工具与动态主题）；长按可切换经典移动视图。")
             }
         }
         .listStyle(.insetGrouped)
+        .scrollContentBackground(pixel ? .hidden : .automatic)
         .refreshable {
             await store.refreshAll()
         }

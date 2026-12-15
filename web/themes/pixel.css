@@ -1,0 +1,204 @@
+/* Station artwork is local. Keep the bitmap face out of messages, paths and terminal cells. */
+@font-face {
+  font-family: Valley;
+  src: url("assets/station-ui.woff2") format("woff2");
+  font-display: swap;
+}
+html[data-skin="pixel"] {
+  --px-face: Valley, "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --px-edge: #927f6c;
+  --px-shade: #51413438;
+  --px-key: inset 0 2px #ffffff70, inset 0 -2px #563b2312, 0 2px var(--px-shade);
+  --px-card: inset 0 2px #fff9, 0 3px var(--px-shade);
+  --px-dots: radial-gradient(#75552a18 1px, transparent 1px);
+  --px-village: url("assets/village-day.webp");
+  --px-cats: url("assets/station-cats.webp");
+  --cta-bg: var(--accent);
+  --cta-fg: var(--on-accent);
+  --elevate: var(--px-card) !important;
+}
+html[data-skin="pixel"] :is(.home, .board-scroll, .new-page, .side-nav, .login-page, #main, .dock) {
+  background-image: var(--px-dots);
+  background-size: 7px 7px;
+}
+html[data-skin="pixel"] :is(.brand-name, .home h1, .home-sec-head h2, .new-title, .board-head h1,
+  .dlg-head h2, .set-sec h3, .login h1, #heading, .section-head h2, .rs-bar h2, #sheet-form h2) {
+  font-family: var(--px-face);
+  font-weight: 400;
+  letter-spacing: 0;
+}
+html[data-skin="pixel"] :is(.brand-name, .home-sec-head h2, .set-sec h3, .section-head h2) { font-size: 18px; }
+html[data-skin="pixel"] :is(.th-time, .kpi-val, .hub-num, .rec-tag, .proj-count, .nav-badge, .pill, .run-status) {
+  font-variant-numeric: tabular-nums;
+}
+/* Keep intrinsically round loaders, radio indicators and the document viewer intact. */
+html[data-skin="pixel"] :is(button, input:not([type=radio]), textarea, select, dialog, kbd,
+  .seg, .chip, .pill, .tool, .tool-mark, .rec-tag, .proj-count, .proj-today, .nav-badge, .th-dot, .kpi-dot,
+  .th-row-wrap, .side-search-wrap, .proj-head, .side-filters, .task-tabs, .head-state, .sec-count, .btn-kbd,
+  .msg-bubble, .ask, .ask-card, .step, .note, .turn.user, .find-field, .composer-shell, .composer-box,
+  .team-msg, .team-hero, .team-chip, .team-composer, .setting-glyph, .stats-pill, .track, .track i, .bar,
+  .rs-card, .rs-group, .rs-glyph, .rs-seg, .rs-chip, .rs-preview, .look, .skin-pic, .skin-pic i,
+  #skins button i, #skins button span, .pick, .param-pill, .team-default-badge,
+  .md pre, .md code, .msg pre, .msg code, .pop, .ctx-menu, .dlg, .toast, #toast, #write, #team-bar,
+  #dot, #box, #search, #sheet-form, #tabs .inner, #connection, #latest, #notice, #transfer, #views),
+html[data-skin="pixel"] .flip::after {
+  border-radius: 3px !important;
+}
+html[data-skin="pixel"] :is(.login, .resume-thread, .home-list-card, .auto-card, .board-card,
+  .board-empty-card, .new-box, .card, .panel, .tile, .settings-group, .team-compare-card,
+  .team-assign-card, .rs-group, .rs-preview, .ask-card, .ask, .group, #tabs .inner) {
+  border-radius: 5px;
+  border-color: var(--card-border);
+  box-shadow: var(--px-card);
+}
+html[data-skin="pixel"] :is(.dlg, .pop, .ctx-menu, .composer-ac, .outline-pop, .rs-card, #sheet-form, #palette) {
+  background-color: var(--panel);
+  box-shadow: 0 0 0 1px var(--px-edge), inset 0 2px #fff, 0 5px #3b2d3244;
+  backdrop-filter: none;
+}
+html[data-skin="pixel"] :is(.dlg-head, .rs-bar, .thread-head, .board-head, .side-foot, #tabs, .dock) {
+  box-shadow: inset 0 -1px var(--card-border), inset 0 -3px #77502e0c;
+}
+html[data-skin="pixel"] :is(.btn, .new-btn, .kpi-cell, .skin, .cselect, .round-btn, .rs-go,
+  .rs-tile, button.solid, button.quiet, .keys button, .answers button, .team-send, #send, #go) {
+  box-shadow: var(--px-key);
+  transition: background-color .1s, box-shadow .1s;
+}
+html[data-skin="pixel"] :is(.btn.primary, .new-btn, .round-btn.send.ready, .rs-go, button.solid, #send, #go) {
+  box-shadow: inset 0 2px #ffffff40, inset 0 -2px #0001, 0 2px #11484c;
+}
+html[data-skin="pixel"] :is(.btn, .new-btn, .kpi-cell, .skin, .round-btn, .rs-go, .rs-tile,
+  button.solid, button.quiet, .keys button, .answers button, .team-send, #send, #go):enabled:active {
+  box-shadow: inset 0 2px #49332b30;
+  translate: 0 2px;
+}
+html[data-skin="pixel"] :is(.side-search-wrap, .rs-input, .login input, .find-field, #search, .seg, .rs-seg) {
+  box-shadow: inset 0 2px #5e432015, 0 1px #fffd;
+}
+html[data-skin="pixel"] :is(.nav-item.on, .th-row.active, .seg button.on, .skin.on, .kpi-cell.is-on, .task-tab.on) {
+  box-shadow: inset 0 0 0 1px var(--accent), inset 0 -3px #136c7025;
+}
+html[data-skin="pixel"] :is(.side-search-wrap, #write, .composer-shell, .composer-box, .new-box):focus-within {
+  border-color: var(--accent);
+}
+html[data-skin="pixel"] :is(button, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+
+/* Home and navigation. Reserve a separate column for the valley so titles can be arbitrarily long. */
+html[data-skin="pixel"] .brand-mark {
+  background: var(--px-cats) 50% 50% / 300% 300%;
+  image-rendering: pixelated;
+  border-radius: 0;
+  font-size: 0;
+}
+html[data-skin="pixel"] .brand-mark:not(.big) { width: 28px; height: 28px; }
+html[data-skin="pixel"] .nav-item > svg { display: none; }
+html[data-skin="pixel"] .nav-item::before {
+  content: "";
+  width: 24px;
+  height: 24px;
+  flex: none;
+  background: url("assets/station-icons.png") 25% 0 / 500% 500%;
+  image-rendering: pixelated;
+}
+html[data-skin="pixel"] .nav-item:nth-child(2)::before { background-position: 100% 0; }
+html[data-skin="pixel"] .nav-item:nth-child(3)::before { background-position: 0 50%; }
+html[data-skin="pixel"] .nav-item:nth-child(4)::before { background-position: 25% 25%; }
+html[data-skin="pixel"] .resume-icon {
+  background: var(--px-cats) 50% 50% / 300% 300%;
+  image-rendering: pixelated;
+}
+html[data-skin="pixel"] .resume-icon svg { display: none; }
+html[data-skin="pixel"] .home-grid { border-radius: 4px; box-shadow: var(--px-card); }
+html[data-skin="pixel"] .home-card:first-child { border-radius: 4px 4px 0 0; }
+html[data-skin="pixel"] .home-card:last-child { border-radius: 0 0 4px 4px; }
+html[data-skin="pixel"] .home-card:only-child { border-radius: 4px; }
+html[data-skin="pixel"] .resume-thread { overflow: hidden; }
+html[data-skin="pixel"] .resume-thread::after {
+  content: "";
+  flex: 0 0 clamp(152px, 26cqw, 288px);
+  align-self: stretch;
+  min-height: 114px;
+  margin: -20px -22px -20px 0;
+  background: var(--px-village) center 30% / cover;
+  image-rendering: pixelated;
+  border-left: 1px solid var(--card-border);
+}
+html[data-skin="pixel"] .home-head-text {
+  padding-left: 70px;
+  position: relative;
+}
+html[data-skin="pixel"] .home-head-text::before {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 0;
+  transform: translateY(-50%);
+  width: 60px;
+  height: 60px;
+  background: var(--px-cats) 0 0 / 300% 300%;
+  image-rendering: pixelated;
+}
+html[data-skin="pixel"] .login::before {
+  content: "";
+  display: block;
+  height: clamp(64px, 18vh, 148px);
+  background: var(--px-village) center 50% / cover;
+  border: 1px solid var(--px-edge);
+  image-rendering: pixelated;
+}
+@container (max-width: 700px) {
+  html[data-skin="pixel"] .resume-thread::after { display: none; }
+  html[data-skin="pixel"] .home-head-text { padding-left: 56px; }
+  html[data-skin="pixel"] .home-head-text::before { width: 48px; height: 48px; }
+}
+/* A small signal cat marks the conversation. No scenery under selectable text. */
+html[data-skin="pixel"] .head-main::before,
+html[data-skin="pixel"] header .who::before {
+  content: "";
+  width: 32px;
+  height: 32px;
+  flex: none;
+  background: var(--px-cats) center / 300% 300%;
+  image-rendering: pixelated;
+}
+html[data-skin="pixel"] header .who { position: relative; padding-left: 36px; }
+html[data-skin="pixel"] header .who::before { position: absolute; left: 0; top: 50%; transform: translateY(-50%); }
+html[data-skin="pixel"] :is(.msg-bubble, .turn.user, #said .user) {
+  border-radius: 5px 5px 1px 5px;
+  box-shadow: 0 2px #45645f25;
+}
+html[data-skin="pixel"] :is(.msg pre, .md pre, .step pre, .ask pre) {
+  box-shadow: inset 3px 0 var(--line);
+}
+html[data-skin="pixel"] :is(.composer-box, .composer-shell, .team-composer, #write) {
+  box-shadow: inset 0 2px #fff, 0 3px var(--px-shade);
+}
+html[data-skin="pixel"] :is(.keys button, .team-target, .rs-chip) { font-weight: 600; }
+@media (max-width: 760px) {
+  html[data-skin="pixel"] .head-main::before { display: none; }
+  html[data-skin="pixel"] .head-main .back-to-list::after {
+    content: "";
+    width: 24px;
+    height: 24px;
+    background: var(--px-cats) center / 300% 300%;
+    image-rendering: pixelated;
+  }
+  html[data-skin="pixel"] .head-main .back-to-list { grid-auto-flow: column; width: 52px; }
+}
+@media (max-width: 480px) {
+  html[data-skin="pixel"] .nav-item::before { width: 20px; height: 20px; }
+}
+@media (max-width: 360px) {
+  html[data-skin="pixel"] header .who::before, html[data-skin="pixel"] .head-main .back-to-list::after { display: none; }
+  html[data-skin="pixel"] header .who { padding-left: 4px; }
+  html[data-skin="pixel"] .head-main .back-to-list { width: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin="pixel"] button:enabled:active { translate: none !important; }
+}
+@media (forced-colors: active) {
+  html[data-skin="pixel"] .nav-item > svg { display: block; }
+  html[data-skin="pixel"] .nav-item::before { display: none; }
+}

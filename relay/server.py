@@ -29,7 +29,7 @@ import relay  # noqa: E402
 import rpc_v2  # noqa: E402
 import websocket  # noqa: E402
 
-VERSION = "2.2.3"
+VERSION = "2.2.4"
 SESSION_DAYS = 90
 LOGIN_TRIES, LOGIN_LOCK, LOGIN_TRIES_ALL = 6, 900, 40
 BODY_LIMIT = 4 * 1024 * 1024
@@ -37,7 +37,7 @@ BODY_LIMIT = 4 * 1024 * 1024
 SPACE = re.compile(r"^/c/([a-f0-9]{20})(/.*)?$")
 SPACES, SPACE_DAYS, SPACES_A_DAY = 100, 30, 6      # computers at most; days a space is kept unused; new spaces a day from one address
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-         ".woff2": "font/woff2", ".bcmap": "application/octet-stream", ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+         ".woff2": "font/woff2", ".bcmap": "application/octet-stream", ".json": "application/json; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp",
          ".ico": "image/x-icon", ".webmanifest": "application/manifest+json"}
 SECURITY = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "SAMEORIGIN",
             "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
@@ -71,7 +71,7 @@ def _page(full):
 # A page names its own files with a mark of what they hold ("app.js?v=3f9a..."). A file asked for by its mark never
 # changes, so the phone keeps it for good and opens the page again without asking about each of its files; a file
 # that did change has a new mark in the next page.
-_LINK = re.compile(r'((?:src|href)="|url\(")([^"?#:]+\.(?:js|css|woff2|png|svg|ico|webmanifest))(")')
+_LINK = re.compile(r'((?:src|href)="|url\(")([^"?#:]+\.(?:js|css|woff2|png|webp|svg|ico|webmanifest))(")')
 
 
 def _marked(full, root):

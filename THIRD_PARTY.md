@@ -27,6 +27,9 @@ integrity hash. The Windows installer includes an unmodified subset of the offic
 embeddable Python from python.org (files the relay never loads are left out); its license is at
 https://docs.python.org/3.12/license.html.
 
+The optional Pixel Valley theme uses Station UI, a subset of TakWolf's Fusion Pixel Font
+(SIL Open Font License 1.1). See `web/themes/assets/station-font-license.txt` for attribution and license terms.
+
 `cloudflared` (Apache-2.0) is not included. The Windows program downloads it from Cloudflare's GitHub releases
 only when you choose the public-tunnel mode and confirm.
 

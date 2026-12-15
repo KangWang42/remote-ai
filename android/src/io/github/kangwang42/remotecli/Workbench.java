@@ -314,6 +314,7 @@ final class Workbench {
                 page.addView(topBar);
 
                 TextView heroTitle = kit.bold("工作台", 26, kit.INK);
+                kit.decorateHeading(heroTitle);
                 heroTitle.setIncludeFontPadding(false);
                 heroTitle.setLetterSpacing(-0.02f);
                 LinearLayout heading = kit.row();

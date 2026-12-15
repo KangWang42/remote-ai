@@ -13,7 +13,7 @@ namespace RemoteCli {
 public static class Theme {
     // One row per skin of the phone app (web/terminal/skins.js, Kit.java in the app): background, panel, raised,
     // line, ink, muted, accent, on accent, good, busy, bad. A new installation starts with the skin the app starts with.
-    public static readonly string[] Names = { "night", "slate", "pine", "dusk", "paper", "dawn", "pond" }, Titles = { "夜航", "墨岩", "松林", "暮紫", "纸白 · 清爽", "晨光 · 暖黄纸感", "锦鲤池塘" };
+    public static readonly string[] Names = { "night", "slate", "pine", "dusk", "paper", "dawn", "pond", "pixel" }, Titles = { "夜航", "墨岩", "松林", "暮紫", "纸白 · 清爽", "晨光 · 暖黄纸感", "锦鲤池塘", "像素山谷" };
     static readonly int[][] Skins = {
         new[] { 0x1a1b26, 0x222436, 0x2c3048, 0x323756, 0xc0caf5, 0x8892b8, 0x7aa2f7, 0x10121c, 0x9ece6a, 0xe0af68, 0xf7768e },
         new[] { 0x17191e, 0x1f232a, 0x292e38, 0x333a47, 0xd7dae0, 0x8891a0, 0x61afef, 0x0f1216, 0x98c379, 0xe5c07b, 0xe06c75 },
@@ -21,7 +21,9 @@ public static class Theme {
         new[] { 0x1e1e2e, 0x262638, 0x313247, 0x3a3b54, 0xcdd6f4, 0x969ab5, 0xcba6f7, 0x181524, 0xa6e3a1, 0xf9e2af, 0xf38ba8 },
         new[] { 0xf2f3f7, 0xffffff, 0xeef0f5, 0xe2e6ee, 0x0e1116, 0x5b6270, 0x2f54eb, 0xffffff, 0x15803d, 0x9a5b00, 0xc0261a },
         new[] { 0xf3ede3, 0xfcf8f2, 0xeae1d3, 0xe0d5c4, 0x3e3956, 0x6f667a, 0x286983, 0xffffff, 0x357455, 0xa86914, 0xb44864 },
-        new[] { 0x10191b, 0x192628, 0x243537, 0x2e4244, 0xe2ece9, 0xa4b7b6, 0xedbb83, 0x10191b, 0xa8c99a, 0xe7c58b, 0xf39188 } };
+        new[] { 0x10191b, 0x192628, 0x243537, 0x2e4244, 0xe2ece9, 0xa4b7b6, 0xedbb83, 0x10191b, 0xa8c99a, 0xe7c58b, 0xf39188 },
+        new[] { 0xf6eedc, 0xfffaf0, 0xede2cb, 0xb9a588, 0x37334a, 0x685e59, 0x136c70, 0xffffff, 0x326a40, 0x8a500b, 0xa63635 } };
+    public static bool Pixel { get { return Skin == "pixel"; } }
     public const string Default = "paper";
     public static Color Bg, Side, Panel, Raised, Hover, Line, Ink, Muted, Faint, Accent, AccentOver, AccentDown, OnAccent, SolidInk, SolidOver, SolidDown, OnSolid, Good, Busy, Bad;
     public static bool Light;
@@ -43,6 +45,7 @@ public static class Theme {
         SolidOver = Light ? Mix(SolidInk, Color.White, 0.12f) : Mix(SolidInk, Color.White, 0.14f);
         SolidDown = Light ? Mix(SolidInk, Color.Black, 0.12f) : Mix(SolidInk, Panel, 0.16f);
         OnSolid = Light ? Panel : Bg;
+        if (Pixel) { SolidInk = Accent; SolidOver = AccentOver; SolidDown = AccentDown; OnSolid = OnAccent; }
     }
     // Controls are given their colours when they are made. To change the skin of a window that is open, the part of
     // the palette each control was given is noted once (under the default skin, whose colours all differ), and the
@@ -97,6 +100,7 @@ public static class Theme {
     }
 
     public static GraphicsPath Rounded(RectangleF r, float radius) {
+        if (Pixel) radius = Math.Min(radius, 2);
         float d = Math.Max(0.1f, Math.Min(radius * 2, Math.Min(r.Width, r.Height)));
         var path = new GraphicsPath();
         path.AddArc(r.X, r.Y, d, d, 180, 90); path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
@@ -211,8 +215,14 @@ public sealed class RoundButton : Button {
             default: fill = down ? Theme.Raised : over ? Theme.Mix(Theme.Panel, Theme.Raised, 0.65f) : Theme.Panel; ink = Theme.Ink; edge = over ? Theme.Mix(Theme.Line, Theme.Ink, 0.18f) : Theme.Line; break;
         }
         if (!Enabled) { ink = Theme.Faint; if (Kind == ButtonKind.Primary) { fill = Theme.Raised; edge = Theme.Line; } }
-        Theme.Fill(g, new RectangleF(1f, 1f, Width - 2f, Height - 2f), 10f * k, fill, edge, 1f);
-        if (Focused && ShowFocusCues) using (var ring = new Pen(Theme.Accent, 1.4f * k)) using (var path = Theme.Rounded(new RectangleF(1.5f, 1.5f, Width - 3, Height - 3), 7f * k)) g.DrawPath(ring, path);
+        float depth = Theme.Pixel && Kind != ButtonKind.Ghost ? 2 * k : 0;
+        if (depth > 0) {
+            if (!down) Theme.Fill(g, new RectangleF(1, 1 + depth, Width - 2, Height - 2 - depth), 2, Theme.Mix(edge, Theme.Ink, .32f));
+            else g.TranslateTransform(0, depth);
+        }
+        Theme.Fill(g, new RectangleF(1f, 1f, Width - 2f, Height - 2f - depth), 10f * k, fill, edge, 1f);
+        if (Focused && ShowFocusCues) using (var ring = new Pen(Theme.Accent, 1.4f * k)) using (var path = Theme.Rounded(new RectangleF(1.5f, 1.5f, Width - 3, Height - 3 - depth), 7f * k)) g.DrawPath(ring, path);
+        if (depth > 0) g.TranslateTransform(0, -depth / 2);
         using (var brush = new SolidBrush(ink)) using (var icon = new Font(Theme.Icons, Font.Size * (10f / 9f))) {
             SizeF text = g.MeasureString(Text, Font), glyph = Glyph.Length > 0 ? g.MeasureString(Glyph, icon) : SizeF.Empty;
             float gap = Glyph.Length > 0 && Text.Length > 0 ? 3 * k : 0, total = text.Width + glyph.Width + gap, x = (Width - total) / 2;

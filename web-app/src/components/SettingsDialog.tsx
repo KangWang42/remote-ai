@@ -20,6 +20,7 @@ const SKINS: Array<{ id: string; label: string; side: string; main: string; ink:
   { id: 'pine', label: '松林', side: '#1e2427', main: '#262e32', ink: '#a7c080' },
   { id: 'dusk', label: '暮紫', side: '#1e1e2e', main: '#262638', ink: '#cba6f7' },
   { id: 'pond', label: '锦鲤池塘', side: '#10191b', main: '#192628', ink: '#edbb83' },
+  { id: 'pixel', label: '像素山谷', side: '#f6eedc', main: '#fffaf0', ink: '#136c70' },
 ];
 
 // as the phone names them (web/me.js)
@@ -93,7 +94,7 @@ export function SettingsDialog({ device, skin, onSkin, onToast, onClose }: Props
         <h3>外观</h3>
         <div class="skins">
           {SKINS.map((s) => (
-            <button key={s.id} type="button" class={`skin${skin === s.id ? ' on' : ''}`} onClick={() => onSkin(s.id)}>
+            <button key={s.id} type="button" data-choice={s.id} aria-pressed={skin === s.id} class={`skin${skin === s.id ? ' on' : ''}`} onClick={() => onSkin(s.id)}>
               <span class="skin-pic" aria-hidden="true">
                 <span style={{ background: s.side }} />
                 <span style={{ background: s.main }}>

@@ -3,7 +3,8 @@
 (() => {
   'use strict';
   const pondModule = new URL('../themes/pond.js', document.currentScript.src).href;
-  let pondLoading, pond;
+  const pixelSheet = new URL('../themes/pixel.css', document.currentScript.src).href;
+  let pondLoading, pond, pixelLink;
   const SKINS = {
     night: {
       name: '夜航',
@@ -111,6 +112,25 @@
       }
     },
     // Light skins: each carries its own canvas, paper, chat surface and semantic tints without cross-bleeding.
+    pixel: {
+      name: '像素山谷', light: true,
+      bg: '#f6eedc', panel: '#fffaf0', raised: '#ede2cb', sub: '#f6efdf',
+      border: '#c5b398', divider: '#e0d4bd', line: '#b9a588', muted: '#685e59',
+      accent: '#136c70', onAccent: '#ffffff', accentSoft: '#d5eee5', accentInk: '#115859',
+      busySoft: '#ffedc1', busyInk: '#824509', busyDot: '#b96912',
+      goodSoft: '#e1f1d6', goodInk: '#315f39', goodDot: '#458149', badSoft: '#ffe2db',
+      chat: {
+        bg: '#fffaf0', userBg: '#d9efe6', userBorder: '#7daaa0', userInk: '#203e40',
+        codeBg: '#f4eddd', codeBorder: '#d7c5a7', stepBg: '#faf2df', stepBorder: '#d4c3a5',
+        composerBg: '#fffdf7', composerBorder: '#ab967b', thoughtBorder: '#b9a588'
+      },
+      term: { dock: '#f6eedc', keyBg: '#fffaf0', keyBorder: '#af987a', composerBg: '#fffdf7' },
+      t: {
+        background: '#fffaf0', foreground: '#37334a', cursor: '#136c70', cursorAccent: '#fffaf0', selectionBackground: '#b5ded6',
+        black: '#302d45', red: '#a63635', green: '#326a40', yellow: '#8a500b', blue: '#34578e', magenta: '#81478e', cyan: '#10696e', white: '#857c76',
+        brightBlack: '#685e59', brightRed: '#bc403d', brightGreen: '#34744e', brightYellow: '#955505', brightBlue: '#2c62a4', brightMagenta: '#985486', brightCyan: '#097479', brightWhite: '#37334a'
+      }
+    },
     paper: {
       name: '纸白', light: true,
       bg: '#f2f3f7', panel: '#ffffff', raised: '#eef0f5', sub: '#f6f7fa',
@@ -231,6 +251,13 @@
     style.colorScheme = s.light ? 'light' : 'dark';
     document.documentElement.dataset.skin = resolved;
     document.documentElement.dataset.theme = s.light ? 'light' : 'dark';
+    if (resolved === 'pixel' && !pixelLink) {
+      pixelLink = document.createElement('link');
+      pixelLink.rel = 'stylesheet';
+      pixelLink.href = pixelSheet;
+      pixelLink.onerror = () => { pixelLink.remove(); pixelLink = null; };
+      document.head.appendChild(pixelLink);
+    }
     if (pond) pond.setEnabled(resolved === 'pond');
     else if (resolved === 'pond' && !pondLoading) {
       pondLoading = import(pondModule).then(({ PondTheme }) => {
