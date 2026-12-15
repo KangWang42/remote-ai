@@ -605,10 +605,9 @@ html[data-theme="dark"] .tool-mark { background: var(--tb-dbg); color: var(--tb-
 .brand { display: flex; align-items: center; gap: 8px; border: 0; background: none; padding: 2px 4px; cursor: pointer; text-align: left; border-radius: 8px; }
 .brand:hover { background: color-mix(in srgb, var(--raised) 55%, transparent); }
 .brand-mark {
-  width: 24px; height: 24px; border-radius: 7px; background: var(--cta-bg); color: var(--cta-fg);
-  display: grid; place-items: center; font-weight: 760; font-size: 12px; flex: none;
+  width: 24px; height: 24px; border-radius: 6px; display: block; flex: none;
 }
-.brand-mark.big { width: 48px; height: 48px; border-radius: 14px; font-size: 20px; margin: 0 auto 14px; }
+.brand-mark.big { width: 48px; height: 48px; border-radius: 12px; margin: 0 auto 14px; }
 .brand-name { font-weight: 700; font-size: 14px; letter-spacing: -.01em; }
 .kbd-trigger {
   display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px; border-radius: 7px;

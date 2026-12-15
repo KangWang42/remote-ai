@@ -1,263 +1,142 @@
-"""Single-source generator for Remote AI application icons across Windows, Android and Web.
-
-Generates:
-  - agent-windows/remote-ai.ico      (16..64px 32-bit BGRA DIB + 128/256px PNG)
-  - web/favicon.svg                  (shared vector mark for embedded & relay web pages)
-  - android/res/drawable/ic_launcher_background.xml
-  - android/res/drawable/ic_launcher_foreground.xml
-  - android/res/drawable/ic_launcher_monochrome.xml
-
-Optional preview sheets (Android adaptive masks + Windows 16px/32px pixel previews):
-  python tools/build_icons.py --preview .build/icon-preview
-"""
+"""Generate the pixel cat launcher, tray icons and embedded page icons from two sprite grids."""
 import argparse
 import io
 import math
 import struct
+from itertools import groupby
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+COLORS = {
+    '.': '#FFEDBF', '#': '#351731', 'o': '#FF894B', 'w': '#FFFAED',
+    'p': '#FF9B8D', 't': '#47BBA9', 's': '#073F48', 'y': '#FFC531',
+}
+CAT = """
+................................
+................................
+................................
+........###..........###........
+.......#ooo#........#ooo#.......
+......#ooooo#......#ooooo#......
+......#ooooow######wooooo#......
+......#ooowwwwwwwwwwwwooo#......
+......#oowwwwwwwwwwwwwwoo#......
+......#wwwwwwwwwwwwwwwwww#......
+.....#wwwww##wwwwww##wwwww#.....
+....###wwww##wwwwww##wwww###....
+.....#wwppw##w#ww#w##wppww#.....
+....###wppwwwww##wwwwwppw###....
+.....#wwwwwwwwwwwwwwwwwwww####..
+......##w###wwwwwwww###w##ttt#..
+.......##www########www##ttt#...
+.......#wwwww#tttt#wwwww#t##....
+......##wwwww######wwwww##......
+.....#tt#www#tttttt#www#tt#.....
+.....#ttt###tttttttt###ttt#.....
+.....#ttsssssssssssssssstt#.....
+.....#tssssyysssssssssssst#.....
+.....#tsssssyyssssssssssst#.....
+.....#tssssssyysssssssssst#.....
+.....#tsssssyyssssssssssst#.....
+.....#tssssyyssswwwwwsssst#.....
+.....#ttsssssssssssssssstt#.....
+......##tttttttttttttttt##......
+........################........
+................................
+................................
+""".split()
+
+# Tray and browser tab sizes need wider strokes and fewer details.
+SMALL = """
+................
+...##......##...
+..#oo######oo#..
+..#owwwwwwwwo#..
+..#ww#wwww#ww#..
+.##ww#w##w#ww##.
+..#wpwwwwwwpw#..
+...##########...
+..#twttttttwt#..
+.#tsssssssssst#.
+.#tssyysssssst#.
+.#tsssyyssssst#.
+.#tssyysswwsst#.
+.#tttttttttttt#.
+..############..
+................
+""".split()
 
 
-def _clamp(value, lo=0.0, hi=1.0):
-    return lo if value < lo else hi if value > hi else value
+def render_icon(size, tile=True):
+    grid = SMALL if size <= 24 else CAT
+    n = len(grid)
+    image = Image.new('RGBA', (n, n))
+    draw = ImageDraw.Draw(image)
+    for y, row in enumerate(grid):
+        assert len(row) == n, (y, row)
+        for x, key in enumerate(row):
+            # Cut the Windows tile corners in whole pixels. Apple applies its own mask.
+            if tile and min(x, n-1-x) + min(y, n-1-y) < n // 8:
+                continue
+            draw.point((x, y), fill=COLORS[key])
+    return image.resize((size, size), Image.Resampling.NEAREST)
 
 
-def _lerp(a, b, t):
-    return a + (b - a) * t
+def paths(grid):
+    runs = {}
+    for y, row in enumerate(grid):
+        x = 0
+        for key, group in groupby(row):
+            width = len(list(group))
+            if key != '.':
+                runs.setdefault(key, []).append(f'M{x},{y}h{width}v1h-{width}z')
+            x += width
+    return {key: ''.join(parts) for key, parts in runs.items()}
 
 
-def _mix_rgb(c1, c2, t):
-    return (
-        int(round(_lerp(c1[0], c2[0], t))),
-        int(round(_lerp(c1[1], c2[1], t))),
-        int(round(_lerp(c1[2], c2[2], t))),
-    )
+def build_web_favicon(path):
+    lines = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">',
+             '  <title>Remote AI pixel cat and terminal prompt</title>',
+             f'  <path fill="{COLORS["."]}" d="M2 0h12v1h1v1h1v12h-1v1h-1v1H2v-1H1v-1H0V2h1V1h1Z"/>']
+    for key, data in paths(SMALL).items():
+        lines.append(f'  <path fill="{COLORS[key]}" d="{data}"/>')
+    path.write_text('\n'.join(lines + ['</svg>', '']), encoding='utf-8', newline='\n')
 
 
-def _smoothstep(edge0, edge1, x):
-    t = _clamp((x - edge0) / (edge1 - edge0))
-    return t * t * (3.0 - 2.0 * t)
+# The adaptive launcher crops the central 72dp of a 108dp canvas.
+SCALE = 2
+INSET = (108 - len(CAT) * SCALE) // 2
 
 
-def _render_background(size):
-    """Deep midnight-indigo gradient with subtle cobalt top-left and emerald bottom-right glow."""
-    base_size = min(size, 256)
-    img = Image.new("RGBA", (base_size, base_size))
-    px = img.load()
-    c_top = (34, 52, 114)       # #223472
-    c_mid = (20, 29, 61)        # #141D3D
-    c_bot = (11, 16, 34)        # #0B1022
-    glow_blue = (96, 165, 250)  # #60A5FA
-    glow_mint = (52, 211, 153)  # #34D399
-    inv = 1.0 / max(1, base_size - 1)
-    for y in range(base_size):
-        ny = y * inv
-        for x in range(base_size):
-            nx = x * inv
-            t = _clamp(0.54 * nx + 0.46 * ny)
-            if t < 0.55:
-                r, g, b = _mix_rgb(c_top, c_mid, t / 0.55)
-            else:
-                r, g, b = _mix_rgb(c_mid, c_bot, (t - 0.55) / 0.45)
+def build_android_drawables(res):
+    def write(layer, shapes):
+        lines = ['<?xml version="1.0" encoding="utf-8"?>',
+                 '<vector xmlns:android="http://schemas.android.com/apk/res/android"',
+                 '    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">']
+        if layer != 'background':
+            lines.append(f'  <group android:scaleX="{SCALE}" android:scaleY="{SCALE}" android:translateX="{INSET}" android:translateY="{INSET}">')
+        for color, data in shapes:
+            lines.append(f'    <path android:fillColor="#FF{color[1:]}" android:pathData="{data}"/>')
+        if layer != 'background':
+            lines.append('  </group>')
+        path = res / 'drawable' / f'ic_launcher_{layer}.xml'
+        path.write_text('\n'.join(lines + ['</vector>', '']), encoding='utf-8', newline='\n')
 
-            d1 = math.hypot((nx - 0.24) / 0.62, (ny - 0.20) / 0.62)
-            a1 = 0.34 * (1.0 - _smoothstep(0.0, 1.0, d1))
-            d2 = math.hypot((nx - 0.80) / 0.52, (ny - 0.82) / 0.52)
-            a2 = 0.21 * (1.0 - _smoothstep(0.0, 1.0, d2))
-
-            r = int(round(_clamp(r * (1 - a1) + glow_blue[0] * a1, 0, 255)))
-            g = int(round(_clamp(g * (1 - a1) + glow_blue[1] * a1, 0, 255)))
-            b = int(round(_clamp(b * (1 - a1) + glow_blue[2] * a1, 0, 255)))
-
-            r = int(round(_clamp(r * (1 - a2) + glow_mint[0] * a2, 0, 255)))
-            g = int(round(_clamp(g * (1 - a2) + glow_mint[1] * a2, 0, 255)))
-            b = int(round(_clamp(b * (1 - a2) + glow_mint[2] * a2, 0, 255)))
-            px[x, y] = (r, g, b, 255)
-    if base_size != size:
-        return img.resize((size, size), Image.Resampling.BICUBIC)
-    return img
+    art = paths(CAT)
+    write('background', [(COLORS['.'], 'M0,0h108v108h-108z')])
+    write('foreground', [(COLORS[key], data) for key, data in art.items()])
+    # Leave the prompt transparent so Android's tinted screen has legible cutouts.
+    write('monochrome', [('#FFFFFF', art['#'] + art['s'])])
 
 
-def _rounded_mask(size, inset, radius):
-    mask = Image.new("L", (size, size), 0)
-    draw = ImageDraw.Draw(mask)
-    draw.rounded_rectangle([inset, inset, size - 1 - inset, size - 1 - inset], radius=radius, fill=255)
-    return mask
-
-
-def _star_polygon(cx, cy, outer_r, inner_ratio=0.24, steps=16):
-    """Smooth 4-point AI sparkle polygon sampled from quadratic curves."""
-    pts = []
-    tips = [
-        (cx, cy - outer_r),
-        (cx + outer_r, cy),
-        (cx, cy + outer_r),
-        (cx - outer_r, cy),
-    ]
-    ctrl = [
-        (cx + outer_r * inner_ratio, cy - outer_r * inner_ratio),
-        (cx + outer_r * inner_ratio, cy + outer_r * inner_ratio),
-        (cx - outer_r * inner_ratio, cy + outer_r * inner_ratio),
-        (cx - outer_r * inner_ratio, cy - outer_r * inner_ratio),
-    ]
-    for i in range(4):
-        p0 = tips[i]
-        pc = ctrl[i]
-        p1 = tips[(i + 1) % 4]
-        for s in range(steps):
-            t = s / steps
-            mt = 1.0 - t
-            x = mt * mt * p0[0] + 2 * mt * t * pc[0] + t * t * p1[0]
-            y = mt * mt * p0[1] + 2 * mt * t * pc[1] + t * t * p1[1]
-            pts.append((x, y))
-    return pts
-
-
-def _capsule_mask(size, p0, p1, width):
-    """Draw a smooth round-capped segment onto an L mask."""
-    mask = Image.new("L", (size, size), 0)
-    draw = ImageDraw.Draw(mask)
-    r = width * 0.5
-    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
-    length = math.hypot(dx, dy)
-    if length > 0:
-        nx, ny = -dy / length * r, dx / length * r
-        poly = [
-            (p0[0] + nx, p0[1] + ny),
-            (p1[0] + nx, p1[1] + ny),
-            (p1[0] - nx, p1[1] - ny),
-            (p0[0] - nx, p0[1] - ny),
-        ]
-        draw.polygon(poly, fill=255)
-    for cx, cy in (p0, p1):
-        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=255)
-    return mask
-
-
-def _gradient_fill(size, c_start, c_end, vertical=False):
-    base_size = min(size, 128)
-    grad = Image.new("RGBA", (base_size, base_size))
-    px = grad.load()
-    inv = 1.0 / max(1, base_size - 1)
-    for y in range(base_size):
-        for x in range(base_size):
-            t = y * inv if vertical else _clamp(0.65 * x * inv + 0.35 * y * inv)
-            r, g, b = _mix_rgb(c_start, c_end, t)
-            px[x, y] = (r, g, b, 255)
-    if base_size != size:
-        return grad.resize((size, size), Image.Resampling.BILINEAR)
-    return grad
-
-
-def _composite_masked(base, fill_img, mask):
-    layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    layer.paste(fill_img, (0, 0), mask)
-    return Image.alpha_composite(base, layer)
-
-
-def render_icon(target_size, square_full=False):
-    """Render the Remote AI icon at target_size with pixel-snapped optical sizing for small icons."""
-    small = target_size <= 24 and not square_full
-    ss = 8 if target_size <= 48 else 4
-    w = target_size * ss
-
-    bg = _render_background(w)
-
-    if square_full:
-        canvas = bg
-    else:
-        # Pixel-snapped insets so 16/20/24/32/48px edges stay razor sharp with zero half-pixel haze
-        if target_size <= 24:
-            inset = 0.0
-            radius = target_size * 0.235 * ss
-        elif target_size == 32:
-            inset = 1.0 * ss
-            radius = 7.0 * ss
-        elif target_size <= 48:
-            inset = round(target_size * 0.04) * ss
-            radius = target_size * 0.225 * ss
-        else:
-            inset = target_size * 0.039 * ss
-            radius = target_size * 0.225 * ss
-
-        outer_mask = _rounded_mask(w, inset, radius)
-        canvas = Image.new("RGBA", (w, w), (0, 0, 0, 0))
-        canvas.paste(bg, (0, 0), outer_mask)
-
-        # Subtle inner rim so the tile separates crisply on both dark and light taskbars
-        border_w = (1.0 if target_size <= 32 else max(1.0, target_size * 0.012)) * ss
-        inner_mask = _rounded_mask(w, inset + border_w, max(1.0, radius - border_w))
-        ring_mask = ImageChops.subtract(outer_mask, inner_mask)
-        ring_grad = Image.new("RGBA", (1, w))
-        rpx = ring_grad.load()
-        top_a = 92 if small else 78
-        bot_a = 40 if small else 28
-        for y in range(w):
-            t = y / max(1, w - 1)
-            a = int(round(_lerp(top_a, bot_a, t)))
-            rgb = _mix_rgb((224, 242, 254), (125, 211, 252), t)
-            rpx[0, y] = (rgb[0], rgb[1], rgb[2], a)
-        ring_grad = ring_grad.resize((w, w), Image.Resampling.NEAREST)
-        canvas = _composite_masked(canvas, ring_grad, ring_mask)
-
-    scale = w / 256.0
-    if small:
-        # Optical sizing for 16/20/24px: crisp 2px-weight prompt, pixel-aligned bar & 4-point sparkle
-        p_top = (56 * scale, 82 * scale)
-        p_mid = (120 * scale, 130 * scale)
-        p_bot = (56 * scale, 178 * scale)
-        stroke = 31.0 * scale
-        bar_p0 = (138 * scale, 178 * scale)
-        bar_p1 = (198 * scale, 178 * scale)
-        bar_w = 29.0 * scale
-        star_cx, star_cy, star_r = 184 * scale, 74 * scale, 35.0 * scale
-        star_inner = 0.20
-    else:
-        p_top = (66 * scale, 87 * scale)
-        p_mid = (122 * scale, 131 * scale)
-        p_bot = (66 * scale, 175 * scale)
-        stroke = 24.5 * scale
-        bar_p0 = (136 * scale, 175 * scale)
-        bar_p1 = (194 * scale, 175 * scale)
-        bar_w = 24.0 * scale
-        star_cx, star_cy, star_r = 178 * scale, 81 * scale, 26.5 * scale
-        star_inner = 0.24
-
-    chev_mask = ImageChops.lighter(
-        _capsule_mask(w, p_top, p_mid, stroke),
-        _capsule_mask(w, p_mid, p_bot, stroke),
-    )
-    bar_mask = _capsule_mask(w, bar_p0, bar_p1, bar_w)
-    star_mask = Image.new("L", (w, w), 0)
-    ImageDraw.Draw(star_mask).polygon(_star_polygon(star_cx, star_cy, star_r, star_inner), fill=255)
-
-    if not small:
-        combined = ImageChops.lighter(ImageChops.lighter(chev_mask, bar_mask), star_mask)
-        shadow = Image.new("RGBA", (w, w), (0, 0, 0, 0))
-        shadow_mask = ImageChops.offset(combined, 0, int(round(5 * scale)))
-        shadow_mask = shadow_mask.filter(ImageFilter.GaussianBlur(radius=6.5 * scale))
-        shadow.paste(Image.new("RGBA", (w, w), (4, 8, 22, 120)), (0, 0), shadow_mask)
-        canvas = Image.alpha_composite(canvas, shadow)
-
-        mint_glow = bar_mask.filter(ImageFilter.GaussianBlur(radius=10 * scale))
-        canvas = _composite_masked(canvas, Image.new("RGBA", (w, w), (52, 211, 153, 62)), mint_glow)
-
-        star_glow = star_mask.filter(ImageFilter.GaussianBlur(radius=9 * scale))
-        canvas = _composite_masked(canvas, Image.new("RGBA", (w, w), (125, 211, 252, 76)), star_glow)
-
-    chev_grad = _gradient_fill(w, (255, 255, 255), (147, 197, 253), vertical=True)
-    bar_grad = _gradient_fill(w, (52, 211, 153), (110, 231, 183), vertical=False)
-    star_grad = _gradient_fill(w, (255, 255, 255), (125, 211, 252), vertical=True)
-
-    canvas = _composite_masked(canvas, chev_grad, chev_mask)
-    canvas = _composite_masked(canvas, bar_grad, bar_mask)
-    canvas = _composite_masked(canvas, star_grad, star_mask)
-
-    return canvas.resize((target_size, target_size), Image.Resampling.LANCZOS)
+def _render_android_full_108(size):
+    image = Image.new('RGBA', (size, size), COLORS['.'])
+    unit = size // 108
+    image.paste(render_icon(len(CAT) * SCALE * unit, tile=False), (INSET * unit, INSET * unit))
+    return image
 
 
 def _encode_ico_dib(img):
@@ -316,253 +195,6 @@ def build_ico(path):
     path.write_bytes(bytes(out))
 
 
-def build_web_favicon(path):
-    svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
-  <title id="title">Remote AI</title>
-  <desc id="desc">Remote AI terminal prompt and sparkle mark in a deep indigo rounded tile</desc>
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#223472"/>
-      <stop offset="55%" stop-color="#141d3d"/>
-      <stop offset="100%" stop-color="#0b1022"/>
-    </linearGradient>
-    <radialGradient id="glow-blue" cx="24%" cy="20%" r="62%">
-      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#60a5fa" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="glow-mint" cx="80%" cy="82%" r="52%">
-      <stop offset="0%" stop-color="#34d399" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.30"/>
-      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0.10"/>
-    </linearGradient>
-    <linearGradient id="prompt" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#93c5fd"/>
-    </linearGradient>
-    <linearGradient id="cursor" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#34d399"/>
-      <stop offset="100%" stop-color="#6ee7b7"/>
-    </linearGradient>
-    <linearGradient id="spark" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#7dd3fc"/>
-    </linearGradient>
-  </defs>
-  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#bg)"/>
-  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#glow-blue)"/>
-  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#glow-mint)"/>
-  <rect x="11.5" y="11.5" width="233" height="233" rx="52.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
-  <path d="M66 87l56 44-56 44" fill="none" stroke="url(#prompt)" stroke-width="24.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M136 175h58" fill="none" stroke="url(#cursor)" stroke-width="24" stroke-linecap="round"/>
-  <path d="M178 54.5Q184.4 74.6 204.5 81Q184.4 87.4 178 107.5Q171.6 87.4 151.5 81Q171.6 74.6 178 54.5Z" fill="url(#spark)"/>
-</svg>
-"""
-    path.write_text(svg, encoding="utf-8", newline="\n")
-
-
-def _android_coord(v, scale=0.28):
-    return 54.0 + (v - 128.0) * scale
-
-
-def build_android_drawables(res_dir):
-    """Write Android adaptive icon background, foreground, monochrome and launcher XMLs."""
-    drawable = res_dir / "drawable"
-    mipmap_v26 = res_dir / "mipmap-anydpi-v26"
-    mipmap_default = res_dir / "mipmap"
-
-    bg_xml = """<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path android:pathData="M0,0h108v108h-108z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="12"
-                android:startY="10"
-                android:endX="98"
-                android:endY="98">
-                <item android:offset="0.0" android:color="#FF223472" />
-                <item android:offset="0.55" android:color="#FF141D3D" />
-                <item android:offset="1.0" android:color="#FF0B1022" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path android:pathData="M0,0h108v108h-108z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="radial"
-                android:centerX="32"
-                android:centerY="28"
-                android:gradientRadius="52">
-                <item android:offset="0.0" android:color="#5760A5FA" />
-                <item android:offset="1.0" android:color="#0060A5FA" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path android:pathData="M0,0h108v108h-108z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="radial"
-                android:centerX="78"
-                android:centerY="80"
-                android:gradientRadius="44">
-                <item android:offset="0.0" android:color="#3634D399" />
-                <item android:offset="1.0" android:color="#0034D399" />
-            </gradient>
-        </aapt:attr>
-    </path>
-</vector>
-"""
-    (drawable / "ic_launcher_background.xml").write_text(bg_xml, encoding="utf-8", newline="\n")
-
-    s = 0.28
-    px0, py0 = _android_coord(66, s), _android_coord(87, s)
-    px1, py1 = _android_coord(122, s), _android_coord(131, s)
-    px2, py2 = _android_coord(66, s), _android_coord(175, s)
-    bx0, by0 = _android_coord(136, s), _android_coord(175, s)
-    bx1 = _android_coord(194, s)
-    sx, sy = _android_coord(178, s), _android_coord(81, s)
-    sr = 26.5 * s
-    si = sr * 0.24
-    sw_p = 24.5 * s
-    sw_b = 24.0 * s
-
-    chev_path = f"M{px0:.2f},{py0:.2f}L{px1:.2f},{py1:.2f}L{px2:.2f},{py2:.2f}"
-    bar_path = f"M{bx0:.2f},{by0:.2f}L{bx1:.2f},{by0:.2f}"
-    star_path = (
-        f"M{sx:.2f},{sy - sr:.2f}"
-        f"Q{sx + si:.2f},{sy - si:.2f} {sx + sr:.2f},{sy:.2f}"
-        f"Q{sx + si:.2f},{sy + si:.2f} {sx:.2f},{sy + sr:.2f}"
-        f"Q{sx - si:.2f},{sy + si:.2f} {sx - sr:.2f},{sy:.2f}"
-        f"Q{sx - si:.2f},{sy - si:.2f} {sx:.2f},{sy - sr:.2f}Z"
-    )
-
-    fg_xml = f"""<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <group android:translateY="1.4">
-        <path
-            android:pathData="{chev_path}"
-            android:strokeColor="#48040816"
-            android:strokeWidth="{sw_p:.2f}"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round" />
-        <path
-            android:pathData="{bar_path}"
-            android:strokeColor="#48040816"
-            android:strokeWidth="{sw_b:.2f}"
-            android:strokeLineCap="round" />
-        <path
-            android:pathData="{star_path}"
-            android:fillColor="#48040816" />
-    </group>
-    <path
-        android:pathData="{chev_path}"
-        android:strokeWidth="{sw_p:.2f}"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="{px0:.2f}"
-                android:startY="{py0:.2f}"
-                android:endX="{px1:.2f}"
-                android:endY="{py2:.2f}">
-                <item android:offset="0.0" android:color="#FFFFFFFF" />
-                <item android:offset="1.0" android:color="#FF93C5FD" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path
-        android:pathData="{bar_path}"
-        android:strokeWidth="{sw_b:.2f}"
-        android:strokeLineCap="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="{bx0:.2f}"
-                android:startY="{by0:.2f}"
-                android:endX="{bx1:.2f}"
-                android:endY="{by0:.2f}">
-                <item android:offset="0.0" android:color="#FF34D399" />
-                <item android:offset="1.0" android:color="#FF6EE7B7" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path android:pathData="{star_path}">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="{sx:.2f}"
-                android:startY="{sy - sr:.2f}"
-                android:endX="{sx:.2f}"
-                android:endY="{sy + sr:.2f}">
-                <item android:offset="0.0" android:color="#FFFFFFFF" />
-                <item android:offset="1.0" android:color="#FF7DD3FC" />
-            </gradient>
-        </aapt:attr>
-    </path>
-</vector>
-"""
-    (drawable / "ic_launcher_foreground.xml").write_text(fg_xml, encoding="utf-8", newline="\n")
-
-    mono_xml = f"""<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:pathData="{chev_path}"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="{sw_p:.2f}"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
-    <path
-        android:pathData="{bar_path}"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="{sw_b:.2f}"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="{star_path}"
-        android:fillColor="#FFFFFFFF" />
-</vector>
-"""
-    (drawable / "ic_launcher_monochrome.xml").write_text(mono_xml, encoding="utf-8", newline="\n")
-
-    adaptive_xml = """<?xml version="1.0" encoding="utf-8"?>
-<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
-    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
-</adaptive-icon>
-"""
-    (mipmap_v26 / "ic_launcher.xml").write_text(adaptive_xml, encoding="utf-8", newline="\n")
-
-    default_xml = """<?xml version="1.0" encoding="utf-8"?>
-<!-- The default icon. An adaptive icon under mipmap-anydpi-v26 alone leaves no
-     default configuration, and some installers cannot parse the APK's icon.
-     API 26+ still uses the adaptive layer; this one is the same design as a
-     plain layer-list for everything that asks for the unqualified resource. -->
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@drawable/ic_launcher_background" />
-    <item android:drawable="@drawable/ic_launcher_foreground" />
-</layer-list>
-"""
-    (mipmap_default / "ic_launcher.xml").write_text(default_xml, encoding="utf-8", newline="\n")
-
-
 def _extract_ico_frames(ico_path):
     """Read back the actual frames stored inside the ICO file."""
     raw = ico_path.read_bytes()
@@ -587,45 +219,6 @@ def _extract_ico_frames(ico_path):
                     pos += 4
             frames[size] = img
     return frames
-
-
-def _render_android_full_108(size=432):
-    """Render the exact 108dp adaptive icon composite (background + foreground) for crop previews."""
-    bg = _render_background(size)
-    s = 0.28 * (size / 108.0)
-    cx_map = lambda v: (54.0 + (v - 128.0) * 0.28) * (size / 108.0)
-
-    p_top = (cx_map(66), cx_map(87))
-    p_mid = (cx_map(122), cx_map(131))
-    p_bot = (cx_map(66), cx_map(175))
-    bar_p0 = (cx_map(136), cx_map(175))
-    bar_p1 = (cx_map(194), cx_map(175))
-    sx, sy = cx_map(178), cx_map(81)
-    sr = 26.5 * s
-
-    chev_mask = ImageChops.lighter(
-        _capsule_mask(size, p_top, p_mid, 24.5 * s),
-        _capsule_mask(size, p_mid, p_bot, 24.5 * s),
-    )
-    bar_mask = _capsule_mask(size, bar_p0, bar_p1, 24.0 * s)
-    star_mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(star_mask).polygon(_star_polygon(sx, sy, sr, 0.24), fill=255)
-
-    combined = ImageChops.lighter(ImageChops.lighter(chev_mask, bar_mask), star_mask)
-    shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    shadow_mask = ImageChops.offset(combined, 0, int(round(1.4 * size / 108.0)))
-    shadow_mask = shadow_mask.filter(ImageFilter.GaussianBlur(radius=1.8 * size / 108.0))
-    shadow.paste(Image.new("RGBA", (size, size), (4, 8, 22, 110)), (0, 0), shadow_mask)
-    canvas = Image.alpha_composite(bg, shadow)
-
-    chev_grad = _gradient_fill(size, (255, 255, 255), (147, 197, 253), vertical=True)
-    bar_grad = _gradient_fill(size, (52, 211, 153), (110, 231, 183), vertical=False)
-    star_grad = _gradient_fill(size, (255, 255, 255), (125, 211, 252), vertical=True)
-
-    canvas = _composite_masked(canvas, chev_grad, chev_mask)
-    canvas = _composite_masked(canvas, bar_grad, bar_mask)
-    canvas = _composite_masked(canvas, star_grad, star_mask)
-    return canvas
 
 
 def _shape_mask(size, kind):
@@ -745,7 +338,10 @@ def main():
     build_ico(ico_path)
     build_web_favicon(ROOT / "web" / "favicon.svg")
     build_android_drawables(ROOT / "android" / "res")
-    print(f"Generated {ico_path.relative_to(ROOT)} ({ico_path.stat().st_size} bytes), web/favicon.svg, and Android launcher drawables.")
+    ios = ROOT / "ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+    render_icon(1024, tile=False).convert("RGB").save(ios)
+    render_icon(180, tile=False).convert("RGB").save(ROOT / "web/apple-touch-icon.png")
+    print("Generated Windows, Android, iOS and embedded page icons.")
 
     if args.preview:
         a_prev, w_prev = build_previews(args.preview, ico_path)

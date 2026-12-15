@@ -1,6 +1,11 @@
 ﻿"""Source-level and binary guard for the shared Remote AI application mark across Android, Windows and Web."""
 from pathlib import Path
+import json
+import re
 import struct
+import xml.etree.ElementTree as ET
+
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -8,11 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 svg = ROOT / "web/favicon.svg"
 assert svg.is_file(), "web favicon source is required"
 svg_text = svg.read_text(encoding="utf-8")
-for needle in ("terminal prompt", "sparkle", "#223472", "#34d399", "#93c5fd"):
+for needle in ("pixel cat", "terminal prompt", "#FF894B", "#47BBA9", "#FFC531", "#FFEDBF"):
     assert needle in svg_text, f"favicon mark is missing {needle}"
 
 for page in (
     ROOT / "web/index.html",
+    ROOT / "web/console/index.html",
     ROOT / "web/chat/index.html",
     ROOT / "web/computer/index.html",
     ROOT / "web/files/index.html",
@@ -33,9 +39,30 @@ assert "@drawable/ic_launcher_monochrome" in adaptive, "Android adaptive icon mu
 android_bg = (ROOT / "android/res/drawable/ic_launcher_background.xml").read_text(encoding="utf-8")
 android_fg = (ROOT / "android/res/drawable/ic_launcher_foreground.xml").read_text(encoding="utf-8")
 android_mono = (ROOT / "android/res/drawable/ic_launcher_monochrome.xml").read_text(encoding="utf-8")
-assert "#FF223472" in android_bg and "#FF0B1022" in android_bg and "#2C2F47" not in android_bg, "Android background must use the refactored indigo gradient"
-assert "#FF34D399" in android_fg and "#FF93C5FD" in android_fg and "#FFC0CAF5" not in android_fg, "Android foreground must use the refactored prompt + sparkle design"
+assert "#FFFFEDBF" in android_bg
+assert all(color in android_fg for color in ("#FFFF894B", "#FF47BBA9", "#FFFFC531", "#FF351731"))
 assert 'viewportWidth="108"' in android_mono and "#FFFFFFFF" in android_mono, "Android monochrome layer must be a 108dp vector"
+attr = "{http://schemas.android.com/apk/res/android}"
+for layer in (android_fg, android_mono):
+    group = ET.fromstring(layer).find("group")
+    assert group is not None and len(group)
+    for path in group:
+        runs = re.findall(r"M(\d+),(\d+)h(\d+)v1h-\d+z", path.get(attr + "pathData"))
+        assert runs
+        for x, y, width in runs:
+            for edge_x in (int(x), int(x) + int(width)):
+                for edge_y in (int(y), int(y) + 1):
+                    dx = edge_x * float(group.get(attr + "scaleX")) + float(group.get(attr + "translateX")) - 54
+                    dy = edge_y * float(group.get(attr + "scaleY")) + float(group.get(attr + "translateY")) - 54
+                    assert dx * dx + dy * dy <= 33**2, "outside the 66dp adaptive safe circle"
+
+ios = ROOT / "ios/Resources/Assets.xcassets/AppIcon.appiconset"
+assert json.loads((ios / "Contents.json").read_text(encoding="utf-8"))["images"][0]["filename"] == "AppIcon-1024.png"
+for file, size in ((ios / "AppIcon-1024.png", 1024), (ROOT / "web/apple-touch-icon.png", 180)):
+    with Image.open(file) as image:
+        assert image.mode == "RGB" and image.size == (size, size)
+        assert image.getpixel((0, 0)) == (255, 237, 191)
+        assert {(255, 137, 75), (71, 187, 169), (255, 197, 49)} <= {rgb for _, rgb in image.getcolors()}
 
 android_build = (ROOT / "android/build.ps1").read_text(encoding="utf-8")
 assert "'.svg'='image/svg+xml'" in android_build, "Android build must register favicon.svg MIME type in web-assets.properties"
@@ -56,6 +83,10 @@ for required in (16, 24, 32, 48, 64, 128, 256):
 for dib_size in (16, 24, 32, 48, 64):
     assert entries[dib_size] == (32, False), f"Windows ICO {dib_size}px frame must be 32-bit DIB for .NET/Win32 compatibility"
 assert entries[256] == (32, True), "Windows ICO 256px frame must be PNG-compressed"
+with Image.open(icon) as ico:
+    for size in entries:
+        frame = ico.ico.getimage((size, size))
+        assert (255, 197, 49, 255) in {rgba for _, rgba in frame.getcolors()}
 
 build = (ROOT / "agent-windows/build.ps1").read_text(encoding="utf-8")
 assert '"/win32icon:$icon"' in build and '"/resource:$icon,remote-ai.ico"' in build, "Windows builds must embed the shared ICO as both Win32 icon and managed resource"

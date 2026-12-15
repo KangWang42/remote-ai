@@ -58,7 +58,9 @@ Android 复用 WebView，但每次打开或重试页面都建立新的 `Connecti
 
 ## 自己构建
 
-应用图标由 `tools/build_icons.py` 生成。装有 Pillow 的开发环境可运行 `python tools/build_icons.py --preview .build/icon-preview` 更新 Android、Windows 和内嵌页面资源，并查看手机启动器裁切和 Windows 小尺寸预览。协作、图标和连接方式的[回归检查入口](../.agents/skills/remote-ai-checks/SKILL.md)按改动范围列出。
+应用图标由 `tools/build_icons.py` 的 32 像素原图和 16 像素简化图生成。装有 Pillow 的开发环境可运行 `python tools/build_icons.py --preview .build/icon-preview` 更新 Android、iOS、Windows 和内嵌页面资源，并查看手机启动器裁切和 Windows 小尺寸预览。运行 `python tests/icon_assets_check.py` 检查各端图标和 Android 裁切安全区。协作、图标和连接方式的[回归检查入口](../.agents/skills/remote-ai-checks/SKILL.md)按改动范围列出。
+
+「像素山谷」在首次启动时启用一次。各端分别记录迁移状态，嵌入 App 的页面优先读取原生偏好。运行 `python tests/windows_theme_check.py agent-windows/bin` 检查 Windows 升级和重启后的实际配色，`tests/console_scale_check.py` 检查总控台的旧主题迁移和后续选择。
 
 ```powershell
 # 电脑端（两个 exe），只需要 Windows 自带的 .NET Framework 4.x

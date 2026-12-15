@@ -138,7 +138,7 @@ def main():
             value, until = browser.value, browser.until
             browser.ask("Emulation.setFocusEmulationEnabled", enabled=True)
             browser.ask("Network.setCookie", name="rcli", value=space.sessions.create(), url=played.origin + '/', path=prefix + '/', httpOnly=True, sameSite="Strict")
-            browser.ask("Page.addScriptToEvaluateOnNewDocument", source="localStorage.setItem('rcli-skin','pond');localStorage.setItem('rcli-renderer','dom');")
+            browser.ask("Page.addScriptToEvaluateOnNewDocument", source="localStorage.setItem('rcli-pixel-theme-applied','1');localStorage.setItem('rcli-skin','pond');localStorage.setItem('rcli-renderer','dom');")
             if bundled:
                 connection = http.client.HTTPConnection('127.0.0.1', played.server.server_port)
                 connection.request('GET', prefix + '/terminal/skins.js')

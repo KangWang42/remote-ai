@@ -42,7 +42,7 @@ def main():
             report = []
             for renderer in ('dom', 'webgl'):
                 for skin in ('paper', 'night', 'pond'):
-                    browser.ask('Page.addScriptToEvaluateOnNewDocument', source="localStorage.setItem('rcli-skin','%s');localStorage.setItem('rcli-renderer','%s');Math.random=()=>.42;" % (skin, renderer))
+                    browser.ask('Page.addScriptToEvaluateOnNewDocument', source="localStorage.setItem('rcli-pixel-theme-applied','1');localStorage.setItem('rcli-skin','%s');localStorage.setItem('rcli-renderer','%s');Math.random=()=>.42;" % (skin, renderer))
                     browser.open(played.origin+'/terminal/?id='+terminal, "window.TerminalUI?.screenText().includes('Fixture ready')", 'terminal', width=390, height=844, deviceScaleFactor=1, mobile=True)
                     # Include truecolour/indexed white, dim and explicit contrasting backgrounds.
                     lines = '\x1b[0mDefault text\r\n' + '\r\n'.join('\x1b['+code+'m'+label+' MMMMWWWW\x1b[0m' for code,label in (

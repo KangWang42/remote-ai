@@ -2,6 +2,15 @@
    Single source of truth for embedded web pages and Android (tools/sync_palettes.js -> Palettes.java). */
 (() => {
   'use strict';
+  // Native hosts migrate their own preferences, including any separate terminal theme.
+  if (!window.RemoteCliNative) {
+    try {
+      if (!localStorage.getItem('rcli-pixel-theme-applied')) {
+        localStorage.setItem('rcli-skin', 'pixel');
+        localStorage.setItem('rcli-pixel-theme-applied', '1');
+      }
+    } catch (_) { /* storage disabled */ }
+  }
   const pondModule = new URL('../themes/pond.js', document.currentScript.src).href;
   const pixelSheet = new URL('../themes/pixel.css', document.currentScript.src).href;
   let pondLoading, pond, pixelLink;

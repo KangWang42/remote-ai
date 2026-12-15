@@ -19,6 +19,7 @@ class Static(http.server.SimpleHTTPRequestHandler):
 # Only the computer's network boundary is simulated. Keep these fixtures deterministic
 # across midnight and let the app build its own ordering, search index and virtual rows.
 FIXTURE = r"""
+if (location.search === '?upgrade') localStorage.setItem('rcli-skin', 'night');
 window.$ = s => document.querySelector(s);
 window.$$ = s => Array.from(document.querySelectorAll(s));
 window.enterText = (s, value) => {
@@ -325,8 +326,13 @@ def main():
         browser = Browser(sys.argv[1], folder)
         try:
             browser.ask("Page.addScriptToEvaluateOnNewDocument", source=FIXTURE)
-            browser.open(f"http://127.0.0.1:{server.server_port}/console/", "!!$('.login input')", "login",
-                         width=1440, height=900, deviceScaleFactor=1, mobile=False)
+            origin = f"http://127.0.0.1:{server.server_port}"
+            for query, skin in (("?upgrade", "pixel"), ("", "paper")):
+                browser.open(origin + "/console/" + query, f"location.search==='{query}' && !!$('.login input') && document.documentElement.dataset.skin==='{skin}'",
+                             f"expected {skin} on startup", width=1440, height=900, deviceScaleFactor=1, mobile=False)
+                assert browser.value("localStorage.getItem('rcli-skin')") == skin
+                if skin == "pixel":
+                    browser.value("localStorage.setItem('rcli-skin','paper')")
             exercise(browser, output)
         except Exception:
             if output:

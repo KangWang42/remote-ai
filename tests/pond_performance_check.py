@@ -30,7 +30,7 @@ def main():
             browser.ask('Emulation.setCPUThrottlingRate', rate=4)
             browser.ask('Emulation.setTouchEmulationEnabled', enabled=True, maxTouchPoints=1)
             browser.ask('Network.setCookie', name='rcli', value=played.server.space.sessions.create(), url=played.origin+'/', httpOnly=True, sameSite='Strict')
-            browser.ask('Page.addScriptToEvaluateOnNewDocument', source="localStorage.setItem('rcli-skin','pond');localStorage.setItem('rcli-renderer','dom');Math.random=()=>.42;")
+            browser.ask('Page.addScriptToEvaluateOnNewDocument', source="localStorage.setItem('rcli-pixel-theme-applied','1');localStorage.setItem('rcli-skin','pond');localStorage.setItem('rcli-renderer','dom');Math.random=()=>.42;")
             browser.open(played.origin + '/computer/', '!!window.RemoteCliSkins', 'page', width=390, height=844, deviceScaleFactor=1, mobile=True)
             value("RemoteCliPaint('night');import('../themes/pond.js').then(({PondTheme})=>{window.measuredPond=new PondTheme();measuredPond.setEnabled(true)})")
             browser.until('window.measuredPond?.ready', 'decoded pond textures')

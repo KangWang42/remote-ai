@@ -48,7 +48,7 @@ final class Kit {
         for (int i = 0; i < SKINS.length; i++) if (SKINS[i][0] == (background & 0xffffff)) return NAMES[i];
         return "";
     }
-    /** The skin a new installation starts with. */
+    /** Light fallback for unknown palette names. */
     static final int PAPER = 0xfff2f3f7;
     private final Activity activity;
     private boolean pixel;

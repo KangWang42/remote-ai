@@ -74,7 +74,7 @@ def main():
             looked = press(folder, "looked")
             assert (looked["mode"], looked["tab"], looked["own_relay"], looked["saved"]) == ("cloud", "3", "running", "0"), looked
             assert looked["field"].startswith("添加") and looked["new_password_button"] == "False" and "尚未添加中转" in looked["about"], looked
-            assert looked["config"]["Mode"] == "cloud" and looked["skin"] == "paper", looked
+            assert looked["config"]["Mode"] == "cloud" and looked["skin"] == "pixel", looked
             broken = press(folder, "broken-tunnel", broken_tunnel=True)
             assert broken["status"].startswith("启动失败") and broken["own_relay"] == "running" and broken["code"] == "False", "a failed tunnel launch must keep the local relay alive for LAN/console while clearing its QR code"
             # a password the relay refuses: said so, nothing switched or saved, the program's own relay still there

@@ -33,7 +33,7 @@ struct ConsoleWebView: UIViewRepresentable {
         let controller = WKUserContentController()
         controller.add(context.coordinator, name: "remotecli")
 
-        let initialSkin = UserDefaults.standard.string(forKey: "rcli.pref.skin") ?? "auto"
+        let initialSkin = UserDefaults.standard.string(forKey: "rcli.pref.skin") ?? "pixel"
         let escapedName = computerName.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
         let escapedSkin = initialSkin.replacingOccurrences(of: "'", with: "")
         let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.4"

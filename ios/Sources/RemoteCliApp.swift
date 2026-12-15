@@ -4,6 +4,14 @@ import SwiftUI
 struct RemoteCliApp: App {
     @StateObject private var store = ComputerStore()
 
+    init() {
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: "rcli.pixelThemeApplied") {
+            defaults.set("pixel", forKey: "rcli.pref.skin")
+            defaults.set(true, forKey: "rcli.pixelThemeApplied")
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             HomeView(store: store)
@@ -26,7 +34,7 @@ struct ActiveSessionTarget: Identifiable {
 
 struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("rcli.pref.skin") private var skin = "auto"
+    @AppStorage("rcli.pref.skin") private var skin = "pixel"
     private var pixel: Bool { skin == "pixel" }
     private let paper = Color(red: 246/255, green: 238/255, blue: 220/255)
     private let panel = Color(red: 1, green: 250/255, blue: 240/255)

@@ -608,7 +608,7 @@ export function Home({
       <div class="home-inner">
         {empty ? (
           <div class="welcome">
-            <div class="brand-mark big">R</div>
+            <img class="brand-mark big" src="../apple-touch-icon.png" alt="" />
             <h1>欢迎使用 Remote AI</h1>
             <p>在一个工作台里集中管理电脑上的 AI 编程对话、多 AI 协作与定时任务，手机扫码也能随时查看和接管。</p>
             <div class="welcome-steps">

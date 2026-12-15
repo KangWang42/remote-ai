@@ -1502,10 +1502,10 @@ function initialSkin(): string {
     if (asked && SKINS.has(asked)) return asked;
     const native = (window as any).RemoteCliNative?.pref?.('skin');
     if (native && SKINS.has(native)) return native;
-    const saved = localStorage.getItem('rcli-skin') || 'dawn';
-    return SKINS.has(saved) ? saved : 'dawn';
+    const saved = localStorage.getItem('rcli-skin') || 'pixel';
+    return SKINS.has(saved) ? saved : 'pixel';
   } catch {
-    return 'dawn';
+    return 'pixel';
   }
 }
 

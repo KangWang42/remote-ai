@@ -105,6 +105,7 @@ def main():
 
             # ---- the list: conversations by project, each once; today badges and sidebar filters
             browser.open(origin + "/console/#p=" + PASSWORD, "document.querySelectorAll('.proj .th-row').length === 3", "the console's list", **WIDE)
+            until("document.documentElement.dataset.skin === 'pixel' && document.querySelector('.brand-mark')?.naturalWidth === 180", "fresh install theme and logo")
             assert value("RemoteAiConsoleIdle()") == "home"
             assert sorted(value(titles)) == sorted(["整理周报", "补充单元测试", "结算页金额多一位小数"]), value(titles)
             assert value("document.querySelectorAll('.proj-name').length") == 2
@@ -247,6 +248,8 @@ def main():
             assert value("RemoteAiConsoleIdle()") == "keep", "history has no live terminal to restore"
             value("document.querySelector('[aria-label=快捷命令]').click()")
             until("!!document.querySelector('.composer-ac-item') && document.querySelector('.composer textarea').value === '/'", "command picker")
+            # openSuggestions restores the slash caret on the next frame, before the next edit.
+            value("new Promise(done => requestAnimationFrame(() => done(true)))")
             value("document.querySelector('.composer textarea').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))")
             value("(b => { b.value = '参考 文件'; b.dispatchEvent(new Event('input',{bubbles:true})); b.setSelectionRange(2,2); })(document.querySelector('.composer textarea'))")
             value("document.querySelector('[aria-label=引用项目文件]').click()")

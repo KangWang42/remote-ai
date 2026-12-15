@@ -690,7 +690,7 @@ export function Sidebar(p: Props) {
       <div class="side-top">
         <div class="side-brand-row">
           <button type="button" class="brand" onClick={p.onHome} title="返回总览 (Ctrl+0)">
-            <span class="brand-mark">R</span>
+            <img class="brand-mark" src="../apple-touch-icon.png" alt="" />
             <span class="brand-name">Remote AI</span>
           </button>
           <button type="button" class="kbd-trigger" onClick={p.onPalette} title="快速跳转与命令 (Ctrl+K)">
