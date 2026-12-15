@@ -126,7 +126,8 @@ export class ChatTimelineReducer {
         const workingMode = state === 'busy' && typeof ev.working_mode === 'string' && ev.working_mode ? ev.working_mode : undefined;
         if (state === 'busy' && !this.turnStarted) this.turnStarted = at;
         if (state === 'idle' || state === 'ended') this.turnStarted = 0;
-        this.phase = { state, at: this.turnStarted || at, ...(workingMode ? { workingMode } : {}) };
+        const since = workingMode === 'compacting' ? at : this.turnStarted || at;
+        this.phase = { state, at: since, ...(workingMode ? { workingMode } : {}) };
         return;
       }
       case 'history':

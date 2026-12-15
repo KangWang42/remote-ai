@@ -255,6 +255,14 @@ def codex(args):
     def turn(text, client):
         turn_id = state["turn"]
         note("turn/started", threadId=state["thread"], turn={"id": turn_id, "status": "inProgress", "items": []})
+        gate = os.environ.get("STANDIN_COMPACT_GATE")
+        if gate and not Path(gate).exists():
+            compact = {"type": "contextCompaction", "id": "compact-" + turn_id}
+            note("item/started", threadId=state["thread"], turnId=turn_id, item=compact)
+            while not Path(gate).exists():
+                if stop.wait(0.05):
+                    return ended("interrupted", None)
+            note("item/completed", threadId=state["thread"], turnId=turn_id, item=compact)
         note("item/started", threadId=state["thread"], turnId=turn_id, item={"type": "userMessage", "id": "u-" + uuid.uuid4().hex[:8], "clientId": client, "content": [{"type": "text", "text": text}]})
         record_standin("STANDIN_PROMPT_LOG", {"tool": "codex", "session": state["thread"], "method": state["mode"], "text": text})
         append_transcript(state["transcript"], {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}})

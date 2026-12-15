@@ -3451,8 +3451,7 @@ class Chat(Live):
         self.said_last = lines[-1][:200] if lines else self.said_last
 
     def state(self, now, working=""):
-        """The conversation's state; `working` is its sub-mode while busy ("monitoring" when the lead
-        turn ended and only background tasks run), reported under the Windows program's name."""
+        """Busy sub-modes match Windows: monitoring background tasks or compacting Codex context."""
         working = working if now == "busy" else ""
         if self.status == now and self.working_mode == working:
             return
@@ -3947,7 +3946,10 @@ class CodexChat(Chat):
 
     def started(self, item):
         kind, key = item.get("type"), item.get("id") or ""
-        if kind == "userMessage":
+        if kind == "contextCompaction":
+            if self.status == "busy":
+                self.state("busy", "compacting")
+        elif kind == "userMessage":
             text = "\n".join(one.get("text", "") for one in item.get("content") or [] if isinstance(one, dict) and one.get("type") == "text")
             if text:
                 self.item(key, "user", text, **({"op": item["clientId"]} if item.get("clientId") else {}))
@@ -3979,7 +3981,10 @@ class CodexChat(Chat):
 
     def completed(self, item):
         kind, key = item.get("type"), item.get("id") or ""
-        if kind == "commandExecution":
+        if kind == "contextCompaction":
+            if self.working_mode == "compacting":
+                self.state("busy")
+        elif kind == "commandExecution":
             code, status = item.get("exitCode"), item.get("status")
             ok = status == "completed" and code in (None, 0)
             lead = "（退出码 %s）\n" % code if code not in (None, 0) else "（已拒绝）\n" if status == "declined" else ""
@@ -4061,7 +4066,7 @@ def open_chat(terminal_id, project, cwd, tool, launcher, wake, session, resume, 
 
 def chat_fields(live):
     """What a terminal's report says of a conversation: what it said last, what it asks, and how its
-    last turn ended (outcome) and whether only background work is left of it (working_mode) — the
+    last turn ended (outcome) and its current busy sub-mode (working_mode) — the
     names the Windows program reports, so a stop is not shown as a done turn. A plain terminal
     adds none of them."""
     if not isinstance(live, Chat):

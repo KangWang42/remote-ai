@@ -66,7 +66,9 @@ def main():
         homes.codex_saved(notes, "019a0000-0000-7000-8000-000000000002", "整理周报", 50)
         model_log = base / "model.jsonl"
         prompt_log = base / "prompts.jsonl"
+        compact_gate = base / "finish-compaction"
         environment = homes.environment(RCLI_PASSWORD=PASSWORD, STANDIN_MODEL_LOG=str(model_log),
+                                        STANDIN_COMPACT_GATE=str(compact_gate),
                                         STANDIN_SAVE_TRANSCRIPT="1", STANDIN_PROMPT_LOG=str(prompt_log))
         (data / "quotas").mkdir()
         (data / "quotas" / "claude.json").write_text(json.dumps({
@@ -420,7 +422,13 @@ def main():
             value("document.querySelector('.tool-switch-pop .tsp-row[data-model=\"\"]').click()")
             until("!document.querySelector('.tool-switch-pop') && document.querySelector('.switch-banner')?.textContent.includes('Codex')", "staged in-place switch banner")
             compose("继续核对优惠券边界")
+            until("document.querySelector('.run-status [role=status]')?.textContent === '正在压缩上下文' && document.querySelector('.head-state')?.textContent.includes('正在压缩上下文')", "Codex compacting before echo")
+            timer = "document.querySelector('.run-status [role=timer]').textContent"
+            until(timer + " !== " + q(value(timer)), "compaction clock advances")
+            browser.picture(out / "chat-compacting.png")
+            compact_gate.touch()
             until("!!document.querySelector('.timeline-switch') && !!document.querySelector('.ask-card')", "Codex took over in-place with switch divider")
+            assert "压缩" not in value("document.querySelector('.run-status').textContent")
             assert "以下由 Codex 继续" in value("document.querySelector('.timeline-switch').textContent")
             user_bubbles = value("Array.from(document.querySelectorAll('.msg-user .msg-bubble')).map(n => n.textContent)")
             assert "继续核对优惠券边界" in user_bubbles and not any("【对话交接】" in b for b in user_bubbles), user_bubbles

@@ -87,7 +87,7 @@ public abstract class Chat : IRunning {
     public bool IsEmpty { get; private set; }
     /// starting, busy (at work), idle, confirm (it asks), ended.
     public string Status { get; private set; }
-    /// Sub-mode while Status == "busy": "monitoring" when the lead turn ended and only background tasks run, else "".
+    /// Sub-mode while busy: "monitoring" for background tasks, "compacting" for Codex context compression.
     public string WorkingMode { get; protected set; }
     /// Outcome of the most recently completed turn: "done", "stopped", "failed", or "" before any turn ended.
     public string LastOutcome { get; private set; }
@@ -1126,7 +1126,10 @@ public sealed class CodexChat : JsonRpcChat {
     }
     void Started(object item) {
         string type = Text(item, "type"), id = Text(item, "id");
-        if (type == "userMessage") {
+        if (type == "contextCompaction") {
+            if (Status == "busy") State("busy", "compacting");
+        }
+        else if (type == "userMessage") {
             string text = String.Join("\n", Many(item, "content").Where(one => Text(one, "type") == "text").Select(one => Text(one, "text")));
             var more = new Dictionary<string, object>();
             if (Text(item, "clientId").Length > 0) more["op"] = Text(item, "clientId");
@@ -1162,7 +1165,10 @@ public sealed class CodexChat : JsonRpcChat {
     }
     void Completed(object item) {
         string type = Text(item, "type"), id = Text(item, "id");
-        if (type == "commandExecution") {
+        if (type == "contextCompaction") {
+            if (WorkingMode == "compacting") State("busy");
+        }
+        else if (type == "commandExecution") {
             object code = At(item, "exitCode"); string status = Text(item, "status");
             string back = Text(item, "aggregatedOutput");
             bool ok = status == "completed" && (code == null || Convert.ToString(code) == "0");

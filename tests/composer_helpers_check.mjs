@@ -123,6 +123,19 @@ reducer.append([
 assert.equal(reducer.phase.state, 'idle');
 assert.equal(reducer.phase.workingMode, undefined);
 
+// Time spent compacting starts at the item, then the turn clock resumes.
+{
+  const chat = new parser.ChatTimelineReducer();
+  const busy = (seq, at, working_mode) => chat.append([
+    { seq, data: JSON.stringify({ t: 'state', state: 'busy', at, working_mode }) + '\n' },
+  ]);
+  busy(1, 1000);
+  busy(2, 16000, 'compacting');
+  assert.deepEqual(chat.phase, { state: 'busy', at: 16000, workingMode: 'compacting' });
+  busy(3, 96000);
+  assert.deepEqual(chat.phase, { state: 'busy', at: 1000 });
+}
+
 // A page can end mid-line and an older prompt can already have been answered.
 {
   const history = new parser.ChatTimelineReducer();

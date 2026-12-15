@@ -15,7 +15,7 @@ import { PagedGrid } from './PagedGrid';
 import { Dots } from './Sidebar';
 import { VirtualTimeline } from './VirtualTimeline';
 import { ToolSwitch, type PendingSwitch } from './ToolSwitch';
-import { RunStatus } from './RunStatus';
+import { RunStatus, workingLabel } from './RunStatus';
 
 export type ActivityLevel = 'all' | 'key' | 'compact' | 'zen';
 
@@ -379,22 +379,20 @@ export function ThreadView(p: Props) {
     setEditingPending(null);
   };
 
-  const workingMode = livePhase?.workingMode || t.terminal?.working_mode || '';
+  const workingMode = livePhase ? livePhase.workingMode : t.terminal?.working_mode;
   const isStale = Boolean(t.terminal?.stale);
   const headState =
     phase === 'confirm'
       ? { label: '等你确认', cls: 'st-bad' }
-      : phase === 'busy' && workingMode === 'monitoring'
-        ? { label: '等待后台任务', cls: 'st-busy', pulse: true }
-        : phase === 'busy' || phase === 'starting'
-          ? { label: '运行中', cls: 'st-busy', pulse: true }
-          : phase === 'failed'
-            ? { label: '出错', cls: 'st-bad' }
-            : isStale
-              ? { label: '久未更新', cls: 'st-idle' }
-              : t.runtime !== 'idle'
-                ? { label: '已打开', cls: 'st-open' }
-                : { label: '已保存', cls: 'st-idle' };
+      : phase === 'busy' || phase === 'starting'
+        ? { label: (working && workingLabel(workingMode)) || '运行中', cls: 'st-busy', pulse: true }
+        : phase === 'failed'
+          ? { label: '出错', cls: 'st-bad' }
+          : isStale
+            ? { label: '久未更新', cls: 'st-idle' }
+            : t.runtime !== 'idle'
+              ? { label: '已打开', cls: 'st-open' }
+              : { label: '已保存', cls: 'st-idle' };
 
   const cycleActivityLevel = () => {
     const order: ActivityLevel[] = ['all', 'key', 'compact', 'zen'];

@@ -179,7 +179,7 @@
   const draft = new RemoteConversation.Draft(location.pathname + ':' + draftScope);
   const pendingStore = new RemoteConversation.Draft(draft.key + ':delivery');
   let terminal = null, device = { online: true }, rest = '', items = new Map(), asks = new Map();
-  let state = 'starting', workingMode = '', since = 0, lastEnd = '', writing = '', lastError = '', drawn = false;
+  let state = 'starting', workingMode = '', since = 0, compactSince = 0, lastEnd = '', writing = '', lastError = '', drawn = false;
   const mine = new Map();        // what was written here and not given back yet, by the number it was sent under
   try {
     const pending = JSON.parse(pendingStore.get() || '[]');
@@ -198,7 +198,7 @@
 
   function clear() {
     items = new Map(); asks = new Map(); rest = ''; writing = ''; lastEnd = '';
-    state = 'starting'; workingMode = ''; since = 0; lastError = ''; lastSeenPhase = '';
+    state = 'starting'; workingMode = ''; since = compactSince = 0; lastError = ''; lastSeenPhase = '';
     reader.deferred.clear();
     lastWords = null;
     tasks.clear();
@@ -444,7 +444,15 @@
   }
   function apply(e) {
     switch (e.t) {
-      case 'state': state = e.state; workingMode = state === 'busy' && e.working_mode ? String(e.working_mode) : ''; since = e.at || Date.now(); if (state !== 'busy' && state !== 'confirm') write(''); break;
+      case 'state': {
+        const at = e.at || Date.now();
+        if (state !== 'busy' || e.state !== 'busy' || e.working_mode === 'monitoring') since = at;
+        state = e.state;
+        workingMode = state === 'busy' && e.working_mode ? String(e.working_mode) : '';
+        compactSince = workingMode === 'compacting' ? at : 0;
+        if (state !== 'busy' && state !== 'confirm') write('');
+        break;
+      }
       case 'history': earlier(e.messages, e.more); break;
       case 'item': add(e); break;
       case 'more': { const item = found(e.id, 'text'); item.text += e.text; if (writing !== e.id) write(e.id); dirty.add(item); break; }
@@ -522,12 +530,12 @@
     line.className = kind;
     $('standing').textContent = startingChat
       ? '正在启动并发送…'
-      : (kind === 'busy' && workingMode === 'monitoring')
-        ? '等待后台任务'
+      : kind === 'busy'
+        ? (workingMode === 'compacting' ? '正在压缩上下文' : workingMode === 'monitoring' ? '等待后台任务' : '已工作')
         : kind === 'ended'
           ? (lazy ? (standbyMode ? '未启动 · 发消息即继续' : '对话已结束 · 发消息即继续') : '对话已结束')
-          : ({ off: '电脑离线', starting: '正在启动', busy: '已工作', confirm: '等你确认', idle: idleLabel() }[kind] || '');
-    $('clock').textContent = kind === 'busy' && since ? worked(Date.now() - since) : '';
+          : ({ off: '电脑离线', starting: '正在启动', confirm: '等你确认', idle: idleLabel() }[kind] || '');
+    $('clock').textContent = kind === 'busy' && since ? worked(Date.now() - (compactSince || since)) : '';
     // the round button at the end: a stop while it works and nothing is written, the arrow otherwise
     const working = kind === 'busy' || kind === 'confirm', typed = !!$('box').value.trim() || !!(picker && picker.count);
     $('stop').hidden = !working;
@@ -1172,7 +1180,9 @@
     },
     skins: () => [], spacings: () => [], screenText: () => said.innerText
   };
-  setInterval(() => { if (state === 'busy') $('clock').textContent = since ? worked(Date.now() - since) : ''; }, 1000);
+  setInterval(() => {
+    if ($('stands').className === 'busy') $('clock').textContent = worked(Date.now() - (compactSince || since));
+  }, 1000);
   paint();
   grow();
   document.addEventListener('DOMContentLoaded', async () => {

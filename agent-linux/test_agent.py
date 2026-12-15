@@ -2259,6 +2259,20 @@ class ChatEventChecks(unittest.TestCase):
         self.assertEqual((chat.status, chat.working_mode, chat.outcome), ("idle", "", "done"))
         self.assertNotIn("working_mode", self.last(chat, "state"))
 
+    def test_codex_compaction_precedes_echo_and_clears_on_completion_or_stop(self):
+        chat = self.codex()
+        item = {"type": "contextCompaction", "id": "compact-1"}
+        chat.received({"method": "turn/started", "params": {"turn": {"id": "turn-1"}}})
+        chat.received({"method": "item/started", "params": {"item": item}})
+        self.assertEqual(self.last(chat, "state")["working_mode"], "compacting")
+        self.assertEqual(agent.chat_fields(chat)["working_mode"], "compacting")
+        chat.received({"method": "item/completed", "params": {"item": item}})
+        self.assertEqual((chat.status, chat.working_mode), ("busy", ""))
+        self.assertNotIn("working_mode", self.last(chat, "state"))
+        chat.received({"method": "item/started", "params": {"item": dict(item, id="compact-2")}})
+        chat.received({"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "interrupted"}}})
+        self.assertEqual((chat.status, chat.working_mode, chat.outcome), ("idle", "", "stopped"))
+
     def test_codex_turns_are_done_stopped_or_failed_and_never_monitor(self):
         chat = self.codex()
         chat.received({"method": "turn/started", "params": {"turn": {"id": "turn-1"}}})

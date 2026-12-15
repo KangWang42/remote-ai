@@ -105,11 +105,13 @@ class RelayClientAdapterTests(unittest.TestCase):
         self._online(["claude", "codex", "gemini"], ["chat", "osc-7501"])
         op_pty = self.r.command({"id": "a" * 16, "action": "start", "tool": "gemini", "dir": "demo"}, now=1001)
         op_chat = self.r.command({"id": "b" * 16, "action": "start", "tool": "claude", "dir": "demo", "form": "chat"}, now=1001)
+        op_codex = self.r.command({"id": "c" * 16, "action": "start", "tool": "codex", "dir": "demo", "form": "chat"}, now=1001)
         self.r.agent({
-            "info": {"instance": "a" * 32, "enabled": True, "workspaces": ["demo"], "tools": ["claude", "gemini"], "features": ["chat", "osc-7501"]},
+            "info": {"instance": "a" * 32, "enabled": True, "workspaces": ["demo"], "tools": ["claude", "codex", "gemini"], "features": ["chat", "osc-7501"]},
             "terminals": [
                 {"id": op_pty["terminal"], "state": "running", "status": "confirm", "stale": False, "cols": 80, "rows": 24},
                 {"id": op_chat["terminal"], "state": "running", "status": "busy", "working_mode": "monitoring", "outcome": "done", "cols": 80, "rows": 24},
+                {"id": op_codex["terminal"], "state": "running", "status": "busy", "working_mode": "compacting", "cols": 80, "rows": 24},
             ],
             "sessions": [],
         }, now=1002)
@@ -119,6 +121,7 @@ class RelayClientAdapterTests(unittest.TestCase):
         self.assertEqual(by_id[op_pty["terminal"]]["phase"], "confirm")
         self.assertEqual(by_id[op_chat["terminal"]]["working_mode"], "monitoring")
         self.assertEqual(by_id[op_chat["terminal"]]["outcome"], "done")
+        self.assertEqual(by_id[op_codex["terminal"]]["working_mode"], "compacting")
 
     def test_multi_tool_session_ids_and_takeover_in_relay(self):
         cases = [

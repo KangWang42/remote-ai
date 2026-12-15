@@ -2448,7 +2448,7 @@ class Relay:
                     if outcome != term.get("outcome", ""):
                         term["outcome"] = outcome
                         list_dirty = True
-                    working_mode = item.get("working_mode") if item.get("working_mode") in ("", "monitoring") and status == "busy" else ""
+                    working_mode = item.get("working_mode") if item.get("working_mode") in ("", "monitoring", "compacting") and status == "busy" else ""
                     if working_mode != term.get("working_mode", ""):
                         term["working_mode"] = working_mode
                         list_dirty = True

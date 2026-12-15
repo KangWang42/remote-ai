@@ -47,6 +47,8 @@ def main():
     homes.claude_saved(shop, SAVED, "修复结算页的金额显示", 1, said=("结算页的金额有时多出一位小数", "问题在 formatPrice，已经改好。"))
     claude_log = Path(temp.name) / "claude.jsonl"
     environment = homes.environment(RCLI_PASSWORD=password, STANDIN_CLAUDE_LOG=str(claude_log))
+    compact_gate = data / "finish-compaction"
+    environment["STANDIN_COMPACT_GATE"] = str(compact_gate)
     tools = homes.stand_ins(temp.name)
     for name in ("claude", "codex", "agy"):
         (tools / (name + ".cmd")).write_text('@if "%%1"=="--help" (echo stand-in) else ("%s" "%s" %s %%*)\r\n' % (sys.executable, ROOT / "tests" / "chat_standin.py", name), encoding="mbcs")
@@ -121,6 +123,17 @@ def main():
                 break
             time.sleep(0.25)
         assert "chat" in device["features"], device
+
+        # An interrupted compaction may never produce an item/completed or a user echo.
+        terminal = op(action="start", tool="codex", dir="web-shop", form="chat", text="检查折扣")["terminal"]
+        read = Read(terminal)
+        read.until(lambda e: e.get("working_mode") == "compacting", "compaction before user echo")
+        assert not any(e.get("kind") == "user" for e in read.events)
+        op(action="stop", terminal=terminal)
+        read.until(lambda e: e["t"] == "turn" and e["end"] == "stopped", "interrupted compaction")
+        read.until(lambda e: e["t"] == "state" and e["state"] == "idle" and not e.get("working_mode"), "compaction cleared")
+        op(action="close", terminal=terminal)
+        compact_gate.touch()
 
         for tool in ("claude", "codex", "agy"):
             # ---- begun with its first words: given back with the phone's number, the answer in pieces, a step that asks

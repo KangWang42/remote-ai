@@ -370,7 +370,8 @@ function BoardTile({
       </div>
 
       <div class="board-tile-status">
-        <RunStatus key={t.terminal?.id || t.key} phase={phase} since={since} />
+        <RunStatus key={t.terminal?.id || t.key} phase={phase} since={since}
+          workingMode={livePhase ? livePhase.workingMode : t.terminal?.working_mode} />
         <span class="board-tile-acts">
           {stop.ok && (
             <button type="button" class="link-btn danger-link" onClick={handleStop}>

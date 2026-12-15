@@ -783,6 +783,31 @@ def main():
             resumed = [op for op in computer.seen[before:] if op["action"] == "start"]
             assert len(resumed) == 1 and resumed[0]["form"] == "chat" and resumed[0]["session"] == SESSION and resumed[0]["text"] == "再帮我核对一下折扣逻辑", resumed
 
+            # Codex can start compacting before it echoes the user's message.
+            compact_id = phone.call("/api/terminal", {"id": secrets.token_hex(16), "action": "start", "tool": "codex", "dir": "web-shop", "form": "chat"})["terminal"]
+            until("fetch('/api/terminal').then(r => r.json()).then(j => j.terminals.some(t => t.id === %s && t.status === 'idle'))" % json.dumps(compact_id), "Codex ready")
+            ask("Page.navigate", url=base + "chat/?id=" + compact_id)
+            until("document.getElementById('stands')?.className === 'idle' && location.search === '?id=%s'" % compact_id, "Codex chat")
+            now = int(time.time() * 1000)
+            computer.emit(compact_id, t="state", state="busy", at=now - 180000)
+            computer.emit(compact_id, t="state", state="busy", working_mode="compacting", at=now - 80000)
+            until("document.getElementById('standing').textContent === '正在压缩上下文' && !document.getElementById('stop').hidden", "compacting with a stop button")
+            clock = "document.getElementById('clock').textContent"
+            elapsed = value(clock)
+            assert elapsed.startswith("1 分"), elapsed
+            until(clock + " !== " + json.dumps(elapsed), "compaction timer ticks")
+            picture("chat-compacting.png")
+            for width in (320, 430, 390):
+                ask("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=2, mobile=True)
+                assert value("[innerWidth, document.documentElement.clientWidth, document.documentElement.scrollWidth, document.body.scrollWidth]") == [width] * 4
+                assert value("document.getElementById('clock').getBoundingClientRect().right <= innerWidth")
+            computer.emit(compact_id, t="state", state="busy", at=int(time.time() * 1000))
+            until("document.getElementById('standing').textContent === '已工作' && " + clock + ".startsWith('3 分')", "the full turn clock resumes")
+            computer.emit(compact_id, t="state", state="busy", working_mode="compacting", at=int(time.time() * 1000))
+            until("document.getElementById('standing').textContent === '正在压缩上下文'", "next compaction")
+            value("document.getElementById('stop').click()")
+            until("document.getElementById('standing').textContent === '已停止' && !" + clock, "no timer after interruption")
+
             # nothing on the page wider than the phone
             assert value("document.documentElement.scrollWidth <= innerWidth") is True
             assert not problems, problems

@@ -216,7 +216,9 @@ Each terminal also says what it is doing:
 | `idle` | waiting for the next message; `done: true` only when a turn genuinely finished (never set on intentional `outcome: "stopped"`, `session_boundary: true`, or `stale: true` decay) |
 | `ended`, `failed` | it has ended; `failed` with an exit code other than 0 |
 
-PTY status adjudication (`StatusAdjudicator`) follows authority precedence **Structured Chat > CLI Hook > OSC 7501 > OSC 0/2 Window Title > 4s output silence**, with a 2-minute hook silence fallback to OSC 7501 (immediate `confirm` override for `agy`), settled-turn anti-reopen protection (earlier OSC `working` cannot reopen a hook-settled `idle`), and 30-minute staleness decay (`stale: true`, surfacing as `idle` without claiming `done: true`). Structured chats may also report optional `outcome` (`"done"`, `"stopped"`, `"failed"`) and `working_mode: "monitoring"` (on both terminal listings and `state` events when the main turn ended while background commands are still running).
+PTY status adjudication (`StatusAdjudicator`) follows authority precedence **Structured Chat > CLI Hook > OSC 7501 > OSC 0/2 Window Title > 4s output silence**, with a 2-minute hook silence fallback to OSC 7501 (immediate `confirm` override for `agy`), settled-turn anti-reopen protection (earlier OSC `working` cannot reopen a hook-settled `idle`), and 30-minute staleness decay (`stale: true`, surfacing as `idle` without claiming `done: true`). Structured chats may also report optional `outcome` (`"done"`, `"stopped"`, `"failed"`) and, while busy, `working_mode` in terminal listings and `state` events.
+
+`monitoring` means the main turn ended while background commands are still running. `compacting` begins on Codex `item/started` for `contextCompaction`, possibly before the user message appears. Display elapsed time from the state event's `at` until `item/completed` restores ordinary busy status or the turn ends, including interruption. Codex provides no percentage in this item.
 
 `asks` is given for a terminal whose phase is `confirm`: up to 14 lines from the bottom of its screen, the question
 it waits on, so that a viewer can show it where it offers to answer (`input` with `\r` for yes, `\x1b` for no).
@@ -1075,7 +1077,7 @@ The events (`t` names the kind; `at` is the computer's time in milliseconds):
 
 | `t` | Fields | Means |
 | --- | --- | --- |
-| `state` | `state`: `starting`, `busy`, `confirm`, `idle`, `ended`; `at` | how it stands; `busy` from what was said until the turn ends |
+| `state` | `state`: `starting`, `busy`, `confirm`, `idle`, `ended`; `at`, optional `working_mode` | Busy sub-modes include `monitoring` for background tasks and `compacting` for Codex context compaction. A new state without a mode clears the previous mode. |
 | `session` | `session` | the conversation's id in its tool, once known |
 | `history` | `messages` (as `/api/conversation` gives them: `role` including `switch` with `tool` and label `text`, plus `detail`, `result`), `more` | what was said before, where a saved or handed-over conversation is gone on with; it comes before what follows |
 | `item` | `id`, `kind` (`user`, `text`, `thought`, `step`, `note`), `text`, `at`; a `user` item may have `op` (the phone's operation id it came of); a `step` has `name`, `detail` (the command, or the file), `state: "run"` | something said or done begins |
