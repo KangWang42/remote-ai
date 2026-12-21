@@ -2181,6 +2181,9 @@ class Relay:
                     question["item"]["from_terminal"] = from_terminal
                 if context.strip():
                     question["item"]["context"] = context.strip()
+            elif action == "team_models":
+                if payload.get("refresh") is True:
+                    question["refresh"] = True
             elif action in ("team_stop", "team_resume", "team_remove"):
                 if not isinstance(payload.get("team"), str) or not _id.fullmatch(payload["team"]):
                     raise RemoteError("协作任务无效")

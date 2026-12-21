@@ -32,7 +32,7 @@
         if (!state.asked) {
           state.asked = true;
           work.ensure().then(() => work.member(conv.terminal)).then(member => { state.member = member; }, () => { state.member = null; }).then(p.refresh);
-          window.RemoteRestart.models(work).then(found => { state.catalog = found; p.refresh(); });
+          window.RemoteRestart.models(work, true).then(found => { state.catalog = found; p.refresh(); });
         }
         if (state.member === undefined) { p.body.append(ui.loading(), ui.loading()); return; }
         const catalog = state.catalog || null;

@@ -138,7 +138,9 @@
     teamCatalogLoading = true; teamCatalogError = '';
     drawTeamDefaults();
     try {
-      const res = await post('api/work', { id: newId(), action: 'team_models' });
+      const payload = { id: newId(), action: 'team_models' };
+      if (force && teamCatalog) payload.refresh = true;
+      const res = await post('api/work', payload);
       teamCatalog = defaults.normalizeModels(res && res.models);
       teamCatalogError = '';
     } catch (error) {

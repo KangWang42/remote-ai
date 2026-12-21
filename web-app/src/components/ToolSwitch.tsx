@@ -4,9 +4,22 @@ import { fetchTeamModels } from '../runtime/api';
 import { isChatTool, type Thread } from '../runtime/threads';
 import { toolBadgeStyle, toolLabel, toolMeta, toolShort, type DeviceInfo, type ToolModelOption } from '../runtime/types';
 
-// The models each tool offers, asked of the computer once a page (again after a failure).
+// The models each tool offers, kept for instant rendering and refreshed whenever the switcher opens.
+let lastCatalog: Record<string, ToolModelOption[]> | null = null;
 let catalogAsked: Promise<Record<string, ToolModelOption[]>> | null = null;
-const catalog = () => (catalogAsked ||= fetchTeamModels().catch((err) => { catalogAsked = null; throw err; }));
+const loadCatalog = (refresh = false) => {
+  if (!refresh && catalogAsked) return catalogAsked;
+  const req = fetchTeamModels(refresh)
+    .then((found) => {
+      lastCatalog = found;
+      return found;
+    })
+    .finally(() => {
+      if (catalogAsked === req) catalogAsked = null;
+    });
+  catalogAsked = req;
+  return req;
+};
 
 export interface PendingSwitch {
   tool: string;
@@ -31,7 +44,7 @@ interface Props {
  *  and only the selected AI's models listed below. */
 export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, onChanged, onHandOff }: Props) {
   const [open, setOpen] = useState(false);
-  const [allModels, setAllModels] = useState<Record<string, ToolModelOption[]> | null>(null);
+  const [allModels, setAllModels] = useState<Record<string, ToolModelOption[]> | null>(() => lastCatalog);
   const [viewTool, setViewTool] = useState(pending?.tool || thread.tool);
   const [going, setGoing] = useState('');
   const [problem, setProblem] = useState('');
@@ -41,13 +54,14 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
 
   const wanted = open || ((!!current || !!pending?.model) && features.includes('teams-models'));
   useEffect(() => {
-    if (!wanted || allModels) return;
+    if (!wanted) return;
+    if (!open && allModels) return;
     let active = true;
-    catalog()
+    loadCatalog(open && !!lastCatalog)
       .then((found) => active && setAllModels(found || {}))
-      .catch(() => active && open && setAllModels({}));
+      .catch(() => active && open && !allModels && setAllModels({}));
     return () => { active = false; };
-  }, [wanted]);
+  }, [wanted, open]);
 
   useEffect(() => {
     if (!open) return;

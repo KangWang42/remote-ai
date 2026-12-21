@@ -101,6 +101,46 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-begin-", ignore_cleanup_error
         assert (op["tool"], op["dir"], op.get("form")) == ("claude", "thesis", "chat"), op
         assert errors() == "[]", errors()
 
+        # ---- Codex API model change: reopening 新建对话 without page reload shows the new model names and drops stale saved model
+        played.info["features"] += ["teams", "teams-models", "teams-effort", "chat-params"]
+        played.team_models = {
+            "codex": [
+                {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "efforts": ["low", "high"], "is_default": True},
+                {"id": "gpt-5.4", "label": "GPT-5.4", "efforts": ["low", "medium"]},
+            ],
+            "claude": [{"id": "opus", "label": "Opus 5.5", "is_default": True}],
+        }
+        browser.open(played.origin + "/?tab=tasks", "document.body.innerText.includes('部署到测试环境')", "tasks page for model refresh", **phone(390))
+        value("localStorage.setItem('rcli-team-defaults', JSON.stringify({models:{codex:'gpt-5.4'},efforts:{},modes:{}}))")
+        value("document.getElementById('new-task').click()")
+        until(sheet + " && " + sheet + ".querySelector('h3').textContent === '新建对话'", "new conversation sheet (v1)")
+        press("#sheet-form .tools button", "Codex")
+        until("document.querySelector('#sheet-form .begin-params-val')?.textContent === 'GPT-5.4'", "saved v1 model shown")
+        value("document.querySelector('#sheet-form .begin-params-toggle').click()")
+        until("Array.from(document.querySelectorAll('#sheet-form .begin-chips button')).some(b => b.textContent === 'GPT-6.2 Sol')", "v1 chips shown")
+        value("document.querySelector('#sheet-form .cancel').click()")
+        until("!document.getElementById('sheet').open", "sheet closed")
+        # Now Codex switches to a custom API with renamed models; reopen 新建对话 on the SAME page without reload
+        played.team_models = {
+            "codex": [
+                {"id": "gpt-5.6-luna", "label": "MiniMax-M3", "efforts": ["low", "high", "max"], "is_default": True},
+                {"id": "deepseek-v4", "label": "DeepSeek-V4", "efforts": ["low", "max"]},
+            ],
+            "claude": [{"id": "opus", "label": "Opus 5.5", "is_default": True}],
+        }
+        value("document.getElementById('new-task').click()")
+        until(sheet + " && " + sheet + ".querySelector('h3').textContent === '新建对话'", "new conversation sheet (v2)")
+        until("document.querySelector('#sheet-form .begin-params-val')?.textContent === '默认 · MiniMax-M3'", "stale saved model cleared and new API default shown")
+        value("document.querySelector('#sheet-form .begin-params-toggle').click()")
+        until("Array.from(document.querySelectorAll('#sheet-form .begin-chips button')).some(b => b.textContent === 'DeepSeek-V4')", "new API model chips shown")
+        assert "GPT-6.2 Sol" not in texts("#sheet-form .begin-chips button"), texts("#sheet-form .begin-chips button")
+        assert any(op.get("refresh") is True for op in asked("work_team_models")), asked("work_team_models")
+        value("document.querySelector('#sheet-form .cancel').click()")
+        until("!document.getElementById('sheet').open", "sheet closed after v2")
+        value("localStorage.removeItem('rcli-team-defaults')")
+        played.info["features"] = [f for f in played.info["features"] if f not in ("teams", "teams-models", "teams-effort", "chat-params")]
+        assert errors() == "[]", errors()
+
         # ---- a computer that runs no conversations: the desktop apps beside the terminals
         played.info["features"].remove("chat")
         browser.open(played.origin + "/?project=web-shop", project, "a project's page", **phone(390))

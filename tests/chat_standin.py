@@ -363,15 +363,25 @@ def codex(args):
         if method == "initialize":
             put({"id": number, "result": {"userAgent": "stand-in", "platformOs": "windows"}})
         elif method == "model/list":
-            put({"id": number, "result": {"data": [
-                {"id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "displayName": "GPT-6.2 Sol", "hidden": False, "isDefault": True, "defaultReasoningEffort": "medium",
-                 "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}, {"reasoningEffort": "xhigh"}, {"reasoningEffort": "ultra"}]},
-                {"id": "gpt-6.2-astra", "model": "gpt-6.2-astra", "displayName": "GPT-6.2 Astra", "hidden": False, "isDefault": False, "defaultReasoningEffort": "high",
-                 "supportedReasoningEfforts": [{"reasoningEffort": "medium"}, {"reasoningEffort": "high"}, {"reasoningEffort": "xhigh"}]},
-                {"id": "gpt-5.4", "model": "gpt-5.4", "displayName": "GPT-5.4", "hidden": False, "isDefault": False, "defaultReasoningEffort": "medium",
-                 "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}]},
-                {"id": "hidden-model", "model": "hidden-model", "displayName": "Hidden", "hidden": True, "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
-            ]}})
+            override = os.environ.get("STANDIN_CODEX_MODELS_FILE")
+            if override and Path(override).exists():
+                payload = json.loads(Path(override).read_text(encoding="utf-8"))
+                data = payload.get("data", payload) if isinstance(payload, dict) else payload
+                put({"id": number, "result": {"data": data}})
+            else:
+                put({"id": number, "result": {"data": [
+                    {"id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "displayName": "GPT-6.2 Sol", "hidden": False, "isDefault": True, "defaultReasoningEffort": "medium",
+                     "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}, {"reasoningEffort": "xhigh"}, {"reasoningEffort": "ultra"}]},
+                    {"id": "gpt-6.2-astra", "model": "gpt-6.2-astra", "displayName": "GPT-6.2 Astra", "hidden": False, "isDefault": False, "defaultReasoningEffort": "high",
+                     "supportedReasoningEfforts": [{"reasoningEffort": "medium"}, {"reasoningEffort": "high"}, {"reasoningEffort": "xhigh"}]},
+                    {"id": "gpt-5.4", "model": "gpt-5.4", "displayName": "GPT-5.4", "hidden": False, "isDefault": False, "defaultReasoningEffort": "medium",
+                     "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}]},
+                    {"id": "hidden-model", "model": "hidden-model", "displayName": "Hidden", "hidden": True, "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
+                ]}})
+        elif method == "config/read":
+            override = os.environ.get("STANDIN_CODEX_CONFIG_FILE")
+            cfg = json.loads(Path(override).read_text(encoding="utf-8")) if override and Path(override).exists() else {}
+            put({"id": number, "result": {"config": cfg}})
         elif method in ("thread/start", "thread/resume"):
             state["sandbox"] = params.get("sandbox") or ""
             state["cwd"] = params.get("cwd") or os.getcwd()

@@ -778,6 +778,91 @@ public static class TeamsCheck {
         listing.Listed();
         Require(asked == 2, "a list is kept a while");
 
+        // Config/catalog fingerprint change and explicit force refresh invalidate the model cache immediately
+        string codexStamp = "v1";
+        string codexModel = "gpt-6.2-sol";
+        int stampedAsked = 0;
+        var stamped = new Models(
+            tool => tool == "codex" ? "C:\\codex.exe" : null,
+            (tool, launcher, ms) => {
+                stampedAsked++;
+                return new[] { new Models.Choice { Id = codexModel, Label = codexModel, IsDefault = true } };
+            },
+            tool => tool == "codex" ? codexStamp : "");
+        var firstStamped = (Dictionary<string, object>[])((Dictionary<string, object>)stamped.Listed()["models"])["codex"];
+        Require(stampedAsked == 1 && (string)firstStamped[0]["id"] == "gpt-6.2-sol", "initial stamped read");
+        stamped.Listed();
+        Require(stampedAsked == 1, "same stamp reuses cache");
+        codexStamp = "v2";
+        codexModel = "minimax-m3";
+        var afterChange = (Dictionary<string, object>[])((Dictionary<string, object>)stamped.Listed()["models"])["codex"];
+        Require(stampedAsked == 2 && (string)afterChange[0]["id"] == "minimax-m3", "changed config stamp invalidates cache immediately");
+        codexModel = "deepseek-v4";
+        var afterForce = (Dictionary<string, object>[])((Dictionary<string, object>)stamped.Listed(force: true)["models"])["codex"];
+        Require(stampedAsked == 3 && (string)afterForce[0]["id"] == "deepseek-v4", "force refresh re-queries even with same stamp");
+
+        // CodexModels.ConfigFingerprint tracks config.toml and referenced model_catalog_json
+        string codexDir = Path.Combine(Path.GetDirectoryName(file), "codex-home-fp");
+        Directory.CreateDirectory(codexDir);
+        string catalogJson = Path.Combine(codexDir, "custom-catalog.json");
+        File.WriteAllText(catalogJson, "{\"models\":[]}");
+        string configToml = Path.Combine(codexDir, "config.toml");
+        File.WriteAllText(configToml, "model = \"gpt-5.6-luna\"\nmodel_catalog_json = \"" + catalogJson.Replace("\\", "\\\\") + "\"\n");
+        string fp1 = CodexModels.ConfigFingerprint(codexDir, _ => null);
+        File.WriteAllText(catalogJson, "{\"models\":[{\"id\":\"minimax-m3\"}]}");
+        string fp2 = CodexModels.ConfigFingerprint(codexDir, _ => null);
+        Require(fp1 != fp2, "catalog json edit changes codex fingerprint");
+
+        // CodexModels.Resolve: custom API provider without catalog override queries /models and sets configured model default
+        var builtIn = new[] {
+            new Models.Choice { Id = "gpt-6.3-astra", Label = "GPT-6.3-Astra", IsDefault = true, Efforts = new[] { "low", "high" } },
+            new Models.Choice { Id = "gpt-5.4", Label = "GPT-5.4", Efforts = new[] { "low", "medium", "high" }, DefaultEffort = "medium" }
+        };
+        var customConfig = new Dictionary<string, object> {
+            { "model", "deepseek-v4" },
+            { "model_reasoning_effort", "high" },
+            { "model_provider", "myapi" },
+            { "model_providers", new Dictionary<string, object> {
+                { "myapi", new Dictionary<string, object> {
+                    { "base_url", "https://api.example.invalid/v1" },
+                    { "env_key", "MY_API_KEY" }
+                } }
+            } }
+        };
+        bool endpointQueried = false;
+        var apiResolved = CodexModels.Resolve(builtIn, customConfig, ep => {
+            endpointQueried = true;
+            Require(ep.BaseUrl.AbsoluteUri == "https://api.example.invalid/v1" && ep.BearerKey == "tok-123", "endpoint carries base_url and bearer key");
+            return CodexModels.ParseOpenAiModels("{\"data\":[{\"id\":\"deepseek-v4\",\"display_name\":\"DeepSeek V4\"},{\"id\":\"gpt-5.4\"},{\"id\":\"bad id\"}]}");
+        }, k => k == "MY_API_KEY" ? "tok-123" : null, codexDir);
+        Require(endpointQueried && apiResolved.Length == 2
+            && apiResolved[0].Id == "deepseek-v4" && apiResolved[0].Label == "DeepSeek V4" && apiResolved[0].IsDefault && apiResolved[0].DefaultEffort == "high"
+            && apiResolved[1].Id == "gpt-5.4" && apiResolved[1].Label == "GPT-5.4" && apiResolved[1].Efforts.SequenceEqual(new[] { "low", "medium", "high" }) && !apiResolved[1].IsDefault,
+            "custom API /models replaces built-in list, merges metadata and marks configured model default");
+
+        // Custom API where /models fails still puts configured model first as default
+        var fallbackResolved = CodexModels.Resolve(builtIn, customConfig, _ => null, _ => null, codexDir);
+        Require(fallbackResolved[0].Id == "deepseek-v4" && fallbackResolved[0].IsDefault && fallbackResolved.Count(c => c.IsDefault) == 1,
+            "configured model is prepended as default even if /models fails");
+
+        // Custom API with model_catalog_json keeps Codex's model/list without calling /models
+        var catalogConfig = new Dictionary<string, object>(customConfig);
+        catalogConfig["model"] = "gpt-5.6-luna";
+        catalogConfig["model_catalog_json"] = catalogJson;
+        bool shouldNotQuery = false;
+        var catalogResolved = CodexModels.Resolve(
+            new[] {
+                new Models.Choice { Id = "gpt-5.6-luna", Label = "MiniMax-M3", Efforts = new[] { "low", "high" }, DefaultEffort = "low" },
+                new Models.Choice { Id = "glm-5.4", Label = "glm-5.4", IsDefault = true }
+            },
+            catalogConfig,
+            _ => { shouldNotQuery = true; return null; },
+            _ => null, codexDir);
+        Require(!shouldNotQuery && catalogResolved.Length == 2
+            && catalogResolved[0].Id == "gpt-5.6-luna" && catalogResolved[0].Label == "MiniMax-M3" && catalogResolved[0].IsDefault && catalogResolved[0].DefaultEffort == "high"
+            && !catalogResolved[1].IsDefault,
+            "catalog override skips /models and aligns default with config.model");
+
         var teams = new Teams(Path.Combine(Path.GetDirectoryName(file), "choosing.dat"), Hands());
         foreach (var bad in new object[] { new Dictionary<string, object> { { "codex", "gpt 5" } }, new Dictionary<string, object> { { "agy", "gemini-3-pro" } }, "gpt-5" }) {
             bool refused = false;

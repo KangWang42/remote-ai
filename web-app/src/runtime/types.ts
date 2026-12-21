@@ -287,6 +287,8 @@ export interface ToolModelOption {
   name?: string;
   label?: string;
   efforts?: string[];
+  defaultEffort?: string;
+  isDefault?: boolean;
 }
 
 export interface FileEntry {

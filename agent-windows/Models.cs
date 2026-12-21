@@ -25,7 +25,7 @@ public sealed class Models {
             return ordered.ToArray();
         }
     }
-    public const int Most = 40, MostEfforts = 16;
+    public const int Most = 200, MostEfforts = 16;
     static readonly TimeSpan Fresh = TimeSpan.FromMinutes(10), Retry = TimeSpan.FromMinutes(1);
     const int Patience = 15000;     // (a phone's request is held about 25 s by the relay)
     // what a model's name may be: letters, digits and the few marks the tools' names use ("gpt-5.1-codex",
@@ -52,13 +52,24 @@ public sealed class Models {
 
     readonly Func<string, string> find;                                 // tool -> its program, null where it is not installed
     readonly Func<string, string, int, Choice[]> read;                  // tool, program, milliseconds -> its list, null where not known
+    readonly Func<string, string> fingerprint;                          // tool -> config/catalog stamp; a change invalidates cache
     readonly object gate = new object();
     readonly Dictionary<string, Choice[]> kept = new Dictionary<string, Choice[]>();
     readonly Dictionary<string, DateTime> asked = new Dictionary<string, DateTime>();
+    readonly Dictionary<string, string> stamps = new Dictionary<string, string>();
     readonly Dictionary<string, Task> reading = new Dictionary<string, Task>();
+    readonly Dictionary<string, string> readingStamps = new Dictionary<string, string>();
 
-    public Models(Func<string, string> find, Func<string, string, int, Choice[]> read) { this.find = find; this.read = read; }
-    internal Models() : this(tool => null, null) { }
+    public Models(Func<string, string> find, Func<string, string, int, Choice[]> read, Func<string, string> fingerprint = null) {
+        this.find = find; this.read = read; this.fingerprint = fingerprint;
+    }
+    internal Models() : this(tool => null, null, null) { }
+
+    public static string DefaultFingerprint(string tool) {
+        if (tool == "codex") return CodexModels.ConfigFingerprint(CodexSessions.Home);
+        if (tool == "claude") return CodexModels.ClaudeConfigFingerprint(ClaudeSessions.Home);
+        return "";
+    }
 
     public Choice[] Cached(string tool) {
         Choice[] list;
@@ -85,8 +96,15 @@ public sealed class Models {
     }
 
     Choice[] ForSelection(string tool) {
-        var list = Cached(tool);
-        if (list.Length > 0) return list;
+        string stamp = fingerprint != null ? (fingerprint(tool) ?? "") : "";
+        Choice[] list;
+        bool stale;
+        lock (gate) {
+            list = kept.TryGetValue(tool, out list) && list != null ? list : new Choice[0];
+            string prevStamp;
+            stale = list.Length == 0 || !stamps.TryGetValue(tool, out prevStamp) || prevStamp != stamp;
+        }
+        if (!stale) return list;
         Listed(6000, tool);
         return Cached(tool);
     }
@@ -150,35 +168,57 @@ public sealed class Models {
         if (String.IsNullOrEmpty(tool) || choices == null) return;
         var cleaned = Clean(choices);
         if (cleaned.Length == 0) return;
+        string stamp = fingerprint != null ? (fingerprint(tool) ?? "") : "";
         lock (gate) {
             kept[tool] = cleaned;
             asked[tool] = DateTime.UtcNow;
+            stamps[tool] = stamp;
         }
     }
 
-    /// Each installed chat tool's models (`team_models`): those known, read again where they are old, waiting for
-    /// a reading at most `wait` milliseconds. A tool that is not installed is not listed.
-    public Dictionary<string, object> Listed(int wait = Patience, string only = null) {
+    /// Each installed chat tool's models (`team_models`): those known, read again where they are old, config changed,
+    /// or `force` is requested, waiting for a reading at most `wait` milliseconds. A tool that is not installed is not listed.
+    public Dictionary<string, object> Listed(int wait = Patience, string only = null, bool force = false) {
         var tasks = new List<Task>();
-        var tools = Tools.Where(tool => only == null || tool == only).Select(tool => new { tool, launcher = find(tool) }).Where(x => x.launcher != null).ToArray();
+        var tools = Tools.Where(tool => only == null || tool == only)
+            .Select(tool => new { tool, launcher = find(tool), stamp = fingerprint != null ? (fingerprint(tool) ?? "") : "" })
+            .Where(x => x.launcher != null).ToArray();
         lock (gate) {
             foreach (var one in tools) {
                 Task running;
-                if (reading.TryGetValue(one.tool, out running)) { tasks.Add(running); continue; }
+                string inFlightStamp;
+                if (!force && reading.TryGetValue(one.tool, out running)
+                    && readingStamps.TryGetValue(one.tool, out inFlightStamp) && inFlightStamp == one.stamp) {
+                    tasks.Add(running);
+                    continue;
+                }
+                string prevStamp;
+                bool changed = !stamps.TryGetValue(one.tool, out prevStamp) || prevStamp != one.stamp;
                 DateTime at;
                 bool known = kept.ContainsKey(one.tool) && kept[one.tool] != null;
-                if (asked.TryGetValue(one.tool, out at) && DateTime.UtcNow - at < (known ? Fresh : Retry)) continue;
+                if (!force && !changed && asked.TryGetValue(one.tool, out at) && DateTime.UtcNow - at < (known ? Fresh : Retry)) continue;
                 asked[one.tool] = DateTime.UtcNow;
-                string tool = one.tool, launcher = one.launcher;
-                var task = Task.Run(() => {
+                stamps[one.tool] = one.stamp;
+                string tool = one.tool, launcher = one.launcher, stamp = one.stamp;
+                Task task = null;
+                task = Task.Run(() => {
                     Choice[] found = null;
                     try { found = read(tool, launcher, Patience); } catch (Exception) { }
                     lock (gate) {
-                        if (found != null) kept[tool] = Clean(found);
-                        reading.Remove(tool);
+                        Task current;
+                        bool isLatest = !reading.TryGetValue(tool, out current) || ReferenceEquals(current, task);
+                        if (found != null && isLatest) {
+                            kept[tool] = Clean(found);
+                            stamps[tool] = stamp;
+                        }
+                        if (isLatest) {
+                            reading.Remove(tool);
+                            readingStamps.Remove(tool);
+                        }
                     }
                 });
                 reading[tool] = task;
+                readingStamps[tool] = stamp;
                 tasks.Add(task);
             }
         }

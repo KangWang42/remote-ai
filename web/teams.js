@@ -143,7 +143,7 @@
     modelError = '';
     modelPromise = (async () => {
       try {
-        const res = await work('team_models');
+        const res = await work('team_models', force && modelCatalog ? { refresh: true } : undefined);
         modelCatalog = normalizeModels(res && res.models);
         modelError = '';
       } catch (error) {
@@ -664,8 +664,8 @@
       moreHost.replaceChildren(el('div', { className: 'team-more-card' }, toggleBtn, panel));
     }
 
-    if (hasModels() && (!modelCatalog || modelError)) {
-      loadModels().then(() => { if (beginSheet && !beginSheet.gone) { syncCatalogDefaults(); refreshAllSections(); } });
+    if (hasModels()) {
+      loadModels(true).then(() => { if (beginSheet && !beginSheet.gone) { syncCatalogDefaults(); refreshAllSections(); } });
     }
     beginSheet = window.RemoteSheet.open({ title: '协作任务', build(p) {
       const modeHint = plan.mode === 'review' ? '一个写，另一个只读审查；审查意见交回去改，直到通过'

@@ -70,14 +70,16 @@
 
   // ---- model catalog cache for the visual parameter bar inside 新建对话
   let modelCatalog = null, modelAsking = null;
-  function loadModels() {
+  function loadModels(force) {
     const d = window.RemoteTeamDefaults;
     if (!d || !page.has('teams-models') || !page.usable()) return Promise.resolve(modelCatalog);
-    if (modelCatalog) return Promise.resolve(modelCatalog);
+    if (!force && modelCatalog) return Promise.resolve(modelCatalog);
     if (!modelAsking) {
-      modelAsking = api('api/work', { id: newId(), action: 'team_models' })
+      const body = { id: newId(), action: 'team_models' };
+      if (force && modelCatalog) body.refresh = true;
+      modelAsking = api('api/work', body)
         .then(res => { modelCatalog = d.normalizeModels(res && res.models); return modelCatalog; })
-        .catch(() => null)
+        .catch(() => modelCatalog)
         .finally(() => { modelAsking = null; });
     }
     return modelAsking;
@@ -112,11 +114,16 @@
         paramBox.hidden = false;
         const st = stateFor(tool);
         const list = (modelCatalog && modelCatalog[tool]) || [];
+        if (st.model && list.length && !list.some(m => m.id === st.model)) {
+          st.model = '';
+          st.effort = '';
+        }
         const entry = d.modelEntry(tool, st.model, modelCatalog);
+        const defaultEntry = list.find(m => m.isDefault);
         const efforts = entry && Array.isArray(entry.efforts) ? entry.efforts : [];
         if (st.effort && efforts.length && !efforts.includes(st.effort)) st.effort = '';
         const summary = [
-          st.model ? d.modelLabel(tool, st.model, modelCatalog) : '默认模型',
+          st.model ? d.modelLabel(tool, st.model, modelCatalog) : (defaultEntry ? '默认 · ' + defaultEntry.label : '默认模型'),
           st.effort ? '思考 ' + d.shortEffortLabel(st.effort) : '',
           st.mode && tool !== 'agy' ? d.modeLabel(st.mode, true) : ''
         ].filter(Boolean).join(' · ');
@@ -124,7 +131,7 @@
         const headBtn = el('button', {
           type: 'button', className: 'begin-params-toggle' + (hasCustom ? ' active' : ''),
           'aria-expanded': String(paramsOpen),
-          onclick: () => { paramsOpen = !paramsOpen; if (paramsOpen && !modelCatalog) loadModels().then(drawParams); drawParams(); }
+          onclick: () => { paramsOpen = !paramsOpen; if (paramsOpen) loadModels(true).then(() => { if ($('sheet').open) drawParams(); }); drawParams(); }
         }, el('span', { className: 'begin-params-label', textContent: '运行参数' }),
           el('span', { className: 'begin-params-val', textContent: summary }),
           el('span', { className: 'begin-params-chev', textContent: paramsOpen ? '收起 ▴' : '调整 ▾' }));
@@ -180,7 +187,7 @@
         drawParams();
       };
       show();
-      if (page.has('teams-models') && !modelCatalog) loadModels().then(drawParams);
+      if (page.has('teams-models')) loadModels(true).then(() => { if ($('sheet').open) drawParams(); });
       form.append(el('div', { className: 'head' }, el('h3', { textContent: '新建对话' })), tools, paramBox,
         el('p', { className: 'quiet', textContent: '选择项目后创建' }),
         el('div', { className: 'anywhere folders' }, ...names.slice(0, 12).map(name => el('button', { type: 'button', className: 'choice', onclick: () => {

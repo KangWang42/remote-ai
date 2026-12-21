@@ -14,11 +14,16 @@
   const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI' };
   const tint = tool => ['claude', 'agy'].includes(tool) ? tool : 'codex';
   let catalog = null, asking = null;
-  // the models each tool offers, as the computer lists them (`team_models`); asked once a page
-  function models(work) {
-    if (catalog || !work.has('teams-models')) return Promise.resolve(catalog);
-    if (!asking) asking = work.work('team_models').then(answer => { catalog = window.RemoteTeamDefaults.normalizeModels(answer.models); return catalog; })
-      .catch(() => null).finally(() => { asking = null; });
+  // the models each tool offers, as the computer lists them (`team_models`); refreshed when pickers open
+  function models(work, force) {
+    if (!work.has('teams-models')) return Promise.resolve(catalog);
+    if (!force && catalog) return Promise.resolve(catalog);
+    if (!asking) {
+      const payload = force && catalog ? { refresh: true } : undefined;
+      asking = work.work('team_models', payload)
+        .then(answer => { catalog = window.RemoteTeamDefaults.normalizeModels(answer.models); return catalog; })
+        .catch(() => catalog).finally(() => { asking = null; });
+    }
     return asking;
   }
   const effortName = effort => (window.RemoteTeamDefaults.EFFORT_LABELS || {})[effort] || effort;
@@ -32,7 +37,7 @@
         if (!state.asked) {
           state.asked = true;
           work.ensure().then(() => work.member(conv.terminal)).then(member => { state.member = member; }, () => { state.member = null; }).then(p.refresh);
-          models(work).then(p.refresh);
+          models(work, true).then(p.refresh);
         }
         p.body.append(ui.who({ icon: conv.tool, tint: tint(conv.tool), title: conv.title || TOOLS[conv.tool] || '对话',
           line: (TOOLS[conv.tool] || conv.tool) + (conv.dir ? ' · ' + conv.dir : '') }));
@@ -88,7 +93,7 @@
         if (!state.asked) {
           state.asked = true;
           work.ensure().then(() => work.member(conv.terminal)).then(member => { state.member = member; }, () => { state.member = null; }).then(p.refresh);
-          models(work).then(p.refresh);
+          models(work, true).then(p.refresh);
         }
         const list = (catalog && catalog[conv.tool]) || [];
         const dev = (work.data && work.data.device) || {};

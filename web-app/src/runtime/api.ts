@@ -215,10 +215,10 @@ export async function fetchRoutesInfo(): Promise<{ environment_id: string; route
   });
 }
 
-export async function fetchTeamModels(): Promise<Record<string, ToolModelOption[]>> {
+export async function fetchTeamModels(refresh = false): Promise<Record<string, ToolModelOption[]>> {
   const raw = await requestJson<any>('/api/work', {
     method: 'POST',
-    body: JSON.stringify({ id: opId(), action: 'team_models' }),
+    body: JSON.stringify({ id: opId(), action: 'team_models', ...(refresh ? { refresh: true } : {}) }),
   });
   const out: Record<string, ToolModelOption[]> = {};
   const map = raw?.tools || raw?.models || raw || {};
@@ -233,6 +233,8 @@ export async function fetchTeamModels(): Promise<Record<string, ToolModelOption[
               id: m.id || m.model || m.name || '',
               label: m.label || m.name || m.id || '',
               efforts: Array.isArray(m.efforts) ? m.efforts : undefined,
+              defaultEffort: typeof m.default_effort === 'string' ? m.default_effort : undefined,
+              isDefault: m.is_default === true,
             },
       );
     }

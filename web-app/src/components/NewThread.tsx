@@ -52,6 +52,22 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const box = useRef<HTMLTextAreaElement | null>(null);
+  const lastLoadedAt = useRef(0);
+  const loadingModels = useRef(false);
+
+  const refreshModels = (force = false) => {
+    if (!params || loadingModels.current) return;
+    loadingModels.current = true;
+    fetchTeamModels(force)
+      .then((next) => {
+        lastLoadedAt.current = Date.now();
+        setCatalog(next);
+      })
+      .catch(() => {})
+      .finally(() => {
+        loadingModels.current = false;
+      });
+  };
 
   useEffect(() => {
     if (initialDir) setDir(initialDir);
@@ -67,14 +83,24 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
   }, []);
   useEffect(() => {
     if (!params) return;
-    fetchTeamModels()
-      .then(setCatalog)
-      .catch(() => {});
+    refreshModels(false);
+    const onFocus = () => {
+      if (Date.now() - lastLoadedAt.current > 3000) refreshModels(false);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [params]);
   useEffect(() => {
     setModel('');
     setEffort('');
   }, [tool]);
+  useEffect(() => {
+    const list = catalog[tool] || [];
+    if (model && list.length > 0 && !list.some((m) => m.id === model)) {
+      setModel('');
+      setEffort('');
+    }
+  }, [catalog, tool, model]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -84,7 +110,9 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
 
   const asChat = chatTools.includes(tool);
   const models = catalog[tool] || [];
-  const efforts = models.find((m) => m.id === model)?.efforts || (tool === 'claude' || tool === 'codex' ? ['low', 'medium', 'high'] : []);
+  const defaultModel = models.find((m) => m.isDefault);
+  const activeEntry = models.find((m) => (model ? m.id === model : m.isDefault));
+  const efforts = activeEntry?.efforts || (tool === 'claude' || tool === 'codex' ? ['low', 'medium', 'high'] : []);
 
   const start = async () => {
     if (busy) return;
@@ -288,7 +316,11 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
                 <SelectPopover
                   compact
                   value={model}
-                  options={[{ value: '', label: '默认模型' }, ...models.map((m) => ({ value: m.id, label: m.label || m.id }))]}
+                  options={[
+                    { value: '', label: defaultModel ? `默认模型 · ${defaultModel.label || defaultModel.id}` : '默认模型' },
+                    ...models.map((m) => ({ value: m.id, label: m.label || m.id })),
+                  ]}
+                  onOpen={() => refreshModels(true)}
                   onChange={setModel}
                 />
               )}

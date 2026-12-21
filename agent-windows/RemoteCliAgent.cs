@@ -274,7 +274,7 @@ public sealed class TerminalAgent {
             string scratch = Path.Combine(dataDir, "models");
             Directory.CreateDirectory(scratch);
             return Chat.ListModels(tool, launcher, scratch, ms);
-        });
+        }, Models.DefaultFingerprint);
         Delegations = new Delegations(new Delegations.Hands {
             Models = Models, Begin = BeginTask, StateOf = StateOf, Say = SayToMember, Stop = StopMember, Close = CloseMember, Answer = AnswerIn, Card = CardIn });
         Delegations.Changed += () => { soon = true; Wake(); };
@@ -2504,7 +2504,8 @@ public sealed class TerminalAgent {
             }
             else if (action == "work_team_models") {
                 // each tool is started for a moment to say what it offers, beside the terminals' work
-                RunAsync(id, () => Models.Listed(), _ => "没有读出可选的模型，请稍后再试");
+                bool refresh = op.ContainsKey("refresh") && true.Equals(op["refresh"]);
+                RunAsync(id, () => Models.Listed(force: refresh), _ => "没有读出可选的模型，请稍后再试");
                 return;
             }
             else if (organize) {

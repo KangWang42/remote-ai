@@ -38,6 +38,8 @@ def main():
     temp = tempfile.TemporaryDirectory(prefix="remote-ai-teams-e2e-", ignore_cleanup_errors=True)
     data, shop = Path(temp.name) / "agent", Path(temp.name) / "projects" / "web-shop"
     codex_log = Path(temp.name) / "codex.jsonl"
+    codex_models_file = Path(temp.name) / "codex-models.json"
+    codex_config_file = Path(temp.name) / "codex-config.json"
     claude_log = Path(temp.name) / "claude.jsonl"
     agy_log = Path(temp.name) / "agy.jsonl"
     data.mkdir()
@@ -50,6 +52,8 @@ def main():
     environment = homes.environment(
         RCLI_PASSWORD=password,
         STANDIN_CODEX_LOG=str(codex_log),
+        STANDIN_CODEX_MODELS_FILE=str(codex_models_file),
+        STANDIN_CODEX_CONFIG_FILE=str(codex_config_file),
         STANDIN_CLAUDE_LOG=str(claude_log),
         STANDIN_AGY_RECORD=str(agy_log),
         STANDIN_AGY_IMAGE="1",
@@ -139,6 +143,31 @@ def main():
         claude_models = {m["id"]: m for m in catalog["claude"]}
         assert claude_models["opus"]["efforts"] == ["low", "medium", "high", "xhigh", "max"] and claude_models["opus"].get("is_default") is True, claude_models["opus"]
         assert "efforts" not in claude_models["claude-haiku-4-5"], claude_models["claude-haiku-4-5"]
+
+        # 1b) Switching Codex to an API model updates config.toml -> team_models immediately returns the new API model names
+        codex_models_file.write_text(json.dumps({"data": [
+            {"id": "gpt-5.6-luna", "model": "gpt-5.6-luna", "displayName": "MiniMax-M3", "hidden": False, "isDefault": False,
+             "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]},
+            {"id": "deepseek-v4", "model": "deepseek-v4", "displayName": "DeepSeek-V4", "hidden": False, "isDefault": False},
+        ]}), encoding="utf-8")
+        codex_config_file.write_text(json.dumps({
+            "model": "gpt-5.6-luna",
+            "model_provider": "custom_api",
+            "model_catalog_json": str(codex_models_file),
+            "model_providers": {"custom_api": {"base_url": "https://api.example.invalid/v1"}},
+        }), encoding="utf-8")
+        codex_home = Path(environment["CODEX_HOME"])
+        codex_home.mkdir(parents=True, exist_ok=True)
+        (codex_home / "config.toml").write_text('model = "gpt-5.6-luna"\nmodel_provider = "custom_api"\n', encoding="utf-8")
+        refreshed = work("team_models")["models"]["codex"]
+        refreshed_by_id = {m["id"]: m for m in refreshed}
+        assert "gpt-5.6-luna" in refreshed_by_id and refreshed_by_id["gpt-5.6-luna"]["label"] == "MiniMax-M3" and refreshed_by_id["gpt-5.6-luna"].get("is_default") is True, refreshed
+        assert "deepseek-v4" in refreshed_by_id and refreshed_by_id["deepseek-v4"]["label"] == "DeepSeek-V4", refreshed
+        # Restore default stand-in models and refresh via `refresh: True` for the collaboration steps below
+        codex_models_file.unlink()
+        codex_config_file.unlink()
+        restored = work("team_models", refresh=True)["models"]["codex"]
+        assert any(m["id"] == "gpt-6.2-sol" for m in restored), restored
 
         # 2) Manual 分工协作 with Codex leader (`gpt-6.2-sol` + `high`): runs round 1 dispatch + verify to `done`
         manual_id = secrets.token_hex(16)

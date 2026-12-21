@@ -720,6 +720,8 @@ class TerminalRelayTests(unittest.TestCase):
         listed = {"models": {"codex": [{"id": "gpt-5.1-codex", "label": "GPT-5.1 Codex"}], "claude": [], "agy": []}}
         asked, got = self._carried({"id": "3" * 32, "action": "team_models"}, listed)
         self.assertEqual((asked, got), ({"id": "3" * 32, "action": "work_team_models"}, listed))
+        asked_ref, got_ref = self._carried({"id": "9" * 32, "action": "team_models", "refresh": True}, listed)
+        self.assertEqual((asked_ref, got_ref), ({"id": "9" * 32, "action": "work_team_models", "refresh": True}, listed))
         for wrong in ({"agy": "gemini-3-pro"}, {"claude": "a b"}, {"claude": "x;rm -rf"}, {"claude": 5}, ["sonnet"], {"claude": "-x"}, {"claude": "a" * 81}):
             with self.assertRaisesRegex(RemoteError, "模型选择无效"):
                 self.relay.work({"id": "4" * 32, "action": "team_start", "item": dict(item, models=wrong)}, now=1004, wait=0)

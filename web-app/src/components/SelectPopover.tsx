@@ -14,13 +14,14 @@ interface Props {
   placeholder?: string;
   compact?: boolean;
   onChange: (value: string) => void;
+  onOpen?: () => void;
 }
 
 /**
  * Custom rounded popover selector replacing raw OS <select> dropdowns across the console.
  * Matches the mobile app's clean grouped list aesthetic with checkmark, soft surface and spring open.
  */
-export function SelectPopover({ value, options, placeholder = '请选择', compact = false, onChange }: Props) {
+export function SelectPopover({ value, options, placeholder = '请选择', compact = false, onChange, onOpen }: Props) {
   const [open, setOpen] = useState(false);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const active = options.find((o) => o.value === value);
@@ -47,7 +48,13 @@ export function SelectPopover({ value, options, placeholder = '请选择', compa
         type="button"
         class="cselect-trigger"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() =>
+          setOpen((v) => {
+            const next = !v;
+            if (next && onOpen) onOpen();
+            return next;
+          })
+        }
       >
         {active?.badge && (
           <span class="cselect-badge" style={active.badgeStyle as any}>

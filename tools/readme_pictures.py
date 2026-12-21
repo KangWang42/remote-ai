@@ -105,6 +105,7 @@ class Played:
                      "features": ["peek", "reach", "end", "outbox", "marks", "files", "projects", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "codex-desktop-open", "claude-desktop-open"]}
         self.sessions, self.said = story(self.now)
         self.teams = []          # several AIs at one piece of work (Teams.cs)
+        self.team_models = {}    # optional model catalog per tool for work_team_models
         # what the computer keeps of its owner's work (docs/PROTOCOL.md, `/api/work`), and what it was asked to do
         self.chains = [{"id": "e" * 32, "from": THESIS, "from_tool": "codex", "from_title": "整理第三章的参考文献", "to": TABLES, "to_tool": "claude", "to_title": "核对回归表的系数",
                         "text": "按上面整理好的文献，核对正文里的引用编号有没有对上。", "left": 2, "rounds": 3, "runs": 1, "last": {"at": self.now - 14 * 60000, "ok": True, "note": "已交给对话"}}]
@@ -209,6 +210,8 @@ class Played:
             return {}
         if action == "work_teams":
             return {"teams": self.teams}
+        if action == "work_team_models":
+            return {"models": self.team_models}
         if action == "work_team_start":
             given = op["item"]
             mode = given["mode"]

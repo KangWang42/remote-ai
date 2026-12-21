@@ -978,8 +978,9 @@ public sealed class CodexChat : JsonRpcChat {
         if (!resume) session = "";
         if (session.Length > 0 && !SessionLocks.IsUuid(session)) throw new ArgumentException("对话编号无效");
         string codexArgs = Arguments(mcp);
+        string codexStamp = CodexModels.ConfigFingerprint(CodexSessions.Home);
         // Reuse a shared `codex app-server` when no per-conversation MCP override is attached.
-        if (mcp == null && TryAcquireSharedServer(SharedServerPool.MakeKey("codex", launcher, codexArgs), () => SharedRpcServer.Spawn(SharedServerPool.MakeKey("codex", launcher, codexArgs), launcher, codexArgs, Folder, false))) {
+        if (mcp == null && TryAcquireSharedServer(SharedServerPool.MakeKey("codex", launcher, codexArgs, codexStamp), () => SharedRpcServer.Spawn(SharedServerPool.MakeKey("codex", launcher, codexArgs, codexStamp), launcher, codexArgs, Folder, false))) {
             // Shared server already speaks JSON-RPC over stdio; proceed straight to session handshake.
         } else {
             Run(launcher, codexArgs);
@@ -993,15 +994,7 @@ public sealed class CodexChat : JsonRpcChat {
             if (At(initAnswer, "error") != null) { Unopened("Codex 初始化失败：" + Text(At(initAnswer, "error"), "message"), early.Count > 0); return; }
             Notify("initialized", new Dictionary<string, object>());
             if (listing) {
-                // the models it lists, without a conversation (hidden ones are left out, as its own pickers do)
-                Call("model/list", new Dictionary<string, object>(), answer => Offer(Many(At(answer, "result"), "data").Where(one => !(At(one, "hidden") is bool && (bool)At(one, "hidden")))
-                    .Select(one => new Models.Choice {
-                        Id = Text(one, "id").Length > 0 ? Text(one, "id") : Text(one, "model"),
-                        Label = Text(one, "displayName"),
-                        Efforts = Many(one, "supportedReasoningEfforts").Select(e => Text(e, "reasoningEffort")).Where(e => e.Length > 0).ToArray(),
-                        DefaultEffort = Text(one, "defaultReasoningEffort"),
-                        IsDefault = true.Equals(At(one, "isDefault"))
-                    })));
+                ListCodexModels();
                 return;
             }
             Call(session.Length > 0 ? "thread/resume" : "thread/start", given, answer => {
@@ -1017,6 +1010,62 @@ public sealed class CodexChat : JsonRpcChat {
                 }
             });
         });
+    }
+    void ListCodexModels() {
+        var collected = new List<Models.Choice>();
+        Dictionary<string, object> config = null;
+        bool configDone = false, modelsDone = false, finished = false;
+        Action<bool> tryFinish = force => {
+            Models.Choice[] snapshot;
+            Dictionary<string, object> cfg;
+            lock (gate) {
+                if (finished || !modelsDone || (!configDone && !force)) return;
+                finished = true;
+                snapshot = collected.ToArray();
+                cfg = config;
+            }
+            Task.Run(() => Offer(CodexModels.Resolve(snapshot, cfg)));
+        };
+        Call("config/read", new Dictionary<string, object> { { "includeLayers", false } }, answer => {
+            lock (gate) {
+                config = At(At(answer, "result"), "config") as Dictionary<string, object>;
+                configDone = true;
+            }
+            tryFinish(false);
+        });
+        Action<string, int> fetchPage = null;
+        fetchPage = (cursor, page) => {
+            var req = new Dictionary<string, object>();
+            if (!String.IsNullOrEmpty(cursor)) req["cursor"] = cursor;
+            Call("model/list", req, answer => {
+                var result = At(answer, "result");
+                var items = Many(result, "data").Where(one => !(At(one, "hidden") is bool && (bool)At(one, "hidden")))
+                    .Select(one => new Models.Choice {
+                        Id = Text(one, "id").Length > 0 ? Text(one, "id") : Text(one, "model"),
+                        Label = Text(one, "displayName"),
+                        Efforts = Many(one, "supportedReasoningEfforts").Select(e => Text(e, "reasoningEffort")).Where(e => e.Length > 0).ToArray(),
+                        DefaultEffort = Text(one, "defaultReasoningEffort"),
+                        IsDefault = true.Equals(At(one, "isDefault"))
+                    }).ToArray();
+                string nextCursor = Text(result, "nextCursor");
+                bool more = nextCursor.Length > 0 && nextCursor != cursor && page < 10;
+                bool needGrace = false;
+                lock (gate) {
+                    collected.AddRange(items);
+                    if (!more) {
+                        modelsDone = true;
+                        needGrace = !configDone;
+                    }
+                }
+                if (more) {
+                    fetchPage(nextCursor, page + 1);
+                } else {
+                    tryFinish(false);
+                    if (needGrace) Task.Delay(1500).ContinueWith(_ => tryFinish(true));
+                }
+            });
+        };
+        fetchPage("", 1);
     }
     void StartBatch(Early[] batch) {
         if (batch == null || batch.Length == 0) return;
