@@ -10,6 +10,9 @@ import java.util.List;
 final class ShellGrants {
     static final long FOREGROUND_DUAL_RACE_MS = 150L;
     static final long PAGE_COVER_FALLBACK_MS = 900L;
+    /** What a page may put on the clipboard: an amount one system call carries, and only while the phone is in use. */
+    static final int CLIPBOARD_CHARS = 300_000;
+    static final long CLIPBOARD_AFTER_USE_MS = 8000L;
 
     static final class SwapSafety {
         final boolean safe;

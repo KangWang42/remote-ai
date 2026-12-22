@@ -25,6 +25,12 @@
 :is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md code { font-family: var(--mono, ui-monospace, "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", monospace); font-size: .85em; padding: .12em .42em; border-radius: 6px; background: var(--chat-code-bg, var(--raised)); border: 1px solid var(--chat-code-border, transparent); }
 :is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md pre { padding: 12px 14px; border-radius: 14px; border: 1px solid var(--chat-code-border, var(--card-border, var(--line))); background: var(--chat-code-bg, var(--surface-sub, var(--bg))); overflow-x: auto; line-height: 1.55; }
 :is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md pre code { padding: 0; border: 0; background: none; font-size: .82em; white-space: pre; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md pre.md-pre { padding: 0; overflow: hidden; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md pre.md-pre > code { display: block; padding: 10px 14px 12px; overflow-x: auto; }
+.md-pre-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 0 14px; border-bottom: 1px solid var(--chat-code-border, var(--line)); font-family: var(--mono, ui-monospace, monospace); font-size: .72rem; color: var(--muted); user-select: none; -webkit-user-select: none; }
+.md-pre-head [data-lang]::before { content: attr(data-lang); }
+.md-copy { min-height: 36px; padding: 0 12px; border: 0; background: none; color: var(--accent-ink, var(--accent)); font-size: .76rem; font-weight: 600; }
+.md-copy::before { content: attr(data-copy); }
 :is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md blockquote { padding-left: 12px; border-left: 2.5px solid color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--muted); }
 :is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md hr { border: 0; border-top: 1px solid var(--divider, var(--line)); margin: .9em 0; }
 :is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md .wide { overflow-x: auto; }

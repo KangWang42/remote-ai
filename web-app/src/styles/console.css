@@ -246,6 +246,34 @@ a { color: var(--accent-ink, var(--accent)); text-decoration: none; }
   transition: background-color 0.12s;
 }
 .md-copy:hover { background: var(--raised); }
+.md-copy::before { content: attr(data-copy); }
+.md-pre-head { user-select: none; -webkit-user-select: none; }
+.md-pre-head [data-lang]::before { content: attr(data-lang); }
+
+/* What can be done with a message, in the room under it: at hand with a pointer on the message, always there for touch */
+.tl-item.has-acts { position: relative; padding-bottom: 30px; }
+.msg-acts { position: absolute; left: -5px; bottom: 3px; display: flex; gap: 2px; }
+.msg-acts.is-mine { left: auto; right: -3px; }
+.msg-act {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 24px; padding: 0 6px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 580; cursor: pointer;
+}
+.msg-act:hover { background: var(--raised); color: var(--ink); }
+.msg-act.is-done { color: var(--good-ink, var(--good)); }
+.msg-act.is-bad { color: var(--bad); }
+.tool-card-part { position: relative; }
+.tool-card-part > .msg-act { position: absolute; right: 6px; top: 7px; z-index: 1; background: var(--chat-code-bg); }
+.tool-card-part > .tool-card-out { padding-right: 44px; }
+@media (hover: hover) {
+  .msg-acts { opacity: 0; transition: opacity .12s; }
+  .tl-item:is(:hover, :focus-within) > .msg-acts, .tl-item:last-child > .msg-acts, .msg-acts:has(.is-done, .is-bad) { opacity: 1; }
+}
+@media (hover: none) {
+  .tl-item.has-acts { padding-bottom: 42px; }
+  .msg-act { min-width: 40px; height: 36px; }
+  .tool-card-part > .msg-act { top: 2px; right: 2px; }
+  .kbd-trigger kbd, .btn-kbd { display: none; }
+}
 .md-pre > code { display: block; padding: 12px 14px; overflow-x: auto; font-family: var(--mono); }
 .md-root :not(pre) > code, .md-code {
   background: var(--chat-code-bg); border: 1px solid var(--chat-code-border);
@@ -328,10 +356,12 @@ a { color: var(--accent-ink, var(--accent)); text-decoration: none; }
 }
 .side-filters { display: grid; grid-template-columns: .85fr repeat(3, 1fr) .95fr; gap: 2px; }
 .side-filters .filter-pill {
-  flex-direction: column; height: 46px; font-size: 12px; padding: 0; gap: 1px;
-  border-radius: 10px; justify-content: center;
+  position: relative; height: 34px; font-size: 12px; padding: 0; border-radius: 10px; justify-content: center;
 }
-.side-filters .pill-n { font-size: 12px; font-weight: 640; }
+.side-filters .pill-n {
+  position: absolute; right: 0; top: -6px; min-width: 15px; padding: 0 4px; border-radius: 8px; text-align: center;
+  background: var(--raised); color: var(--ink); opacity: 1; font-size: 10px; line-height: 15px; font-weight: 640;
+}
 .side-filters .filter-pill:focus-visible { outline-offset: -2px; }
 .mini-pills {
   display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
@@ -592,7 +622,9 @@ html[data-theme="dark"] .tool-mark { background: var(--tb-dbg); color: var(--tb-
 .pane-empty { color: var(--muted); font-size: 13px; text-align: center; padding: 28px 16px; }
 
 .toast {
-  position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 200; padding: 9px 16px;
+  /* at the top: the message box and its buttons are at the bottom */
+  position: fixed; left: 50%; top: calc(14px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 200; padding: 9px 16px;
+  max-width: min(560px, calc(100vw - 32px)); pointer-events: none;
   border-radius: 10px; background: var(--cta-bg); color: var(--cta-fg); font-size: 13px; box-shadow: 0 10px 30px rgb(0 0 0 / .2);
   animation: fadeUp .16s var(--ease);
 }
@@ -1563,11 +1595,6 @@ nav.home-task-bar {
 .hc-status.st-busy { background: var(--busy-soft); color: var(--busy-ink, var(--busy)); }
 .hc-status.st-busy.is-pulse .hc-dot { --c: var(--busy-dot, var(--busy)); animation: livePulse 1.6s infinite; }
 .hc-status.st-open { background: var(--accent-soft); color: var(--accent-ink, var(--accent)); }
-.hc-status.st-today {
-  background: var(--surface-sub); color: color-mix(in srgb, var(--ink) 76%, var(--muted));
-  border: 1px solid var(--divider);
-}
-.hc-status.st-today .hc-dot { background: var(--accent); }
 .hc-status.st-idle { background: var(--raised); color: var(--muted); }
 
 .hc-body {

@@ -152,3 +152,6 @@ html[data-theme="dark"] #key-add { background: var(--term-key-bg, var(--raised))
 .key-actions #key-cancel { background: transparent; color: var(--muted); }
 .key-enter { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 #key-error { color: var(--bad, #f7768e); font-size: 12px; }
+
+/* the terminal's text as a page, for the phone's own selection (terminal-copy.js) */
+.terminal-text { margin: 0; font-family: "Terminal Mono", "Noto Sans Mono CJK SC", monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }

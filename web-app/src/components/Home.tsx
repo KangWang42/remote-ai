@@ -59,12 +59,12 @@ const TEAM_STATE: Record<string, { label: string; cls: string; pulse?: boolean }
 
 const DAY_NAMES: Record<number, string> = { 1: '周一', 2: '周二', 3: '周三', 4: '周四', 5: '周五', 6: '周六', 7: '周日' };
 
-function threadStatus(t: Thread, isTodayHit: boolean): { label: string; cls: string; pulse?: boolean } {
+/** What a conversation is doing; nothing for one that only lies saved, whose time says the rest. */
+function threadStatus(t: Thread): { label: string; cls: string; pulse?: boolean } | null {
   if (t.needs && NEED_STATUS[t.needs]) return NEED_STATUS[t.needs];
   if (t.busy) return { label: '正在执行', cls: 'st-busy', pulse: true };
   if (t.runtime !== 'idle') return { label: runtimeLabel(t) || '已打开', cls: 'st-open' };
-  if (isTodayHit) return { label: '今日活跃', cls: 'st-today' };
-  return { label: '已保存', cls: 'st-idle' };
+  return null;
 }
 
 function formatScheduleRule(s: ScheduleEntry): string {
@@ -275,8 +275,7 @@ export function Home({
   const card = (t: Thread) => {
     const meta = toolMeta(t.tool);
     const tier = getRecencyTier(t.at, now);
-    const todayHit = tier === 'recent' || tier === 'today';
-    const status = threadStatus(t, todayHit);
+    const status = threadStatus(t);
     const place = runtimeLabel(t);
     const exact = formatExactTime(t.at);
     const isPicked = !!picked[t.key];
@@ -324,10 +323,12 @@ export function Home({
           <span class="hc-title" title={t.title}>
             {t.title}
           </span>
-          <span class={`hc-status ${status.cls}${status.pulse ? ' is-pulse' : ''}`}>
-            <span class="hc-dot" aria-hidden="true" />
-            {status.label}
-          </span>
+          {status && (
+            <span class={`hc-status ${status.cls}${status.pulse ? ' is-pulse' : ''}`}>
+              <span class="hc-dot" aria-hidden="true" />
+              {status.label}
+            </span>
+          )}
         </div>
 
         <p class={`hc-body${t.preview ? '' : ' is-empty'}`}>

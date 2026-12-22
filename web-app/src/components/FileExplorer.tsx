@@ -95,7 +95,7 @@ export function FilePreviewBody({ target, expanded = false, onBack, onToggleExpa
   const [size, setSize] = useState(0);
   const [imgUrl, setImgUrl] = useState('');
   const [mdMode, setMdMode] = useState<'rendered' | 'source'>(() => fileMemory.getPreview(target).mdMode);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'' | 'done' | 'failed'>('');
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -118,7 +118,7 @@ export function FilePreviewBody({ target, expanded = false, onBack, onToggleExpa
     setIsBinary(false);
     setTruncated(false);
     setSize(0);
-    setCopied(false);
+    setCopied('');
 
     if (kind === 'rich') {
       setLoading(false);
@@ -176,13 +176,8 @@ export function FilePreviewBody({ target, expanded = false, onBack, onToggleExpa
 
   const handleCopy = async () => {
     if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // ignore
-    }
+    setCopied((await window.RemoteCopy(text)) ? 'done' : 'failed');
+    window.setTimeout(() => setCopied(''), 1600);
   };
 
   return (
@@ -243,7 +238,7 @@ export function FilePreviewBody({ target, expanded = false, onBack, onToggleExpa
           )}
           {text && (
             <button type="button" class="ghost-btn compact" onClick={handleCopy}>
-              {copied ? '已复制' : '复制'}
+              {copied === 'done' ? '已复制' : copied ? '没能复制' : '复制'}
             </button>
           )}
           {onToggleExpand && (

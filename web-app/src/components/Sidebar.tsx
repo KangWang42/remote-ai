@@ -279,11 +279,6 @@ export function Sidebar(p: Props) {
                   置顶
                 </span>
               )}
-              {todayHit && (
-                <span class={`rec-tag is-${tier}`} title={exact ? `今日更新：${exact}` : '今日'}>
-                  今日
-                </span>
-              )}
               <span class={`th-time is-${tier}`} title={exact || undefined}>
                 {formatRelativeTime(t.at, now)}
               </span>
@@ -348,7 +343,6 @@ export function Sidebar(p: Props) {
           <span class="th-main">
             <span class="th-top">
               <span class="th-title">{card.goal || '协作任务'}</span>
-              {todayHit && <span class={`rec-tag is-${tier}`}>今日</span>}
               <span class={`th-time is-${tier}`}>{card.updated ? formatRelativeTime(card.updated, now) : ''}</span>
             </span>
             <span class="th-sub">

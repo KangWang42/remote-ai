@@ -7,11 +7,14 @@ import type { ChatMessageItem, SessionAsk } from '../runtime/types';
 import { toolBadgeStyle, toolMeta } from '../runtime/types';
 import { consoleTypingGuard } from '../runtime/uiPrimitives';
 import { isEditing, modalOpen } from '../runtime/useModal';
+import { CopyButton } from './CopyButton';
 import { MarkdownView } from './MarkdownView';
 import { ThoughtBlock } from './ThoughtBlock';
 
 const VIRTUAL_THRESHOLD = 45;
 const OVERSCAN_PX = 720;
+/** Left above a message jumped to: room for a short question before it, with what can be done with that. */
+const JUMP_ROOM = 92;
 
 function rowAt(offsets: Float64Array, y: number) {
   let lo = 0;
@@ -36,7 +39,15 @@ interface RowProps {
   onToggleThought: (id: string, next: boolean) => void;
   onAnswer: (askId: string, decision: string) => void;
   onOpenTask?: (terminal: string) => void;
+  onQuote?: (text: string) => void;
   onMeasure?: (id: string, height: number) => void;
+}
+
+/** What is selected within one message, if anything. */
+function selectedText(row: HTMLElement | null): string {
+  const selection = window.getSelection();
+  if (!row || !selection || !row.contains(selection.anchorNode) || !row.contains(selection.focusNode)) return '';
+  return selection.toString().trim();
 }
 
 const TASK_STATES: Record<string, string> = {
@@ -85,12 +96,22 @@ function ExpandedToolOutput({ threadKey, item }: { threadKey: string; item: Chat
   }, [threadKey, item.id]);
 
   const shown = liveText && liveText.length > (item.output || '').length ? liveText : item.output || liveText || '';
-  if (!shown) return null;
   return (
-    <div class="tool-card-out-wrap">
-      {truncated && <div class="tool-card-trunc">输出较长，仅保留最新尾部内容</div>}
-      <pre class="tool-card-out">{shown}</pre>
-    </div>
+    <>
+      {item.text && (
+        <div class="tool-card-part">
+          <CopyButton text={item.text} label="复制命令" />
+          <pre class="tool-card-out is-command">{item.text}</pre>
+        </div>
+      )}
+      {shown && (
+        <div class="tool-card-part">
+          <CopyButton text={shown} label="复制输出" />
+          {truncated && <div class="tool-card-trunc">输出较长，仅保留最新尾部内容</div>}
+          <pre class="tool-card-out">{shown}</pre>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -106,6 +127,7 @@ const TimelineRow = memo(function TimelineRow({
   onToggleThought,
   onAnswer,
   onOpenTask,
+  onQuote,
   onMeasure,
 }: RowProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -124,12 +146,14 @@ const TimelineRow = memo(function TimelineRow({
   }, [item.id, expanded, thoughtExpanded, highlighted, onMeasure]);
 
   let content: any;
+  let actions = false;
   if (item.role === 'user') {
     content = (
       <div class="msg msg-user">
         <div class="msg-bubble">{item.text}</div>
       </div>
     );
+    actions = true;
   } else if (item.role === 'tool') {
     content = (
       <div class={`tool-card status-${item.status || 'done'}`}>
@@ -256,11 +280,25 @@ const TimelineRow = memo(function TimelineRow({
         <MarkdownView text={item.text} />
       </div>
     );
+    actions = !streaming;
   }
 
   return (
-    <div ref={hostRef} data-msg-idx={index} class={`tl-item${highlighted ? ' is-search-hit' : ''}`}>
+    <div ref={hostRef} data-msg-idx={index} class={`tl-item${actions ? ' has-acts' : ''}${highlighted ? ' is-search-hit' : ''}`}>
       {content}
+      {actions && item.text && (
+        <div class={`msg-acts${item.role === 'user' ? ' is-mine' : ''}`}>
+          <CopyButton text={item.text} label="复制消息" />
+          {onQuote && (
+            <button type="button" class="msg-act" aria-label="引用到输入框" title="引用到输入框（选中文字时只引用选中的部分）"
+              onMouseDown={(e) => e.preventDefault()} onClick={() => onQuote(selectedText(hostRef.current) || item.text)}>
+              <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+                <path d="M8 5 3.500 9.500 8 14M4 9.500h7.500a5 5 0 0 1 5 5v1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 });
@@ -279,10 +317,10 @@ function estimateHeight(item: ChatMessageItem, expanded: boolean, thoughtExpande
     return Math.min(2400, Math.max(88, 52 + estimatedLines * 21));
   }
   const len = item.text.length;
-  if (item.role === 'user') return Math.min(320, 56 + Math.ceil(len / 44) * 24);
+  if (item.role === 'user') return Math.min(330, 66 + Math.ceil(len / 44) * 24);
   const newlines = (item.text.match(/\n/g) || []).length;
   const estimatedLines = Math.max(newlines + 1, Math.ceil(len / 56));
-  return Math.min(1200, Math.max(54, 24 + estimatedLines * 24));
+  return Math.min(1210, Math.max(64, 34 + estimatedLines * 24));
 }
 
 interface Props {
@@ -303,6 +341,8 @@ interface Props {
   onAnswer: (askId: string, decision: string) => void;
   /** Opens the conversation of a task this one gave out (its card). */
   onOpenTask?: (terminal: string) => void;
+  /** Puts words of a message into the message box, as a quotation. */
+  onQuote?: (text: string) => void;
 }
 
 /**
@@ -329,6 +369,7 @@ export function VirtualTimeline({
   onScrollStateChange,
   onAnswer,
   onOpenTask,
+  onQuote,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const heightsRef = useRef<Map<string, number>>(new Map());
@@ -510,7 +551,8 @@ export function VirtualTimeline({
     const gap = hasOlderHistory ? el.querySelector<HTMLElement>('.tl-history-gap')?.offsetHeight || 0 : 0;
     previous.current = { threadKey, messages, displayLevel, layout, gap };
     if (prev.threadKey !== threadKey) return;
-    if (stickBottomRef.current) {
+    // (text being selected at the end stays under the pointer)
+    if (stickBottomRef.current && !pinnedRange) {
       el.scrollTop = el.scrollHeight;
       setScrollTop(el.scrollTop);
       return;
@@ -549,7 +591,7 @@ export function VirtualTimeline({
       if (!scrollRef.current || messages.length === 0) return;
       const idx = Math.max(0, Math.min(messages.length - 1, index));
       const el = scrollRef.current;
-      const targetTop = Math.max(0, layout.offsets[idx] - 72);
+      const targetTop = Math.max(0, layout.offsets[idx] - JUMP_ROOM);
       stickBottomRef.current = false;
       setShowJumpBottom(true);
       // A long animated scroll would mount every intervening viewport.
@@ -573,7 +615,7 @@ export function VirtualTimeline({
     const row = el.querySelector<HTMLElement>(`[data-msg-idx="${idx}"]`);
     if (!row) return;
     jumpTarget.current = null;
-    const delta = row.getBoundingClientRect().top - el.getBoundingClientRect().top - 72;
+    const delta = row.getBoundingClientRect().top - el.getBoundingClientRect().top - JUMP_ROOM;
     el.scrollTop += delta;
     setScrollTop(el.scrollTop);
   });
@@ -661,6 +703,7 @@ export function VirtualTimeline({
           onToggleThought={handleToggleThought}
           onAnswer={onAnswer}
           onOpenTask={onOpenTask}
+          onQuote={onQuote}
           onMeasure={useVirtual ? handleMeasure : undefined}
         />,
       );

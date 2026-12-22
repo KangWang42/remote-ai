@@ -52,5 +52,19 @@ window.RemoteReplyMarkdown = (() => {
     }
     return parser.parse(source, { gfm: true, breaks: true, ...options });
   }
-  return { parse, typeset };
+  // Over each block of code its language and a button that copies it (copy.js). Both words are drawn by the style
+  // sheet, so that they are no part of the text that is searched, selected or copied.
+  function codeHeads(root) {
+    for (const code of root.querySelectorAll('pre > code')) {
+      const head = document.createElement('div'), language = document.createElement('span'), copy = document.createElement('button');
+      head.className = 'md-pre-head';
+      language.dataset.lang = /language-([\w+#.-]+)/.exec(code.className)?.[1] || 'text';
+      copy.type = 'button'; copy.className = 'md-copy'; copy.dataset.copy = '复制';
+      copy.setAttribute('aria-label', '复制代码');
+      head.append(language, copy);
+      code.parentElement.classList.add('md-pre');
+      code.before(head);
+    }
+  }
+  return { parse, typeset, codeHeads };
 })();

@@ -12,7 +12,10 @@ declare global {
     RemoteReplyMarkdown: {
       parse(text: string, options: { renderer: MarkdownRenderer }): string;
       typeset(root: HTMLElement): void;
+      codeHeads(root: HTMLElement): void;
     };
+    /** web/ui/copy.js: whether the text reached the clipboard. */
+    RemoteCopy(text: string): Promise<boolean>;
     DOMPurify: {
       sanitize(html: string, options: {
         RETURN_DOM_FRAGMENT: true; ALLOWED_TAGS: string[]; ALLOWED_ATTR: string[];
@@ -53,20 +56,6 @@ export function renderMarkdown(text: string): string {
     table.replaceWith(wrap);
     wrap.append(table);
   }
-  for (const code of body.querySelectorAll('pre > code')) {
-    const pre = code.parentElement!;
-    pre.className = 'md-pre';
-    const head = document.createElement('div');
-    head.className = 'md-pre-head';
-    const language = document.createElement('span');
-    language.textContent = code.className.replace(/^language-/, '') || 'text';
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.className = 'md-copy';
-    copy.dataset.copy = '1';
-    copy.textContent = '复制';
-    head.append(language, copy);
-    pre.prepend(head);
-  }
+  window.RemoteReplyMarkdown.codeHeads(body);
   return body.innerHTML;
 }

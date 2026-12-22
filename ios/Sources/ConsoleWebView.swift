@@ -73,6 +73,7 @@ struct ConsoleWebView: UIViewRepresentable {
             haptic: function(kind) { send('haptic', { kind: kind || 'tick' }); },
             chrome: function(color) { send('chrome', { color: color || '' }); },
             openUrl: function(url) { send('openUrl', { url: url || '' }); },
+            copy: function(text) { send('copy', { text: String(text || '') }); return true; },
             pagePainted: function() { send('pagePainted'); },
             grants: function() { return JSON.stringify(window.RemoteCliShellDescriptor); },
             pref: function(key) { return prefs[key] || ''; },
@@ -241,6 +242,13 @@ struct ConsoleWebView: UIViewRepresentable {
             case "pagePainted":
                 DispatchQueue.main.async { [weak self] in
                     self?.onPagePainted?()
+                }
+            case "copy":
+                // Only the computer's own pages: a preview of a reply's HTML runs in a frame without an origin.
+                if let text = body["text"] as? String, !text.isEmpty, text.utf8.count <= 4_194_304,
+                   !message.frameInfo.securityOrigin.host.isEmpty,
+                   message.frameInfo.securityOrigin.host == message.webView?.url?.host {
+                    UIPasteboard.general.string = text
                 }
             case "openUrl":
                 if let raw = body["url"] as? String, let url = URL(string: raw),

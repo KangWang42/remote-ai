@@ -234,7 +234,7 @@ def exercise(browser, output):
     run("key('f',{ctrlKey:true}); settled()")
     run("enterText('.find-bar input','输出 #1501#')")
     wait("inside('.is-search-hit','.timeline')", "search across hidden tools")
-    verify("$('.is-search-hit .tool-card-out')?.innerText==='输出 #1501#'")
+    verify("$('.is-search-hit .tool-card-out:not(.is-command)')?.innerText==='输出 #1501#'")
     verify("!$('.jump-bottom-pill')?.innerText.includes('新消息')")
     run("key('Escape'); settled()")
     verify("!$('.tool-card') && inside('[data-msg-idx=\"1000\"]','.timeline')")

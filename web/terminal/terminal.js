@@ -297,12 +297,13 @@
   // Two-finger pinch-to-zoom smoothly steps font size with a floating HUD pill.
   let pinch = null, zoomHudTimer = 0;
   const touchSpan = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
-  function showZoomHud(size) {
+  // a word over the picture for a moment: the size of the letters, what was copied
+  function showHud(text, time) {
     if (!zoomHud) return;
-    zoomHud.textContent = size + ' px';
+    zoomHud.textContent = text;
     zoomHud.hidden = false;
     clearTimeout(zoomHudTimer);
-    zoomHudTimer = setTimeout(() => { zoomHud.hidden = true; }, 750);
+    zoomHudTimer = setTimeout(() => { zoomHud.hidden = true; }, time || 750);
   }
   let touch = null;
   function sendTerminalTap(clientX, clientY) {
@@ -342,7 +343,7 @@
         fontSize = next;
         term.options.fontSize = fontSize;
         if (bridge) bridge.saveFontSize(fontSize);
-        showZoomHud(fontSize);
+        showHud(fontSize + ' px');
         haptic('tick');
         resize();
       }
@@ -377,6 +378,9 @@
     }
     if (scroller.dragging) scroller.end(performance.now());
   }, { capture: true, passive: true });
+  const copying = new TerminalCopy({ term, holder, screen, send, live: () => !restoring && !document.hidden, copy: window.RemoteCopy,
+    say: (text, time) => showHud(text, time || 1200),
+    release: () => { touch = null; scroller.stop(); unslide(); haptic('confirm'); } });
   screen.addEventListener('touchcancel', () => { touch = null; pinch = null; scroller.stop(); unslide(); }, { capture: true, passive: true });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
@@ -981,15 +985,8 @@
     setCursorStyle(style) { if (!CURSORS[style]) return; cursorStyle = style; term.options.cursorStyle = style; if (bridge && bridge.saveCursor) bridge.saveCursor(style); },
     setSkin(name) { applySkin(name); },
     drawing() { return drawing; },
-    screenText() {
-      let text = term.getSelection();
-      if (!text) {
-        const buffer = term.buffer.active, lines = [];
-        for (let i = 0; i < buffer.length; i++) lines.push(buffer.getLine(i).translateToString(true));
-        text = lines.join('\n').trim();
-      }
-      return text;
-    },
+    screenText() { return term.getSelection() || copying.text().whole.trim(); },
+    selectText() { copying.read(); },
     terminal: term,
     slide, strip          // for the checks
   };

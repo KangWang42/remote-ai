@@ -115,7 +115,7 @@ def main():
             assert value("RemoteAiConsoleIdle()") == "keep"
             press(".side-filters button", "待处理")
             until("document.querySelectorAll('.proj .th-row').length === 3", "toggle off attention filter")
-            assert value("Array.from(document.querySelectorAll('.proj .th-row')).filter(n => n.querySelector('.rec-tag')).map(n => n.querySelector('.th-title').textContent).sort()") == sorted(["补充单元测试", "结算页金额多一位小数"])
+            assert value("Array.from(document.querySelectorAll('.proj .th-row')).filter(n => n.querySelector('.th-time:is(.is-recent, .is-today)')).map(n => n.querySelector('.th-title').textContent).sort()") == sorted(["补充单元测试", "结算页金额多一位小数"])
             assert value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'web-shop')?.querySelector('.proj-today')?.textContent") == "今日 2"
             assert not value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'notes')?.querySelector('.proj-today')")
             value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).find(b => b.textContent.startsWith('今日')).click()")

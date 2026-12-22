@@ -395,17 +395,6 @@
       p.foot.append(...go.nodes);
     } };
   }
-  // Copies text where the page may (a page served without https cannot use the clipboard's interface).
-  async function copy(text) {
-    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (error) { /* the older way below */ }
-    const box = el('textarea', { value: text, readOnly: true, style: 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0' });
-    (document.querySelector('dialog[open]') || document.body).append(box);
-    box.select(); box.setSelectionRange(0, text.length);
-    let done = false;
-    try { done = document.execCommand('copy'); } catch (error) { done = false; }
-    box.remove();
-    return done;
-  }
   ui.confirm = confirm;
-  window.RemoteSheet = { open: (page, label, options) => new Sheet(label || page.title, options || (page && page.full ? { full: true } : null)).open(page), ui, copy, confirm: options => new Sheet(options.title).open(confirm(options)), get current() { return current; } };
+  window.RemoteSheet = { open: (page, label, options) => new Sheet(label || page.title, options || (page && page.full ? { full: true } : null)).open(page), ui, copy: text => window.RemoteCopy(text), confirm: options => new Sheet(options.title).open(confirm(options)), get current() { return current; } };
 })();

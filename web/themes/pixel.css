@@ -39,7 +39,8 @@ html[data-skin="pixel"] :is(button, input:not([type=radio]), textarea, select, d
   .team-msg, .team-hero, .team-chip, .team-composer, .setting-glyph, .stats-pill, .track, .track i, .bar,
   .rs-card, .rs-group, .rs-glyph, .rs-seg, .rs-chip, .rs-preview, .look, .skin-pic, .skin-pic i,
   #skins button i, #skins button span, .pick, .param-pill, .team-default-badge,
-  .md pre, .md code, .msg pre, .msg code, .pop, .ctx-menu, .dlg, .toast, #toast, #write, #team-bar,
+  .tool-card, .task-card, .board-tile, .file-row-wrap, .monitor, #monitor, .metrics > div, .group, .notice, .blank,
+  #opened-list, #pinned-list, #recent-list, #project-list, #results-list, .md pre, .md-pre, .md code, .msg pre, .msg code, .pop, .ctx-menu, .dlg, .toast, #toast, #write, #team-bar,
   #dot, #box, #search, #sheet-form, #tabs .inner, #connection, #latest, #notice, #transfer, #views),
 html[data-skin="pixel"] .flip::after {
   border-radius: 3px !important;

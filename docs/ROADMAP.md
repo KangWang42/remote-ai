@@ -86,6 +86,14 @@
 | 子任务卡片 | `web/chat/chat.js`（Android 对话页）、`web-app`（总控台与 iPhone）：卡片取代“派给 …”那一步，原地更新状态，点开子任务对话；送回的结果折叠显示；列表里不单列子任务（`web/app.js`、`Workbench.java`、`threads.ts`），等确认的除外 | `tests/tasks_ui_check.py`；原生列表只通过了编译 |
 | 按文件名打开文件（`file-find`） | 回答里只写文件名时，文件页向电脑查找同名文件：Windows `FileSearch.cs`、Linux `find_file`、中转 `file_find`；`web/files/files.js` 一个就打开，多个列出 | `tests/files_check.py`、`agent-linux/test_agent.py` |
 
+## 已完成（2026-12-22）：复制与引用
+
+| 项目 | 做法与文件 | 检查 |
+| --- | --- | --- |
+| 总控台和对话里的复制 | 输入框不再抢走焦点（`web-app/src/App.tsx`）；`web/ui/copy.js` 依次用 App、浏览器接口和文档复制；消息、代码、命令和输出各有复制按钮，消息可引用 | `tests/copy_ui_check.py` |
+| 终端里的复制 | `web/terminal/terminal-copy.js`：选中后 Ctrl+C 复制，使用鼠标的程序里也能拖选，手机按住画面进入“选择文字”，程序可经 OSC 52 写入剪贴板 | `tests/copy_ui_check.py` |
+| App 的剪贴板接口 | Android `MainActivity.java`、iOS `ConsoleWebView.swift` 的 `copy`，只写不读 | Android 通过编译 |
+
 ## 未完成
 
 | 项目 | 现状 | 怎样继续 |

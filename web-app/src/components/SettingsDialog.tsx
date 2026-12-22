@@ -57,12 +57,11 @@ export function SettingsDialog({ device, skin, onSkin, onToast, onClose }: Props
   }, []);
 
   const copyRoute = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await window.RemoteCopy(url)) {
       setCopiedUrl(url);
       onToast?.('已复制连接地址');
       window.setTimeout(() => setCopiedUrl((cur) => (cur === url ? '' : cur)), 1600);
-    } catch {
+    } else {
       onToast?.('复制失败，请手动选择复制', true);
     }
   };

@@ -519,7 +519,7 @@ export function App() {
     if (t.record) items.push({ label: t.pinned ? '取消置顶' : '置顶', run: () => attempt(() => act.mark(t, { pinned: !t.pinned })) });
     if (t.needs === 'done' || t.needs === 'failed') items.push({ label: '标为已读', run: () => markSeen([t]) });
     items.push({ label: '归档', disabled: archive.ok ? false : archive.why, run: () => attempt(() => act.mark(t, { hidden: true, pinned: false }), '已归档') });
-    if (t.session) items.push(SEP, { label: '复制会话编号', run: () => navigator.clipboard?.writeText(t.session).then(() => say('已复制')) });
+    if (t.session) items.push(SEP, { label: '复制会话编号', run: () => window.RemoteCopy(t.session).then((done) => say(done ? '已复制' : '没能复制', !done)) });
     return items;
   };
 
@@ -878,9 +878,15 @@ export function App() {
       e.preventDefault();
     };
 
+    // A control that vanishes while it has the focus (an answered question, a closed panel) leaves it to the message
+    // box. Leaving the box by a press on a message does not: taking the focus back would clear the selection just
+    // begun, so that nothing could be copied. On a touch screen it would bring the keyboard up again.
     const onFocusOut = (e: FocusEvent) => {
       if (e.relatedTarget) return;
+      const left = e.target as HTMLElement;
       window.requestAnimationFrame(() => {
+        if (left.isConnected && !left.matches(':disabled')) return;
+        if (window.matchMedia('(hover: none)').matches || !window.getSelection()?.isCollapsed) return;
         if (modalOpen() || (document.activeElement && document.activeElement !== document.body)) return;
         const composer = document.querySelector<HTMLElement>('[data-composer-input="1"]');
         if (composer?.getClientRects().length && !composer.hasAttribute('disabled')) composer.focus({ preventScroll: true });

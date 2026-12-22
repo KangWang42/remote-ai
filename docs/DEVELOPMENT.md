@@ -12,6 +12,8 @@
 
 锦鲤池塘主题位于 `web/themes/`，仅在选择该主题时加载；上游来源、生命周期和性能限制见该目录的 README。运行 `python tests/pond_ui_check.py <chrome.exe> <输出目录>` 检查终端、对话和设置的主题行为与布局。
 
+复制统一经过 `web/ui/copy.js` 的 `RemoteCopy(text)`，返回是否成功；新页面引入这个文件，不直接调用 `navigator.clipboard`。终端的选中、按键和按住选字在 `web/terminal/terminal-copy.js`。总控台只在失去焦点的控件消失或停用时把焦点还给输入框：点按消息就抢回焦点会清掉选中的文字。
+
 终端交互采用与探针项目实时面板相同的原则：交互时推迟装饰计算，同一帧合并重复状态检查，已建立的增量传输继续复用。`follow()` 合并滚动和输出完成触发的重复检查；终端完成绘制时取消待执行检查，立即更新状态，再复制滚动图层，保证提示行与画面一致。终端输出与输入不做丢弃、缓存替代或按最新值覆盖。性能测量与浏览器触控回归入口为 `python tests/pond_performance_check.py <chrome.exe> <输出目录>`。
 
 Android 构建同时把 `web/` 打进 APK，`EmbeddedPages` 按 `PageAssets` 解析结果提供页面，数据仍走原中转。运行 `python tests/android_pages_check.py --jdk <JDK目录> --apk dist/RemoteCli-Android.apk --output <输出目录>` 核对打包内容与地址边界；给 `pond_ui_check.py` 追加 APK 路径可检查 APK 内页面在公共中转路径下的主题菜单和 App 外观同步。
@@ -90,6 +92,7 @@ node tests\bridge_check.js                                # 传输选择、连�
 node tests\terminal_scroll_check.js                       # 拖动、惯性、起滑不跳动、画面跟随手指（两侧都有内容、网络停顿时的跟随、滑到列表尽头不漂移）、固定行的识别、只在终端重画时复制画面、滑动图层中途丢失时退回按行滚动、Codex 普通/全屏模式、Claude Code 的滚轮配速、鼠标编码、回到最新和程序自己的回到末尾提示的识别、提示所在行由上面的内容补上
 python tests\fullscreen_check.py <chrome.exe>             # 占满屏幕的程序：触摸拖动逐行滚动；滑动时屏幕截图与静止时的终端画面逐像素比对（每一行都在应在的位置，没有遮挡），移动图层时不重画；手机给不出滑动图层、图层中途丢失或复制画面过慢时退回按行滚动；手指点“回到最新”回到末尾，程序自己在画面上给出回到末尾的提示时（Claude Code 的 Jump to bottom）上面的内容下移一行盖住它，不留空行，没有滑动图层时才只盖住这一行，按钮按程序的方式回去；长时间运行后重新打开只读最近的输出且画面完整。真实的中转和电脑端，Codex 用替身程序；屏幕密度按手机取 2.625（`RCLI_TEST_DENSITY` 可改）；读截图需要 Pillow
 python tests\phone_line_check.py [chrome.exe [输出文件夹]]  # 手机切换隧道、局域网和中转；验证到达确认、超时回退及旧进程退出。局域网使用系统分配的回环端口，隧道由测试程序模拟。带浏览器时还验证页面点按。先运行 tools\package_windows.py
+python tests\copy_ui_check.py <chrome.exe> <输出文件夹>    # 复制：总控台的消息、代码、命令和输出，经 App、浏览器接口和普通 http 三种途径；引用；终端的选中、Ctrl+C、使用鼠标的程序、按住选字和 OSC 52
 node tests\session_state_check.js                         # 运行中的会话与保留的写入锁分开显示
 python tests\android_aggregate_check.py --jdk <JDK 目录>  # 工作台的分组、排序、状态和刷新判定；按“等你确认、正在运行、已打开、置顶记录、最近”分段、搜索、按工具和运行位置筛选、未加入项目的对话
 python tests\workbench_ui_check.py                         # 工作台默认折叠、最近两条和标题可读性

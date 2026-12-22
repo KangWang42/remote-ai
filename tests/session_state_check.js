@@ -24,7 +24,7 @@ assert.match(app, /api\('api\/conversation'/, 'a conversation open on the comput
 assert.doesNotMatch(app, /写入锁|app-server|归属待确认/, 'the page speaks of what happens on the computer, not of locks');
 assert.match(page, /<section id="opened" hidden>/);
 assert.match(page, /<h2>已打开<\/h2>/);
-assert.match(app, /DOMPurify\.sanitize\(marked\.parse\(/, 'what a tool said is set as text from Markdown, and only after it has been made harmless');
+assert.match(app, /DOMPurify\.sanitize\(RemoteReplyMarkdown\.parse\(/, 'what a tool said is set as text from Markdown, and only after it has been made harmless');
 console.log('session state checks passed');
 // Into a terminal of the phone's, from the conversation's own window: offered for one that runs in a terminal on the
 // computer, which the computer closes for it, at work or not; a desktop/shared app remains in collaboration mode.

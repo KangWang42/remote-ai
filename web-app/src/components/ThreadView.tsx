@@ -7,7 +7,7 @@ import { normalizeMs } from '../runtime/time';
 import { canAutoTakeOver, canReopen, canRestart, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
 import { modalOpen } from '../runtime/useModal';
-import { consoleDraftStore } from '../runtime/uiPrimitives';
+import { consoleDraftStore, useStableCallback } from '../runtime/uiPrimitives';
 import { toolBadgeStyle, toolLabel, toolMeta, type ChatMessageItem, type DeviceInfo } from '../runtime/types';
 import { BranchMenu } from './BranchMenu';
 import { Composer } from './Composer';
@@ -171,6 +171,10 @@ export function ThreadView(p: Props) {
       })
       .catch((err: any) => setProblem(err?.message || '合并发送待发消息失败'));
   }, [t.key, t.runtime, t.terminal?.id, phase, waitingPending.length, editingPending]);
+
+  const quote = useStableCallback((text: string) =>
+    setRecallInsert({ nonce: Date.now(), text: text.trim().replace(/^/gm, '> ') + '\n\n', mode: 'return' }),
+  );
 
   const closeSearch = () => {
     setSearching(false);
@@ -653,6 +657,7 @@ export function ThreadView(p: Props) {
             jumpRequest={jump}
             onScrollStateChange={conv.saveScroll}
             onOpenTask={p.onOpenTerminal}
+            onQuote={quote}
             onAnswer={async (ask, decision) => {
               try {
                 await act.answer(t, ask, decision);

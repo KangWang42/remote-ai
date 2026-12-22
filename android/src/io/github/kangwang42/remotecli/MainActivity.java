@@ -125,6 +125,7 @@ public final class MainActivity extends Activity {
     private String screen = "";                 // one of the tabs ("home", "projects", "together", "me"), "add", "scan" or "web"
     private final Runnable watch = this::checkConnection;
     private boolean foreground;
+    private volatile long usedAt;          // when the phone was last touched, for what a page may only do then
     private String currentOrigin = "", currentComputerUrl = "";
     private String movedFrom = "", movedTo = "";       // a computer that is turning to another line: where it was, and where its page was sent
     private ConnectionHealth connectionHealth = new ConnectionHealth();
@@ -1003,6 +1004,8 @@ public final class MainActivity extends Activity {
     private static final java.util.List<String> LOOK = java.util.Arrays.asList("skin", "termskin", "text", "font", "spacing", "cursor", "renderer", "readfont", "readsize", "readline", "newtool");
     private final Saver saver = new Saver(this);
     private final FilePicker filePicker = new FilePicker(this);
+    @Override public void onUserInteraction() { super.onUserInteraction(); usedAt = android.os.SystemClock.elapsedRealtime(); }
+
     private final class Bridge {
         @JavascriptInterface public boolean canUploadFiles() { return true; }
         /** Declarative shell capability descriptor JSON (`grants`). */
@@ -1022,6 +1025,19 @@ public final class MainActivity extends Activity {
                 : "confirm".equals(kind) && Build.VERSION.SDK_INT >= 23 ? HapticFeedbackConstants.CONTEXT_CLICK
                 : HapticFeedbackConstants.CLOCK_TICK;
             runOnUiThread(() -> { if (web != null && "web".equals(screen)) web.performHapticFeedback(code); });
+        }
+        /** Puts text on the phone's clipboard, soon after a touch or key only: a page shown but not used cannot change it. */
+        @JavascriptInterface public boolean copy(String text) {
+            if (text == null || text.isEmpty() || text.length() > ShellGrants.CLIPBOARD_CHARS) return false;
+            if (!foreground || android.os.SystemClock.elapsedRealtime() - usedAt > ShellGrants.CLIPBOARD_AFTER_USE_MS) return false;
+            java.util.concurrent.FutureTask<Boolean> put = new java.util.concurrent.FutureTask<>(() -> {
+                android.content.ClipboardManager clipboard = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (clipboard == null) return false;
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Remote AI", text));
+                return true;
+            });
+            runOnUiThread(put);
+            try { return put.get(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception refused) { return false; }
         }
         /** Opens an http(s) link tapped in the terminal in the phone's browser. */
         @JavascriptInterface public void openUrl(String url) {
