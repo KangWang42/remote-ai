@@ -23,6 +23,7 @@ export const CHAT_TOOL_FEATURES: Record<string, string> = {
   kiro: 'chat-kiro',
   copilot: 'chat-copilot',
   pi: 'chat-pi',
+  omp: 'chat-omp',
 };
 
 export function isChatTool(tool: string, features?: readonly string[]): boolean {

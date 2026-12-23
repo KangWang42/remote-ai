@@ -656,6 +656,12 @@ public static class AcpSpecs {
         Dialect = new ClineAcpDialect()
     };
 
+    public static readonly AcpSpec Omp = new AcpSpec {
+        Tool = "omp",
+        ModelDiscovery = AcpModelDiscovery.InSession,
+        ValidSession = s => SafeSessionRe.IsMatch(s ?? "")
+    };
+
     public static readonly AcpSpec Kiro = new AcpSpec {
         Tool = "kiro",
         Args = "acp --agent-engine v3 --auth-method cli",
@@ -684,6 +690,7 @@ public static class AcpSpecs {
         { Cursor.Tool, Cursor },
         { Cline.Tool, Cline },
         { Kiro.Tool, Kiro },
+        { Omp.Tool, Omp },
         { Copilot.Tool, Copilot }
     };
 

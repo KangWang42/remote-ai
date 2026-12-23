@@ -214,6 +214,19 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-begin-", ignore_cleanup_error
         played.info["tools"] = [tool for tool in played.info["tools"] if tool != "agy"]
         assert errors() == "[]", errors()
 
+        played.info["tools"].append("omp")
+        played.info["features"] += ["chat", "chat-omp"]
+        browser.open(played.origin + "/?project=web-shop", project, "OMP on a phone", **phone(390))
+        until("!!document.querySelector('#launch .omp svg')", "OMP launch icon")
+        browser.picture(out / "omp.png")
+        press("#launch button", "OMP")
+        until("location.pathname.endsWith('/chat/')", "OMP conversation")
+        op = asked("start")[-1]
+        assert (op["tool"], op.get("form")) == ("omp", "chat"), op
+        played.info["tools"].remove("omp")
+        played.info["features"].remove("chat-omp")
+        played.info["features"].remove("chat")
+
         # ---- inside the app: the tabs are the app's own
         app = browser.ask("Page.addScriptToEvaluateOnNewDocument", source=NEW_APP)["identifier"]
         noted = lambda: json.loads(value("sessionStorage.getItem('app-asked') || '[]'"))

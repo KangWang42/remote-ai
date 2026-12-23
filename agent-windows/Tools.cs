@@ -14,8 +14,8 @@ public abstract class Tool {
     public static readonly Tool Claude = new ClaudeTool(), Codex = new CodexTool(), Agy = new AgyTool(),
         Gemini = new GeminiTool(), OpenCode = new OpenCodeTool(), Cursor = new CursorTool(),
         Qoder = new QoderTool(), Cline = new ClineTool(), Pi = new PiTool(),
-        Kiro = new KiroTool(), Copilot = new CopilotTool(), Shell = new ShellTool();
-    public static readonly Tool[] All = { Claude, Codex, Agy, Gemini, OpenCode, Cursor, Qoder, Cline, Pi, Kiro, Copilot, Shell };
+        Kiro = new KiroTool(), Copilot = new CopilotTool(), Omp = new OmpTool(), Shell = new ShellTool();
+    public static readonly Tool[] All = { Claude, Codex, Agy, Gemini, OpenCode, Cursor, Qoder, Cline, Pi, Kiro, Copilot, Omp, Shell };
 
     /// The tool by its name, null for one that is not known.
     public static Tool Of(string name) { return All.FirstOrDefault(t => t.Name == name); }
@@ -325,6 +325,18 @@ sealed class PiTool : ExternalCliTool {
         string folder = Path.Combine(dir, "sessions", slug);
         if (!Directory.Exists(folder)) return null;
         return Directory.GetFiles(folder, "*" + session + "*.jsonl").FirstOrDefault();
+    }
+}
+
+sealed class OmpTool : Tool {
+    public override string Name { get { return "omp"; } }
+    public override string Label { get { return "OMP"; } }
+    public override bool Chats { get { return true; } }
+    public override bool ValidSession(string session) { return AcpSpecs.Omp.ValidSession(session); }
+    public override Chat CreateChat(string folder, Action<string> emit) { return AcpChat.ForTool(Name, folder, emit); }
+    public override string Arguments(string session, bool history, string mode, bool fork, bool noDaemon, bool fresh, string model = "", string effort = "") {
+        return (session.Length > 0 ? " --resume " + session : history ? " --resume" : "")
+            + (String.IsNullOrEmpty(model) ? "" : " --model " + model);
     }
 }
 

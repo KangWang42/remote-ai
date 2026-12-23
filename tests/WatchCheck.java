@@ -9,6 +9,15 @@ public final class WatchCheck {
     static List<Watch.Alert> look(Map<String, String> state, long now, String phase, String event) { return Watch.news(Arrays.asList(task(phase, event)), state, now); }
     public static void main(String[] args) {
         Map<String, String> state = new HashMap<>();
+        List<Watch.Task> pending = Arrays.asList(task("confirm", "desk"));
+        require(Watch.news(pending, state, 0, true).isEmpty(), "quiet at desk");
+        require(Watch.news(pending, state, 10000, true).isEmpty(), "still at desk");
+        require(Watch.news(pending, state, 60000, false).size() == 1, "pending after leaving");
+        require(Watch.news(pending, state, 70000, false).isEmpty(), "only once");
+        Watch.news(Arrays.asList(task("idle", "finished")), state, 80000, true);
+        require(Watch.news(Arrays.asList(task("idle", "finished")), state, 90000, true).isEmpty(), "quiet completion");
+        require(look(state, 100000, "idle", "finished").isEmpty(), "no catch-up for finished work");
+        state.clear();
         require(look(state, 0, "confirm", "ask1").get(0).kind.equals("confirm"), "first pending request is immediate");
         require(look(state, 1000, "confirm", "ask1").isEmpty(), "same request is quiet");
         require(look(state, 2000, "confirm", "ask2").size() == 1, "next request has its own identity");

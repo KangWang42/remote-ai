@@ -37,6 +37,20 @@ public static class AcpOptionsCheck {
     public static int Main(string[] args) {
         string agy = args[0], workspace = args[1], record = args[2];
         bool options = Environment.GetEnvironmentVariable("STANDIN_AGY_OPTIONS") == "1";
+        if (!options) {
+            var events = new Seen();
+            Require(AcpSpecs.Omp.Args == "acp" && Tool.Named("omp").Chats, "OMP ACP registration");
+            using (var chat = Chat.Open("omp", agy, workspace, "", false, "full", events.Add, null, null, "", "")) {
+                chat.Say("运行测试", "omp1");
+                var request = events.Until(e => (string)e["t"] == "ask", "OMP permission request");
+                var quick = json.Deserialize<Dictionary<string, object>>(json.Serialize(chat.QuickApproval));
+                Require(quick != null && Equals(quick["id"], request["id"]) && Equals(quick["text"], chat.Asking), "approval identity and prompt");
+                chat.Answer((string)quick["id"], "allow");
+                events.Until(e => (string)e["t"] == "turn", "OMP turn completion");
+                Require(chat.QuickApproval == null, "answered request cleared");
+            }
+            File.Delete(record);
+        }
         if (options) {
             var seen = new Seen();
             Require(Turn(agy, workspace, "gemini-4-neon", "high", seen) == "done", "answered with Neon at high");

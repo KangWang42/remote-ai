@@ -79,10 +79,11 @@ _session_re = {
     "gemini": _safe_session,
     "cursor": _safe_session,
     "pi": _safe_session,
+    "omp": _safe_session,
     "kiro": _safe_session,
     "copilot": _safe_session,
 }
-SESSION_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "kiro", "copilot")
+SESSION_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "omp", "kiro", "copilot")
 
 
 def session_id_ok(tool, session):
@@ -99,7 +100,7 @@ UPDATE_ACTION = "update"      # the program on the computer looks for a newer ve
 MAX_TERMINALS, MAX_HISTORY, OUTPUT_LIMIT, CLOSED_LIMIT = 16, 12, 2_000_000, 300_000
 LABELS = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity CLI", "gemini": "Gemini CLI",
           "opencode": "OpenCode", "cursor": "Cursor Agent", "qoder": "Qoder", "cline": "Cline",
-          "pi": "Pi", "kiro": "Kiro CLI", "copilot": "Copilot CLI", "shell": "PowerShell"}
+          "pi": "Pi", "omp": "OMP", "kiro": "Kiro CLI", "copilot": "Copilot CLI", "shell": "PowerShell"}
 OP_SECONDS = 120
 
 
@@ -232,7 +233,7 @@ def _folders(items, limit):
         if isinstance(item, dict) and _name(item.get("name"), 60) and _name(item.get("path"), 260):
             out.append({"name": item["name"], "path": item["path"], "fixed": item.get("fixed") is True, "exists": item.get("exists") is not False,
                         "updated": item["updated"] if type(item.get("updated")) is int else 0, "live": item.get("live") is True,
-                        "tools": [t for t in str(item.get("tools", "")).split() if t in ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "kiro", "copilot")],
+                        "tools": [t for t in str(item.get("tools", "")).split() if t in ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "omp", "kiro", "copilot")],
                         # by what the folder is used on the computer, in the computer's words: a desktop app, an editor, a terminal
                         "kinds": [k[:20] for k in item.get("kinds", []) if isinstance(k, str) and k.strip()][:4] if isinstance(item.get("kinds"), list) else []})
     return out
@@ -550,9 +551,9 @@ WORK_ACTIONS = ("stats", "schedules", "schedule_set", "schedule_remove", "handof
 REACH = ("say", "answer", "stop")
 # What is done to a terminal that runs a conversation through its tool's structured mode (form "chat"; docs/PROTOCOL.md,
 # "Chats"): what is said, a stop, an answer to what it asks, ending it. It has no screen to type into or size.
-CHAT_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "cline", "kiro", "copilot", "pi")
+CHAT_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "cline", "kiro", "copilot", "pi", "omp")
 # Tools that can participate as collaboration members (chat-capable tools, plus Linux PTY tools when advertised via `<tool>-team`).
-TEAM_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "kiro", "copilot")
+TEAM_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "omp", "kiro", "copilot")
 # a tool beyond the first two runs as a conversation only where the computer says it can (ACP / Pi RPC)
 CHAT_FEATURES = {
     "agy": "chat-agy",
@@ -563,6 +564,7 @@ CHAT_FEATURES = {
     "kiro": "chat-kiro",
     "copilot": "chat-copilot",
     "pi": "chat-pi",
+    "omp": "chat-omp",
 }
 CHAT_ACTIONS = ("say", "stop", "answer", "close", "rename")
 CHAT_DECISIONS = re.compile(r"^(allow|always|deny|choice:[0-9]{1,2})$")
@@ -2344,6 +2346,7 @@ class Relay:
                     self._device["environment_id"] = env_id
                     self._save_environment_id(env_id)
             self._device.update(seen=now, instance=instance, enabled=info.get("enabled") is True,
+                           at_desk=info.get("at_desk") is True,
                            version=str(info.get("version") or "")[:20], newer=str(info.get("newer") or "")[:20], shell=_shell(info.get("shell")),
                            max_mode=info.get("max_mode") if info.get("max_mode") in ("full", "edit", "read") else "",
                            features=[x for x in info.get("features", []) if x in ("codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes", "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "file-find", "tasks") + tuple(CHAT_FEATURES.values()) + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS) + tuple(tool + "-team" for tool in TEAM_TOOLS)],
@@ -2483,12 +2486,23 @@ class Relay:
                     if term.get("form") == "chat":
                         # what it said last and what it asks, in the computer's words
                         said, asking = str(item.get("said") or "")[:200], str(item.get("ask") or "")[:2000]
-                        if asking != term.get("asking"):
+                        approval = item.get("approval")
+                        if (term["state"] == "running" and item.get("status") == "confirm" and isinstance(approval, dict)
+                                and isinstance(approval.get("id"), str) and _ask.fullmatch(approval["id"])
+                                and approval.get("text") == asking and 0 < len(asking) <= 160):
+                            approval = {"id": approval["id"], "text": asking}
+                        else:
+                            approval = None
+                        if asking != term.get("asking") or approval != term.get("approval"):
                             wrote = True
                             list_dirty = True
                         elif said != term.get("said"):
                             wrote = True
                         term["said"], term["asking"] = said, asking
+                        if approval:
+                            term["approval"] = approval
+                        else:
+                            term.pop("approval", None)
                     exit_code = item.get("exit_code")
                     if term["state"] == "closed" and type(exit_code) is int and term.get("exit_code") != exit_code:
                         term["exit_code"] = exit_code

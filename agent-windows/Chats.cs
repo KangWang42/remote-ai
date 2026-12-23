@@ -97,6 +97,15 @@ public abstract class Chat : IRunning {
     public string LastError { get; private set; }
     /// What it asks now, for the lists: its words, or "" when it asks nothing.
     public string Asking { get { lock (gate) return asks.Count == 0 ? "" : asks.Values.First().Text; } }
+    public object QuickApproval {
+        get {
+            lock (gate) {
+                var first = asks.Values.FirstOrDefault();
+                if (first == null || first.Choices.Count != 0 || first.HighRisk || first.Text.Length > 160) return null;
+                return new { id = first.Id, text = first.Text };
+            }
+        }
+    }
 
     public int Id { get { try { return process.Id; } catch { return 0; } } }
     public bool Closed { get; private set; }
@@ -106,6 +115,7 @@ public abstract class Chat : IRunning {
     public int Rows { get { return 24; } }
 
     protected sealed class Asked {
+        public bool HighRisk;
         public string Id, Text; public object Request; public string Kind = ""; public bool Always;
         public List<string> Choices = new List<string>();
         public Action<string> OnReply;
@@ -525,6 +535,7 @@ public abstract class Chat : IRunning {
             if (always) options.Add(new Dictionary<string, object> { { "id", "always" }, { "label", "总是允许" } });
         }
         options.Add(new Dictionary<string, object> { { "id", "deny" }, { "label", choices != null && choices.Count > 0 ? "不回答" : "拒绝" } });
+        asked.HighRisk = detail.Risk == "high";
         asks[asked.Id] = asked;
         var ev = new Dictionary<string, object> { { "t", "ask" }, { "id", asked.Id }, { "kind", kind }, { "title", title }, { "text", Cut(body, 4000) }, { "options", options } };
         if (detail.Risk == "high") {

@@ -10,8 +10,8 @@
 (() => {
   'use strict';
   const { ui } = window.RemoteSheet, { el } = ui;
-  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro CLI', copilot: 'GitHub Copilot', pi: 'Pi', qoder: 'Qoder', shell: '终端' };
-  const NEW_TOOLS = ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi'];
+  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro CLI', copilot: 'GitHub Copilot', pi: 'Pi', omp: 'OMP', qoder: 'Qoder', shell: '终端' };
+  const NEW_TOOLS = ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi', 'omp'];
   // a tool's mark and colour in the sheet: its own where it has one
   const mark = tool => ['claude', 'codex', 'agy'].includes(tool) ? tool : 'chat';
   const tint = tool => ['claude', 'agy'].includes(tool) ? tool : 'codex';

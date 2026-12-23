@@ -111,6 +111,24 @@ class TerminalRelayTests(unittest.TestCase):
         with self.assertRaisesRegex(RemoteError, "远控已关闭"):
             self.relay.command(dict(request, id="c" * 32), now=1009)
 
+    def test_omp_quick_approval_and_desk_presence(self):
+        self.info.update(features=["chat", "chat-omp"], tools=["omp"], at_desk=True)
+        self.relay.agent({"info": self.info}, now=1001)
+        start = dict(action="start", id="a" * 32, tool="omp", dir="demo", history=False, form="chat")
+        terminal = self.relay.command(start, now=1002)["terminal"]
+        approval = dict(id="abcdef12", text="echo test")
+        item = dict(id=terminal, state="running", status="confirm", form="chat", ask="echo test", approval=approval)
+        self.relay.agent({"info": self.info, "acks": [{"id": start["id"]}], "terminals": [item]}, now=1003)
+        view = self.relay.overview(now=1004)
+        self.assertTrue(view["device"]["at_desk"])
+        self.assertEqual(view["terminals"][0]["approval"], approval)
+        self.info.pop("at_desk")
+        item["ask"] = "different request"
+        self.relay.agent({"info": self.info, "terminals": [item]}, now=1005)
+        view = self.relay.overview(now=1006)
+        self.assertFalse(view["device"]["at_desk"])
+        self.assertNotIn("approval", view["terminals"][0])
+
     def test_a_chat_is_a_terminal_whose_output_is_its_events(self):
         start = {"action": "start", "id": "a" * 32, "tool": "claude", "dir": "demo", "history": False, "form": "chat", "text": "结算页的金额\n有时多一位小数"}
         with self.assertRaisesRegex(RemoteError, "不支持这种对话"):

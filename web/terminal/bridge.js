@@ -312,7 +312,7 @@
 
   // ---- menu: what the terminal is, what is done with its conversation (handed to another AI, asked at a time), its
   // name, and how it is shown. Each opens as a page of the same sheet (../ui/sheet.js, ../ui/work.js).
-  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', opencode: 'OpenCode', qoder: 'Qoder', cline: 'Cline', pi: 'Pi', shell: '终端' };
+  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', opencode: 'OpenCode', qoder: 'Qoder', cline: 'Cline', pi: 'Pi', omp: 'OMP', shell: '终端' };
   let work = null;
   const say = text => { const t = ui(); if (t && t.notice) t.notice(text); else if (t) t.error(text); };
   const worker = () => work || (work = window.RemoteWork.forPage('../', say));

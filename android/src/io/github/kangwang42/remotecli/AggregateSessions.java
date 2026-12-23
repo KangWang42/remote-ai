@@ -20,6 +20,7 @@ final class AggregateSessions {
         if ("qoder".equals(tool)) return "Qoder";
         if ("cline".equals(tool)) return "Cline";
         if ("pi".equals(tool)) return "Pi";
+        if ("omp".equals(tool)) return "OMP";
         return "终端";
     }
 
@@ -404,7 +405,7 @@ final class AggregateSessions {
                 else available.add(entry.displayTool());
                 origins.add(entry.source());
             }
-            for (String name : new String[]{"claude", "codex", "agy", "opencode", "qoder", "cline", "pi", "shell"})
+            for (String name : new String[]{"claude", "codex", "agy", "opencode", "qoder", "cline", "pi", "omp", "shell"})
                 if (available.contains(name)) tools.add(name);
             for (String name : new String[]{"term", "app"}) if (origins.contains(name)) sources.add(name);
             if (ended.isEmpty()) {

@@ -741,9 +741,10 @@ final class Workbench {
                         made.canAnswer = true;
                     }
                 } else if (made.chat) {
-                    String chatAsk = entry.optString("ask");
-                    if (!chatAsk.isEmpty()) {
-                        made.askId = chatAsk;
+                    JSONObject approval = entry.optJSONObject("approval");
+                    if (approval != null) {
+                        made.askId = approval.optString("id");
+                        made.askText = approval.optString("text");
                         made.canAnswer = true;
                     }
                 }
@@ -1163,7 +1164,7 @@ final class Workbench {
         if (filters == null) return;
         List<String> tools = new ArrayList<>(board.tools), sources = new ArrayList<>(board.sources);
         for (Snapshot snapshot : snapshots.values()) for (AggregateSessions.Project project : snapshot.projects) {
-            for (String known : new String[]{"claude", "codex", "agy", "opencode", "qoder", "cline", "pi"}) if (project.tools.contains(known) && !tools.contains(known)) tools.add(known);
+            for (String known : new String[]{"claude", "codex", "agy", "opencode", "qoder", "cline", "pi", "omp"}) if (project.tools.contains(known) && !tools.contains(known)) tools.add(known);
             for (String known : new String[]{"term", "app"}) if (project.sources.contains(known) && !sources.contains(known)) sources.add(known);
         }
         if (!tool.isEmpty() && !tools.contains(tool)) tools.add(tool);
@@ -1715,21 +1716,8 @@ final class Workbench {
         activity.net.execute(() -> {
             String problem = "";
             try {
-                JSONObject op = new JSONObject()
-                    .put("id", UUID.randomUUID().toString().replace("-", ""))
-                    .put("action", "answer")
-                    .put("ask", entry.askId);
-                if (entry.terminal) {
-                    op.put("terminal", entry.id).put("decision", allow ? "once" : "deny");
-                    postWithFailover(task.url, "/api/terminal", op, 15000);
-                } else {
-                    op.put("session", entry.id).put("allow", allow).put("scope", "once");
-                    if ("agy-desktop".equals(entry.answerWay)) {
-                        op.put("transport", "agy-desktop");
-                        if (!allow) op.put("choice", "deny");
-                    }
-                    postWithFailover(task.url, "/api/conversation", op, 15000);
-                }
+                JSONObject op = answerPayload(entry.terminal, entry.id, entry.askId, entry.answerWay, allow);
+                postWithFailover(task.url, entry.terminal ? "/api/terminal" : "/api/conversation", op, 15000);
             } catch (Exception error) {
                 problem = error.getMessage() == null ? "提交确认失败，请重试" : error.getMessage();
             }
@@ -1856,7 +1844,18 @@ final class Workbench {
         }
     }
     JSONObject post(String address, String cookie, JSONObject payload) throws Exception { return post(address, cookie, payload, 8000); }
-    private JSONObject post(String address, String cookie, JSONObject payload, int patience) throws Exception {
+    static JSONObject answerPayload(boolean terminal, String id, String ask, String way, boolean allow) throws Exception {
+        JSONObject op = new JSONObject().put("id", UUID.randomUUID().toString().replace("-", ""))
+            .put("action", "answer").put("ask", ask);
+        if (terminal) return op.put("terminal", id).put("decision", allow ? "allow" : "deny");
+        op.put("session", id).put("allow", allow).put("scope", "once");
+        if ("agy-desktop".equals(way)) {
+            op.put("transport", way);
+            if (!allow) op.put("choice", "deny");
+        }
+        return op;
+    }
+    static JSONObject post(String address, String cookie, JSONObject payload, int patience) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         boolean whole = false;
         try {

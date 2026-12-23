@@ -14,8 +14,8 @@
   // in the record: what is no one's words
   const META = ['目标', '结果', '切换', '成员', '验收'];
   const ROLES = { writer: '写手', reviewer: '审查', leader: '领队', user: '你' };
-  const SHORT = { claude: 'CC', codex: 'CX', agy: 'AG', opencode: 'OC', qoder: 'QD', cline: 'CL', pi: 'PI', user: '你' };
-  const TONE = { claude: 'n-cc', codex: 'n-cx', agy: 'n-ag', opencode: 'n-oc', qoder: 'n-qd', cline: 'n-cl', pi: 'n-pi', user: 'n-me' };
+  const SHORT = { claude: 'CC', codex: 'CX', agy: 'AG', opencode: 'OC', qoder: 'QD', cline: 'CL', pi: 'PI', omp: 'OM', user: '你' };
+  const TONE = { claude: 'n-cc', codex: 'n-cx', agy: 'n-ag', opencode: 'n-oc', qoder: 'n-qd', cline: 'n-cl', pi: 'n-pi', omp: 'n-pi', user: 'n-me' };
   const toneOf = tool => TONE[tool] || 'n-cx';
   const defaults = window.RemoteTeamDefaults;
   const EFFORT_LABELS = (defaults && defaults.EFFORT_LABELS) || { none: '无（none）', minimal: '极低（minimal）', low: '低（low）', medium: '中（medium）', high: '高（high）', xhigh: '极高（xhigh）', max: '最高（max）', ultra: '极致（ultra）' };
@@ -49,7 +49,7 @@
     const device = (page.data && page.data.device) || {};
     const feats = device.features || [];
     const flagged = (device.tools || []).filter(tool => feats.includes(tool + '-team'));
-    return flagged.length ? flagged : ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi'].filter(tool => page.chatOk(tool));
+    return flagged.length ? flagged : ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi', 'omp'].filter(tool => page.chatOk(tool));
   };
   const PHASE_LABELS = new Map([['discuss', '讨论方案'], ['members', '成员在做']]);
   const phaseLabel = phase => PHASE_LABELS.get(phase) || '';

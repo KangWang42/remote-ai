@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const id = new URLSearchParams(location.search).get('id') || '';
-  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', opencode: 'OpenCode', qoder: 'Qoder', cline: 'Cline', pi: 'Pi', shell: '终端' };
+  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', opencode: 'OpenCode', qoder: 'Qoder', cline: 'Cline', pi: 'Pi', omp: 'OMP', shell: '终端' };
   const PHASE = { confirm: ['等你确认', 0], busy: ['正在执行', 1], starting: ['正在启动', 2], done: ['已完成', 3], idle: ['等待输入', 4] };
   const DONE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
   const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');

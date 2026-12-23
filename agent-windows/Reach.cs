@@ -127,9 +127,12 @@ public sealed class Reach : IDisposable {
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput info);
     /// Seconds since a key was pressed or the mouse moved. REMOTECLI_UNATTENDED says it for a test.
     public static int IdleSeconds() {
+        return InputIdleSeconds() ?? 0;
+    }
+    public static int? InputIdleSeconds() {
         int said; if (Int32.TryParse(Environment.GetEnvironmentVariable("REMOTECLI_UNATTENDED"), out said)) return said;
         var info = new LastInput { size = 8 };
-        return GetLastInputInfo(ref info) ? (int)(unchecked((uint)Environment.TickCount - info.tick) / 1000) : 0;
+        return GetLastInputInfo(ref info) ? (int?)(unchecked((uint)Environment.TickCount - info.tick) / 1000) : null;
     }
     /// The pipe the hooks of one installation talk to: one per data folder, the same every time it starts.
     public static string PipeName(string dataFolder) {

@@ -104,6 +104,7 @@ final class Kit {
         if ("qoder".equals(tool)) return "QD";
         if ("cline".equals(tool)) return "CL";
         if ("pi".equals(tool)) return "PI";
+        if ("omp".equals(tool)) return "OM";
         return "";
     }
     int toolBadgeBg(String tool) {
@@ -114,7 +115,7 @@ final class Kit {
         if ("opencode".equals(tool)) return day ? 0xffe6f6ec : 0xff153224;
         if ("qoder".equals(tool)) return day ? 0xffeef1ff : 0xff1b2548;
         if ("cline".equals(tool)) return day ? 0xfff3e8ff : 0xff2d1b4e;
-        if ("pi".equals(tool)) return day ? 0xfffef3c7 : 0xff3b2a10;
+        if ("pi".equals(tool) || "omp".equals(tool)) return day ? 0xfffef3c7 : 0xff3b2a10;
         return RAISED;
     }
     int toolBadgeFg(String tool) {
@@ -125,7 +126,7 @@ final class Kit {
         if ("opencode".equals(tool)) return day ? 0xff15803d : 0xff86efac;
         if ("qoder".equals(tool)) return day ? 0xff2445c8 : 0xff9dbbf7;
         if ("cline".equals(tool)) return day ? 0xff7c3aed : 0xffd8b4fe;
-        if ("pi".equals(tool)) return day ? 0xff9a5b00 : 0xfffcd34d;
+        if ("pi".equals(tool) || "omp".equals(tool)) return day ? 0xff9a5b00 : 0xfffcd34d;
         return INK;
     }
 
