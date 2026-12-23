@@ -26,6 +26,7 @@ jobs:
           python tests/ways_check.py
           python tests/session_copies_check.py
           python tests/delegations_check.py
+          python tests/lead_check.py
 
   tests:
     runs-on: ubuntu-22.04

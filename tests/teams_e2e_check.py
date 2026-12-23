@@ -3,8 +3,9 @@
 Verifies:
 - `device.features` advertises `teams-models`, `teams-roster`, and `teams-effort`
 - `team_models` returns Codex `model/list` (`efforts`, `default_effort`, `is_default`, hidden filtered) and Claude `supportedEffortLevels`
-- `team_start` (manual preset members and `auto_roster: true`) passes leader `model` & `effort` into Codex `thread/start` (`config.model_reasoning_effort`) and every `turn/start` (initial dispatch, verification turn, follow-up round)
-- Restarting the agent restores persisted `roster[0].model` and `roster[0].effort` from `teams.dat` and reuses them on reopened rounds
+- `team_start` (manual preset members and `auto_roster: true`) passes leader `model` & `effort` into Codex `thread/start` (`config.model_reasoning_effort`) and every `turn/start`
+- the leader gives work out with `delegate_task` through the real MCP bridge, the member's result comes back to it, and the task ends with the leader's last turn
+- Restarting the agent restores persisted `roster[0].model` and `roster[0].effort` from `teams.dat` and reuses them when it goes on
 - `team_remove` closes every terminal the task began (leader and members), their conversations stay in the history
   listed by themselves, and a conversation of the phone's own goes on running
 
@@ -169,11 +170,10 @@ def main():
         restored = work("team_models", refresh=True)["models"]["codex"]
         assert any(m["id"] == "gpt-6.2-sol" for m in restored), restored
 
-        # 2) Manual 分工协作 with Codex leader (`gpt-6.2-sol` + `high`): runs round 1 dispatch + verify to `done`
+        # 2) Manual 分工协作 with Codex leader (`gpt-6.2-sol` + `high`): gives a task out, hears its result, `done`
         manual_id = secrets.token_hex(16)
         started = work("team_start", item={
             "id": manual_id, "mode": "lead", "dir": "web-shop", "goal": "检查分工协作领队参数",
-            "rounds": 2,
             "roster": [
                 {"role": "leader", "tool": "codex", "model": "gpt-6.2-sol", "effort": "high"},
                 {"role": "member-1", "tool": "claude", "model": "sonnet"},
@@ -187,7 +187,8 @@ def main():
             if team["state"] == "done":
                 break
             time.sleep(0.3)
-        assert team["state"] == "done", team
+        assert team["state"] == "done" and "检查全部通过" in team["note"], team
+        assert [(t["tool"], t["state"], t["kind"]) for t in team["tasks"]] == [("claude", "completed", "ui")], team["tasks"]
 
         events = read_codex_log()
         starts = [e for e in events if e["event"] == "thread/start"]
@@ -195,16 +196,16 @@ def main():
         assert len(starts) >= 1 and starts[-1]["model"] == "gpt-6.2-sol" and starts[-1]["config_effort"] == "high", starts
         assert len(turns) >= 2 and all(t["model"] == "gpt-6.2-sol" and t["effort"] == "high" for t in turns[-2:]), turns
 
-        # 3) Follow-up round via `team_say` keeps model & effort on subsequent turns
+        # 3) More work via `team_say` keeps model & effort on subsequent turns
         turns_before = len(turns)
         work("team_say", team=manual_id, text="再补做一轮核验")
         deadline = time.time() + 30
         while time.time() < deadline:
             team = next(t for t in work("teams")["teams"] if t["id"] == manual_id)
-            if team["state"] == "done" and team["round"] >= 2:
+            if team["state"] == "done" and len(team["tasks"]) >= 2:
                 break
             time.sleep(0.3)
-        assert team["state"] == "done" and team["round"] >= 2, team
+        assert team["state"] == "done" and len(team["tasks"]) >= 2, team
         turns_after = [e for e in read_codex_log() if e["event"] == "turn/start"]
         assert len(turns_after) >= turns_before + 2 and all(t["model"] == "gpt-6.2-sol" and t["effort"] == "high" for t in turns_after[turns_before:]), turns_after
 
@@ -212,7 +213,7 @@ def main():
         auto_id = secrets.token_hex(16)
         auto_started = work("team_start", item={
             "id": auto_id, "mode": "lead", "dir": "web-shop", "goal": "自动组队检查领队参数",
-            "rounds": 1, "auto_roster": True,
+            "auto_roster": True,
             "roster": [{"role": "leader", "tool": "codex", "model": "gpt-6.2-astra", "effort": "xhigh"}],
         })["team"]
         assert auto_started["roster"][0] == {"role": "leader", "tool": "codex", "model": "gpt-6.2-astra", "effort": "xhigh"}, auto_started["roster"]
@@ -222,12 +223,12 @@ def main():
             if auto_team["state"] == "done":
                 break
             time.sleep(0.3)
-        assert auto_team["state"] == "done" and len(auto_team["roster"]) == 2, auto_team
+        assert auto_team["state"] == "done" and len(auto_team["tasks"]) == 1, auto_team
         auto_events = read_codex_log()
         assert any(e["event"] == "thread/start" and e["model"] == "gpt-6.2-astra" and e["config_effort"] == "xhigh" for e in auto_events), auto_events
         assert any(e["event"] == "turn/start" and e["model"] == "gpt-6.2-astra" and e["effort"] == "xhigh" for e in auto_events), auto_events
 
-        # 5) Restart agent: persisted `teams.dat` restores leader model & effort and reuses them on a reopened round
+        # 5) Restart agent: persisted `teams.dat` restores leader model & effort and reuses them when it goes on
         agent.kill()
         agent.wait(timeout=10)
         codex_log.write_text("", encoding="utf-8")
@@ -239,10 +240,10 @@ def main():
         deadline = time.time() + 30
         while time.time() < deadline:
             reopened_team = next(t for t in work("teams")["teams"] if t["id"] == manual_id)
-            if reopened_team["state"] == "done" and reopened_team["round"] >= 3:
+            if reopened_team["state"] == "done" and len(reopened_team["tasks"]) >= 3:
                 break
             time.sleep(0.3)
-        assert reopened_team["state"] == "done" and reopened_team["round"] >= 3, reopened_team
+        assert reopened_team["state"] == "done" and len(reopened_team["tasks"]) >= 3, reopened_team
         after_restart = read_codex_log()
         assert any(e["event"] == "thread/resume" and e["model"] == "gpt-6.2-sol" and e["config_effort"] == "high" for e in after_restart), after_restart
         assert any(e["event"] == "turn/start" and e["model"] == "gpt-6.2-sol" and e["effort"] == "high" for e in after_restart), after_restart
@@ -276,10 +277,14 @@ def main():
             listed = call("/api/terminal")
             members = [t for t in listed["terminals"] if t["team"] == manual_id and t["state"] == "running"]
             mine = next((t for t in listed["terminals"] if t["id"] == own), None)
-            if {t["tool"] for t in members} >= {"codex", "claude"} and all(t["session"] for t in members) and mine and mine["session"]:
+            # (a member's own terminal is closed once it handed in its work; its conversation is known by the task)
+            tasks = next(t for t in work("teams")["teams"] if t["id"] == manual_id)["tasks"]
+            if members and all(t["session"] for t in members) and tasks[-1].get("session") and mine and mine["session"]:
                 break
             time.sleep(0.3)
-        assert {t["tool"] for t in members} >= {"codex", "claude"} and all(t["session"] for t in members), members
+        assert {t["tool"] for t in members} == {"codex"} and all(t["session"] for t in members), members
+        assert tasks[-1].get("session"), tasks
+        members.append({"tool": "claude", "session": tasks[-1]["session"], "id": tasks[-1]["terminal"]})
         assert mine and mine["state"] == "running" and mine["team"] == "", mine
         # the stand-ins keep no records: each member's conversation is saved as its tool would save it
         for member in members:
@@ -316,7 +321,7 @@ def main():
                 break
             time.sleep(0.5)
         assert all(seat and not seat.get("team") and not seat.get("live") for seat in seats), seats
-        print("teams e2e: CLI model/effort catalog, manual & auto-roster leader effort across rounds, restart recovery, and removal closing its conversations passed")
+        print("teams e2e: CLI model/effort catalog, manual & auto-roster leader effort with real delegation, restart recovery, and removal closing its conversations passed")
     finally:
         agent.kill()
         relay.kill()

@@ -154,13 +154,6 @@ public static class BackendOptimizationsCheck {
             { "tools", new object[] { "codex", "claude" } }, { "rounds", 2 }
         });
         Require(told[0].Contains("## 工作区快照（只读）") && told[0].Contains("npm run test"), "leader first prompt includes workspace snapshot");
-        teams.Turned(started.Members["leader"], "done", "ASSIGN claude: 检查改动");
-        Require(told[1].Contains("## 工作区快照（只读）"), "member first prompt includes workspace snapshot");
-        teams.Turned(teams.All()[0].Members["claude"], "done", "首部发现A\n" + new string('x', 9000) + "\n尾部结论B");
-        Require(told[2].Contains("首部发现A") && told[2].Contains("尾部结论B") && told[2].Contains("已折叠中间"),
-            "leader receives head-tail folded member result");
-        teams.Turned(started.Members["leader"], "done", "ASSIGN claude: 再补测一次");
-        Require(!told[3].Contains("## 工作区快照（只读）"), "member follow-up prompt omits redundant snapshot");
 
         // 5. Peers MCP bridge: Content-Length framing support + agy timeout/overflow guards
         string pipe = Peers.PipeName(root + "-mcp");
@@ -173,7 +166,7 @@ public static class BackendOptimizationsCheck {
             },
             Promote = (tid, item) => new Peers.CollabStarted {
                 TeamId = "1122334455667788",
-                Prompt = "头部领队指令\n" + String.Join("\n", Enumerable.Range(1, 500).Select(i => "重复上下文说明第" + i + "行填充字节体积")) + "\nASSIGN member-1: 执行"
+                Prompt = "头部领队指令\n" + String.Join("\n", Enumerable.Range(1, 500).Select(i => "重复上下文说明第" + i + "行填充字节体积")) + "\n尾部派工要求: 执行"
             }
         };
         // Test Content-Length framing and agy prompt byte ceiling on start_collaboration
@@ -222,8 +215,8 @@ public static class BackendOptimizationsCheck {
                     var content = (At(At(parsed, "result"), "content") as IEnumerable).Cast<object>().First();
                     string promptOut = Text(content, "text");
                     int outBytes = Encoding.UTF8.GetByteCount(promptOut);
-                    Require(outBytes <= Peers.AgyMaxAnswerBytes && promptOut.Contains("头部领队指令") && promptOut.Contains("ASSIGN member-1"),
-                        "agy start_collaboration output stays <=8600B (" + outBytes + "B) and keeps tail ASSIGN directive");
+                    Require(outBytes <= Peers.AgyMaxAnswerBytes && promptOut.Contains("头部领队指令") && promptOut.Contains("尾部派工要求"),
+                        "agy start_collaboration output stays <=8600B (" + outBytes + "B) and keeps its tail");
                 } finally {
                     seat.Dispose();
                     try { bridge.StandardInput.Close(); } catch { }

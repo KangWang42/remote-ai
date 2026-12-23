@@ -1,52 +1,86 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace RemoteCli {
-/// Work a conversation the phone runs hands to another AI on this computer by itself (`delegate_task`, offered to it
-/// by Peers.cs). Each task is a conversation of its own, begun by this program, that the phone can open; it runs while
-/// the conversation that gave it out goes on. When it ends its result is told to that conversation: at once where it
-/// waits, else as soon as its turn ends, the results of several that ended meanwhile in one message. A question the
-/// task asks with choices is told the same way, and may be answered by that conversation (`task_answer`) or on the
+/// Work a conversation the phone runs hands to other AIs on this computer (`delegate_task`, offered to it by Peers.cs);
+/// the leader of a team (Teams.cs) works by the same. Each task is a conversation of its own, begun by this program,
+/// that the phone can open; it runs while the conversation that gave it out goes on. When it ends its result is told
+/// to that conversation: at once where it waits, else as soon as its turn ends, the results of several that ended
+/// meanwhile in one message. Nobody waits for a whole batch.
+/// - Who does it: a named tool, else the one best placed for the `kind` of work (Crew.cs). A tool chosen that way
+///   whose account has run out is replaced by the next; one that was named is not, its failure is told.
+/// - When: at once, unless it needs the result of other tasks (`after`, given to it with its first words), or would
+///   change files another task at work in the same folder has (`files`), or too many are at work.
+/// - Afterwards: `task_send` steers a task at work, or gives one that ended more to do in the same conversation.
+/// A question a task asks with choices is told too, and may be answered by that conversation (`task_answer`) or on the
 /// phone. Stopping the conversation that gave the work out stops its tasks; so does its end.
 public sealed class Delegations {
-    /// Tasks of one conversation at work at once.
-    public const int MostRunning = 6;
+    /// Tasks of one conversation at work at once (more wait their turn), and tasks not over yet.
+    public const int MostRunning = 6, MostOpen = 16;
     /// Of the results told in one message, how much is given in full; the rest is read with `task_status`.
     public const int ResultChars = 12000;
-    const int TaskChars = 20000, TitleChars = 40, StatusChars = 24000;
+    const int TaskChars = 20000, TitleChars = 40, StatusChars = 24000, HandedChars = 6000, MostKept = 60;
+    /// A giver that is not there for the moment (a team whose leader is being replaced): its tasks go on, and what is
+    /// owed is kept until `Adopt` names the conversation that takes them over.
+    public const string Absent = "team:";
 
     public sealed class Hands {
         public Models Models;
-        /// Begins the task's conversation and says its first words; throws ArgumentException or
-        /// InvalidOperationException with words for the AI that gave the work out.
+        /// Begins the task's conversation, or goes on with it (`Opening.Session`), and says its words; throws
+        /// ArgumentException or InvalidOperationException with words for the AI that gave the work out.
         public Func<Opening, Began> Begin;
         /// How a conversation the phone runs stands: starting, busy, confirm, idle; "" where it has ended or is gone.
         public Func<string, string> StateOf;
         public Action<string, string> Say;
         public Action<string> Stop;
         public Action<string> Close;
+        /// The number a conversation has in its tool, "" where it is not known: it can be gone on with by that.
+        public Func<string, string> SessionOf;
         /// Answers what a conversation asks (Chat.Answer); false where that is no longer asked.
         public Func<string, string, string, bool> Answer;
         /// Shows a task's card in the conversation that gave it out (a `task` event of its stream).
         public Action<string, Dictionary<string, object>> Card;
+        /// Whom a conversation may give work to; null for every AI installed here.
+        public Func<string, Crew.Seat[]> CrewOf;
+        public Func<string[]> Available;
+        /// How much of a tool's limits is used, as its account says it (Quotas.cs).
+        public Func<string, Quotas.Window[]> Limits;
     }
     public sealed class Opening {
         public string Parent = "", ParentTool = "", Tool = "", Model = "", Effort = "", Words = "", Title = "";
-        public bool Worktree;
+        /// The conversation's terminal, chosen beforehand so that its first turn is known for the task's.
+        public string Terminal = "";
+        /// The conversation of the tool to go on with; "" for a new one.
+        public string Session = "";
+        public bool Worktree, Read;
+        /// The worktree the task has already, where it goes on or is taken over.
+        public string WorktreePath = "", WorktreeId = "", Branch = "";
     }
-    public sealed class Began { public string Terminal = "", Worktree = "", Branch = ""; }
+    public sealed class Began { public string Terminal = "", Worktree = "", WorktreeId = "", Branch = ""; }
     public sealed class Task {
-        public string Id = "", Parent = "", ParentTool = "", Child = "", Tool = "", Model = "", Effort = "", DefaultModel = "", Title = "", Worktree = "", Branch = "";
-        /// running, waiting (it asks a question), completed, failed, cancelled
+        public string Id = "", Parent = "", ParentTool = "", Child = "", Tool = "", Model = "", Effort = "", DefaultModel = "", Title = "", Kind = "";
+        public string Worktree = "", WorktreeId = "", Branch = "";
+        /// queued, running, waiting (it asks a question), completed, failed, cancelled
         public string State = "running";
-        public string Result = "", Error = "";
+        public string Result = "", Error = "", Note = "";
         public long Started, Ended;
+        /// What it was given to do, what it is told when it begins (or goes on), and its conversation in the tool.
+        public string Words = "", Next = "", Session = "";
+        public bool Read, Isolated;
+        /// The tool was chosen here (Crew), so that another may take over; those that were tried.
+        public bool Chosen;
+        public readonly List<string> Tried = new List<string>();
+        public string[] After = new string[0], Files = new string[0];
         /// What it asks while `waiting`: the request, its words and its choices.
         public string Ask = "", Question = "";
         public List<string> Choices = new List<string>();
+        /// How often it was given more to do after a result, and sent back because it handed in a note of progress.
+        public int Turns; internal int Nudged;
         /// Its result was told to the conversation that gave it out, or read by it.
         public bool Delivered;
     }
@@ -57,6 +91,9 @@ public sealed class Delegations {
     /// Per conversation that gave work out: what is to be told to it once its turn ends (task ids, in order).
     readonly Dictionary<string, List<string>> owed = new Dictionary<string, List<string>>();
     readonly Dictionary<string, List<string>> asked = new Dictionary<string, List<string>>();
+    /// Tools whose account said it has run out, and until when they are passed over (their limits may not say it yet).
+    readonly Dictionary<string, long> spent = new Dictionary<string, long>();
+    const long SpentFor = 20 * 60 * 1000;
     public event Action Changed;
 
     readonly Models models;
@@ -66,31 +103,53 @@ public sealed class Delegations {
 
     // ---- what the AI that gives work out asks for (Peers.cs)
     public Dictionary<string, object> Start(string parent, string parentTool, IDictionary<string, object> args) {
-        string tool = Word(args, "tool").ToLowerInvariant(), words = Word(args, "task"), title = Line(Word(args, "title")), model = Word(args, "model");
-        string isolation = Word(args, "isolation").ToLowerInvariant();
+        string tool = Word(args, "tool").ToLowerInvariant(), kind = Word(args, "kind").ToLowerInvariant(), words = Word(args, "task"), title = Line(Word(args, "title")), model = Word(args, "model");
+        string isolation = Word(args, "isolation").ToLowerInvariant(), reads = Word(args, "read_only").ToLowerInvariant();
         if (isolation.Length == 0) isolation = "shared";
         if (words.Length == 0) return Fail("请在 task 里写清子任务：背景、范围、负责的文件和要交回的验收证据");
         if (words.Length > TaskChars) return Fail("子任务说明太长（最多 " + TaskChars + " 字），请精简或改为指向项目里的文件");
         if (Array.IndexOf(Isolations, isolation) < 0) return Fail("isolation 只能是 shared 或 worktree");
-        string label, effort, error;
+        if (kind.Length > 0 && Array.IndexOf(Crew.Kinds, kind) < 0) return Fail("kind 只能是 " + String.Join("、", Crew.Kinds));
+        var task = new Task { Id = NewId(), Parent = parent, ParentTool = parentTool ?? "", Kind = kind, Words = words, Isolated = isolation == "worktree",
+            Read = reads.Length > 0 ? reads == "true" : Crew.Reads(kind), Files = Many(args, "files").Select(CleanPath).Where(f => f.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            After = Many(args, "after").Distinct().ToArray(), Started = Now() };
+        lock (gate) {
+            foreach (string id in task.After) {
+                Task before;
+                if (!tasks.TryGetValue(id, out before) || before.Parent != parent) return Fail("after 里没有找到这个子任务：" + id);
+                if (before.State == "failed" || before.State == "cancelled") return Fail("前置子任务 " + id + " 没有完成（" + States[before.State] + "），请先处理它");
+            }
+            if (tasks.Values.Count(t => t.Parent == parent && Open(t)) >= MostOpen)
+                return Fail("这段对话已有 " + MostOpen + " 个未结束的子任务，请等其中一些完成或用 task_cancel 取消后再派");
+        }
+        // named, or chosen for the kind of work among those this conversation may give work to
+        var crew = hands.CrewOf == null ? null : hands.CrewOf(parent);
+        Crew.Seat seat;
+        if (tool.Length == 0 || tool == "auto") {
+            seat = Pick(task, crew);
+            if (seat == null) return Fail("现在没有可以派工的 AI（没有安装，或额度已用尽），请自己完成或告诉用户");
+            tool = seat.Tool; task.Chosen = true;
+        } else {
+            seat = crew == null ? new Crew.Seat { Tool = tool } : crew.FirstOrDefault(s => s.Tool == tool);
+            if (seat == null) return Fail("用户为这次协作指定的成员里没有 " + tool + "，可派：" + String.Join("、", crew.Select(s => s.Tool).Distinct()));
+        }
+        string label, effort = Word(args, "effort"), error;
+        if (model.Length == 0) { model = seat.Model; if (effort.Length == 0) effort = seat.Effort; }
         if (!models.Resolve(tool, model, out model, out label, out error) ||
-            !models.ResolveEffort(tool, model, Word(args, "effort"), out effort, out error)) return Fail(error);
+            !models.ResolveEffort(tool, model, effort, out effort, out error)) return Fail(error);
         if (title.Length == 0) title = Line(words);
         if (title.Length > TitleChars) title = title.Substring(0, TitleChars - 1) + "…";
-        lock (gate) {
-            if (tasks.Values.Count(t => t.Parent == parent && Open(t)) >= MostRunning)
-                return Fail("这段对话已有 " + MostRunning + " 个子任务在进行，请等其中一些完成或用 task_cancel 取消后再派");
-        }
-        var task = new Task { Id = NewId(), Parent = parent, ParentTool = parentTool ?? "", Tool = tool, Model = model, Effort = effort, Title = title, Started = Now() };
+        task.Tool = tool; task.Model = model; task.Effort = effort; task.Title = title;
         if (model.Length == 0) task.DefaultModel = models.Cached(tool).Where(c => c.IsDefault).Select(c => c.Id).FirstOrDefault() ?? "";
-        Began began;
-        try {
-            began = hands.Begin(new Opening { Parent = parent, ParentTool = task.ParentTool, Tool = tool, Model = model, Effort = effort, Title = title, Worktree = isolation == "worktree",
-                Words = Brief(task, words, isolation == "worktree") });
-        } catch (ArgumentException ex) { return Fail(ex.Message); }
-        catch (InvalidOperationException ex) { return Fail(ex.Message); }
-        task.Child = began.Terminal; task.Worktree = began.Worktree ?? ""; task.Branch = began.Branch ?? "";
-        lock (gate) tasks[task.Id] = task;
+        lock (gate) {
+            tasks[task.Id] = task;
+            task.Note = Waits(task);
+            task.State = task.Note.Length > 0 ? "queued" : "running";
+        }
+        if (task.State == "running") {
+            string refused = Launch(task);
+            if (refused != null) { lock (gate) tasks.Remove(task.Id); return Fail(refused); }
+        }
         Show(task);
         var back = Shown(task);
         back["next"] = "完成后结果会自动作为一条消息送回这段对话。不要查询或等待它；继续做其它事，没有其它事就结束本轮回答。";
@@ -100,7 +159,7 @@ public sealed class Delegations {
     public Dictionary<string, object> Status(string parent, string id) {
         Task task = Mine(parent, id);
         if (task == null) return Fail("没有找到这个子任务：" + id);
-        string childState = hands.StateOf(task.Child);
+        string childState = StateOf(task.Child);
         lock (gate) {
             Settle(task, childState);
             var back = Shown(task);
@@ -108,7 +167,7 @@ public sealed class Delegations {
                 if (task.Result.Length > 0) back["result"] = ProcessText.FoldHeadTail(task.Result, StatusChars);
                 task.Delivered = true;
             }
-            if (task.State == "running") back["next"] = "子任务还在进行，完成后结果会自动送回，不必再查询。";
+            if (Open(task) && task.State != "waiting") back["next"] = "子任务还没有结束，完成后结果会自动送回，不必再查询。";
             return Ok(back);
         }
     }
@@ -119,9 +178,75 @@ public sealed class Delegations {
         bool stopping;
         lock (gate) {
             stopping = Open(task);
-            if (stopping) { task.State = "cancelled"; task.Error = Line(reason); task.Ended = Now(); task.Delivered = true; Forget(task); }
+            if (stopping) End(task, "cancelled", Line(reason), true);
         }
-        if (stopping) { Halt(task); Show(task); }
+        if (stopping) { Halt(task); Show(task); Advance(parent); }
+        return Ok(Shown(task));
+    }
+
+    /// Says something to a task. At work, it hears it now (or at its next step); not begun, it is begun with it; over,
+    /// it takes it up in the same conversation and reports again.
+    public Dictionary<string, object> Send(string parent, string id, string message, bool fromUser = false) {
+        Task task = Mine(parent, id);
+        message = (message ?? "").Trim();
+        if (task == null) return Fail("没有找到这个子任务：" + id);
+        if (message.Length == 0) return Fail("请在 message 里写要对子任务说的话");
+        if (message.Length > TaskChars) return Fail("要说的话太长（最多 " + TaskChars + " 字）");
+        string words = (fromUser ? "【用户补充】\n" : "【派工方补充】\n") + message, child, how;
+        lock (gate) {
+            child = task.Child;
+            if (task.State == "queued") { if (task.Next.Length > 0) task.Next += "\n\n" + words; else task.Words += "\n\n" + words; how = "queued"; }
+            else if (Open(task)) how = "told";
+            else {
+                if (tasks.Values.Count(t => t.Parent == parent && Open(t)) >= MostOpen) return Fail("未结束的子任务太多，请等其中一些完成后再续派");
+                task.Next = words + "\n\n请在原来的范围内继续，做完后写清这次的结果、改动的文件和验证证据。";
+                task.Turns++; task.Nudged = 0; task.Delivered = false; task.Error = ""; task.Ended = 0; task.Started = Now();
+                // (one that never began still wants the results it was to be given; those that were lost are not waited for)
+                task.After = task.Child.Length > 0 ? new string[0] : task.After.Where(b => tasks.ContainsKey(b) && (Open(tasks[b]) || tasks[b].State == "completed")).ToArray();
+                Forget(task);
+                task.Note = Waits(task);
+                task.State = task.Note.Length > 0 ? "queued" : "running";
+                how = task.State == "running" ? "reopened" : "queued";
+            }
+        }
+        if (how == "told") {
+            try { hands.Say(child, words); }
+            catch (InvalidOperationException ex) { return Fail(ex.Message); }
+        }
+        if (how == "reopened") {
+            string refused = Launch(task);
+            if (refused != null) { lock (gate) End(task, "failed", refused, true); Show(task); return Fail(refused); }
+        }
+        Show(task);
+        var back = Shown(task);
+        back["how"] = how;
+        if (how != "told") back["next"] = "完成后结果会自动送回，不要查询或等待。";
+        return Ok(back);
+    }
+
+    /// Gives a task to another AI (or the same one anew): the owner's word, on the phone. What it did so far stays in
+    /// the folder; the new one is told so.
+    public Dictionary<string, object> Swap(string parent, string id, string tool, string model, string effort, string note) {
+        Task task = Mine(parent, id);
+        if (task == null) return Fail("没有找到这个子任务：" + id);
+        string label, error;
+        if (!models.Resolve(tool, model ?? "", out model, out label, out error) || !models.ResolveEffort(tool, model, effort ?? "", out effort, out error)) return Fail(error);
+        string before = Tool.LabelOf(task.Tool);
+        bool begun;
+        lock (gate) {
+            begun = task.Child.Length > 0;
+            if (Open(task)) End(task, "cancelled", "", true);
+        }
+        Halt(task);
+        lock (gate) {
+            Forget(task);
+            task.Tool = tool; task.Model = model; task.Effort = effort; task.DefaultModel = ""; task.Chosen = false;
+            Again(task, begun ? "用户把这项工作从 " + before + " 转交给你" : "", note);
+        }
+        string refused = task.State == "running" ? Launch(task) : null;
+        if (refused != null) lock (gate) End(task, "failed", refused, false);
+        Show(task);
+        if (refused != null) return Fail(refused);
         return Ok(Shown(task));
     }
 
@@ -129,7 +254,7 @@ public sealed class Delegations {
     public Dictionary<string, object> Answer(string parent, string id, string answer) {
         Task task = Mine(parent, id);
         if (task == null) return Fail("没有找到这个子任务：" + id);
-        string ask, decision = null, childState = hands.StateOf(task.Child);
+        string ask, decision = null, childState = StateOf(task.Child);
         lock (gate) {
             Settle(task, childState);
             if (task.State != "waiting" || task.Ask.Length == 0) return Fail("这个子任务现在没有在等回答");
@@ -144,32 +269,69 @@ public sealed class Delegations {
             if (decision == null) return Fail("answer 要写选项的序号（1 至 " + task.Choices.Count + "）或选项原文：" + Choices(task));
         }
         if (!hands.Answer(task.Child, ask, decision)) return Fail("这个问题已经回答过或不再需要回答");
-        lock (gate) { task.State = "running"; task.Ask = ""; task.Question = ""; task.Choices.Clear(); }
+        lock (gate) Unask(task);
         Show(task);
         return Ok(Shown(task));
     }
 
     // ---- what the conversations do (RemoteCliAgent.Heard)
-    /// A turn of a conversation the phone runs ended. A task's: its result is kept and told. One that gave work out:
-    /// what is owed to it is told now; stopped, its tasks are stopped too.
+    /// A turn of a conversation the phone runs ended. A task's: its result is kept and told, and what waited for it
+    /// begins. One that gave work out: what is owed to it is told now; stopped, its tasks are stopped too.
     public void Turned(string terminal, string how, string said) {
-        Task ended = null; bool parent;
+        Task ended = null; bool parent, again = false, nudge = false;
+        said = (said ?? "").Trim();
+        // a tool that has run out says so as its answer and ends the turn as if it were done
+        bool out_ = Teams.QuotaStop(said) || how != "done" && how != "stopped" && Teams.IsQuotaError(said);
+        if (out_ && how == "done") how = "failed";
+        string session = "";
+        bool child;
+        lock (gate) child = tasks.Values.Any(t => t.Child == terminal && Open(t));
+        if (child && hands.SessionOf != null) session = hands.SessionOf(terminal) ?? "";
+        Crew.Seat next = null;
+        if (child && out_) {
+            Task failing;
+            lock (gate) {
+                failing = tasks.Values.FirstOrDefault(t => t.Child == terminal && Open(t));
+                if (failing != null) { spent[failing.Tool] = Now() + SpentFor; if (!failing.Tried.Contains(failing.Tool)) failing.Tried.Add(failing.Tool); }
+            }
+            if (failing != null && failing.Chosen) next = Pick(failing, hands.CrewOf == null ? null : hands.CrewOf(failing.Parent));
+        }
         lock (gate) {
             ended = tasks.Values.FirstOrDefault(t => t.Child == terminal && Open(t));
             if (ended != null) {
-                ended.State = how == "done" ? "completed" : how == "stopped" ? "cancelled" : "failed";
-                ended.Result = (said ?? "").Trim();
-                if (ended.State == "failed") ended.Error = ended.Result.Length > 0 ? Line(ended.Result) : "子任务出错";
-                if (ended.State == "cancelled") ended.Error = "在手机上被停止";
-                ended.Ended = Now(); ended.Ask = ""; ended.Question = ""; ended.Choices.Clear();
-                Owe(ended.Parent, ended.Id, false);
+                if (session.Length > 0) ended.Session = session;
+                if (how == "done" && Progress(said) && ended.Nudged < MostNudges) { ended.Nudged++; nudge = true; }
+                else if (next != null) again = true;
+                else {
+                    End(ended, how == "done" ? "completed" : how == "stopped" ? "cancelled" : "failed",
+                        how == "done" ? "" : how == "stopped" ? "在手机上被停止" : said.Length > 0 ? Line(said) : "子任务出错", false);
+                    ended.Result = said;
+                    Owe(ended.Parent, ended.Id, false);
+                }
             }
             parent = tasks.Values.Any(t => t.Parent == terminal);
         }
-        if (ended != null) {
+        if (nudge) {
+            try { hands.Say(terminal, KeepAtIt); } catch (Exception) { }
+        } else if (again) {
+            string before = Tool.LabelOf(ended.Tool), left;
+            lock (gate) { left = ended.Child; ended.Child = ""; }       // (what ends now is no longer the task's)
+            try { hands.Close(left); } catch (Exception) { }
+            lock (gate) {
+                ended.Tool = next.Tool; ended.Model = next.Model; ended.Effort = next.Effort; ended.DefaultModel = "";
+                Again(ended, before + " 的额度用尽，这项工作由你接手", "");
+                ended.Note = before + " 额度用尽，改由 " + Tool.LabelOf(ended.Tool) + " 接手";
+                ended.State = "running";
+            }
+            string refused = Launch(ended);
+            if (refused != null) { lock (gate) { End(ended, "failed", refused, false); Owe(ended.Parent, ended.Id, false); } }
             Show(ended);
-            // its conversation is closed once it has given its result: the record stays and can be opened again
+            if (refused != null && Idle(ended.Parent)) Deliver(ended.Parent);
+        } else if (ended != null) {
+            Show(ended);
+            // its conversation is closed once it has given its result: it can be opened, and gone on with, again
             try { hands.Close(ended.Child); } catch (Exception) { }
+            Advance(ended.Parent);
             if (Idle(ended.Parent)) Deliver(ended.Parent);
         }
         if (!parent) return;
@@ -199,45 +361,194 @@ public sealed class Delegations {
         Task[] all;
         lock (gate) all = tasks.Values.ToArray();
         var states = new Dictionary<string, string>();
-        foreach (string terminal in all.SelectMany(t => new[] { t.Parent, t.Child }).Distinct()) states[terminal] = hands.StateOf(terminal) ?? "";
+        foreach (string terminal in all.SelectMany(t => new[] { t.Parent, t.Child }).Where(t => t.Length > 0).Distinct()) states[terminal] = StateOf(terminal);
         Func<string, string> stateOf = terminal => { string s; return states.TryGetValue(terminal, out s) ? s : ""; };
         lock (gate) {
-            foreach (var task in tasks.Values.Where(t => Open(t) && states.ContainsKey(t.Child)).ToArray()) {
+            foreach (var task in tasks.Values.Where(t => Open(t) && states.ContainsKey(t.Parent)).ToArray()) {
                 if (stateOf(task.Parent).Length == 0) { parents.Add(task.Parent); continue; }
+                // (one that waits its turn or is just being begun has no conversation yet)
+                if (task.State == "queued" || !hadChild.Contains(task.Child) || !states.ContainsKey(task.Child)) continue;
                 string state = stateOf(task.Child);
                 if (state.Length == 0) {
-                    task.State = "failed"; task.Error = "子任务的对话已经结束"; task.Ended = Now();
+                    End(task, "failed", "子任务的对话已经结束", false);
                     Owe(task.Parent, task.Id, false); gone.Add(task);
-                } else if (task.State == "waiting" && state != "confirm") {
-                    task.State = "running"; task.Ask = ""; task.Question = ""; task.Choices.Clear(); moved.Add(task);
-                }
+                } else if (task.State == "waiting" && state != "confirm") { Unask(task); moved.Add(task); }
             }
             // what is owed to a conversation that ended is dropped with its tasks once they are over
-            foreach (var done in tasks.Values.Where(t => !Open(t) && states.ContainsKey(t.Parent) && stateOf(t.Parent).Length == 0).Select(t => t.Id).ToArray()) { Forget(tasks[done]); tasks.Remove(done); }
+            foreach (var done in tasks.Values.Where(t => !Open(t) && states.ContainsKey(t.Parent) && stateOf(t.Parent).Length == 0).Select(t => t.Id).ToArray()) Drop(tasks[done]);
         }
         foreach (string parent in parents) StopAll(parent, "原对话已结束");
         foreach (var task in gone.Concat(moved)) Show(task);
-        foreach (string parent in gone.Select(t => t.Parent).Distinct()) if (Idle(parent)) Deliver(parent);
+        foreach (string parent in gone.Select(t => t.Parent).Distinct()) { Advance(parent); if (Idle(parent)) Deliver(parent); }
+    }
+
+    /// The tasks of one conversation go over to another that takes its place, with what is owed (a team whose leader is
+    /// replaced; `Absent` + a number while there is none).
+    public void Adopt(string from, string to, string tool) {
+        if (String.IsNullOrEmpty(from) || String.IsNullOrEmpty(to) || from == to) return;
+        lock (gate) {
+            foreach (var task in tasks.Values.Where(t => t.Parent == from)) { task.Parent = to; if (!String.IsNullOrEmpty(tool)) task.ParentTool = tool; }
+            foreach (var into in new[] { owed, asked }) {
+                List<string> list;
+                if (!into.TryGetValue(from, out list)) continue;
+                into.Remove(from);
+                foreach (string id in list) Owe(to, id, into == asked);
+            }
+        }
+        Advance(to);
+        if (Idle(to)) Deliver(to);
+    }
+
+    /// Whether a conversation has tasks that are not over, or results it was not told yet.
+    public bool Pending(string parent) {
+        lock (gate) {
+            List<string> list;
+            return tasks.Values.Any(t => t.Parent == parent && Open(t)) || owed.TryGetValue(parent, out list) && list.Any(id => tasks.ContainsKey(id) && !tasks[id].Delivered);
+        }
     }
 
     // ---- what the phone lists
     /// The task a conversation runs, where it is one: shown in the lists under the one that gave it out.
     public Task Of(string terminal) {
+        if (String.IsNullOrEmpty(terminal)) return null;
         lock (gate) return tasks.Values.FirstOrDefault(t => t.Child == terminal);
     }
     public Task[] Given(string parent) {
         lock (gate) return tasks.Values.Where(t => t.Parent == parent).OrderBy(t => t.Started).ToArray();
     }
 
+    // ---- when a task begins
+    /// Why a task cannot begin yet, in words; "" where it can. (Inside the gate.)
+    string Waits(Task task) {
+        Func<Task, string> name = t => "「" + t.Title + "」";
+        var before = task.After.Where(tasks.ContainsKey).Select(id => tasks[id]).Where(Open).ToArray();
+        if (before.Length > 0) return "等 " + String.Join("、", before.Select(name)) + " 完成";
+        // two that change the same files in one folder do not work at once; the earlier one goes first
+        var others = tasks.Values.Where(t => t != task && t.Parent == task.Parent && t.State != "queued" && Open(t)).ToArray();
+        if (!task.Read && !task.Isolated) {
+            var clash = others.FirstOrDefault(t => !t.Read && !t.Isolated && t.Files.Any(a => task.Files.Any(b => Overlap(a, b))));
+            if (clash != null) return name(clash) + " 正在改同样的文件，等它完成";
+        }
+        return others.Length >= MostRunning ? "同时进行的子任务已满，等空位" : "";
+    }
+    static bool Overlap(string a, string b) {
+        return String.Equals(a, b, StringComparison.OrdinalIgnoreCase) || a.StartsWith(b + "/", StringComparison.OrdinalIgnoreCase) || b.StartsWith(a + "/", StringComparison.OrdinalIgnoreCase);
+    }
+    /// Begins what no longer has to wait; a task that needed one that did not complete is not begun, and that is told.
+    void Advance(string parent) {
+        while (true) {
+            Task next = null; string refused = null; bool blocked = false;
+            lock (gate) {
+                foreach (var task in tasks.Values.Where(t => t.Parent == parent && t.State == "queued").OrderBy(t => t.Started)) {
+                    var lost = task.After.Where(tasks.ContainsKey).Select(id => tasks[id]).FirstOrDefault(t => t.State == "failed" || t.State == "cancelled");
+                    if (lost != null) { next = task; blocked = true; refused = "前置子任务「" + lost.Title + "」没有完成"; break; }
+                    string why = Waits(task);
+                    task.Note = why.Length > 0 ? why : "";
+                    if (why.Length == 0) { next = task; task.State = "running"; task.Started = Now(); break; }
+                }
+            }
+            if (next == null) return;
+            if (!blocked) refused = Launch(next);
+            if (refused != null) lock (gate) { End(next, "failed", refused, false); Owe(parent, next.Id, false); }
+            Show(next);
+        }
+    }
+    /// Begins a task's conversation, or goes on with the one it had; null, or why it did not begin.
+    string Launch(Task task) {
+        Opening one;
+        lock (gate) {
+            bool goesOn = task.Next.Length > 0 && task.Session.Length > 0;
+            string words = goesOn ? task.Next : Brief(task, task.Words, task.Isolated) + (task.Next.Length > 0 ? "\n\n" + task.Next : "");
+            task.Next = "";
+            task.Child = Guid.NewGuid().ToString("N");
+            one = new Opening { Terminal = task.Child, Parent = task.Parent, ParentTool = task.ParentTool, Tool = task.Tool, Model = task.Model, Effort = task.Effort, Title = task.Title,
+                Words = words, Session = goesOn ? task.Session : "", Read = task.Read, Worktree = task.Isolated,
+                WorktreePath = task.Worktree, WorktreeId = task.WorktreeId, Branch = task.Branch };
+        }
+        Began began;
+        try { began = hands.Begin(one); }
+        catch (ArgumentException ex) { return ex.Message; }
+        catch (InvalidOperationException ex) { return ex.Message; }
+        lock (gate) {
+            task.Child = began.Terminal; hadChild.Add(began.Terminal);
+            if (task.Isolated) { task.Worktree = began.Worktree ?? ""; task.WorktreeId = began.WorktreeId ?? ""; task.Branch = began.Branch ?? ""; }
+        }
+        return null;
+    }
+    /// Conversations that were begun: only of these it can be said that they are gone.
+    readonly HashSet<string> hadChild = new HashSet<string>();
+    /// A task is begun from the start by another conversation. (Inside the gate.)
+    void Again(Task task, string why, string note) {
+        task.Session = ""; task.Result = ""; task.Error = ""; task.Ended = 0; task.Started = Now(); task.Delivered = false; task.Nudged = 0;
+        task.Next = (why.Length > 0 ? "【接手】" + why + "。前一位可能已经改了一部分，先看 git diff 和相关文件，在已有改动上接着做，正确的部分不要重做。" : "")
+            + (String.IsNullOrEmpty(note) ? "" : "\n【用户补充】" + note);
+        task.Note = Waits(task);
+        task.State = task.Note.Length > 0 ? "queued" : "running";
+    }
+    Crew.Seat Pick(Task task, Crew.Seat[] crew) {
+        var seats = crew ?? (hands.Available == null ? new string[0] : hands.Available() ?? new string[0]).Select(t => new Crew.Seat { Tool = t }).ToArray();
+        string[] passed; Dictionary<string, int> busy;
+        lock (gate) {
+            passed = task.Tried.Concat(spent.Where(p => p.Value > Now()).Select(p => p.Key)).ToArray();
+            busy = tasks.Values.Where(t => t.Parent == task.Parent && t != task && Open(t)).GroupBy(t => t.Tool).ToDictionary(g => g.Key, g => g.Count());
+        }
+        return Crew.Pick(task.Kind, task.ParentTool, seats.Where(s => !passed.Contains(s.Tool)), Used, tool => busy.ContainsKey(tool) ? busy[tool] : 0);
+    }
+    double Used(string tool) {
+        if (hands.Limits == null) return 0;
+        try { var windows = hands.Limits(tool); return windows == null || windows.Length == 0 ? 0 : windows.Max(w => w.Used); }
+        catch (Exception) { return 0; }
+    }
+
+    // ---- a turn that ended while what it waits for still runs
+    /// What a task that handed in a note of progress is sent back with.
+    public const string KeepAtIt = "【子任务】请等到当前操作返回，继续核对、修复并复测，完成后交回结果。确实无法继续时，写明阻塞原因和需要决定的事项。";
+    const int MostNudges = 2;
+    static readonly Regex Underway = new Regex(
+        @"(?:正在|还在|仍在)(?:运行|执行|跑|等待|等(?!待)|进行|测试|构建|编译|生成|检查|核对|验证|查看)(?!的)|待.{0,24}(?:返回|完成|结束|出来|跑完)后|等.{0,24}(?:结果|完成|结束|跑完|返回)(?:后|再)|稍后(?:回报|汇报|继续|再)"
+        + @"|\b(?<!was )(?<!were )(?<!had been )(?<!no longer )(?:still running|in progress|waiting for)\b"
+        + @"|\b(?:will|['’]ll) (?:report|continue)\b|\b(?:once|as soon as) (?:it|they|the \w+) (?:finish(?:es)?|completes?|ends?|returns?)\b"
+        // "I'm checking … now", a sentence that begins "Checking … now" with no one named, and "Now checking …"
+        + @"|\b(?:I['’]m|I am|we['’]re|we are) (?:still |currently )?" + Doing + @" [^.!?\r\n]+\bnow\b"
+        + @"|(?:^|(?<=[.!?;:\n]\s*))" + Doing + @" [^.!?\r\n]+\bnow\b|(?:^|(?<=[.!?;:\n]\s*))now " + Doing + @"\b", RegexOptions.IgnoreCase);
+    const string Doing = @"(?:generating|running|building|testing|compiling|checking|verifying|reviewing|inspecting|looking (?:at|into)|working on)";
+    static readonly Regex Blocked = new Regex(
+        @"^[ \t>*_`#-]*(?:(?:阻塞|受阻|Blocked)[*_`]*[ \t]*[:：][*_` \t]*[^\s*_`]|\b(?:I|we) (?:cannot|can['’]t) (?:continue|proceed)\b|(?:我(?:们)?)?(?:目前|暂时)?无法继续)",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline);
+    static readonly Regex CompletedWork = new Regex(
+        @"已(?:经)?(?:全部|均|都)?(?:通过|完成|跑完)|(?:核对|查验|验证|检查|复核)了|(?:测试|检查)(?:全部|均|都)?通过"
+        + @"|\b(?:I|we) (?:inspected|confirmed|verified)\b|\b(?<!not )(?:passed|succeeded)\b", RegexOptions.IgnoreCase);
+    public static bool Progress(string said) {
+        if (Blocked.IsMatch(said ?? "")) return false;
+        var paragraphs = Regex.Split((said ?? "").Trim(), @"\n\s*\n");
+        string last = paragraphs[paragraphs.Length - 1];
+        if (last.Length > 400) last = last.Substring(last.Length - 400);
+        var pending = Underway.Matches(last).Cast<Match>().LastOrDefault();
+        return pending != null && !CompletedWork.IsMatch(last, pending.Index + pending.Length);
+    }
     // ---- inside
-    static bool Open(Task t) { return t.State == "running" || t.State == "waiting"; }
+    static bool Open(Task t) { return t.State == "running" || t.State == "waiting" || t.State == "queued"; }
     Task Mine(string parent, string id) {
         lock (gate) { Task task; return tasks.TryGetValue((id ?? "").Trim(), out task) && task.Parent == parent ? task : null; }
     }
     void Settle(Task task, string childState) {
-        if (task.State == "waiting" && childState != "confirm") { task.State = "running"; task.Ask = ""; task.Question = ""; task.Choices.Clear(); }
+        if (task.State == "waiting" && childState != "confirm") Unask(task);
     }
-    bool Idle(string terminal) { string state = hands.StateOf(terminal); return state == "idle"; }
+    static void Unask(Task task) { task.State = "running"; task.Ask = ""; task.Question = ""; task.Choices.Clear(); }
+    /// A task is over. (Inside the gate.)
+    void End(Task task, string state, string error, bool told) {
+        task.State = state; task.Error = error ?? ""; task.Note = ""; task.Next = ""; task.Ended = Now(); task.Delivered = told;
+        task.Ask = ""; task.Question = ""; task.Choices.Clear();
+        if (told) Forget(task);
+        // the oldest that are over and told are forgotten, so that a long conversation does not gather them for ever
+        var over = tasks.Values.Where(t => t.Parent == task.Parent && t != task && !Open(t) && t.Delivered).OrderBy(t => t.Ended).ToArray();
+        for (int i = 0; i < over.Length - MostKept; i++) Drop(over[i]);
+    }
+    void Drop(Task task) { Forget(task); tasks.Remove(task.Id); hadChild.Remove(task.Child); }
+    string StateOf(string terminal) {
+        return String.IsNullOrEmpty(terminal) ? "" : terminal.StartsWith(Absent, StringComparison.Ordinal) ? "busy" : hands.StateOf(terminal) ?? "";
+    }
+    bool Idle(string terminal) { return StateOf(terminal) == "idle"; }
     void Owe(string parent, string id, bool question) {
         var into = question ? asked : owed;
         List<string> list;
@@ -249,15 +560,16 @@ public sealed class Delegations {
         if (owed.TryGetValue(task.Parent, out list)) list.Remove(task.Id);
         if (asked.TryGetValue(task.Parent, out list)) list.Remove(task.Id);
     }
-    void StopAll(string parent, string why) {
+    public void StopAll(string parent, string why) {
         Task[] stopping;
         lock (gate) {
             stopping = tasks.Values.Where(t => t.Parent == parent && Open(t)).ToArray();
-            foreach (var task in stopping) { task.State = "cancelled"; task.Error = why; task.Ended = Now(); task.Delivered = true; Forget(task); }
+            foreach (var task in stopping) End(task, "cancelled", why, true);
         }
         foreach (var task in stopping) { Halt(task); Show(task); }
     }
     void Halt(Task task) {
+        if (task.Child.Length == 0) return;
         try { hands.Stop(task.Child); } catch (Exception) { }
         try { hands.Close(task.Child); } catch (Exception) { }
     }
@@ -272,7 +584,7 @@ public sealed class Delegations {
             owed.Remove(parent); asked.Remove(parent);
             if (done.Count == 0 && waiting.Count == 0) return;
             foreach (var task in done) task.Delivered = true;
-            int still = tasks.Values.Count(t => t.Parent == parent && t.State == "running");
+            int still = tasks.Values.Count(t => t.Parent == parent && (t.State == "running" || t.State == "queued"));
             words = Told(done, waiting, still);
         }
         try { hands.Say(parent, words); } catch (Exception) { }
@@ -296,8 +608,8 @@ public sealed class Delegations {
         }
         if (waiting.Count > 0)
             text.Append("\n\n答案能从任务和用户的要求推出时，用 task_answer 回答（task_id 和选项序号）；推不出时先问用户。用户也可以在手机上直接回答。");
-        if (still > 0) text.Append("\n\n还有 " + still + " 个子任务在进行，完成后会再送来，不必等待或查询。");
-        if (done.Count > 0) text.Append("\n\n请据此继续原来的工作。");
+        if (still > 0) text.Append("\n\n还有 " + still + " 个子任务没有结束，完成后会再送来，不必等待或查询。");
+        if (done.Count > 0) text.Append("\n\n请据此继续原来的工作。同一项工作要补充或返工，用 task_send 交给原来的子任务。");
         return text.ToString();
     }
     static string Selection(string model, string effort, string defaultModel) {
@@ -320,7 +632,8 @@ public sealed class Delegations {
         return String.Join("；", task.Choices.Select((c, i) => (i + 1) + ". " + c));
     }
     static readonly Dictionary<string, string> States = new Dictionary<string, string> {
-        { "running", "进行中" }, { "waiting", "在等回答" }, { "completed", "已完成" }, { "failed", "失败" }, { "cancelled", "已停止" } };
+        { "queued", "排队中" }, { "running", "进行中" }, { "waiting", "在等回答" }, { "completed", "已完成" }, { "failed", "失败" }, { "cancelled", "已停止" } };
+    public static string StateWord(string state) { string word; return States.TryGetValue(state ?? "", out word) ? word : state; }
     /// What a task tool (`delegate_task`, `task_status`, `task_cancel`, `task_answer`) answers, in words the AI reads.
     public static string Said(string tool, Dictionary<string, object> back) {
         Func<string, string> word = key => back.ContainsKey(key) && back[key] != null ? Convert.ToString(back[key], CultureInfo.InvariantCulture) : "";
@@ -328,8 +641,12 @@ public sealed class Delegations {
         string stateWords = States.ContainsKey(state) ? States[state] : state;
         var text = new StringBuilder();
         if (tool == Peers.DelegateToolName) {
-            text.Append("已派出子任务 " + id + "（" + who + "）。");
+            text.Append((state == "queued" ? "子任务已排队 " : "已派出子任务 ") + id + "（" + who + "）。");
+            if (state == "queued") text.Append(word("note") + "，之后自动开始。");
             if (word("worktree").Length > 0) text.Append("它在独立工作树 " + word("worktree") + "（分支 " + word("branch") + "）里工作。");
+        } else if (tool == Peers.SendToolName) {
+            string how = word("how");
+            text.Append(how == "told" ? "已转告子任务 " + id + "（" + who + "）。" : how == "queued" ? "子任务 " + id + "（" + who + "）还在排队，开始时会一并看到。" : "子任务 " + id + "（" + who + "）已在原来的对话里接着做。");
         } else if (tool == Peers.AnswerToolName) {
             text.Append("已回答子任务 " + id + " 的问题，它会接着做。");
         } else {
@@ -345,6 +662,12 @@ public sealed class Delegations {
         var shown = new Dictionary<string, object> {
             { "task_id", task.Id }, { "tool", task.Tool }, { "title", task.Title }, { "state", task.State }, { "terminal", task.Child },
             { "started", task.Started } };
+        if (task.Kind.Length > 0) shown["kind"] = task.Kind;
+        if (task.Note.Length > 0) shown["note"] = task.Note;
+        if (task.After.Length > 0) shown["after"] = task.After;
+        if (task.Files.Length > 0) shown["files"] = task.Files;
+        if (task.Turns > 0) shown["turns"] = task.Turns;
+        if (task.Read) shown["read"] = true;
         if (task.Model.Length > 0) shown["model"] = task.Model;
         if (task.DefaultModel.Length > 0) shown["default_model"] = task.DefaultModel;
         if (task.Effort.Length > 0) shown["effort"] = task.Effort;
@@ -369,13 +692,35 @@ public sealed class Delegations {
         if (changed != null) try { changed(); } catch (Exception) { }
     }
     /// The first words the task's conversation is given: the task, and how it is to work and report.
-    static string Brief(Task task, string words, bool worktree) {
+    string Brief(Task task, string words, bool worktree) {
+        // the others at work beside it, and what the ones it waited for handed in
+        var before = task.After.Where(tasks.ContainsKey).Select(id => tasks[id]).Where(t => t.State == "completed").ToArray();
+        int each = before.Length == 0 ? 0 : HandedChars / before.Length;
+        string handed = String.Join("", before.Select(t => "\n\n## 前置工作的结果：" + t.Title + "（" + Tool.LabelOf(t.Tool) + "）"
+            + (t.Worktree.Length > 0 ? "\n改动在工作树 " + t.Worktree + "（分支 " + t.Branch + "）" : "") + "\n" + ProcessText.FoldHeadTail(t.Result, each)));
+        var beside = task.Isolated ? new Task[0] : tasks.Values.Where(t => t != task && t.Parent == task.Parent && Open(t) && !t.Read && !t.Isolated).ToArray();
+        string others = beside.Length == 0 ? "" : "\n\n## 同一文件夹里同时在做的工作\n" + String.Join("\n", beside.Select(t => "- " + t.Title + (t.Files.Length > 0 ? "（" + String.Join("、", t.Files.Take(8)) + "）" : "")))
+            + "\n不要改它们负责的文件，也不要回退不是你做的改动。";
         return "【子任务】" + Tool.LabelOf(task.ParentTool) + " 在另一段对话里把这项工作派给你。你看不到那段对话，下面就是全部要求：\n\n" + words
+            + handed + (task.Files.Length > 0 && !task.Read ? "\n\n你负责的文件：" + String.Join("、", task.Files) : "") + others
+            + (task.Read ? "\n\n只做检查和建议，不要修改任何文件。" : "")
             + (worktree ? "\n\n你在这个项目的独立 Git 工作树里工作，改动不会影响主目录；不要合并到其它分支。" : "")
             + "\n\n请自己完成，不要再派出子任务。做完后，在回答的最后写清结果、改动的文件和验证证据；需要用户决定的事写明后结束本轮。";
     }
     static string Word(IDictionary<string, object> args, string key) {
         object value; return args != null && args.TryGetValue(key, out value) && value != null ? Convert.ToString(value, CultureInfo.InvariantCulture).Trim() : "";
+    }
+    static string[] Many(IDictionary<string, object> args, string key) {
+        object value;
+        if (args == null || !args.TryGetValue(key, out value) || value == null) return new string[0];
+        var list = value as string == null ? value as IEnumerable : null;
+        return (list == null ? Convert.ToString(value, CultureInfo.InvariantCulture).Split(',') : list.Cast<object>().Select(one => Convert.ToString(one, CultureInfo.InvariantCulture)))
+            .Select(one => (one ?? "").Trim()).Where(one => one.Length > 0).Take(40).ToArray();
+    }
+    static string CleanPath(string path) {
+        path = path.Replace('\\', '/').TrimEnd('/', '*');
+        while (path.StartsWith("./", StringComparison.Ordinal)) path = path.Substring(2);
+        return path.TrimEnd('/');
     }
     static string Line(string text, int most = 200) {
         string first = (text ?? "").Replace("\r\n", "\n").Split('\n').Select(l => l.Trim().TrimStart('#', '-', '*', ' ')).FirstOrDefault(l => l.Length > 0) ?? "";

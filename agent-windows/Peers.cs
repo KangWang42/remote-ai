@@ -17,8 +17,8 @@ namespace RemoteCli {
 /// cross-review (`ask_ai`), delivered as a local MCP server over a named pipe. Each caller conversation gets its own
 /// seat (token, project folder, and cached read-only peer chats for follow-ups); peer chats are opened without MCP so
 /// consultation never recurses, and all peer chats and temporary config files are disposed when the caller chat ends.
-/// A conversation the phone runs may also hand work to another AI (`delegate_task`, `task_status`, `task_cancel`,
-/// `task_answer`, kept by Delegations.cs); a conversation that is such a task is not offered them.
+/// A conversation the phone runs may also hand work to another AI (`delegate_task`, `task_send`, `task_status`,
+/// `task_cancel`, `task_answer`, kept by Delegations.cs); a conversation that is such a task is not offered them.
 public sealed class Peers : IDisposable {
     public const string ServerName = "remote_ai";
     public const string ToolName = "ask_ai";
@@ -26,10 +26,10 @@ public sealed class Peers : IDisposable {
     const string ModelHelp = "完整模型 ID、显示名或明确简称（如 astra、opus）。省略时使用工具默认模型。可用 list_models 查看。";
     const string EffortHelp = "选填思考深度，如 low、medium、high、xhigh、max、ultra。支持的档位见 list_models。";
     public const string CollabToolName = "start_collaboration";
-    public const string DelegateToolName = "delegate_task", StatusToolName = "task_status", CancelToolName = "task_cancel", AnswerToolName = "task_answer";
-    static readonly string[] TaskTools = { DelegateToolName, StatusToolName, CancelToolName, AnswerToolName };
+    public const string DelegateToolName = "delegate_task", StatusToolName = "task_status", CancelToolName = "task_cancel", AnswerToolName = "task_answer", SendToolName = "task_send";
+    static readonly string[] TaskTools = { DelegateToolName, SendToolName, StatusToolName, CancelToolName, AnswerToolName };
     /// Every tool this server offers.
-    public static readonly string[] ToolNames = { ToolName, ModelsToolName, CollabToolName, DelegateToolName, StatusToolName, CancelToolName, AnswerToolName };
+    public static readonly string[] ToolNames = { ToolName, ModelsToolName, CollabToolName, DelegateToolName, SendToolName, StatusToolName, CancelToolName, AnswerToolName };
     public const string Flag = "--mcp";
     public const int DefaultTimeoutSeconds = 240;
     /// Antigravity CLI hard-aborts MCP tool calls at 180s and spills outputs over ~10 KB UTF-8 to disk.
@@ -49,11 +49,6 @@ public sealed class Peers : IDisposable {
     public sealed class CollabStarted {
         public string TeamId = "", Prompt = "";
     }
-
-    static readonly Dictionary<string, string> Strengths = new Dictionary<string, string> {
-        { "codex", "擅长决策拍板、架构权衡、疑难排查与代码审查" },
-        { "claude", "擅长复杂实现、重构思路、文档撰写与深度交叉审查" },
-        { "agy", "擅长 UI 与前端设计、长上下文检索与交叉核验" } };
 
     sealed class Consultant {
         public readonly object TurnGate = new object();
@@ -227,17 +222,17 @@ public sealed class Peers : IDisposable {
             string[] allTools = AvailableTools();
             string desc = "将当前对话原地升级为多 AI 协作任务（保留当前对话全部上下文，当前对话担任分工协作的领队或写审的写手）。"
                 + "仅在用户明确要求开启协作任务时调用，不要未经用户请求擅自发起；只是把一项工作交给另一位 AI，用 delegate_task。调用时会先在用户手机上弹出确认卡片，用户允许后才正式开启。\n"
-                + "默认方式为分工协作（mode=\"lead\"，自动组队，自由轮数）。请务必在 context 中精炼总结前期已与用户确认的背景、方案、约束、关键文件路径和已完成进展，以便系统同步给新加入的成员。\n"
+                + "默认方式为分工协作（mode=\"lead\"，自动组队）。请在 context 中精炼写明已与用户确认的背景、方案、约束、关键文件路径和已完成进展，它会随任务保存，换领队或审查时一并交接。\n"
                 + "当前可用工具：" + String.Join(" / ", allTools.Select(t => t + "（" + Tool.LabelOf(t) + "）")) + "。";
             var schema = new Dictionary<string, object> {
                 { "type", "object" },
                 { "properties", new Dictionary<string, object> {
                     { "goal", new Dictionary<string, object> { { "type", "string" }, { "description", "本次协作要完成的总目标（1 至 4000 字）" } } },
                     { "mode", new Dictionary<string, object> { { "type", "string" }, { "enum", new[] { "lead", "review" } }, { "description", "协作方式：lead 为分工协作（默认，当前对话当领队）；review 为写审（当前对话当写手，另一个 AI 只读审查）" } } },
-                    { "context", new Dictionary<string, object> { { "type", "string" }, { "description", "前期对话中已确认的需求细节、方案决策、约束边界、关键文件路径与已有进展；会自动同步给首次加入的成员" } } },
+                    { "context", new Dictionary<string, object> { { "type", "string" }, { "description", "前期对话中已确认的需求细节、方案决策、约束边界、关键文件路径与已有进展；换领队或审查时一并交接" } } },
                     { "members", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" }, { "enum", allTools } } }, { "description", "仅 lead 模式选填：手动指定 1 至 3 个执行成员的工具名；省略则由领队自动组队" } } },
                     { "reviewer", new Dictionary<string, object> { { "type", "string" }, { "enum", allTools }, { "description", "仅 review 模式选填：负责只读审查的 AI 工具名；省略则自动选另一位可用 AI" } } },
-                    { "rounds", new Dictionary<string, object> { { "type", "integer" }, { "description", "轮数上限：lead 模式默认 0（自由轮数，最多 20 轮），也可传 1–10；review 模式默认 3（1–10）" } } },
+                    { "rounds", new Dictionary<string, object> { { "type", "integer" }, { "description", "仅 review 模式选填：最多审查几轮（1 至 10，默认 3）" } } },
                     { "rules", new Dictionary<string, object> { { "type", "string" }, { "description", "选填：分工偏好或额外协作约定（最多 1000 字）" } } } } },
                 { "required", new[] { "goal" } },
                 { "additionalProperties", false } };
@@ -270,7 +265,7 @@ public sealed class Peers : IDisposable {
     List<string> ToolLines(IEnumerable<string> tools) {
         var lines = new List<string>();
         foreach (string tool in tools) {
-            string strength = Strengths.ContainsKey(tool) ? "，" + Strengths[tool] : "";
+            string strength = Crew.StrengthOf(tool).Length > 0 ? "，" + Crew.StrengthOf(tool) : "";
             string quota = "";
             if (quotas != null) {
                 Quotas.Window[] windows = null;
@@ -292,24 +287,35 @@ public sealed class Peers : IDisposable {
         Func<string, bool, bool, Dictionary<string, object>> marks = (title, readOnly, destructive) => new Dictionary<string, object> {
             { "title", title }, { "readOnlyHint", readOnly }, { "destructiveHint", destructive }, { "idempotentHint", readOnly }, { "openWorldHint", false } };
         var taskId = text("string", "delegate_task 返回的 task_id");
-        string delegateAbout = "派一位 AI 在这台电脑上独立完成一项子任务。它是一段新的对话，看不到你的对话历史，task 里要写清背景、范围、负责的文件和要交回的验收证据。"
+        string delegateAbout = "派一位 AI 在这台电脑上独立完成一项子任务。它是一段新的对话，看不到你的对话历史，task 里要写清背景、范围和要交回的验收证据。"
             + "调用会立即返回 task_id，子任务在后台进行，完成后结果会作为一条消息自动送回这段对话：不要查询或等待，继续做其它事，没有其它事就结束本轮回答。\n"
+            + "选人：写 kind，由电脑端按专长和剩余额度选 AI，额度用尽时自动换人；用户点名或你确有理由时才写 tool。\n"
+            + "并行：互不依赖的工作同时派出，用 files 写明各自要改的文件，写了同样文件的会自动排队；要用到别的子任务结果的用 after 写它的 task_id，前者完成后自动开始并带上结果，不必等结果回来再派。\n"
+            + "续派：要补充、返工或接着做，用 task_send 交给原来的子任务，它记得之前的内容，不要另派新的。\n"
             + "适合：需要另一种工具的长处；几块互不依赖的工作要并行；需要独立的 Git 工作树（isolation=worktree，改动不进主目录）。\n"
             + "不适合：简单的活自己做，不为分工而拆分；同一工具、同一模型的小活用你自带的子代理或自己做；审查意见里的小问题自己改。"
-            + "每次复审都派一个新的子任务，写明要点、已有发现和异议。用户明确要求“协作任务”时才用 start_collaboration。\n"
+            + "用户明确要求“协作任务”时才用 start_collaboration。\n"
             + "子任务的权限不超过本对话；本对话被停止或结束时，子任务一并停止。\n"
             + "可派的 AI：\n" + String.Join("\n", ToolLines(tools));
         return new object[] {
             new Dictionary<string, object> { { "name", DelegateToolName }, { "description", delegateAbout },
                 { "inputSchema", schema(new Dictionary<string, object> {
-                    { "tool", new Dictionary<string, object> { { "type", "string" }, { "enum", tools }, { "description", "做这项子任务的 AI：" + String.Join(" / ", tools) } } },
-                    { "task", text("string", "完整的任务说明：背景与已定约束、成品与范围（负责哪些文件、不碰哪些）、接口约定、已有线索、要交回的验收证据") },
+                    { "tool", new Dictionary<string, object> { { "type", "string" }, { "enum", tools }, { "description", "选填，点名由谁做：" + String.Join(" / ", tools) + "；省略时按 kind 选" } } },
+                    { "kind", new Dictionary<string, object> { { "type", "string" }, { "enum", Crew.Kinds }, { "description", "工作类型：" + Crew.KindsLine() + "。review 和 research 默认只读" } } },
+                    { "task", text("string", "完整的任务说明：背景与已定约束、成品与范围、接口约定、已有线索、要交回的验收证据") },
+                    { "files", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" } } }, { "description", "选填：它要改的文件或文件夹（相对项目目录）" } } },
+                    { "after", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" } } }, { "description", "选填：要等哪些子任务完成（task_id），它们的结果会一并交给它" } } },
+                    { "read_only", new Dictionary<string, object> { { "type", "boolean" }, { "description", "选填：只检查、不改文件" } } },
                     { "title", text("string", "卡片上显示的简短标题，不超过 20 字") },
                     { "model", text("string", ModelHelp) },
                     { "effort", text("string", EffortHelp) },
                     { "isolation", new Dictionary<string, object> { { "type", "string" }, { "enum", Delegations.Isolations }, { "description", "shared（默认）：在本项目目录里工作；worktree：在新的独立 Git 工作树里工作，改动不进主目录" } } } },
-                    new[] { "tool", "task" }) },
+                    new[] { "task" }) },
                 { "annotations", marks("派出子任务", false, false) } },
+            new Dictionary<string, object> { { "name", SendToolName },
+                { "description", "对你派出的一个子任务说话。还在做的会马上看到；已经结束的在原来的对话里接着做，做完再送回结果。用于补充要求、纠正方向、按审查意见返工。" },
+                { "inputSchema", schema(new Dictionary<string, object> { { "task_id", taskId }, { "message", text("string", "要补充或要它接着做的内容") } }, new[] { "task_id", "message" }) },
+                { "annotations", marks("续派子任务", false, false) } },
             new Dictionary<string, object> { { "name", StatusToolName },
                 { "description", "读取你派出的一个子任务的状态和结果。只在送回的消息说“用 task_status 读取”或用户问起时用；不要用来轮询进行中的子任务。" },
                 { "inputSchema", schema(new Dictionary<string, object> { { "task_id", taskId } }, new[] { "task_id" }) },
@@ -331,6 +337,7 @@ public sealed class Peers : IDisposable {
         string id = Text(args, "task_id");
         Dictionary<string, object> back =
             name == DelegateToolName ? delegations.Start(seat.TerminalId, seat.CallerTool, args)
+            : name == SendToolName ? delegations.Send(seat.TerminalId, id, Text(args, "message"))
             : name == StatusToolName ? delegations.Status(seat.TerminalId, id)
             : name == CancelToolName ? delegations.Cancel(seat.TerminalId, id, Text(args, "reason"))
             : name == AnswerToolName ? delegations.Answer(seat.TerminalId, id, Convert.ToString(At(args, "answer") ?? ""))
@@ -494,26 +501,18 @@ public sealed class Peers : IDisposable {
         string[] available = AvailableTools();
         if (!available.Contains(seat.CallerTool)) return Fail("当前工具不支持参与协作");
 
-        int rounds = mode == "lead" ? 0 : 3;
+        int rounds = 3;
         object rawRounds = At(args, "rounds");
-        if (rawRounds != null) {
-            int parsed;
-            if (!Int32.TryParse(Convert.ToString(rawRounds, CultureInfo.InvariantCulture), out parsed)) return Fail("轮数无效");
-            if (mode == "lead") {
-                if (parsed != 0 && (parsed < 1 || parsed > Teams.MostRounds)) return Fail("分工协作轮数需为 0（自由轮数）或 1 至 10");
-            } else {
-                if (parsed < 1 || parsed > Teams.MostRounds) return Fail("写审轮数需在 1 至 10 之间");
-            }
-            rounds = parsed;
-        }
+        if (mode == "review" && rawRounds != null && (!Int32.TryParse(Convert.ToString(rawRounds, CultureInfo.InvariantCulture), out rounds) || rounds < 1 || rounds > Teams.MostRounds))
+            return Fail("写审轮数需在 1 至 10 之间");
 
         var item = new Dictionary<string, object> {
             { "id", Guid.NewGuid().ToString("N") },
             { "mode", mode },
             { "dir", seat.ProjectDir },
-            { "goal", goal },
-            { "rounds", rounds }
+            { "goal", goal }
         };
+        if (mode == "review") item["rounds"] = rounds;
         if (context.Length > 0) item["context"] = context;
         if (rules.Length > 0) item["rules"] = rules;
 
@@ -541,8 +540,7 @@ public sealed class Peers : IDisposable {
             item["roster"] = roster.ToArray();
             item["auto_roster"] = autoRoster;
 
-            string roundText = rounds == 0 ? "自由轮数" : rounds + " 轮";
-            detail.AppendLine("方式：分工协作（" + (autoRoster ? "自动组队" : "指定成员") + " · " + roundText + "）");
+            detail.AppendLine("方式：分工协作（" + (autoRoster ? "自动组队" : "指定成员") + "）");
             detail.AppendLine("项目：" + seat.ProjectDir);
             detail.AppendLine("领队：当前对话（" + Tool.LabelOf(seat.CallerTool) + "）");
             detail.AppendLine(autoRoster
@@ -883,8 +881,10 @@ public sealed class Peers : IDisposable {
                 string title = Text(input, "title").Trim();
                 if (title.Length == 0) title = detail.Replace("\r\n", "\n").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
                 if (title.Length > 60) title = title.Substring(0, 60) + "…";
-                return "派给 " + Tool.LabelOf(Text(input, "tool")) + selection + (title.Length > 0 ? "：" + title : "");
+                string who = Text(input, "tool");
+                return (who.Length > 0 ? "派给 " + Tool.LabelOf(who) + selection : "派出子任务") + (title.Length > 0 ? "：" + title : "");
             }
+            case SendToolName: detail = Text(input, "message"); return "续派子任务 " + task;
             case StatusToolName: detail = ""; return "查看子任务 " + task;
             case CancelToolName: detail = Text(input, "reason"); return "停止子任务 " + task;
             case AnswerToolName: detail = Convert.ToString(At(input, "answer") ?? ""); return "回答子任务 " + task + (detail.Length > 0 ? "：" + detail : "");

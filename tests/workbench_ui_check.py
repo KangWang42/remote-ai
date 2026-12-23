@@ -63,10 +63,10 @@ assert 'activity.together(task.url, "team", entry.id)' in workbench and 'activit
     "Workbench team cards must open existing team detail via activity.together"
 java_states = (ROOT / "android/src/io/github/kangwang42/remotecli/AggregateSessions.java").read_text(encoding="utf-8")
 assert 'AggregateSessions.label(kind)' in app_pages and 'case "team-verify": return "领队验收"' in java_states, \
-    "AppPages team rows must display verify phase through the shared 领队验收 label"
+    "AppPages team rows must keep the 领队验收 label for older computers"
 assert "data.device.team_cards" in web and "teamCard(" in web, "Web lists must collapse team members into parent team cards"
-assert "teams-models" in teams_js and "team_models" in teams_js and "teams-effort" in teams_js and "领队验收" in teams_js and "member_sessions" in teams_js and "分工协作" in teams_js and "执行成员" in teams_js, \
-    "Teams UI must support teams-models, teams-effort, unified terminology, verify phase display and member_sessions history fallback"
+assert "teams-models" in teams_js and "team_models" in teams_js and "teams-effort" in teams_js and "成员在做" in teams_js and "member_sessions" in teams_js and "分工协作" in teams_js and "tasksOf(" in teams_js, \
+    "Teams UI must support teams-models, teams-effort, the pieces of work a leader gave out and member_sessions history fallback"
 assert "do=team&item=" in bridge_js, "Member chat back button must return to the parent team detail"
 print("Collaboration parent card and model UI guards passed")
 motion = (ROOT / "android/src/io/github/kangwang42/remotecli/Motion.java").read_text(encoding="utf-8")

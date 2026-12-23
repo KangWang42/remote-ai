@@ -6,7 +6,8 @@ using RemoteCli;
 /// Verifies the tasks a conversation gives out (Delegations.cs) with stand-in conversations: the task's first words,
 /// results told at once to a waiting conversation and after the turn of a busy one (several in one message, long ones
 /// left to `task_status`), questions with choices told and answered by number or words, stop and end of the giver
-/// stopping its tasks, a task's conversation that ends by itself, the bound on running tasks, and the cards shown.
+/// stopping its tasks, a task's conversation that ends by itself, who is chosen for a kind of work, what waits for what,
+/// going on with a task that is over, the bounds on tasks, and the cards shown.
 public static class DelegationsCheck {
     static void Require(bool yes, string why) { if (!yes) throw new Exception(why); }
 
@@ -83,9 +84,134 @@ public static class DelegationsCheck {
             Require(text.Contains("gpt-6.2-astra") && text.Contains("high"), "selection visible: " + text);
     }
 
+    /// A turn that ended with a note of progress is no result: the task is sent back, twice at most.
+    static void Progress() {
+        string historical = "I'm generating the icon assets and preview sheets now; I'll inspect the renders as soon as the script finishes.";
+        Require(Delegations.Progress(historical), "historical progress note must be recognized as in-progress");
+        Require(Delegations.Progress("Unit tests passed. " + historical), "earlier passed step does not mask trailing progress note");
+        Require(Delegations.Progress("Running the test suite now; I'll report back as soon as it finishes."), "English in-progress variant recognized");
+        // a whole reply that only says what is being checked now (a member's real reply, taken for its result once)
+        Require(Delegations.Progress("Checking the updated organizer UI, workbench guards, and Android aggregate checks now."), "a bare 'Checking … now.' is progress");
+        Require(Delegations.Progress("Now verifying the relay endpoint and the phone page."), "'Now verifying …' is progress");
+        Require(Delegations.Progress("I'm checking the Android aggregate now."), "'I'm checking … now' is progress");
+        Require(Delegations.Progress("正在检查整理页和安卓聚合测试。"), "正在检查 is progress");
+        Require(!Delegations.Progress("Checked the updated organizer UI, workbench guards, and Android aggregate checks: python tests/organize_ui_check.py and tests/android_aggregate_check.py passed."), "the same checks reported done are a result");
+        Require(!Delegations.Progress("Checking the updated organizer UI, workbench guards, and Android aggregate checks now.\n\nResults: organize_ui_check.py passed, Android aggregate check passed, no changes needed."), "the opening line followed by the results is a result");
+        Require(!Delegations.Progress("Checking the organizer UI now showed one overlap, which I fixed; organize_ui_check.py passed afterwards."), "a check that already ran and passed is a result");
+        Require(!Delegations.Progress("已检查整理页和安卓聚合测试，全部通过。"), "已检查 … 通过 is a result");
+
+        // Contrast 1: completed reports (plain Chinese, plain English reusing the same nouns, and explicit DONE)
+        Require(!Delegations.Progress("已完成图标资源生成与预览检查，更新了 remote-ai.ico 和 Android 图标，python tests/icon_assets_check.py 全部通过。"), "plain Chinese completion is not progress");
+        Require(!Delegations.Progress("Finished generating the icon assets and preview sheets; inspected the 16px and 32px renders and icon_assets_check.py passed."), "plain English completion reusing nouns is not progress");
+        Require(!Delegations.Progress("图标资源和预览图已生成并核对完成。\nDONE: 已更新图标并通过 icon_assets_check.py"), "DONE completion is not progress");
+
+        // Contrast 2: explicitly blocked reports (even when mentioning waiting/continuing)
+        Require(!Delegations.Progress("阻塞：缺少发布签名密钥目录，正在等用户确认路径，无法继续打包。"), "Chinese explicit blocker is not progress");
+        Require(!Delegations.Progress("Blocked: Chrome is missing on this machine; waiting for environment setup before running browser checks."), "English explicit blocker is not progress");
+        Require(!Delegations.Progress("- **受阻：** 目标目录权限不足，无法写入测试产物，需领队决定是否改用临时目录。"), "formatted blocker is not progress");
+
+        // Contrast 3: completion reports retrospectively referencing earlier waiting
+        Require(!Delegations.Progress("先运行脚本生成图标，当时脚本仍在运行，等待结果返回后继续检查。\n\n结果：脚本已跑完，核对了 16px/32px 渲染图，python tests/icon_assets_check.py 全部通过。"),
+            "earlier-paragraph waiting in multi-paragraph completion report is not progress");
+        Require(!Delegations.Progress("此前测试仍在运行，等待脚本跑完后我核对了全部渲染图并确认通过。\nDONE: 图标资源与预览图均已通过检查"),
+            "retrospective waiting with DONE is not progress");
+        Require(!Delegations.Progress("After waiting for the script to finish, I inspected the 16px and 32px renders and confirmed icon_assets_check.py passed."),
+            "single-paragraph English completion retrospectively referencing waiting is not progress");
+        Require(!Delegations.Progress("Tests were still running earlier, and the build was in progress, but all checks are green now."),
+            "past-tense retrospective waiting is not progress");
+        Require(!Delegations.Progress("等脚本跑完后我核对了 16px/32px 渲染图，改动已保存且 python tests/icon_assets_check.py 全部通过。"),
+            "single-paragraph Chinese completion retrospectively referencing waiting is not progress");
+
+        var stand = new Stand(); var tasks = new Delegations(stand.Hands()); stand.States["parent"] = "idle";
+        string id = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "跑测试"))), child = tasks.Given("parent")[0].Child;
+        for (int i = 0; i < 2; i++) { tasks.Turned(child, "done", "还在跑测试，稍后回报。"); Require(stand.Said.Last()[0] == child && stand.Said.Last()[1] == Delegations.KeepAtIt, "sent back"); }
+        tasks.Turned(child, "done", "还在跑测试，稍后回报。");
+        Require((string)tasks.Status("parent", id)["state"] == "completed" && stand.Said.Last()[0] == "parent", "the third time it is handed in as it is");
+    }
+
+    /// Who does it where no tool is named: by the kind of work, the account and the load; another one takes over where
+    /// the account runs out, but not from a tool that was asked for by name.
+    static void Picking() {
+        var used = new Dictionary<string, double>(); var stand = new Stand(); var hands = stand.Hands();
+        hands.Available = () => new[] { "agy", "claude", "codex" };
+        hands.Limits = tool => used.ContainsKey(tool) ? new[] { new Quotas.Window { Name = "five_hour", Used = used[tool] } } : null;
+        Func<Delegations, string, string> pick = (d, kind) => { var back = d.Start("parent", "codex", Args("kind", kind, "task", "做")); Id(back); return (string)back["tool"]; };
+        Func<Delegations> fresh = () => { stand.States["parent"] = "idle"; return new Delegations(hands); };
+        Require(pick(fresh(), "build") == "codex" && pick(fresh(), "ui") == "claude" && pick(fresh(), "research") == "agy" && stand.Last.Read, "each kind to the one good at it");
+        Require(pick(fresh(), "review") == "claude" && stand.Last.Read, "a review by another than the giver, reading only");
+        var busy = fresh(); var three = new[] { pick(busy, "build"), pick(busy, "build"), pick(busy, "build") };
+        Require(three.Distinct().Count() >= 2, "work given out together is spread: " + String.Join(",", three));
+        used["codex"] = 90; Require(pick(fresh(), "build") == "claude", "an account nearly used up gives way");
+        used["claude"] = 100; used["agy"] = 100; Require(pick(fresh(), "ui") == "codex", "one used up is not chosen");
+        used["codex"] = 100; Require(((string)fresh().Start("parent", "codex", Args("task", "做"))["error"]).Contains("额度已用尽"), "none left: said");
+        used.Clear();
+        Require(((string)fresh().Start("parent", "codex", Args("task", "做", "kind", "魔法"))["error"]).Contains("kind"), "kinds are checked");
+        // it runs out in the middle: the next one takes over, with what was asked and a word to look at what is there
+        var tasks = fresh(); string id = Id(tasks.Start("parent", "claude", Args("kind", "build", "task", "写导出"))), child = tasks.Given("parent")[0].Child;
+        int said = stand.Said.Count;
+        tasks.Turned(child, "done", "You've hit your usage limit.");
+        var now = tasks.Given("parent")[0];
+        Require(now.State == "running" && now.Tool == "claude" && now.Child != child && stand.Closed.Contains(child) && stand.Last.Words.Contains("写导出") && stand.Last.Words.Contains("git diff") && stand.Said.Count == said, "another AI takes it over: " + stand.Last.Words);
+        Require(pick(tasks, "debug") != "codex", "the one that ran out is passed over for now");
+        tasks.Turned(now.Child, "failed", "quota exceeded"); tasks.Turned(tasks.Given("parent").First(t => t.Id == id).Child, "failed", "quota exceeded");
+        Require((string)tasks.Status("parent", id)["state"] == "failed" && stand.Said.Last()[0] == "parent", "after all were tried it fails, and that is told");
+        tasks = fresh(); id = Id(tasks.Start("parent", "claude", Args("tool", "codex", "task", "写")));
+        tasks.Turned(tasks.Given("parent")[0].Child, "failed", "usage limit reached");
+        Require((string)tasks.Status("parent", id)["state"] == "failed", "a tool asked for by name is not replaced");
+    }
+
+    /// What waits: for another task (whose result it is given), for files another one is changing.
+    static void Ordering() {
+        var stand = new Stand(); var tasks = new Delegations(stand.Hands()); stand.States["parent"] = "busy";
+        Func<string, Delegations.Task> of = id => tasks.Given("parent").Single(t => t.Id == id);
+        string api = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "写接口", "title", "接口", "files", "src/api")));
+        var started = tasks.Start("parent", "codex", Args("tool", "agy", "task", "接页面", "title", "页面", "after", api)); string page = Id(started);
+        Require((string)started["state"] == "queued" && Delegations.Said(Peers.DelegateToolName, started).Contains("排队") && Delegations.Said(Peers.DelegateToolName, started).Contains("接口") && stand.Opened.Count == 1, "waits for the one before it");
+        string same = Id(tasks.Start("parent", "codex", Args("tool", "agy", "task", "改路由", "files", "./src\\api/route.js")));
+        Require(of(same).State == "queued" && of(same).Note.Contains("同样的文件"), "two do not change the same files at once");
+        string apart = Id(tasks.Start("parent", "codex", Args("tool", "agy", "task", "改路由", "files", "src/api", "isolation", "worktree"))), read = Id(tasks.Start("parent", "codex", Args("tool", "agy", "task", "看", "files", "src/api", "kind", "review"))), other = Id(tasks.Start("parent", "codex", Args("tool", "agy", "task", "改样式", "files", "src/apiary.css")));
+        Require(of(apart).State == "running" && of(read).State == "running" && of(other).State == "running" && stand.Last.Words.Contains("同时在做的工作") && stand.Last.Words.Contains("接口（src/api）"), "a worktree, reading, and other files do not clash; each knows of the others");
+        tasks.Send("parent", page, "按钮用主色");
+        tasks.Turned(of(api).Child, "done", "GET /cart 返回 items");
+        Require(of(page).State == "running" && of(same).State == "running", "both begin");
+        string words = stand.Opened.First(o => o[0] == of(page).Child)[2];
+        Require(words.Contains("前置工作的结果：接口") && words.Contains("GET /cart 返回 items") && words.Contains("按钮用主色"), "with the result it needs and what was added while it waited: " + words);
+        string last = Id(tasks.Start("parent", "codex", Args("tool", "agy", "task", "验收", "after", page)));
+        tasks.Turned(of(page).Child, "failed", "编译不过");
+        Require(of(last).State == "failed" && of(last).Error.Contains("前置子任务"), "what needed a task that failed is not begun");
+        Require(((string)tasks.Start("parent", "codex", Args("tool", "agy", "task", "x", "after", page))["error"]).Contains("没有完成") && ((string)tasks.Start("parent", "codex", Args("tool", "agy", "task", "x", "after", "nope"))["error"]).Contains("没有找到"), "nothing waits for what will not come");
+        Require(tasks.Pending("parent"), "results are owed to the giver");
+    }
+
+    /// More for a task: at work it hears it, over it goes on in the same conversation; given to another AI; taken over
+    /// with the conversation that gave it out.
+    static void Continuing() {
+        var stand = new Stand(); var hands = stand.Hands(); hands.SessionOf = t => "session-" + t; var tasks = new Delegations(hands); stand.States["parent"] = "idle";
+        string id = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "写接口"))), child = tasks.Given("parent")[0].Child;
+        var back = tasks.Send("parent", id, "用 REST");
+        Require((string)back["how"] == "told" && stand.Said.Last()[0] == child && stand.Said.Last()[1].Contains("用 REST"), "at work, it hears it");
+        tasks.Turned(child, "done", "写好了");
+        back = tasks.Send("parent", id, "补测试");
+        Require((string)back["how"] == "reopened" && stand.Last.Session == "session-" + child && stand.Last.Words.Contains("补测试") && !stand.Last.Words.Contains("【子任务】") && Delegations.Said(Peers.SendToolName, back).Contains("接着做"), "over, it goes on in the same conversation");
+        string again = tasks.Given("parent")[0].Child; int said = stand.Said.Count;
+        tasks.Turned(again, "done", "补好了");
+        Require(stand.Said.Count == said + 1 && stand.Said.Last()[1].Contains("补好了"), "and reports again");
+        Require(!true.Equals(tasks.Send("parent", id, " ")["ok"]) && !true.Equals(tasks.Send("other", id, "x")["ok"]), "empty words, and another's task");
+        tasks.Swap("parent", id, "agy", "", "", "换个思路");
+        Require(stand.Last.Tool == "agy" && stand.Last.Session == "" && stand.Last.Words.Contains("写接口") && stand.Last.Words.Contains("换个思路"), "another AI begins with the whole task");
+        // the giver is replaced: its tasks go on and what they hand in is kept for the next
+        tasks.Adopt("parent", Delegations.Absent + "1", "");
+        stand.States["parent"] = ""; said = stand.Said.Count;
+        tasks.Turned(tasks.Given(Delegations.Absent + "1")[0].Child, "done", "换了做法，完成");
+        tasks.Sweep();
+        Require(stand.Said.Count == said && tasks.Pending(Delegations.Absent + "1"), "kept while nobody is there");
+        stand.States["next"] = "idle"; tasks.Adopt(Delegations.Absent + "1", "next", "claude");
+        Require(stand.Said.Last()[0] == "next" && stand.Said.Last()[1].Contains("换了做法") && !tasks.Pending("next"), "told to the one that takes over");
+    }
+
     public static int Main() {
         try {
-            ModelSelection();
+            ModelSelection(); Progress(); Picking(); Ordering(); Continuing();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
             stand.States["parent"] = "busy";
@@ -129,7 +255,7 @@ public static class DelegationsCheck {
             stand.States["parent"] = "idle";
             tasks.Turned("parent", "done", "");
             told = stand.Said.Last()[1];
-            Require(told.Contains("短结果") && told.Contains("用 task_status 读取（task_id: " + d + "）") && told.Contains("还有 1 个子任务在进行"), "long result pointed to: " + told.Substring(0, Math.Min(told.Length, 600)));
+            Require(told.Contains("短结果") && told.Contains("用 task_status 读取（task_id: " + d + "）") && told.Contains("还有 1 个子任务没有结束"), "long result pointed to: " + told.Substring(0, Math.Min(told.Length, 600)));
 
             // a result while the giver waits is told at once
             int before = stand.Said.Count;
@@ -165,9 +291,14 @@ public static class DelegationsCheck {
             tasks.Sweep();
             Require(((string)tasks.Status("parent", y)["state"]) == "failed" && stand.Said.Count == before + 1 && stand.Said.Last()[1].Contains("子任务的对话已经结束"), "ended task failed and told");
 
-            // at most MostRunning at once
+            // at most MostRunning at once: more wait for a place, up to MostOpen
             for (int i = 0; i < Delegations.MostRunning; i++) Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "并行 " + i)));
-            Require(((string)tasks.Start("parent", "codex", Args("tool", "claude", "task", "多一个"))["error"]).Contains("task_cancel"), "bound on running tasks");
+            string late = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "多一个")));
+            Require(((string)tasks.Status("parent", late)["state"]) == "queued", "waits for a place");
+            tasks.Turned(tasks.Given("parent").First(t => t.State == "running").Child, "done", "好了");
+            Require(((string)tasks.Status("parent", late)["state"]) == "running", "begins when there is one");
+            for (int i = tasks.Given("parent").Count(t => t.State == "running" || t.State == "queued"); i < Delegations.MostOpen; i++) Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "排队 " + i)));
+            Require(((string)tasks.Start("parent", "codex", Args("tool", "claude", "task", "太多"))["error"]).Contains("task_cancel"), "bound on open tasks");
 
             // the giver ends: its tasks stop, then all of it is forgotten
             stand.States["parent"] = "";
@@ -175,7 +306,7 @@ public static class DelegationsCheck {
             Require(tasks.Given("parent").All(t => t.State == "cancelled" || t.State == "completed" || t.State == "failed"), "tasks of an ended conversation stopped");
             tasks.Sweep();
             Require(tasks.Given("parent").Length == 0, "forgotten once over");
-            Console.WriteLine("delegations: start, cards, results told after a busy turn and at once, folding, questions and answers, stop, cancel, sweep, bound ok");
+            Console.WriteLine("delegations: start, cards, results told after a busy turn and at once, folding, questions and answers, stop, cancel, sweep, bounds, choice of AI, order, going on, taking over ok");
             return 0;
         } catch (Exception ex) { Console.WriteLine("FAIL: " + ex.Message + "\n" + ex.StackTrace); return 1; }
     }

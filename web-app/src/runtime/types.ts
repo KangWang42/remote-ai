@@ -218,6 +218,7 @@ export interface TaskCard {
   said?: string;
   error?: string;
   question?: string;
+  note?: string;
   worktree?: string;
 }
 

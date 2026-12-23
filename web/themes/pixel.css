@@ -47,7 +47,7 @@ html[data-skin="pixel"] .flip::after {
 }
 html[data-skin="pixel"] :is(.login, .resume-thread, .home-list-card, .auto-card, .board-card,
   .board-empty-card, .new-box, .card, .panel, .tile, .settings-group, .team-compare-card,
-  .team-assign-card, .rs-group, .rs-preview, .ask-card, .ask, .group, #tabs .inner) {
+  .rs-group, .rs-preview, .ask-card, .ask, .group, #tabs .inner) {
   border-radius: 5px;
   border-color: var(--card-border);
   box-shadow: var(--px-card);

@@ -6,6 +6,20 @@ import { Composer } from './Composer';
 import { ContextMenu, type MenuState } from './ContextMenu';
 import { Dots } from './Sidebar';
 
+/** A piece of work the leader gave out (docs/PROTOCOL.md, `tasks` of a team). */
+interface TeamTask {
+  task_id: string;
+  tool: string;
+  title: string;
+  state: string;
+  terminal?: string;
+  session?: string;
+  note?: string;
+  error?: string;
+  question?: string;
+  said?: string;
+}
+
 interface Team {
   id: string;
   dir: string;
@@ -23,6 +37,7 @@ interface Team {
   failed?: Record<string, string>;
   candidates?: Array<{ tool: string; summary?: string }>;
   picked?: string;
+  tasks?: TeamTask[];
   log?: Array<{ at: number; who: string; text: string }>;
 }
 
@@ -36,6 +51,9 @@ interface Props {
 
 const MODE: Record<string, string> = { lead: '分工', review: '写审', compare: '比稿' };
 const STATE: Record<string, string> = { running: '进行中', choose: '待选方案', paused: '已暂停', done: '已完成', stopped: '已停止', failed: '出错' };
+
+const TASK_STATE: Record<string, string> = { queued: '排队', running: '进行中', waiting: '等回答', completed: '已完成', failed: '没做成', cancelled: '已停止' };
+const isOpen = (task: TeamTask) => task.state === 'running' || task.state === 'waiting' || task.state === 'queued';
 
 function inferTool(team: Team, role: string): string {
   const seat = team.member_sessions?.[role];
@@ -92,7 +110,10 @@ export function TeamView({ id, features, onOpenMember, onGone, onChanged }: Prop
   if (!team) return <main class="thread">{problem ? <div class="banner bad">{problem}</div> : <div class="pane-empty">正在读取协作任务…</div>}</main>;
 
   const running = team.state === 'running';
-  const members = Object.entries(team.members || {});
+  const tasks = team.tasks || [];
+  // what is at work first, then what is over, the latest first
+  const work = tasks.filter(isOpen).concat(tasks.filter((t) => !isOpen(t)).reverse());
+  const members = Object.entries(team.members || {}).filter(([role]) => team.mode !== 'lead' || role === 'leader');
 
   return (
     <main class="thread">
@@ -107,7 +128,7 @@ export function TeamView({ id, features, onOpenMember, onGone, onChanged }: Prop
         <div class="head-meta">
           <span class="chip soft">{MODE[team.mode] || team.mode}</span>
           <span class="chip soft">{team.dir}</span>
-          {team.rounds ? (
+          {team.mode === 'review' && team.rounds ? (
             <span class="chip soft">
               第 {team.round || 1} / {team.rounds} 轮
             </span>
@@ -152,7 +173,7 @@ export function TeamView({ id, features, onOpenMember, onGone, onChanged }: Prop
 
       <div class="team-body">
         <section class="team-sec">
-          <h2>成员</h2>
+          <h2>{team.mode === 'lead' ? '分工' : '成员'}</h2>
           <div class="team-members">
             {members.map(([role, terminal]) => {
               const seat = team.member_sessions?.[role];
@@ -180,6 +201,26 @@ export function TeamView({ id, features, onOpenMember, onGone, onChanged }: Prop
                 </button>
               );
             })}
+            {work.map((task) => (
+              <button
+                key={task.task_id}
+                type="button"
+                class="member"
+                disabled={!task.session && !task.terminal}
+                onClick={() => onOpenMember(task.tool, task.session || '', task.terminal || '')}
+              >
+                <span class="tool-mark" style={toolBadgeStyle(task.tool)}>
+                  {toolMeta(task.tool).mono}
+                </span>
+                <span class="member-text">
+                  <strong title={task.title}>{task.title.split(' · ')[0]}</strong>
+                  <span title={task.question || task.note || task.error || task.said || ''}>
+                    {toolLabel(task.tool)} · {TASK_STATE[task.state] || task.state}
+                    {task.question || task.note || task.error ? ` · ${task.question || task.note || task.error}` : ''}
+                  </span>
+                </span>
+              </button>
+            ))}
           </div>
         </section>
 

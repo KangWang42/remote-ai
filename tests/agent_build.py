@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER = Path(os.environ.get("WINDIR", "C:/Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 AGENT = ["RemoteCliAgent", "ProcessText", "WorkspaceSnapshot", "RelayLink", "RouteDiscovery", "GitReview", "CheckpointSafety", "LimitRecovery", "BotMemory", "Antigravity", "AntigravityDesktop", "Chats", "TurnFailures", "ApprovalDetail", "ClaudePermissions", "CodexSessions", "ExternalSessions", "SessionLocks", "Transcripts", "Reach", "Outbox", "Running", "Stats", "Schedules", "Chains", "Marks", "Handovers",
-         "ClaudeRelay", "Folders", "FileTransfers", "Removal", "CodexQueue", "DesktopAdapters", "Ways", "CodexDesktopControl", "Tools", "AcpChat", "AcpDialects", "PiChat", "ProgramStatus", "TerminalTitleStatus", "StatusAdjudicator", "WorkspaceTrust", "TuiAdaptation", "ForeignSqlite", "SharedServerPool", "Quotas", "CodexApiBalance", "CodexModels", "Teams", "Models", "Peers", "Delegations", "FileSearch", "Worktrees",
+         "ClaudeRelay", "Folders", "FileTransfers", "Removal", "CodexQueue", "DesktopAdapters", "Ways", "CodexDesktopControl", "Tools", "AcpChat", "AcpDialects", "PiChat", "ProgramStatus", "TerminalTitleStatus", "StatusAdjudicator", "WorkspaceTrust", "TuiAdaptation", "ForeignSqlite", "SharedServerPool", "Quotas", "CodexApiBalance", "CodexModels", "Teams", "Models", "Peers", "Delegations", "Crew", "FileSearch", "Worktrees",
          "Organizer", "OrganizeHistory", "OrganizeSource", "CodexOrganizer", "ClaudeOrganizer", "AgyOrganizer", "ApiOrganizer", "Attachments"]
 REFERENCES = ["System.Management", "System.Net.Http", "System.Web.Extensions", "System.Web", "System.Security"]
 

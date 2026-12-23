@@ -51,6 +51,7 @@ function selectedText(row: HTMLElement | null): string {
 }
 
 const TASK_STATES: Record<string, string> = {
+  queued: '排队',
   running: '进行中',
   waiting: '等回答',
   completed: '已完成',
@@ -216,10 +217,8 @@ const TimelineRow = memo(function TimelineRow({
         : c.state === 'waiting'
           ? `在等回答：${c.question || ''}`
           : c.state === 'running'
-            ? c.worktree
-              ? '在独立工作树里进行'
-              : '正在进行'
-            : c.error || '';
+            ? c.note || (c.worktree ? '在独立工作树里进行' : '正在进行')
+            : c.note || c.error || '';
     content = (
       <button type="button" class={`task-card state-${c.state}`} onClick={() => c.terminal && onOpenTask?.(c.terminal)}>
         <span class="tool-mark" style={toolBadgeStyle(c.tool)}>

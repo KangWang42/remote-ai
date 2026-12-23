@@ -276,7 +276,10 @@ public sealed class TerminalAgent {
             return Chat.ListModels(tool, launcher, scratch, ms);
         }, Models.DefaultFingerprint);
         Delegations = new Delegations(new Delegations.Hands {
-            Models = Models, Begin = BeginTask, StateOf = StateOf, Say = SayToMember, Stop = StopMember, Close = CloseMember, Answer = AnswerIn, Card = CardIn });
+            Models = Models, Begin = BeginTask, StateOf = StateOf, Stop = StopMember, Close = CloseMember, SessionOf = SessionOf, Answer = AnswerIn,
+            Say = (terminal, words) => { SayToMember(terminal, words); Teams.Told(terminal); },
+            Card = (terminal, card) => { CardIn(terminal, card); Teams.Board(terminal, card); },
+            CrewOf = terminal => Teams.CrewOf(terminal), Available = AvailableChatTools, Limits = Quotas.Of });
         Delegations.Changed += () => { soon = true; Wake(); };
         Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), FindTool, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
             CanPromote = CanPromoteTerminal,
@@ -289,7 +292,7 @@ public sealed class TerminalAgent {
         Chains = new Chains(Path.Combine(dataDir, "chains.json"));
         Worktrees = new Worktrees(Path.Combine(dataDir, "worktrees"));
         Teams = new Teams(Path.Combine(dataDir, "teams.dat"), new Teams.Hands {
-            Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, ReadAttachment = ReadQueuedAttachment,
+            Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, Tasks = Delegations,
             Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, Available = AvailableChatTools,
             MakeWorktree = MakeTeamWorktree, WorktreeDiff = Worktrees.Diff, WorktreeStat = Worktrees.Stat, ApplyWorktree = ApplyTeamWorktree, CleanWorktrees = CleanTeamWorktrees });
         Teams.Changed += Wake;
@@ -830,8 +833,9 @@ public sealed class TerminalAgent {
     /// of the phone's that this program begins.
     public readonly Delegations Delegations;
     // ---- the tasks a conversation gives out: conversations the phone runs, begun by this program
-    /// Begins a task's conversation beside the one that gives it out: in its folder (or worktree), never working more
-    /// widely than it, or in a new worktree of the project where that is asked.
+    /// Begins a task's conversation beside the one that gives it out, or goes on with it: in the giver's folder (or
+    /// worktree), never working more widely than it, or in a worktree of the project where that is asked: a new one,
+    /// or the one the task has already.
     Delegations.Began BeginTask(Delegations.Opening one) {
         var prefs = Preferences(); var dirs = AllDirs(prefs);
         Tool kind = Tool.Of(one.Tool);
@@ -842,30 +846,43 @@ public sealed class TerminalAgent {
             LiveTerminal parent;
             if (!terminals.TryGetValue(one.Parent, out parent) || parent.Pty.Closed || parent.Chat == null) throw new InvalidOperationException("原对话已结束");
             RequireTerminalSlot();
-            string mode = ClampMode(parent.Mode, Get(prefs, "RemoteMaxMode"));
-            var live = new LiveTerminal { Id = Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = parent.Dir, Folder = parent.Folder, Model = one.Model, Effort = one.Effort, Mode = mode, Title = one.Title };
+            string mode = one.Read ? "read" : ClampMode(parent.Mode, Get(prefs, "RemoteMaxMode"));
+            bool resume = one.Session.Length > 0;
+            var live = new LiveTerminal { Id = one.Terminal, Tool = one.Tool, Dir = parent.Dir, Folder = parent.Folder, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = one.Title };
             if (one.Worktree) {
                 if (parent.Dir.Length == 0 || !dirs.ContainsKey(parent.Dir)) throw new ArgumentException("这段对话不在项目里，不能用独立工作树");
-                var made = Worktrees.CreateSessionWorktree(dirs[parent.Dir], live.Id.Substring(0, 12));
-                live.WorktreeId = made.Id; live.WorktreePath = made.Path; live.Branch = made.Branch;
+                if (one.WorktreePath.Length > 0 && Directory.Exists(one.WorktreePath)) { live.WorktreeId = one.WorktreeId; live.WorktreePath = one.WorktreePath; live.Branch = one.Branch; }
+                else {
+                    var made = Worktrees.CreateSessionWorktree(dirs[parent.Dir], live.Id.Substring(0, 12));
+                    live.WorktreeId = made.Id; live.WorktreePath = made.Path; live.Branch = made.Branch;
+                }
             } else { live.WorktreeId = parent.WorktreeId; live.WorktreePath = parent.WorktreePath; live.Branch = parent.Branch; }
             string place = Place(live, dirs);
             if (place == null || !Directory.Exists(place)) throw new InvalidOperationException("原对话的文件夹已不存在");
-            live.Pty = Chat.Open(one.Tool, launcher, place, "", false, mode, Emitted(live), Quotas, Peers.Offer(one.Tool, place, live.Id, live.Dir, true), one.Model, one.Effort);
+            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : Peers.Offer(one.Tool, place, live.Id, live.Dir, true), one.Model, one.Effort);
             live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             terminals[live.Id] = live;
+            if (resume) Recall(live, place);
             live.Chat.Say(one.Words, null);
             soon = true;
-            return new Delegations.Began { Terminal = live.Id, Worktree = one.Worktree ? live.WorktreePath : "", Branch = one.Worktree ? live.Branch : "" };
+            return new Delegations.Began { Terminal = live.Id, Worktree = one.Worktree ? live.WorktreePath : "", WorktreeId = one.Worktree ? live.WorktreeId : "", Branch = one.Worktree ? live.Branch : "" };
         }
     }
-    /// How a conversation the phone runs stands now; "" where it has ended or is gone.
     /// For the lists: of a conversation that is a task, the one that gave it out (`parent`) or the task's id; "" else.
     string TaskOf(string terminal, string which) {
         var task = Delegations.Of(terminal);
         return task == null ? "" : which == "parent" ? task.Parent : task.Id;
     }
+    /// The number a conversation the phone runs has in its tool; "" where it is not known yet.
+    string SessionOf(string terminal) {
+        lock (work) {
+            LiveTerminal live;
+            if (!terminals.TryGetValue(terminal ?? "", out live) || live.Chat == null) return "";
+            return live.Chat.Session.Length > 0 ? live.Chat.Session : live.Session ?? "";
+        }
+    }
+    /// How a conversation the phone runs stands now; "" where it has ended or is gone.
     string StateOf(string terminal) {
         lock (work) {
             LiveTerminal live;
@@ -898,7 +915,7 @@ public sealed class TerminalAgent {
             bool resume = one.Session.Length > 0;
             var live = new LiveTerminal { Id = Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = one.Project, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = first.Length > 60 ? first.Substring(0, 59) + "…" : first };
             string place = one.Folder.Length > 0 ? one.Folder : Place(live, dirs);
-            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : Peers.Offer(one.Tool, place), one.Model, one.Effort, SharedServers);
+            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : one.Leader ? Peers.Offer(one.Tool, place, live.Id, live.Dir) : Peers.Offer(one.Tool, place), one.Model, one.Effort, SharedServers);
             Heard(live);
             terminals[live.Id] = live;
             if (resume) Recall(live, place);
@@ -928,12 +945,6 @@ public sealed class TerminalAgent {
     }
     void SayToMember(string terminal, string words) { Member(terminal).Say(words, null); }
     void SayToMember(string terminal, string words, IList<Attachment> attachments) { Member(terminal).Say(words, null, attachments); }
-    Attachment ReadQueuedAttachment(string project, string path) {
-        string folder;
-        if (!AllDirs(Preferences()).TryGetValue(project, out folder)) return null;
-        try { return Attachments.Read(folder, new[] { path })[0]; }
-        catch (ArgumentException) { return null; }
-    }
     void StopMember(string terminal) { try { Member(terminal).Stop(); } catch (InvalidOperationException) { } }
     /// Starts the program of a conversation the phone runs anew in the same terminal, going on with the same
     /// conversation: an account signed in or a quota renewed since is what it works with then. `model`/`effort`: null
@@ -959,8 +970,8 @@ public sealed class TerminalAgent {
             live.Mode = mode;
             var emit = Emitted(live);
             emit(json.Serialize(new Dictionary<string, object> { { "t", "note" }, { "text", "已重新启动 " + Label(live.Tool) + (live.Model.Length > 0 ? " · " + live.Model : "") }, { "at", Milliseconds(DateTime.UtcNow) } }) + "\n");
-            string promoteId = Teams.TeamOf(live.Id, live.Tool, session).Length > 0 ? "" : live.Id;
-            live.Pty = Chat.Open(live.Tool, launcher, place, session, true, mode, emit, Quotas, mode == "read" ? null : Peers.Offer(live.Tool, place, promoteId, live.Dir, Delegations.Of(live.Id) != null), live.Model, live.Effort);
+            string giver = Teams.TeamOf(live.Id, live.Tool, session).Length > 0 && !Teams.Leads(live.Id) ? "" : live.Id;      // (who may give work out)
+            live.Pty = Chat.Open(live.Tool, launcher, place, session, true, mode, emit, Quotas, mode == "read" ? null : Peers.Offer(live.Tool, place, giver, live.Dir, Delegations.Of(live.Id) != null), live.Model, live.Effort);
             Heard(live);
             soon = true;
             return true;
@@ -3184,6 +3195,7 @@ public sealed class TerminalAgent {
             // a team's member says which conversation it is, kept with the task for its history (Teams.Learn)
             foreach (var t in terminals.Values.Concat(ended).Where(t => t.Session.Length > 0)) Teams.Learn(t.Id, t.Tool, t.Session);
             Delegations.Sweep();
+            Teams.Sweep(StateOf);
             lock (gate) foreach (var t in terminals.Values) Seal(t);
             var advertisedRoutes = enabled && RoutesProvider != null ? RoutesProvider().Select(r => r.ToWire()).ToArray() : new object[0];
             var teamCards = enabled ? Teams.Cards(term => { LiveTerminal one; return terminals.TryGetValue(term, out one) && one.Status == "confirm"; }) : new Dictionary<string, object>[0];

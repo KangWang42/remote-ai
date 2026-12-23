@@ -1,0 +1,49 @@
+"""Which AI is best placed for a kind of work, as the Windows program decides it (agent-windows/Crew.cs): what each tool
+is good at, in what order the tools come for each kind, and the choice among those that can work now (installed,
+allowed, account not used up). It decides nothing about the work itself: delegations.py asks it where the conversation
+that gives work out names no tool, and again where a tool it chose has run out."""
+
+# kind: what it is called, the tools in order of preference, whether it only reads, and whether another tool than the
+# one that gives the work out comes first (it looks with other eyes). A tool that is not named comes after those that are.
+_KINDS = {
+    "build": ("实现、重构、补测试", ("codex", "claude", "agy", "opencode"), False, False),
+    "debug": ("疑难排查", ("codex", "claude", "agy", "opencode"), False, False),
+    "ui": ("界面、交互与界面文字", ("claude", "agy", "codex"), False, False),
+    "write": ("文档与文字", ("claude", "agy", "codex"), False, False),
+    "review": ("只读审查", ("codex", "claude", "agy"), True, True),
+    "research": ("只读调查、读长材料", ("agy", "claude", "codex"), True, False)}
+KINDS = tuple(_KINDS)
+
+STRENGTHS = {
+    "codex": "擅长实现、疑难排查、测试和代码审查；界面与文字较弱",
+    "claude": "擅长界面与交互、复杂重构、文档文字和交叉审查",
+    "agy": "擅长界面设计、长材料检索和交叉核对",
+    "opencode": "终端里的开源编码代理，擅长直接改代码、跑命令与多模型切换",
+    "qoder": "擅长任务拆解、多文件重构与按规范推进",
+    "cline": "擅长逐步执行与编辑器联动，适合小步验证的改动",
+    "pi": "轻量快速，适合小步修改、速查与交叉检查"}
+
+
+def reads(kind):
+    return kind in _KINDS and _KINDS[kind][2]
+
+
+def kinds_line():
+    """The kinds in one line, for the AI that chooses one."""
+    return "；".join("%s %s" % (kind, about[0]) for kind, about in _KINDS.items())
+
+
+def pick(kind, giver, tools, used, busy):
+    """The best placed of `tools` for `kind`; "" where none can work. A tool whose account is nearly used up, or that
+    has work already, gives way to the next one; the order decides between equals."""
+    _, order, _, other = _KINDS.get(kind) or _KINDS["build"]
+    best, least = "", None
+    for tool in tools:
+        spent = used(tool)
+        if spent >= 99.5:
+            continue
+        cost = ((order.index(tool) if tool in order else len(order)) + (2.5 if spent >= 80 else 0) + busy(tool) * 0.6
+                + (1.5 if other and tool == giver else 0))
+        if least is None or cost < least:
+            best, least = tool, cost
+    return best

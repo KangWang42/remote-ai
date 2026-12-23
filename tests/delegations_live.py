@@ -4,12 +4,16 @@ the giver called delegate_task (and did not poll it), the task's conversation is
 went from running to completed, the result came back to the giver as a 【子任务结果】 message and the giver's next
 answer carries what only the task read. With `simple`, the giver is asked something it can do itself, and it passes
 where no task was given out. With `worktree`, the task writes a file in a worktree of its own: it passes where the
-file is there and not in the project's folder. Costs a few turns of each tool's account; not in CI.
+file is there and not in the project's folder. With `lead`, a whole task is set (分工协作, Teams.cs) with <giver>
+leading and <taker> its member, or with `auto` as <taker> the leader choosing for itself: it passes where work was
+given out, the task ended by itself as done and the code asked for is there and right. Costs a few turns of each tool's
+account; not in CI. REMOTECLI_BIN names another folder of the built program than agent-windows/bin.
 
-    python tests/delegations_live.py <giver> <taker> [simple]     e.g.  claude codex
+    python tests/delegations_live.py <giver> <taker> [simple|worktree|lead]     e.g.  claude codex lead
 """
 import http.client
 import json
+import os
 import secrets
 import socket
 import subprocess
@@ -27,11 +31,62 @@ def free_port():
         return reserved.getsockname()[1]
 
 
+GOAL = ("给这个待办小工具补齐两处：1）todo.py 里的 visible(items, which)：which 为 all、open、done 时分别返回全部、未完成、已完成的事项，"
+        "其它值抛出 ValueError，并在 test_todo.py 里用 assert 写测试，用 python test_todo.py 验证；"
+        "2）在 README.md 里写“用法”一节，说明三种筛选各返回什么，附一个例子。两处分给不同的成员做。")
+
+
+def led(call, project, giver, taker):
+    """A whole 分工协作 task: True to its end, whom it was given to and how long it took."""
+    (project / "todo.py").write_text('items = [\n    {"text": "买牛奶", "done": False},\n    {"text": "交报告", "done": True},\n]\n\n\n'
+                                     'def visible(items, which):\n    return items\n', encoding="utf-8")
+    item = {"id": secrets.token_hex(16), "mode": "lead", "dir": "scratch", "goal": GOAL}
+    item["roster"] = [{"role": "leader", "tool": giver, "model": ""}]
+    if taker == "auto":
+        item["auto_roster"] = True
+    else:
+        item["roster"].append({"role": "member-1", "tool": taker, "model": ""})
+    started = time.time()
+
+    def work(action, **more):
+        payload = dict({"id": secrets.token_hex(16), "action": action}, **more)
+        answer = call("/api/work", payload)
+        for _ in range(300):
+            if answer.get("state") != "queued":
+                break
+            time.sleep(0.1)
+            answer = call("/api/work", payload)
+        assert not answer.get("error"), (action, answer)
+        return answer
+
+    work("team_start", item=item)
+    team = {}
+    while time.time() - started < 1200:
+        team = next(t for t in work("teams")["teams"] if t["id"] == item["id"])
+        if team["state"] != "running":
+            break
+        time.sleep(3)
+    for step in team["log"]:
+        print("  %4ds %s: %s" % (step["at"] / 1000 - started, step["who"], step["text"].replace("\n", " ")[:220]))
+    for task in team["tasks"]:
+        print("  task %s %s %s %ds turns %s: %s" % (task["task_id"], task["tool"], task["state"], (task.get("ended", 0) - task["started"]) / 1000,
+                                                 task.get("turns", 0), task["title"]))
+    assert team["state"] == "done", (team["state"], team.get("note"))
+    assert team["tasks"], "the leader gave nothing out"
+    done = subprocess.run([sys.executable, "test_todo.py"], cwd=str(project), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert done.returncode == 0, done.stderr
+    proof = ("import todo; i = todo.items; assert len(todo.visible(i, 'all')) == len(i); assert all(x['done'] for x in todo.visible(i, 'done')) and todo.visible(i, 'done');"
+             "assert not any(x['done'] for x in todo.visible(i, 'open')) and todo.visible(i, 'open')")
+    subprocess.run([sys.executable, "-c", proof], cwd=str(project), check=True)
+    assert "用法" in (project / "README.md").read_text(encoding="utf-8")
+    print("PASS lead", giver, "->", ", ".join(t["tool"] for t in team["tasks"]), "in", int(time.time() - started), "s; note:", team["note"])
+
+
 def main():
     giver, taker = sys.argv[1], sys.argv[2]
-    simple = len(sys.argv) > 3 and sys.argv[3] == "simple"
-    isolated = len(sys.argv) > 3 and sys.argv[3] == "worktree"
-    program = ROOT / "agent-windows" / "bin" / "RemoteCliAgent.exe"
+    kind = sys.argv[3] if len(sys.argv) > 3 else ""
+    simple, isolated, lead = (kind == name for name in ("simple", "worktree", "lead"))
+    program = Path(os.environ.get("REMOTECLI_BIN") or ROOT / "agent-windows" / "bin") / "RemoteCliAgent.exe"
     port, password, token = free_port(), "test-" + secrets.token_hex(8), "TK-" + secrets.token_hex(4).upper()
     work = ROOT / "09_backup" / "workbench" / "delegations-live"
     work.mkdir(parents=True, exist_ok=True)
@@ -46,7 +101,7 @@ def main():
     subprocess.run(["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], check=True)
     (data / "config.json").write_text(json.dumps({"Server": "http://127.0.0.1:%d" % port, "RemoteEnabled": True, "RemoteMaxMode": "full",
                                                   "RemoteDirs": ["scratch=" + str(project)]}), encoding="utf-8")
-    environment = dict(__import__("os").environ, RCLI_PASSWORD=password, PYTHONUTF8="1")
+    environment = dict(os.environ, RCLI_PASSWORD=password, PYTHONUTF8="1")
     hidden = {"creationflags": subprocess.CREATE_NO_WINDOW}
     relay = subprocess.Popen([sys.executable, str(ROOT / "relay" / "server.py"), "--port", str(port), "--data", str(Path(temp.name) / "relay")],
                              env=environment, stdout=subprocess.DEVNULL, **hidden)
@@ -117,6 +172,9 @@ def main():
                 break
             time.sleep(0.5)
         assert "tasks" in device["features"], device
+        if lead:
+            led(call, project, giver, taker)
+            return
         if simple:
             words = "README.md 的第一行写的是什么？直接告诉我。"
         elif isolated:

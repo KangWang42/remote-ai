@@ -14,7 +14,7 @@ import peers  # noqa: E402
 class Stand:
     def __init__(self):
         self.states, self.said, self.stopped, self.closed, self.answered, self.cards, self.last = {}, [], [], [], [], [], None
-        self.next = 0
+        self.next, self.children, self.installed, self.used = 0, [], ["claude", "codex", "agy", "nope"], {}
 
     def hands(self):
         def begin(one):
@@ -22,7 +22,8 @@ class Stand:
                 raise delegations.Refused("电脑上没有安装 nope")
             self.last = one
             self.next += 1
-            child = "child-%d" % self.next
+            child = one["terminal"]
+            self.children.append(child)
             self.states[child] = "busy"
             return {"terminal": child, "worktree": "/wt/" + child if one["worktree"] else "", "branch": ""}
 
@@ -40,7 +41,9 @@ class Stand:
             return self.states.get(terminal) == "confirm"
 
         return delegations.Hands(begin=begin, state_of=lambda t: self.states.get(t, ""), say=say, stop=self.stopped.append, close=close,
-                                 answer=answer, card=lambda t, c: self.cards.append(c), label=peers.peers_label)
+                                 answer=answer, card=lambda t, c: self.cards.append(c), label=peers.peers_label,
+                                 session_of=lambda t: "s-" + t, available=lambda parent: self.installed,
+                                 limits=lambda tool: [{"name": "five_hour", "used": self.used.get(tool, 0)}])
 
 
 class DelegationsTest(unittest.TestCase):
@@ -71,17 +74,17 @@ class DelegationsTest(unittest.TestCase):
         self.assertEqual((self.stand.cards[-1]["state"], self.stand.cards[-1]["id"]), ("running", "task-" + a))
         b = self.start(tool="agy", task="复核界面文字", isolation="worktree")
         self.assertTrue(self.stand.last["worktree"])
-        self.assertEqual(self.tasks.of("child-2")["id"], b)
-        self.tasks.turned("child-1", "done", "结论：条文一致。")
+        self.assertEqual(self.tasks.of(self.stand.children[1])["id"], b)
+        self.tasks.turned(self.stand.children[0], "done", "结论：条文一致。")
         self.assertEqual(self.stand.said, [])
-        self.assertIn("child-1", self.stand.closed)
+        self.assertIn(self.stand.children[0], self.stand.closed)
         self.assertEqual(self.stand.cards[-1]["said"], "结论：条文一致。")
-        self.tasks.turned("child-2", "failed", "构建失败：缺少依赖")
+        self.tasks.turned(self.stand.children[1], "failed", "构建失败：缺少依赖")
         self.stand.states["parent"] = "idle"
         self.tasks.turned("parent", "done", "")
         self.assertEqual(len(self.stand.said), 1)
         told = self.stand.said[0][1]
-        for part in ("【子任务结果】", "不是用户的新要求", "## 子任务 %s（Claude Code · 核证公开法条）已完成" % a, "结论：条文一致", "失败：构建失败", "独立工作树 /wt/child-2"):
+        for part in ("【子任务结果】", "不是用户的新要求", "## 子任务 %s（Claude Code · 核证公开法条）已完成" % a, "结论：条文一致", "失败：构建失败", "独立工作树 /wt/" + self.stand.children[1]):
             self.assertIn(part, told)
         status = self.tasks.status("parent", a)
         self.assertEqual(status["state"], "completed")
@@ -97,7 +100,7 @@ class DelegationsTest(unittest.TestCase):
         told = self.stand.said[-1][1]
         self.assertIn("短结果", told)
         self.assertIn("用 task_status 读取（task_id: %s）" % d, told)
-        self.assertIn("还有 1 个子任务在进行", told)
+        self.assertIn("还有 1 个子任务没有结束", told)
         self.tasks.turned(self.child(e), "done", "做完了")
         self.assertIn("做完了", self.stand.said[-1][1])
 
@@ -128,14 +131,87 @@ class DelegationsTest(unittest.TestCase):
         self.tasks.sweep()
         self.assertEqual(self.tasks.status("parent", y)["state"], "failed")
         self.assertIn("子任务的对话已经结束", self.stand.said[-1][1])
-        for n in range(delegations.MOST_RUNNING):
+        for n in range(delegations.MOST_OPEN):
             self.start(tool="claude", task="并行 %d" % n)
+        self.assertEqual(sum(1 for t in self.tasks.given("parent") if t["state"] == "running"), delegations.MOST_RUNNING)
         self.assertIn("task_cancel", self.tasks.start("parent", "codex", {"tool": "claude", "task": "多一个"})["error"])
         self.stand.states["parent"] = ""
         self.tasks.sweep()
         self.assertTrue(all(t["state"] in ("cancelled", "completed", "failed") for t in self.tasks.given("parent")))
         self.tasks.sweep()
         self.assertEqual(self.tasks.given("parent"), [])
+
+
+    def test_who_does_it(self):
+        def tool(**args):
+            self.start(task="x", **args)
+            return self.stand.last["tool"]
+        self.stand.installed = ["claude", "codex", "agy", "opencode"]
+        self.assertEqual(tool(kind="ui"), "claude")
+        self.assertEqual(tool(kind="build"), "codex")
+        self.assertEqual(tool(kind="review"), "claude")         # another than the giver looks first
+        self.assertTrue(self.stand.last["read"])
+        self.stand.used.update(claude=100, agy=85)
+        self.assertEqual(tool(kind="write"), "codex")          # one is out, one nearly
+        self.assertIn("kind", self.tasks.start("parent", "codex", {"task": "x", "kind": "magic"})["error"])
+        self.assertIn("可派", self.tasks.start("parent", "codex", {"task": "x", "tool": "pi"})["error"])
+        self.stand.used = {one: 100 for one in self.stand.installed}
+        self.assertIn("自己完成", self.tasks.start("parent", "codex", {"task": "x"})["error"])
+
+    def test_out_of_quota_replaced_only_where_chosen_here(self):
+        chosen = self.start(kind="build", task="实现导出", title="导出")
+        first = self.child(chosen)
+        self.tasks.turned(first, "done", "You've hit your usage limit.")
+        self.assertIn(first, self.stand.closed)
+        self.assertEqual((self.stand.last["tool"], self.stand.cards[-1]["state"]), ("claude", "running"))
+        self.assertIn("额度用尽", self.stand.last["words"])
+        self.assertIn("实现导出", self.stand.last["words"])
+        named = self.start(tool="codex", task="点名做")
+        self.tasks.turned(self.child(named), "done", "You've hit your usage limit.")
+        self.assertEqual(self.tasks.status("parent", named)["state"], "failed")
+
+    def test_order_and_files(self):
+        a = self.start(tool="codex", task="写接口", title="接口", files=["src/api/"])
+        b = self.start(tool="claude", task="改接口文案", title="文案", files="./src/api/text.py")
+        c = self.start(tool="claude", task="写页面", title="页面", after=[a])
+        d = self.start(tool="agy", task="看一眼", files=["src/api"], read_only=True)
+        state = lambda one: next(t for t in self.tasks.given("parent") if t["id"] == one)
+        self.assertEqual([state(k)["state"] for k in (a, b, c, d)], ["running", "queued", "queued", "running"])
+        self.assertIn("同样的文件", state(b)["note"])
+        self.assertIn("子任务已排队", self.tasks.said(delegations.DELEGATE, self.tasks._shown(self.tasks.tasks[c])))
+        self.assertIn("还在排队", self.tasks.said(delegations.SEND, self.tasks.send("parent", c, "记得 100% 覆盖")))
+        self.tasks.turned(self.child(a), "done", "接口：GET /cart")
+        self.assertEqual([state(k)["state"] for k in (b, c)], ["running", "running"])
+        self.assertIn("## 前置工作的结果：接口", self.stand.last["words"])
+        self.assertIn("GET /cart", self.stand.last["words"])
+        self.assertIn("记得 100% 覆盖", self.stand.last["words"])
+        self.assertIn("同时在做的工作", self.stand.last["words"])
+        e = self.start(tool="claude", task="收尾", after=[c])
+        self.tasks.turned(self.child(c), "failed", "构建失败")
+        self.assertEqual(state(e)["state"], "failed")
+        self.assertIn("没有完成", self.tasks.start("parent", "codex", {"tool": "claude", "task": "x", "after": [c]})["error"])
+
+    def test_gone_on_with_in_the_same_conversation(self):
+        a = self.start(tool="claude", task="写接口")
+        first = self.child(a)
+        self.assertEqual(self.tasks.send("parent", a, "用 REST")["how"], "told")
+        self.assertIn("用 REST", self.stand.said[-1][1])
+        self.tasks.turned(first, "done", "测试还在跑，稍后汇报")
+        self.assertEqual(self.stand.said[-1], (first, delegations.KEEP_AT_IT))
+        self.tasks.turned(first, "done", "写好了")
+        self.assertEqual(self.tasks.send("parent", a, "补测试")["how"], "reopened")
+        self.assertEqual(self.stand.last["session"], "s-" + first)
+        self.assertNotIn("【子任务】", self.stand.last["words"])
+        self.assertTrue(self.tasks.pending("parent"))
+        self.tasks.adopt("parent", "other", "claude")
+        self.assertFalse(self.tasks.pending("parent"))
+        self.assertEqual(self.tasks.given("other")[0]["parent_tool"], "claude")
+
+    def test_progress_or_result(self):
+        for said in ("测试正在运行，等它结束后再汇报", "I'll report once it finishes", "Checking the build now"):
+            self.assertTrue(delegations.progress(said), said)
+        for said in ("阻塞：缺少依赖，正在等待用户", "测试全部通过", "The run was still running, and then it passed", "正在运行的服务不受影响，已完成"):
+            self.assertFalse(delegations.progress(said), said)
 
 
 class TaskToolsTest(unittest.TestCase):
@@ -163,7 +239,7 @@ class TaskToolsTest(unittest.TestCase):
         giver = self.peers.offer("claude", self.folder.name, "a" * 32)
         child = self.peers.offer("codex", self.folder.name, "b" * 32, child=True)
         names = [t["name"] for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"]]
-        self.assertEqual(set(names), {"ask_ai", "delegate_task", "task_status", "task_cancel", "task_answer"})
+        self.assertEqual(set(names), {"ask_ai", "delegate_task", "task_send", "task_status", "task_cancel", "task_answer"})
         about = next(t for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"] if t["name"] == "delegate_task")["description"]
         self.assertIn("不要查询或等待", about)
         self.assertIn("简单的活自己做", about)
@@ -179,6 +255,7 @@ class TaskToolsTest(unittest.TestCase):
         self.assertEqual(peers.own_tool("mcp__remote_ai__delegate_task"), "delegate_task")
         self.assertEqual(peers.own_tool("Bash"), "")
         self.assertEqual(peers.step_of("delegate_task", {"tool": "agy", "task": "复核界面文字"}), ("派给 Antigravity CLI：复核界面文字", "复核界面文字"))
+        self.assertEqual(peers.step_of("delegate_task", {"kind": "ui", "task": "复核界面文字"})[0], "派出子任务：复核界面文字")
 
 
 if __name__ == "__main__":

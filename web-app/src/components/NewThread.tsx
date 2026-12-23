@@ -130,7 +130,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
           teamMode === 'review' ? [writer, reviewer] : teamMode === 'lead' ? [leader, ...members.filter((m) => m !== leader)] : racers;
         if (teamMode === 'lead' && chosen.length < 2) throw new Error('至少选一个执行成员');
         if (teamMode === 'compare' && chosen.length < 2) throw new Error('比稿至少选 2 个 AI');
-        const item = { id: opId(), mode: teamMode, dir, goal, tools: chosen, rounds: teamMode === 'compare' ? 1 : 3 };
+        const item = { id: opId(), mode: teamMode, dir, goal, tools: chosen, ...(teamMode === 'review' ? { rounds: 3 } : {}) };
         const made = await workAction<{ team?: { id: string } }>('team_start', { item });
         onTeamStarted(made.team?.id || item.id);
         return;

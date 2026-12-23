@@ -240,7 +240,7 @@
   // ---- the tasks this conversation gave out (`task` events): one card each, brought up to date in place; a tap opens
   // the task's own conversation.
   const tasks = new Map();
-  const TASK_STATES = { running: '进行中', waiting: '等回答', completed: '已完成', failed: '未完成', cancelled: '已停止' };
+  const TASK_STATES = { queued: '排队', running: '进行中', waiting: '等回答', completed: '已完成', failed: '未完成', cancelled: '已停止' };
   function tookOf(e) {
     if (!e.ended || !e.started) return '';
     const s = Math.max(0, Math.round((e.ended - e.started) / 1000));
@@ -249,20 +249,24 @@
   function taskCard(e) {
     let card = tasks.get(e.id);
     if (!card) {
-      const tool = ['claude', 'codex', 'agy'].includes(e.tool) ? e.tool : '';
-      card = { node: el('button', { type: 'button', className: 'task' }), mark: el('span', { className: 'mark tool-' + (tool || 'codex'), ariaHidden: 'true', html: icon(iconOf(e.tool), 16) }),
+      card = { node: el('button', { type: 'button', className: 'task' }), mark: el('span', { ariaHidden: 'true' }),
         title: el('b'), line: el('span', { className: 'line' }), state: el('span', { className: 'state' }) };
       card.node.append(card.mark, el('span', { className: 'body' }, card.title, card.line), card.state, chev());
       tasks.set(e.id, card);
       // the card takes the place of the step that gave the task out: it says the same, and more
-      const step = Array.from(said.querySelectorAll('.step:not([data-task])')).reverse().find(n => /^派给 /.test((n.querySelector('.what') || {}).textContent || ''));
+      const step = Array.from(said.querySelectorAll('.step:not([data-task])')).reverse().find(n => /^(派给 |派出子任务)/.test((n.querySelector('.what') || {}).textContent || ''));
       if (step) { step.dataset.task = e.id; step.after(card.node); step.hidden = true; }
       else intoSteps(said, card.node);
     }
     card.node.onclick = () => { if (e.terminal) location.href = '?id=' + encodeURIComponent(e.terminal) + '&from=task'; };
+    if (card.tool !== e.tool) {       // (another AI may take the task over)
+      card.tool = e.tool;
+      card.mark.className = 'mark tool-' + (['claude', 'codex', 'agy'].includes(e.tool) ? e.tool : 'codex');
+      card.mark.innerHTML = icon(iconOf(e.tool), 16);
+    }
     card.node.dataset.state = e.state;
     card.title.textContent = (TOOLS[e.tool] || e.tool) + ' · ' + (e.title || '子任务');
-    card.line.textContent = e.state === 'completed' ? (e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.worktree ? '在独立工作树里进行' : '正在进行') : (e.error || '');
+    card.line.textContent = e.state === 'completed' ? (e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.note || (e.worktree ? '在独立工作树里进行' : '正在进行')) : (e.note || e.error || '');
     const took = tookOf(e);
     card.state.textContent = (TASK_STATES[e.state] || e.state) + (took ? ' · ' + took : '');
   }

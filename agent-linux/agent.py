@@ -4753,8 +4753,9 @@ class Agent:
         self.next_codex_ask = self.next_agy_ask = 0.0
         # what a conversation the phone runs hands to another AI by itself (delegations.py)
         self.delegations = delegations_mod.Delegations(delegations_mod.Hands(
-            begin=self.begin_task, state_of=self.state_of, say=self.say_to_member, stop=self.stop_member, close=self.close_member,
-            answer=self.answer_in, card=self.card_in, label=peers_mod.peers_label), changed=lambda: self.wake())
+            begin=self.begin_task, state_of=self.state_of, say=self.say_to_giver, stop=self.stop_member, close=self.close_member,
+            answer=self.answer_in, card=self.card_in, label=peers_mod.peers_label, session_of=self.session_of,
+            available=self.crew_of, limits=self.quotas.of), changed=lambda: self.wake())
         self.peers = peers_mod.Peers(peers_mod.socket_path(data), find_tool, quota_of=self.quotas.of,
                                      config_dir=data, chat_tools=CHAT_TOOLS,
                                      open_read_only=self.open_peer_chat,
@@ -4767,7 +4768,7 @@ class Agent:
             changes=self.changes_of, available=self.chat_tools_available, limits=self.quotas.of,
             make_worktree=self.make_team_worktree, worktree_diff=self.worktrees.diff,
             worktree_stat=self.worktrees.stat, apply_worktree=self.apply_team_worktree,
-            clean_worktrees=self.clean_team_worktrees),
+            clean_worktrees=self.clean_team_worktrees, tasks=self.delegations, leads=CHAT_TOOLS),
             chat_tools=CHAT_TOOLS,
             error_types=(OpError, teams.OpError, worktrees.OpError, ValueError))
         self.teams_version = 0
@@ -5288,18 +5289,37 @@ class Agent:
 
     # ---- the tasks a conversation gives out (delegations.py Hands): conversations the phone runs, begun here
     def hear(self, chat):
-        """A conversation the phone runs tells the tasks what its turns and questions are."""
+        """A conversation the phone runs tells the teams and the tasks what its turns and questions are."""
         one = chat.id
-        chat.turned = lambda how, said: self.delegations.turned(one, how, said)
+        chat.turned = lambda how, said: self.heard(one, how, said)
         chat.on_ask = lambda ask, kind, title, text, choices: self.delegations.asked(one, ask, kind, title, text, choices)
 
+    def heard(self, terminal, how, said):
+        """A turn ended. (The teams first: whether a leader's task is done is judged before what is owed to it is told.)"""
+        self.teams.turned(terminal, how, said)
+        self.delegations.turned(terminal, how, said)
+
+    def say_to_giver(self, terminal, words):
+        """Says something to a task, or to the conversation that gave it out: the leader of a team is at work with it."""
+        self.say_to_member(terminal, words)
+        self.teams.told(terminal)
+
+    def session_of(self, terminal):
+        with self.work:
+            live = self.terminals.get(terminal)
+            return live.session or "" if live is not None else ""
+
+    def crew_of(self, terminal):
+        """The tools a conversation may give work to: its team's where it leads one, else those run as conversations."""
+        crew = self.teams.crew_of(terminal)
+        return [one for one in CHAT_TOOLS if find_tool(one)] if crew is None else crew
+
     def begin_task(self, one):
-        """Begins a task's conversation beside the one that gives it out: in its folder, never working more widely
-        than the computer allows, or in a new worktree of the project where that is asked."""
+        """Begins a task's conversation beside the one that gives it out, or goes on with it: in the giver's folder,
+        never working more widely than the computer allows, or in a worktree of the project where that is asked (a new
+        one, or the one the task has already)."""
         tool = one["tool"]
-        if tool not in CHAT_TOOLS:
-            raise delegations_mod.Refused("不能派给 %s：它不在可派的 AI 里" % tool)
-        launcher = find_tool(tool)
+        launcher = find_tool(tool) if tool in CHAIN_TOOLS else None
         if launcher is None:
             raise delegations_mod.Refused("电脑上没有安装 " + peers_mod.peers_label(tool))
         cfg = read_config(self.data)
@@ -5311,28 +5331,55 @@ class Agent:
                 raise delegations_mod.Refused("最多同时运行 %d 个终端，请先结束一个" % MAX_TERMINALS)
             cwd, worktree, branch = parent.dir, "", ""
             if one["worktree"]:
-                try:
-                    made = self.worktrees.create(parent.dir, uuid.uuid4().hex[:16], tool)
-                except (worktrees.OpError, OSError) as error:
-                    raise delegations_mod.Refused("没能建立独立工作树：" + str(error))
-                cwd, worktree, branch = made["path"], made["path"], made.get("branch", "")
-            terminal = uuid.uuid4().hex
-            session = str(uuid.uuid4()) if tool == "claude" else ""
-            chat = open_chat(terminal, parent.project, cwd, tool, launcher, self.wake, session, False, str(cfg.get("RemoteMaxMode") or ""),
-                             mcp=self.peers.offer(tool, cwd, terminal, child=True))
-            chat.quotas_note = self.quotas.note
-            self.hear(chat)
-            self.terminals[terminal] = chat
-            chat.say(one["words"])
+                worktree, branch = one["worktree_path"], one["branch"]
+                if not worktree or not os.path.isdir(worktree):
+                    try:
+                        made = self.worktrees.create(parent.dir, uuid.uuid4().hex[:16], tool)
+                    except (worktrees.OpError, OSError) as error:
+                        raise delegations_mod.Refused("没能建立独立工作树：" + str(error))
+                    worktree, branch = made["path"], made.get("branch", "")
+                cwd = worktree
+            terminal, resume = one["terminal"], bool(one["session"])
+            try:
+                self.open_member(terminal, parent.project, cwd, tool, launcher, one["session"], resume, "read" if one["read"] else str(cfg.get("RemoteMaxMode") or ""),
+                                 None if one["read"] or tool not in CHAT_TOOLS else self.peers.offer(tool, cwd, terminal, child=True), one["words"])
+            except (OpError, OSError) as error:
+                raise delegations_mod.Refused("没有启动：" + str(error))
         self.wake()
         return {"terminal": terminal, "worktree": worktree, "branch": branch}
+
+    def open_member(self, terminal, project, cwd, tool, launcher, session, resume, mode, mcp, words):
+        """Begins (or, `resume`, goes on with) a conversation of a team's or of a task, and says its words: run through
+        its tool's structured mode where it has one, else in a terminal (called with self.work held)."""
+        if not session and tool in ("claude", "opencode", "qoder", "pi"):
+            # named by us, so the terminal knows its conversation at once (as start_terminal does)
+            session = "ses_" + secrets.token_hex(13) if tool == "opencode" else str(uuid.uuid4())
+        if tool in CHAT_TOOLS:
+            live = open_chat(terminal, project, cwd, tool, launcher, self.wake, session, resume, mode, mcp=mcp)
+            live.quotas_note = self.quotas.note
+            live.on_session = lambda sid: self.teams.learn(terminal, tool, sid)
+            self.hear(live)
+        else:
+            live = Live(terminal, project, cwd, 80, 24, tool_argv(tool, launcher, session, False, mode, not resume), self.wake, tool, session)
+        live.on_close = lambda: self.teams.closed(terminal)
+        self.terminals[terminal] = live
+        if session:
+            self.teams.learn(terminal, tool, session)
+        if tool in CHAT_TOOLS:
+            if str(words).strip():
+                live.say(str(words).strip())
+            return
+        with self.team_seen_lock:
+            self.team_seen[terminal] = {"updated": self._pty_updated_now(live) if resume else 0, "armed": 0}
+        self._send_pty_initial(live, words)
 
     def state_of(self, terminal):
         with self.work:
             live = self.terminals.get(terminal)
-            if not isinstance(live, Chat) or live.closed or live.status == "ended":
+            if live is None or live.closed or live.status == "ended":
                 return ""
-            return live.status
+            # (of a terminal it is not known; one that runs a task is at work until its record has gone quiet)
+            return live.status if isinstance(live, Chat) else "busy"
 
     def answer_in(self, terminal, ask, decision):
         with self.work:
@@ -5351,6 +5398,7 @@ class Agent:
         if isinstance(live, Chat) and not live.closed:
             with live.gate:
                 live.event(**card)
+        self.teams.board(terminal, card)
 
     def task_of(self, terminal, which):
         task = self.delegations.of(terminal)
@@ -5401,7 +5449,7 @@ class Agent:
                       if one["tool"] == live.tool and one["id"] == live.session), None)
         return int(entry.get("updated") or 0) if entry else 0
 
-    def begin_member_in(self, tool, dir_name, words, read, folder_override=None):
+    def begin_member_in(self, tool, dir_name, words, read, folder_override=None, leads=False):
         cfg = read_config(self.data)
         dirs = self.projects.all(cfg)
         if dir_name not in dirs:
@@ -5420,35 +5468,10 @@ class Agent:
         with self.work:
             if sum(1 for one in self.terminals.values() if not one.closed) >= MAX_TERMINALS:
                 raise OpError("最多同时运行 %d 个终端，请先结束一个" % MAX_TERMINALS)
-            fresh = tool in ("claude", "opencode", "qoder", "pi")
-            session = ""
-            if fresh:
-                # named by us, so the terminal knows its conversation at once (as start_terminal does)
-                session = "ses_" + secrets.token_hex(13) if tool == "opencode" else str(uuid.uuid4())
             terminal = uuid.uuid4().hex
             mode = "read" if read else str(cfg.get("RemoteMaxMode") or "")
-            if tool in CHAT_TOOLS:
-                chat = open_chat(terminal, dir_name, cwd, tool, launcher, self.wake, session, False, mode,
-                                 mcp=None if read else self.peers.offer(tool, cwd))
-                chat.quotas_note = self.quotas.note
-                chat.turned = lambda how, said, one=terminal: self.teams.turned(one, how, said)
-                chat.on_session = lambda sid, one=terminal, t=tool: self.teams.learn(one, t, sid)
-                chat.on_close = lambda one=terminal: self.teams.closed(one)
-                self.terminals[terminal] = chat
-                if session:
-                    self.teams.learn(terminal, tool, session)
-                if str(words).strip():
-                    chat.say(str(words).strip())
-                return terminal
-            argv = tool_argv(tool, launcher, session, False, mode, fresh)
-            live = Live(terminal, dir_name, cwd, 80, 24, argv, self.wake, tool, session)
-            live.on_close = lambda one=terminal: self.teams.closed(one)
-            self.terminals[terminal] = live
-            if session:
-                self.teams.learn(terminal, tool, session)
-            with self.team_seen_lock:
-                self.team_seen[terminal] = {"updated": 0, "armed": 0}
-            self._send_pty_initial(live, words)
+            self.open_member(terminal, dir_name, cwd, tool, launcher, "", False, mode,
+                             None if read or tool not in CHAT_TOOLS else self.peers.offer(tool, cwd, terminal, child=not leads), words)
             return terminal
 
     def member(self, terminal):
@@ -5520,24 +5543,18 @@ class Agent:
         """Moves the pty members of the teams on: a structured chat reports its own turn ending;
         a terminal's member is done when its conversation record has gone quiet after growing
         (the way chains knows a turn has ended). Runs outside `self.work`."""
+        waited = [team.members.get(role) for team in self.teams.all() if team.state == "running" for role in team.awaited]
         checks = []
-        for team in self.teams.all():
-            if team.state != "running":
-                continue
-            for role in list(team.awaited):
-                terminal = team.members.get(role)
-                if not terminal:
-                    continue
-                with self.work:
-                    live = self.terminals.get(terminal)
-                if live is None or isinstance(live, Chat):
-                    continue                # its own turn_ended callback drives it
-                checks.append((team, role, terminal, live))
-        for team, role, terminal, live in checks:
+        for terminal in dict.fromkeys(waited + self.delegations.at_work()):
+            with self.work:
+                live = self.terminals.get(terminal)
+            if live is not None and not isinstance(live, Chat):     # (a chat's own turn_ended callback drives it)
+                checks.append((terminal, live))
+        for terminal, live in checks:
             if live.closed:
                 with self.team_seen_lock:
                     self.team_seen.pop(terminal, None)
-                self.teams.turned(terminal, "stopped", "")
+                self.heard(terminal, "stopped", "")
                 continue
             if not live.session:
                 continue                    # the scan has not named its conversation yet
@@ -5567,14 +5584,14 @@ class Agent:
                         try:
                             read, _ = self.sessions.read_folder(live.session, live.tool, live.dir)
                         except OpError:
-                            read = self.sessions.read(live.session, live.tool, team.dir, dirs)
+                            read = self.sessions.read(live.session, live.tool, live.project, dirs)
                     else:
-                        read = self.sessions.read(live.session, live.tool, team.dir, dirs)
+                        read = self.sessions.read(live.session, live.tool, live.project, dirs)
                     said = next((m["text"] for m in reversed(read.get("messages", []))
                                  if m.get("role") == "assistant"), "")
                 except (OpError, OSError, ValueError):
                     pass
-                self.teams.turned(terminal, "done", said)
+                self.heard(terminal, "done", said)
 
     def known_now(self, session, tool, name):
         """A conversation of this computer's lists; one it has only just had is not listed yet: a look is asked for
@@ -5825,6 +5842,7 @@ class Agent:
             try:
                 self.report()
                 self.delegations.sweep()
+                self.teams.sweep(self.state_of)
             except Exception as exc:            # network and login failures are retried
                 say("报告失败：%s" % type(exc).__name__)
             pause = 0.02 if self.soon else 0.25 if time.time() - self.last_activity < 20 else 0.7

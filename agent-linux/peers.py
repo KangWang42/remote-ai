@@ -6,8 +6,8 @@ Peer chats are opened without MCP so consultation never recurses, their permissi
 answered automatically (reads allowed, everything else denied), and all peer chats and
 temporary config files are disposed when the caller chat ends.
 
-A conversation the phone runs may also hand work to another AI (`delegate_task`, `task_status`, `task_cancel`,
-`task_answer`, kept by delegations.py); a conversation that is such a task is not offered them.
+A conversation the phone runs may also hand work to another AI (`delegate_task`, `task_send`, `task_status`,
+`task_cancel`, `task_answer`, kept by delegations.py); a conversation that is such a task is not offered them.
 
 A tool reaches it through a stdio MCP bridge this agent runs as
 `python3 agent.py --mcp <socket> <token>`: the bridge speaks the MCP protocol on its standard
@@ -22,26 +22,18 @@ import sys
 import threading
 import time
 
+import crew
 import delegations as delegations_mod
 
 SERVER_NAME = "remote_ai"
 TOOL_NAME = "ask_ai"
-TASK_TOOLS = (delegations_mod.DELEGATE, delegations_mod.STATUS, delegations_mod.CANCEL, delegations_mod.ANSWER)
+TASK_TOOLS = (delegations_mod.DELEGATE, delegations_mod.SEND, delegations_mod.STATUS, delegations_mod.CANCEL, delegations_mod.ANSWER)
 TOOL_NAMES = (TOOL_NAME,) + TASK_TOOLS
 MCP_FLAG = "--mcp"
 DEFAULT_TIMEOUT_SECONDS = 240
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 MAX_QUESTION_CHARS = 16000
 MAX_ANSWER_CHARS = 24000
-
-STRENGTHS = {
-    "codex": "擅长决策拍板、架构权衡、疑难排查与代码审查",
-    "claude": "擅长复杂实现、重构思路、文档撰写与深度交叉审查",
-    "agy": "擅长 UI 与前端设计、长上下文检索与交叉核验",
-    "opencode": "终端里的开源编码代理，擅长直接改代码、跑命令与多模型切换",
-    "qoder": "擅长任务拆解、多文件重构与按规范推进",
-    "cline": "擅长逐步执行与编辑器联动，适合小步验证的改动",
-    "pi": "轻量快速，适合小步修改、速查与交叉检查"}
 
 
 def socket_path(data_folder):
@@ -90,7 +82,9 @@ def step_of(tool, given):
         title = word("title").strip() or next((l.strip() for l in word("task").replace("\r\n", "\n").split("\n") if l.strip()), "")
         if len(title) > 60:
             title = title[:60] + "…"
-        return "派给 " + peers_label(word("tool")) + ("：" + title if title else ""), word("task")
+        return ("派给 " + peers_label(word("tool")) if word("tool") else "派出子任务") + ("：" + title if title else ""), word("task")
+    if tool == delegations_mod.SEND:
+        return "续派子任务 " + word("task_id"), word("message")
     if tool == delegations_mod.STATUS:
         return "查看子任务 " + word("task_id"), ""
     if tool == delegations_mod.CANCEL:
@@ -262,6 +256,11 @@ class Peers:
     def available_peers(self, caller_tool):
         return [tool for tool in self.available_tools() if tool != caller_tool]
 
+    def crew_of(self, seat):
+        """The tools a conversation may give work to: those of its team where it leads one, else those installed here."""
+        listed = self.delegations.available(seat["terminal"]) if self.delegations is not None else None
+        return self.available_tools() if listed is None else listed
+
     def can_delegate(self, seat):
         return self.delegations is not None and bool(seat.get("terminal")) and not seat.get("child") and bool(self.available_tools())
 
@@ -269,7 +268,7 @@ class Peers:
         """One line per tool for the lists the AI reads: its name, what it is good at, and how much is left."""
         lines = []
         for peer in tools:
-            strength = "，" + STRENGTHS[peer] if peer in STRENGTHS else ""
+            strength = "，" + crew.STRENGTHS[peer] if peer in crew.STRENGTHS else ""
             quota = ""
             try:
                 room = self.room(self.quota_of(peer))
@@ -281,7 +280,7 @@ class Peers:
         return lines
 
     def tool_definitions(self, seat):
-        tasks = self.task_tool_definitions(self.available_tools()) if self.can_delegate(seat) else []
+        tasks = self.task_tool_definitions(self.crew_of(seat)) if self.can_delegate(seat) else []
         peers = self.available_peers(seat["caller_tool"])
         if not peers:
             return tasks
@@ -309,22 +308,31 @@ class Peers:
         marks = lambda title, read_only, destructive: {"title": title, "readOnlyHint": read_only, "destructiveHint": destructive,
                                                        "idempotentHint": read_only, "openWorldHint": False}
         task_id = text("delegate_task 返回的 task_id")
-        about = ("派一位 AI 在这台电脑上独立完成一项子任务。它是一段新的对话，看不到你的对话历史，task 里要写清背景、范围、负责的文件和要交回的验收证据。"
+        many = lambda about: {"type": "array", "items": {"type": "string"}, "description": about}
+        about = ("派一位 AI 在这台电脑上独立完成一项子任务。它是一段新的对话，看不到你的对话历史，task 里要写清背景、范围和要交回的验收证据。"
                  "调用会立即返回 task_id，子任务在后台进行，完成后结果会作为一条消息自动送回这段对话：不要查询或等待，继续做其它事，没有其它事就结束本轮回答。\n"
+                 "选人：写 kind，由电脑端按专长和剩余额度选 AI，额度用尽时自动换人；用户点名或你确有理由时才写 tool。\n"
+                 "并行：互不依赖的工作同时派出，用 files 写明各自要改的文件，写了同样文件的会自动排队；要用到别的子任务结果的用 after 写它的 task_id，前者完成后自动开始并带上结果，不必等结果回来再派。\n"
+                 "续派：要补充、返工或接着做，用 task_send 交给原来的子任务，它记得之前的内容，不要另派新的。\n"
                  "适合：需要另一种工具的长处；几块互不依赖的工作要并行；需要独立的 Git 工作树（isolation=worktree，改动不进主目录）。\n"
-                 "不适合：简单的活自己做，不为分工而拆分；同一工具、同一模型的小活用你自带的子代理或自己做；审查意见里的小问题自己改。"
-                 "每次复审都派一个新的子任务，写明要点、已有发现和异议。用户明确要求“协作任务”时才用 start_collaboration。\n"
+                 "不适合：简单的活自己做，不为分工而拆分；同一工具、同一模型的小活用你自带的子代理或自己做；审查意见里的小问题自己改。\n"
                  "子任务的权限不超过本对话；本对话被停止或结束时，子任务一并停止。\n"
                  "可派的 AI：\n" + "\n".join(self.tool_lines(tools)))
         return [
             {"name": delegations_mod.DELEGATE, "description": about, "inputSchema": schema({
-                "tool": {"type": "string", "enum": list(tools), "description": "做这项子任务的 AI：" + " / ".join(tools)},
-                "task": text("完整的任务说明：背景与已定约束、成品与范围（负责哪些文件、不碰哪些）、接口约定、已有线索、要交回的验收证据"),
+                "tool": {"type": "string", "enum": list(tools), "description": "选填，点名由谁做：" + " / ".join(tools) + "；省略时按 kind 选"},
+                "kind": {"type": "string", "enum": list(crew.KINDS), "description": "工作类型：" + crew.kinds_line() + "。review 和 research 默认只读"},
+                "task": text("完整的任务说明：背景与已定约束、成品与范围、接口约定、已有线索、要交回的验收证据"),
+                "files": many("选填：它要改的文件或文件夹（相对项目目录）"),
+                "after": many("选填：要等哪些子任务完成（task_id），它们的结果会一并交给它"),
+                "read_only": {"type": "boolean", "description": "选填：只检查、不改文件"},
                 "title": text("卡片上显示的简短标题，不超过 20 字"),
-                "model": text("选填：该工具提供的模型名；省略用工具默认模型"),
                 "isolation": {"type": "string", "enum": list(delegations_mod.ISOLATIONS),
-                              "description": "shared（默认）：在本项目目录里工作；worktree：在新的独立 Git 工作树里工作，改动不进主目录"}}, ["tool", "task"]),
+                              "description": "shared（默认）：在本项目目录里工作；worktree：在新的独立 Git 工作树里工作，改动不进主目录"}}, ["task"]),
              "annotations": marks("派出子任务", False, False)},
+            {"name": delegations_mod.SEND, "description": "对你派出的一个子任务说话。还在做的会马上看到；已经结束的在原来的对话里接着做，做完再送回结果。用于补充要求、纠正方向、按审查意见返工。",
+             "inputSchema": schema({"task_id": task_id, "message": text("要补充或要它接着做的内容")}, ["task_id", "message"]),
+             "annotations": marks("续派子任务", False, False)},
             {"name": delegations_mod.STATUS, "description": "读取你派出的一个子任务的状态和结果。只在送回的消息说“用 task_status 读取”或用户问起时用；不要用来轮询进行中的子任务。",
              "inputSchema": schema({"task_id": task_id}, ["task_id"]), "annotations": marks("查看子任务", True, False)},
             {"name": delegations_mod.CANCEL, "description": "停止你派出的一个子任务：不再需要、要换人重做或用户要求少派时。已经结束的子任务保留结果。",
@@ -339,6 +347,7 @@ class Peers:
         args = args if isinstance(args, dict) else {}
         d, task_id = self.delegations, str(args.get("task_id") or "")
         back = (d.start(seat["terminal"], seat["caller_tool"], args) if name == delegations_mod.DELEGATE
+                else d.send(seat["terminal"], task_id, args.get("message")) if name == delegations_mod.SEND
                 else d.status(seat["terminal"], task_id) if name == delegations_mod.STATUS
                 else d.cancel(seat["terminal"], task_id, str(args.get("reason") or "")) if name == delegations_mod.CANCEL
                 else d.answer(seat["terminal"], task_id, str(args.get("answer") if args.get("answer") is not None else "")) if name == delegations_mod.ANSWER

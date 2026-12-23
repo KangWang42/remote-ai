@@ -1,6 +1,7 @@
 /* 协作任务: several AIs at one piece of work on this computer (agent-windows/Teams.cs, docs/PROTOCOL.md `/api/work`
-   "teams"). 写审: one writes, another reviews read-only (optionally discussing read-only first). 领队: one splits
-   the work by strengths and remaining quotas (optionally after a read-only discussion). 比稿: 2–3 AIs work in
+   "teams"). 写审: one writes, another reviews read-only (optionally discussing read-only first). 领队: one gives
+   pieces of the work to the AIs best placed for them; each piece is a conversation of its own, listed with how it
+   stands (`tasks` of the team), and its result goes back to the leader as it ends. 比稿: 2–3 AIs work in
    parallel inside isolated Git worktrees so the owner can compare diffs side by side and merge one. Each task opens
    as a chronological timeline with a persistent bottom composer to interject mid-run or continue after completion. */
 (() => {
@@ -10,6 +11,8 @@
   const TEAM = svg('<circle cx="8" cy="8.500" r="2.800"/><circle cx="16.500" cy="8.500" r="2.800"/><path d="M3.500 18.500c.6-3 2.400-4.500 4.500-4.500s3.900 1.500 4.500 4.500M12 18.500c.6-3 2.400-4.500 4.500-4.500s3.900 1.500 4.500 4.500"/>');
   const MODES = { review: '写审', lead: '分工协作', compare: '比稿' }, ROUNDS = [1, 2, 3, 5, 10];
   const STATES = { running: ['进行中', 'starting'], choose: ['待选方案', 'confirm'], paused: ['已暂停', 'confirm'], done: ['已完成', 'ended'], stopped: ['已停止', 'ended'], failed: ['没有开始', 'ended'] };
+  // in the record: what is no one's words
+  const META = ['目标', '结果', '切换', '成员', '验收'];
   const ROLES = { writer: '写手', reviewer: '审查', leader: '领队', user: '你' };
   const SHORT = { claude: 'CC', codex: 'CX', agy: 'AG', opencode: 'OC', qoder: 'QD', cline: 'CL', pi: 'PI', user: '你' };
   const TONE = { claude: 'n-cc', codex: 'n-cx', agy: 'n-ag', opencode: 'n-oc', qoder: 'n-qd', cline: 'n-cl', pi: 'n-pi', user: 'n-me' };
@@ -39,14 +42,7 @@
   const hasModels = () => page.has('teams-models');
   const hasRoster = () => page.has('teams-roster');
   const hasEffort = () => page.has('teams-effort');
-  const hasFlexRounds = () => page.has('teams-flex-rounds');
-  const roundsOf = team => (team && team.rounds === 0) ? 0 : (team && team.rounds) || 3;
-  const isFlexRounds = team => !!team && team.mode === 'lead' && team.rounds === 0;
-  const roundBadgeText = team => {
-    if (!team || (team._loading && team.rounds === undefined)) return '';
-    const round = team.round || 1;
-    return isFlexRounds(team) ? '第 ' + round + ' 轮 · 自由轮数' : '第 ' + round + ' / ' + roundsOf(team) + ' 轮';
-  };
+  const roundsOf = team => (team && team.rounds) || 3;
   // A computer names the tools that can be members (features `<tool>-team`); one that says
   // nothing about it offers the chat trio, matching earlier Windows versions.
   const able = () => {
@@ -55,16 +51,25 @@
     const flagged = (device.tools || []).filter(tool => feats.includes(tool + '-team'));
     return flagged.length ? flagged : ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi'].filter(tool => page.chatOk(tool));
   };
-  const PHASE_LABELS = new Map([['discuss', '讨论方案'], ['decision', '领队处理中'], ['verify', '领队验收']]);
+  const PHASE_LABELS = new Map([['discuss', '讨论方案'], ['members', '成员在做']]);
   const phaseLabel = phase => PHASE_LABELS.get(phase) || '';
-  const isUnverifiedStop = team => !!team && team.state === 'stopped' && team.mode === 'lead' && (team.phase === 'verify' || !!team.last);
   const stateInfo = team => {
     if (!team) return ['已结束', 'ended'];
     if (team.confirm) return ['等你确认', 'confirm'];
     const runningPhase = team.state === 'running' && phaseLabel(team.phase);
     if (runningPhase) return [runningPhase, 'busy'];
-    if (isUnverifiedStop(team)) return ['未完成', 'ended'];
     return STATES[team.state] || [team.state || '已结束', 'ended'];
+  };
+  // A piece of work the leader gave out stands in the detail as a member does; its number is its role.
+  const TASK_STATES = { queued: ['排队', 'pause'], running: ['进行中', 'busy'], waiting: ['等回答', 'ask'], completed: ['已完成', 'done'], failed: ['没做成', 'fail'], cancelled: ['已停止', 'hist'] };
+  const tasksOf = team => team && team.mode === 'lead' && Array.isArray(team.tasks) ? team.tasks : [];
+  const taskOf = (team, role) => tasksOf(team).find(t => t.task_id === role) || null;
+  const taskOpen = task => task.state === 'running' || task.state === 'waiting' || task.state === 'queued';
+  const taskTitle = task => String(task.title || '').split(' · ')[0] || '子任务';
+  const terminalOf = (team, role) => { const task = taskOf(team, role); return task ? task.terminal || '' : (team.members || {})[role] || ''; };
+  const sessionOf = (team, role) => {
+    const task = taskOf(team, role);
+    return task ? (task.session ? { id: task.session, tool: task.tool } : null) : (team.member_sessions || {})[role] || null;
   };
   const rosterOf = team => Array.isArray(team && team.roster)
     ? team.roster.filter(r => r && typeof r.role === 'string' && r.role && typeof r.tool === 'string' && r.tool)
@@ -87,7 +92,7 @@
   };
   const toolOf = (team, role) => {
     if (!role) return '';
-    const entry = rosterEntry(team, role);
+    const entry = taskOf(team, role) || rosterEntry(team, role);
     if (entry) return entry.tool;
     const ms = team && team.member_sessions && team.member_sessions[role];
     if (ms && ms.tool) return ms.tool;
@@ -97,20 +102,22 @@
     return role;
   };
   const modelOf = (team, role) => {
-    const entry = rosterEntry(team, role);
-    if (entry) return String(entry.model || '').trim();
+    const entry = taskOf(team, role) || rosterEntry(team, role);
+    if (entry) return String(entry.model || entry.default_model || '').trim();
     const tool = toolOf(team, role);
     return String((team && team.models && team.models[tool]) || '').trim();
   };
   const effortOf = (team, role) => {
-    const entry = rosterEntry(team, role);
+    const entry = taskOf(team, role) || rosterEntry(team, role);
     if (entry) return String(entry.effort || '').trim().toLowerCase();
     const tool = toolOf(team, role);
     return String((team && team.efforts && team.efforts[tool]) || '').trim().toLowerCase();
   };
   const roleName = (team, role) => {
     if (role === 'user') return '你';
-    if (role === '目标' || role === '结果' || role === '切换' || role === '验收') return role;
+    if (META.includes(role)) return role;
+    const task = taskOf(team, role);
+    if (task) return taskTitle(task);
     if (role.startsWith('discuss:')) {
       const inner = role.slice(8), tool = toolOf(team, role), title = roleTitle(inner);
       return '讨论 · ' + (title ? title + ' · ' : '') + (TOOLS[tool] || tool);
@@ -221,11 +228,11 @@
   }
   function plannedRoles(team) {
     if (!team) return [];
+    if (team.mode === 'lead') return ['leader'];
     const roster = rosterOf(team);
     if (roster.length) return roster.map(r => r.role);
     const list = team.tools || [];
     if (team.mode === 'review') return list.length >= 2 ? ['writer', 'reviewer'] : ['writer'];
-    if (team.mode === 'lead') return ['leader'].concat(list.slice(1));
     return list.slice();
   }
   function memberRolesOf(team) {
@@ -234,6 +241,9 @@
     plannedRoles(team).forEach(add);
     Object.keys((team && team.members) || {}).forEach(add);
     Object.keys((team && team.member_sessions) || {}).forEach(add);
+    // what is at work first, then what is over, the latest first
+    const given = tasksOf(team);
+    given.filter(taskOpen).concat(given.filter(t => !taskOpen(t)).reverse()).forEach(t => add(t.task_id));
     return out;
   }
 
@@ -314,7 +324,7 @@
       dir: projects.length === 1 ? projects[0] : '',
       writer: defaultWriter, reviewer: defaultReviewer, leader: defaultLeader,
       members: tools.filter(t => t !== defaultLeader),
-      autoRoster: restoredTool && typeof restored.autoRoster === 'boolean' ? restored.autoRoster : false,
+      autoRoster: restoredTool && typeof restored.autoRoster === 'boolean' ? restored.autoRoster : hasRoster(),
       leaderModel: '', leaderCustomModel: false,
       leaderEffort: '', leaderCustomEffort: false,
       rosterMembers: [{ tool: defaultMember1, model: '', effort: '', customModel: false, customEffort: false }]
@@ -324,7 +334,6 @@
       effortOverrides: {},
       moreOpen: false,
       rounds: 3,
-      lastFixedRounds: 3
     };
 
     const effectiveToolModel = tool => {
@@ -463,10 +472,7 @@
           el('b', { textContent: '领队' })),
         el('div', { className: 'team-slot-fields single' }, makeField('工具', leaderToolSel)),
         slotBadgeSummary(plan.leader, lm, le));
-      const leaderNote = plan.autoRoster
-        ? '领队统筹分工与验收，执行成员按任务动态创建（最多 3 个）；可在下方「更多」调整本次模型或思考深度'
-        : '默认沿用设置中的模型与思考深度；可在下方「更多」单次调整';
-      sections.push(kit.section('领队', kit.group(leaderSlot), leaderNote));
+      sections.push(kit.section('领队', kit.group(leaderSlot)));
 
       if (!plan.autoRoster) {
         const memberRows = plan.rosterMembers.map((slot, idx) => {
@@ -669,12 +675,11 @@
     }
     beginSheet = window.RemoteSheet.open({ title: '协作任务', build(p) {
       const modeHint = plan.mode === 'review' ? '一个写，另一个只读审查；审查意见交回去改，直到通过'
-        : plan.mode === 'lead' ? '一轮包含领队派工、执行成员完成并汇报、领队汇总验收；发现问题再进入下一轮'
+        : plan.mode === 'lead' ? '领队把工作交给合适的 AI，每做完一份就接着推进，最后由它检查收尾'
         : '2–3 个 AI 在独立 Git worktree 副本中并行完成，互不干扰，做完后并排对比改动、任选一个合并';
       const modeKeys = hasV2() && tools.length >= 2 ? Object.keys(MODES) : tools.length >= 2 ? ['review', 'lead'] : ['lead'];
       p.body.append(kit.section('方式', kit.seg(modeKeys.map(key => [key, MODES[key]]), plan.mode, value => {
         plan.mode = value;
-        if (plan.mode !== 'lead' && plan.rounds === 0) plan.rounds = plan.lastFixedRounds || 3;
         p.refresh();
       }, { label: '方式', full: true }), modeHint));
       const goal = kit.area({ id: 'team-goal', value: plan.goal, placeholder: '要完成什么', max: 4000, rows: 4, label: '目标' }, value => { plan.goal = value; });
@@ -691,10 +696,10 @@
         p.body.append(kit.section('审查', kit.chips(named, { chosen: plan.reviewer, label: '审查的 AI' }, value => { plan.reviewer = value; renderMore(); }), '审查的 AI 以只读方式运行'));
       } else if (plan.mode === 'lead') {
         if (hasRoster()) {
-          p.body.append(kit.section('组队方式', kit.seg([['manual', '手动选成员'], ['auto', '自动组队']], plan.autoRoster ? 'auto' : 'manual', value => {
+          p.body.append(kit.section('组队方式', kit.seg([['auto', '自动组队'], ['manual', '指定成员']], plan.autoRoster ? 'auto' : 'manual', value => {
             plan.autoRoster = value === 'auto';
             p.refresh();
-          }, { label: '组队方式', full: true }), plan.autoRoster ? '只需配置领队，执行成员由领队按任务按需创建' : '提前配置领队和 1–3 个执行成员'));
+          }, { label: '组队方式', full: true })));
           rosterBox = el('div', { className: 'team-roster-host' });
           p.body.append(rosterBox);
           renderRoster();
@@ -707,30 +712,8 @@
         rosterBox = null;
         p.body.append(kit.section('参与比稿的 AI', kit.chips(named, { chosen: plan.compareTools, multi: true, label: '比稿 AI' }, value => { plan.compareTools = value; renderMore(); }), '至少选 2 个不同 AI；要求项目目录是已有提交的 Git 仓库'));
       }
-      if (plan.mode !== 'compare') {
-        const flexAllowed = plan.mode === 'lead' && hasFlexRounds();
-        if (!flexAllowed && plan.rounds === 0) plan.rounds = plan.lastFixedRounds || 3;
-        const roundChoices = (flexAllowed ? [[0, '自由轮数']] : []).concat(ROUNDS.map(n => [n, n + ' 轮']));
-        const roundNoteText = () => {
-          if (plan.mode !== 'lead') return '';
-          if (!hasFlexRounds()) return '当前电脑端或中转版本较旧，不支持「自由轮数」，更新电脑端与中转后可用';
-          return plan.rounds === 0
-            ? '由领队按每轮进展与验收结果自主决定何时结束（最多 20 轮），达标即止'
-            : '达到设定轮数仍未通过验收时会暂停，点「继续」可追加轮次；也可选择「自由轮数」';
-        };
-        const roundNoteEl = roundNoteText() ? el('p', { id: 'team-rounds-note', className: 'rs-note', textContent: roundNoteText() }) : null;
-        const roundSeg = kit.seg(roundChoices, plan.rounds, value => {
-          plan.rounds = value;
-          if (value > 0) plan.lastFixedRounds = value;
-          if (roundNoteEl) roundNoteEl.textContent = roundNoteText();
-        }, { label: '轮数', full: !flexAllowed });
-        if (flexAllowed) roundSeg.classList.add('team-rounds-grid');
-        Array.from(roundSeg.querySelectorAll('button')).forEach((btn, idx) => {
-          const val = roundChoices[idx][0];
-          btn.dataset.rounds = String(val);
-          if (val === 0) btn.id = 'team-round-flex';
-        });
-        p.body.append(kit.section('最多几轮', roundNoteEl ? [roundSeg, roundNoteEl] : roundSeg));
+      if (plan.mode === 'review') {
+        p.body.append(kit.section('最多几轮', kit.seg(ROUNDS.map(n => [n, n + ' 轮']), plan.rounds, value => { plan.rounds = value; }, { label: '轮数', full: true })));
       }
       moreHost = el('div', { className: 'team-more-host' });
       p.body.append(moreHost);
@@ -741,9 +724,6 @@
         if (!plan.dir) throw new Error('请选择项目');
         const trimmedRules = plan.rules.trim();
         keepRules(trimmedRules);
-        const submitRounds = plan.mode === 'compare' ? 1
-          : (plan.mode === 'lead' && hasFlexRounds() && plan.rounds === 0) ? 0
-          : (plan.rounds || plan.lastFixedRounds || 3);
         let item;
         if (plan.mode === 'lead' && hasRoster()) {
           const leaderModel = effectiveLeaderModel();
@@ -762,7 +742,7 @@
             });
           }
           keepLeader({ tool: plan.leader, autoRoster: plan.autoRoster });
-          item = { id: plan.id, mode: 'lead', dir: plan.dir, goal: plan.goal.trim(), tools: roster.map(r => r.tool), roster, rounds: submitRounds };
+          item = { id: plan.id, mode: 'lead', dir: plan.dir, goal: plan.goal.trim(), tools: roster.map(r => r.tool), roster };
           if (plan.autoRoster) item.auto_roster = true;
           if (plan.discuss && !plan.autoRoster) item.discuss = true;
         } else {
@@ -771,7 +751,8 @@
             : plan.compareTools.slice(0, 3);
           if (plan.mode === 'lead' && chosen.length < 2) throw new Error('请至少选一个执行成员');
           if (plan.mode === 'compare' && chosen.length < 2) throw new Error('并行比稿请至少选 2 个 AI');
-          item = { id: plan.id, mode: plan.mode, dir: plan.dir, goal: plan.goal.trim(), tools: chosen, rounds: submitRounds };
+          item = { id: plan.id, mode: plan.mode, dir: plan.dir, goal: plan.goal.trim(), tools: chosen };
+          if (plan.mode === 'review') item.rounds = plan.rounds;
           if (hasModels()) {
             const chosenModels = {};
             const chosenEfforts = {};
@@ -820,10 +801,10 @@
     }
 
     function inspectMember(team, role, terminals) {
-      const tid = (team.members || {})[role] || '';
+      const task = taskOf(team, role), tid = terminalOf(team, role);
       const t = tid ? terminals.find(one => one.id === tid) : null;
       const liveTerm = t && page.running(t) ? t : null;
-      const ms = (team.member_sessions || {})[role] || null;
+      const ms = sessionOf(team, role);
       const tool = toolOf(team, role);
       const sessionRef = (ms && ms.id) ? { id: ms.id, tool: ms.tool || tool }
         : (t && t.session ? { id: t.session, tool: t.tool || tool } : null);
@@ -831,20 +812,19 @@
       const isPaused = team.state === 'paused';
       const isEnded = team.state === 'done' || team.state === 'stopped' || team.state === 'failed';
       const awaited = (team.awaited || []).includes(role);
-      const active = isRunning && awaited;
+      const active = task ? task.state === 'running' : isRunning && awaited;
       const waitingResume = isPaused && awaited;
-      const asking = !!liveTerm && (page.phaseOf(liveTerm) === 'confirm' || !!liveTerm.ask);
-      const askText = liveTerm ? (liveTerm.ask || (liveTerm.asks || []).join('\n') || (asking ? '需要你确认后才能继续' : '')) : '';
-      const rawFailed = !!(team.failed && (team.failed[role] || team.failed[tool]));
+      const asking = !!liveTerm && (page.phaseOf(liveTerm) === 'confirm' || !!liveTerm.ask) || !!task && task.state === 'waiting';
+      const askText = task && task.question ? task.question : liveTerm ? (liveTerm.ask || (liveTerm.asks || []).join('\n') || (asking ? '需要你确认后才能继续' : '')) : '';
+      const rawFailed = !task && !!(team.failed && (team.failed[role] || team.failed[tool]));
       const failed = rawFailed && !active;
       const canOpen = !!liveTerm || !!sessionRef || !!t;
       const route = liveTerm ? 'live' : sessionRef ? 'history' : t ? 'terminal' : 'none';
       let statusText = '待开始', statusTone = 'idle';
       if (asking) { statusText = '等你确认'; statusTone = 'ask'; }
+      else if (task) [statusText, statusTone] = TASK_STATES[task.state] || TASK_STATES.cancelled;
       else if (active) {
         statusText = team.phase === 'discuss' ? '讨论中' : '进行中';
-        if (role === 'leader' && team.phase === 'verify') statusText = '验收中';
-        if (role === 'leader' && team.phase === 'decision') statusText = phaseLabel(team.phase);
         statusTone = 'busy';
       }
       else if (failed) { statusText = '已中断'; statusTone = 'fail'; }
@@ -853,13 +833,14 @@
       else if (sessionRef) { statusText = '查看历史'; statusTone = 'hist'; }
       else if (t) { statusText = '已结束'; statusTone = 'hist'; }
       else if (isEnded) { statusText = '未参与'; statusTone = 'idle'; }
-      return { role, tid, t, liveTerm, ms, sessionRef, tool, active, waitingResume, asking, askText, failed, canOpen, route, statusText, statusTone };
+      const said = task ? task.note || task.error || task.said || '' : '';
+      return { role, task, said, tid, t, liveTerm, ms, sessionRef, tool, active, waitingResume, asking, askText, failed, canOpen, route, statusText, statusTone };
     }
 
     const terminalSig = t => {
       const terminals = (page.data && page.data.terminals) || [];
       return memberRolesOf(t).map(role => {
-        const tid = (t.members || {})[role] || '';
+        const tid = terminalOf(t, role);
         const term = tid ? terminals.find(one => one.id === tid) : null;
         return term ? [role, term.id, term.state, term.phase || '', term.status || '', term.form || '', term.session || '', term.ask || '', (term.asks || []).length] : [role, tid, ''];
       });
@@ -870,7 +851,7 @@
       return [log.length, first ? first.at : 0, tail ? tail.at : 0, tail ? tail.who : '', tail ? (tail.text || '').length : 0];
     };
     const keyOf = t => JSON.stringify([
-      t.state, t.phase, !!t.last, t.round, t.rounds, t.note, t.picked, t.tools,
+      t.state, t.phase, t.tasks || null, t.round, t.rounds, t.note, t.picked, t.tools,
       t.models || null, t.efforts || null, t.roster || null, !!t.auto_roster,
       t.awaited, t.members, t.member_sessions || null, t.failed, t.confirm || null,
       t._loading || false, t._error || '',
@@ -943,7 +924,7 @@
       if (team.confirm) return [label, tone];
       if (team.state === 'running' || team.state === 'paused') return [label, 'busy'];
       if (team.state === 'done') return [label, 'good'];
-      if (team.state === 'failed' || isUnverifiedStop(team)) return [label, 'confirm'];
+      if (team.state === 'failed') return [label, 'confirm'];
       return [label, tone];
     }
 
@@ -960,42 +941,8 @@
           el('div', { className: 'team-round-meta' }, el('span', { className: 'team-round-tag', textContent: roundTag })),
           list);
       };
-      const round = team.round || 1, flex = isFlexRounds(team), rounds = roundsOf(team);
-      const finalRound = !!team.last || (!flex && round >= rounds);
+      const round = team.round || 1, rounds = roundsOf(team);
       const awaited = team.awaited || [];
-      if (team.mode === 'lead') {
-        const hasDiscuss = !!team.discuss || team.phase === 'discuss';
-        let discussState = '', assignState = '', workState = '', decisionState = '', verifyState = '';
-        if (team.state === 'done') {
-          discussState = assignState = workState = verifyState = 'done';
-        } else if (team.phase === 'discuss') {
-          discussState = team.state === 'running' ? 'active' : 'pause';
-        } else if (team.phase === 'decision') {
-          discussState = assignState = workState = 'done';
-          decisionState = team.state === 'running' ? 'active' : team.state === 'paused' ? 'pause' : '';
-        } else if (isUnverifiedStop(team)) {
-          discussState = assignState = workState = 'done'; verifyState = 'fail';
-        } else if (team.phase === 'verify') {
-          discussState = assignState = workState = 'done'; verifyState = team.state === 'running' ? 'active' : team.state === 'paused' ? 'pause' : '';
-        } else if (team.state === 'running') {
-          discussState = 'done';
-          if (awaited.some(r => r !== 'leader')) { assignState = 'done'; workState = 'active'; }
-          else { assignState = 'active'; }
-        } else if (team.state === 'paused') {
-          discussState = 'done';
-          if (awaited.some(r => r !== 'leader')) { assignState = 'done'; workState = 'pause'; }
-          else { assignState = 'pause'; }
-        } else if (awaited.some(r => r !== 'leader')) {
-          discussState = assignState = 'done';
-        }
-        const roundTag = (flex ? '第 ' + round + ' 轮 · 自由轮数' : '第 ' + round + ' / ' + rounds + ' 轮') + (finalRound ? ' · 末轮' : '');
-        const stages = [];
-        if (hasDiscuss) stages.push([phaseLabel('discuss'), discussState]);
-        stages.push(['领队派工', assignState], ['成员执行', workState]);
-        if (decisionState) stages.push([phaseLabel('decision'), decisionState]);
-        stages.push([verifyState === 'fail' ? '验收未通过' : phaseLabel('verify'), verifyState]);
-        return renderTrack(roundTag, stages, '本轮进度');
-      }
       if (team.mode === 'review') {
         const hasDiscuss = !!team.discuss || team.phase === 'discuss';
         let discussState = '', writeState = '', reviewState = '', passState = '';
@@ -1088,12 +1035,8 @@
       const heroParts = [kit.who({ icon: 'spark', tint: 'agy', title: team.goal || '协作任务', line: who(team) })];
       const stageBar = buildStageSteps(team);
       if (stageBar) heroParts.push(stageBar);
-      if (team.state === 'running' && team.phase === 'verify') {
-        const banner = kit.summary(team.note || '正在核对执行成员改动与结果', '', 'spark');
-        banner.classList.add('team-verify');
-        heroParts.push(banner);
-      } else if (team.state !== 'paused' && team.note) {
-        heroParts.push(kit.summary(team.note, team.state === 'failed' || isUnverifiedStop(team) ? 'bad' : '', team.state === 'done' ? 'tick' : 'clock'));
+      if (team.state !== 'paused' && team.note) {
+        heroParts.push(kit.summary(team.note, team.state === 'failed' ? 'bad' : '', team.state === 'done' ? 'tick' : 'clock'));
       }
       overviewParts.push(el('section', { className: 'team-hero', ariaLabel: '阶段与任务概览' }, ...heroParts));
 
@@ -1114,15 +1057,6 @@
       }
 
       const roster = rosterOf(team);
-      if (team.auto_roster) {
-        const assigned = roster.filter(r => r.role !== 'leader').length;
-        overviewParts.push(el('p', {
-          className: 'team-roster-meta', id: 'team-auto-roster-status',
-          textContent: assigned ? '自动组队 · 已创建 ' + assigned + ' 个执行成员（同账号共用额度）'
-            : team.state === 'running' ? '自动组队 · 领队正在按任务创建执行成员…' : '自动组队 · 尚未创建执行成员'
-        }));
-      }
-
       const showModels = hasModels() || !!(team.models && Object.keys(team.models).length) || roster.some(r => r.model);
       const showEfforts = hasEffort() || !!(team.efforts && Object.keys(team.efforts).length) || roster.some(r => r.effort);
       if (memberInfos.length) {
@@ -1132,11 +1066,14 @@
           : liveCount ? liveCount + ' 个进行中对话 · 点击查看'
           : histCount ? histCount + ' 个历史对话可查看'
           : '等待成员开始';
+        const given = tasksOf(team), going = given.filter(taskOpen).length, ended = given.filter(t => t.state === 'completed').length;
+        const workHint = [going ? going + ' 项在做' : '', ended ? ended + ' 项已完成' : ''].filter(Boolean).join(' · ');
         const chips = memberInfos.map(info => {
           const modelId = modelOf(team, info.role);
           const effortId = effortOf(team, info.role);
           const showRoleEffort = !!effortId || (info.role === 'leader' && team.mode === 'lead' && showEfforts);
           const tags = [];
+          if (info.task) tags.push(el('span', { textContent: TOOLS[info.tool] || info.tool }));
           if (showModels) tags.push(el('span', { className: 'model', textContent: modelLabel(info.tool, modelId) }));
           if (showRoleEffort) tags.push(el('span', { className: 'effort', textContent: effortTag(effortId) }));
           return el('button', {
@@ -1150,15 +1087,16 @@
             el('span', { className: 'dot ' + toneOf(info.tool), textContent: SHORT[info.tool] || 'AI' }),
             el('span', { className: 'member-main' },
               el('span', { className: 'name', textContent: roleName(team, info.role) }),
-              tags.length ? el('span', { className: 'member-tags' }, ...tags) : ''),
+              tags.length ? el('span', { className: 'member-tags' }, ...tags) : '',
+              info.said ? el('span', { className: 'member-said', textContent: info.said }) : ''),
             el('span', { className: 'member-tail' },
               el('small', { className: 'status-tag ' + info.statusTone, textContent: info.statusText }),
               info.canOpen ? el('span', { className: 'member-chev', ariaHidden: 'true', html: page.ICON.chev }) : ''));
         });
         overviewParts.push(el('section', { className: 'team-members-wrap', ariaLabel: '成员状态' },
           el('div', { className: 'team-subhead' },
-            el('h3', { textContent: '协作成员' }),
-            el('span', { textContent: memberHint })),
+            el('h3', { textContent: given.length ? '分工' : '协作成员' }),
+            el('span', { textContent: given.length ? workHint : memberHint })),
           el('div', { className: 'team-members', ariaLabel: '协作成员对话' }, ...chips)));
       }
 
@@ -1244,50 +1182,22 @@
       lastLogTail = tailSig;
 
       const memberByRole = new Map(memberInfos.map(info => [info.role, info]));
-      const parseAssignments = text => {
-        const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
-        const prose = [], assigns = [];
-        const headRe = /^[\s>*\-_`]*ASSIGN[*_`]*[ \t]+[*_`]*(claude|codex|agy|member-[123])(?:[ \t]+(claude|codex|agy))?[*_`]*[ \t]*[:：][ \t]*(.+)$/i;
-        let current = null;
-        for (const line of lines) {
-          const m = headRe.exec(line);
-          if (m) {
-            current = { role: m[1].toLowerCase(), tool: (m[2] || '').toLowerCase(), lines: [m[3].trim()] };
-            assigns.push(current);
-          } else if (current && /^[\s>*\-_`]*(DONE|VERIFIED)[*_`]*\s*[:：]/i.test(line)) {
-            current = null;
-            prose.push(line);
-          } else if (current) {
-            current.lines.push(line);
-          } else {
-            prose.push(line);
-          }
-        }
-        return {
-          prose: prose.join('\n').trim(),
-          assigns: assigns.map(a => ({ role: a.role, tool: a.tool, body: a.lines.join('\n').trim() }))
-        };
-      };
       const isSystemPulse = step => {
         const t = String(step.text || '').trim();
-        return (t.startsWith('开始：') || t.startsWith('收到：')) && step.who !== 'user' && step.who !== '目标' && step.who !== '结果' && step.who !== '切换' && step.who !== '验收';
+        return (t.startsWith('开始：') || t.startsWith('收到：')) && step.who !== 'user' && !META.includes(step.who);
       };
-      const classifyStep = (step, parsed) => {
+      const classifyStep = step => {
         if (step.who === '目标') return { kind: 'goal', tag: '协作目标', stage: '任务起点' };
         if (step.who === '切换') return { kind: 'switch', tag: '流程切换', stage: '' };
-        if (step.who === '验收') return { kind: 'verify', tag: '验收依据', stage: '领队验收' };
-        if (step.who === '结果') return { kind: 'outcome', tag: '最终结论', stage: '协作完成' };
+        if (step.who === '成员') return { kind: 'switch', tag: '分工进展', stage: '' };
+        if (step.who === '结果') return { kind: 'outcome', tag: '最终结论', stage: team.mode === 'lead' ? '' : '协作完成' };
         if (step.who === 'user') return { kind: 'mine', tag: '你的补充', stage: '' };
         if (isSystemPulse(step)) {
           const isRecv = String(step.text || '').trim().startsWith('收到：');
           return { kind: 'event', tag: isRecv ? '收到指令' : '已派发任务', stage: '' };
         }
         if (step.who.startsWith('discuss:')) return { kind: 'discuss', tag: '方案讨论', stage: '方案讨论' };
-        if (step.who === 'leader') {
-          if (/^[\s>*\-_`]*(VERIFIED|DONE)[*_`]*\s*[:：]/im.test(step.text || '')) return { kind: 'verify', tag: '验收结论', stage: '领队验收' };
-          if (parsed.assigns.length) return { kind: 'dispatch', tag: '领队派工', stage: '分工派发' };
-          return { kind: 'lead', tag: '领队回复', stage: '' };
-        }
+        if (step.who === 'leader') return { kind: 'lead', tag: '领队回复', stage: '' };
         if (step.who === 'writer') return { kind: 'work', tag: '写手交付', stage: '写手实现' };
         if (step.who === 'reviewer') return { kind: 'review', tag: '审阅意见', stage: '只读审查' };
         if (team.mode === 'compare') return { kind: 'work', tag: '候选方案', stage: '独立实现' };
@@ -1319,19 +1229,18 @@
         let roundSeen = 0, lastStage = '';
         const nextNodes = [];
         for (const step of log) {
-          const isUser = step.who === 'user', isMeta = step.who === '目标' || step.who === '结果' || step.who === '切换' || step.who === '验收';
+          const isUser = step.who === 'user', isMeta = META.includes(step.who);
           const tool = isUser ? 'user' : isMeta ? '' : toolOf(team, step.who);
           const baseKey = step.at + ':' + step.who;
           const seq = occ.get(baseKey) || 0;
           occ.set(baseKey, seq + 1);
           const key = baseKey + ':' + seq;
-          const parsed = step.who === 'leader' ? parseAssignments(step.text) : { prose: step.text || '', assigns: [] };
-          const meta = classifyStep(step, parsed);
+          const meta = classifyStep(step);
           if (flowMode === 'key' && meta.kind === 'event') continue;
 
           // Infer round heading when a new dispatch/write cycle begins
           let stageBanner = '';
-          if (meta.kind === 'dispatch' || (meta.kind === 'work' && step.who === 'writer')) {
+          if (meta.kind === 'work' && step.who === 'writer') {
             roundSeen++;
             stageBanner = '第 ' + roundSeen + ' 轮 · ' + meta.stage;
           } else if (meta.stage && meta.stage !== lastStage && meta.kind !== 'goal') {
@@ -1339,7 +1248,7 @@
           }
           if (meta.stage) lastStage = meta.stage;
 
-          const { text: bodyText, names: shotNames } = RemoteAttach.split(meta.kind === 'dispatch' ? parsed.prose : (step.text || ''));
+          const { text: bodyText, names: shotNames } = RemoteAttach.split(step.text || '');
           const compactEvent = meta.kind === 'event';
           const long = !compactEvent && (bodyText.length > 420 || bodyText.split('\n').length > 10);
           const open = compactEvent ? expanded.has(key) : (!long || expanded.has(key));
@@ -1396,18 +1305,6 @@
               : el('p', { className: 'body' + (open ? '' : ' clamp'), textContent: bodyText }));
           }
           if (shotNames.length) contentNodes.push(RemoteAttach.shots(shotNames, { dir: team.dir, from: 'terminal' }));
-          if (parsed.assigns.length) {
-            contentNodes.push(el('div', { className: 'team-assign-list' }, ...parsed.assigns.map(item => {
-              const targetTool = item.tool || toolOf(team, item.role);
-              const targetTitle = roleTitle(item.role) ? roleTitle(item.role) + (targetTool ? ' · ' + (TOOLS[targetTool] || targetTool) : '') : (TOOLS[targetTool] || item.role);
-              return el('div', { className: 'team-assign-card' },
-                el('div', { className: 'team-assign-head' },
-                  el('span', { className: 'badge ' + toneOf(targetTool), textContent: SHORT[targetTool] || 'AI' }),
-                  el('b', { textContent: targetTitle }),
-                  el('span', { className: 'action-tag kind-dispatch', textContent: '分派任务' })),
-                useMarkdown ? renderRichBody(item.body, 'team-assign-body') : el('p', { className: 'team-assign-body', textContent: item.body }));
-            })));
-          }
           if (long) {
             contentNodes.push(el('button', {
               type: 'button', className: 'more-btn', textContent: open ? '收起' : '展开全文',
@@ -1472,16 +1369,15 @@
 
     // 换 AI 接手: a page of the detail's sheet, reached from its menu (it takes the menu's place, so it goes back to the detail)
     function swapPage() {
-      const team = currentTeam, tools = able(), roster = rosterOf(team);
+      const team = currentTeam, tools = able();
       const isRosterLead = isRosterLeadOf(team);
-      const roleChoices = team.mode === 'lead' && roster.length
-        ? roster.map(r => [r.role, roleName(team, r.role)])
-        : team.mode === 'review'
-        ? [['writer', '写手 · ' + (TOOLS[team.tools[0]] || team.tools[0])], ['reviewer', '审查 · ' + (TOOLS[team.tools[1]] || team.tools[1])]]
-        : [['leader', '领队 · ' + (TOOLS[team.tools[0]] || team.tools[0])]].concat(team.tools.slice(1).map(t => [t, '执行成员 · ' + (TOOLS[t] || t)]));
+      const roleChoices = team.mode === 'lead'
+        ? [['leader', '领队 · ' + (TOOLS[toolOf(team, 'leader')] || toolOf(team, 'leader'))]].concat(tasksOf(team).filter(t => t.state !== 'completed').map(t => [t.task_id, taskTitle(t) + ' · ' + (TOOLS[t.tool] || t.tool)]))
+        : [['writer', '写手 · ' + (TOOLS[team.tools[0]] || team.tools[0])], ['reviewer', '审查 · ' + (TOOLS[team.tools[1]] || team.tools[1])]];
       const currentOf = r => toolOf(team, r);
       const failedAwaited = (team.awaited || []).find(r => team.failed && (team.failed[r] || team.failed[currentOf(r)]));
-      const initialRole = failedAwaited || ((team.awaited || []).find(r => roleChoices.some(([k]) => k === r))) || roleChoices[0][0];
+      const stuck = tasksOf(team).filter(t => t.state !== 'completed').sort((a, b) => taskOpen(a) - taskOpen(b))[0];
+      const initialRole = failedAwaited || (stuck && !(team.awaited || []).includes('leader') && stuck.task_id) || ((team.awaited || []).find(r => roleChoices.some(([k]) => k === r))) || roleChoices[0][0];
       const initialTool = tools.find(t => t !== currentOf(initialRole)) || tools[0];
       const keptModels = Object.assign({}, team.models || {});
       const modelForChoice = (role, tool) => tool === currentOf(role) ? modelOf(team, role) : (keptModels[tool] || '');
@@ -1540,7 +1436,7 @@
       }
       return { title: '换 AI 接手', build(p) {
         if (menuButton) menuButton.hidden = true;
-        p.body.append(kit.section('要替换或转交的角色', kit.chips(roleChoices, { chosen: state.role, label: '替换角色' }, val => {
+        p.body.append(kit.section(team.mode === 'lead' ? '要转交的工作' : '要替换的角色', kit.chips(roleChoices, { chosen: state.role, label: '替换角色' }, val => {
           state.role = val;
           if (!isRosterLead && state.tool === currentOf(val)) {
             state.tool = tools.find(t => t !== currentOf(val)) || tools[0];
@@ -1586,15 +1482,16 @@
 
     // 重启成员: a member's tool started anew on the same conversation (after its account changed or its quota came
     // back), with the model and effort it goes on with; the task goes on where it waited for it
+    const restartable = team => memberRolesOf(team).filter(role => !taskOf(team, role) && (terminalOf(team, role) || sessionOf(team, role)));
     const canRestart = team => hasV2() && team.mode !== 'compare' && (team.state === 'running' || team.state === 'paused')
-      && memberRolesOf(team).some(role => (team.members || {})[role] || (team.member_sessions || {})[role]);
+      && restartable(team).length > 0;
     function restartPage() {
       const team = currentTeam;
-      const roles = memberRolesOf(team).filter(role => (team.members || {})[role] || (team.member_sessions || {})[role]);
+      const roles = restartable(team);
       const failedOrAwaited = (team.awaited || []).find(r => roles.includes(r));
       const state = { role: failedOrAwaited || roles[0], model: null, effort: '' };
       const label = role => roleName(team, role);
-      return { title: '重启成员', build(p) {
+      return { title: team.mode === 'lead' ? '重启领队' : '重启成员', build(p) {
         if (menuButton) menuButton.hidden = true;
         const tool = toolOf(team, state.role);
         p.body.append(kit.section('成员', kit.chips(roles.map(role => [role, label(role)]), { chosen: state.role, label: '重启的成员' }, value => {
@@ -1629,15 +1526,8 @@
     // whom a message goes to, named short for the composer's one line (the member cards name each in full)
     function targetOptions(team) {
       const first = ['', team.mode === 'compare' ? '全部候选' : '自动分配'];
-      const roster = rosterOf(team);
-      if (team.mode === 'lead' && roster.length) {
-        return [first].concat(roster.map(r => [r.role, roleTitle(r.role).replace('执行成员', '成员') || TOOLS[r.tool] || r.tool]));
-      }
-      return [first].concat(
-        (team.mode === 'review' ? [['writer', '写手'], ['reviewer', '审查']]
-          : team.mode === 'lead' ? [['leader', '领队']].concat((team.tools || []).slice(1).map(t => [t, TOOLS[t] || t]))
-          : (team.tools || []).map(t => [t, TOOLS[t] || t]))
-      );
+      if (team.mode === 'lead') return [['', '领队']].concat(tasksOf(team).filter(taskOpen).map(t => [t.task_id, taskTitle(t).slice(0, 12)]));
+      return [first].concat(team.mode === 'review' ? [['writer', '写手'], ['reviewer', '审查']] : (team.tools || []).map(t => [t, TOOLS[t] || t]));
     }
 
     // What is done to the task as a whole, refreshed from the computer afterwards.
@@ -1665,7 +1555,7 @@
         const badge = badgeInfo(team, asks);
         p.body.append(kit.who({ icon: 'spark', tint: 'agy', title: team.goal || '协作任务', line: (MODES[team.mode] || '协作') + (team.dir ? ' · ' + team.dir : '') + ' · ' + badge[0], state: TONE_DOT[badge[1]] || '' }));
         const rows = [];
-        if (canRestart(team)) rows.push(kit.row({ id: 'team-restart', icon: 'refresh', tint: 'muted', label: '重启成员', go: () => p.sheet.replace(restartPage()) }));
+        if (canRestart(team)) rows.push(kit.row({ id: 'team-restart', icon: 'refresh', tint: 'muted', label: team.mode === 'lead' ? '重启领队' : '重启成员', go: () => p.sheet.replace(restartPage()) }));
         if (canSwap(team)) rows.push(kit.row({ id: 'team-swap', icon: 'hand', tint: 'muted', label: '换 AI 接手', go: () => p.sheet.replace(swapPage()) }));
         if (team.state === 'running') rows.push(kit.row({ id: 'team-stop', icon: 'stop', tint: 'muted', label: '停止', act: () => { p.sheet.goBack(); act('team_stop', { state: 'stopped' }, '已停止'); } }));
         if (rows.length) p.body.append(kit.group(...rows));
@@ -1919,12 +1809,17 @@
   }
 
   // ---- on 协作: its card for each, and one to begin another
+  function cardProgress(team) {
+    const given = tasksOf(team);
+    if (given.length) return el('span', { textContent: given.filter(t => t.state === 'completed').length + ' / ' + given.length + ' 项' });
+    return team.mode === 'review' ? el('span', { textContent: '第 ' + (team.round || 1) + ' / ' + roundsOf(team) + ' 轮' }) : '';
+  }
   function card(team) {
     const state = stateInfo(team);
     const meta = el('span', { className: 'meta' },
       el('span', { className: 'pill ' + state[1], textContent: state[0] }),
       el('span', { textContent: (MODES[team.mode] || team.mode) + (team.auto_roster ? ' · 自组' : '') + (team.discuss ? ' · 先议' : '') + ' · ' + who(team) }),
-      team.mode === 'compare' ? '' : el('span', { textContent: roundBadgeText(team) }));
+      cardProgress(team));
     return el('li', { className: 'card rule' + (team.state === 'running' || team.state === 'paused' || team.state === 'choose' ? '' : ' off') }, el('button', { type: 'button', className: 'open', onclick: () => show(team) },
       el('span', { className: 'tool plain', html: TEAM }),
       el('span', { className: 'text' }, el('b', { textContent: team.goal }), meta, team.note ? el('span', { className: 'peek', textContent: team.note }) : ''),

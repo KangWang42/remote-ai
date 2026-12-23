@@ -712,7 +712,14 @@ final class AppPages {
             String mode = "lead".equals(rawMode) ? "分工协作" : "compare".equals(rawMode) ? "比稿" : "写审";
             String kind = AggregateSessions.teamKind(item.optString("state", "failed"), item.optString("phase"), item.optBoolean("confirm"));
             String state = AggregateSessions.label(kind);
-            String desc = state + " · " + mode + ("compare".equals(rawMode) ? "" : " · 第 " + item.optInt("round", 1) + " / " + item.optInt("rounds", 3) + " 轮");
+            String desc = state + " · " + mode;
+            JSONArray pieces = item.optJSONArray("tasks");
+            if ("review".equals(rawMode)) desc += " · 第 " + item.optInt("round", 1) + " / " + item.optInt("rounds", 3) + " 轮";
+            else if (pieces != null && pieces.length() > 0) {
+                int done = 0;
+                for (int n = 0; n < pieces.length(); n++) if ("completed".equals(pieces.optJSONObject(n) == null ? "" : pieces.optJSONObject(n).optString("state"))) done++;
+                desc += " · " + done + " / " + pieces.length() + " 项";
+            }
             String note = item.optString("note");
             if (!note.isEmpty()) desc += " · " + note;
             int color = "confirm".equals(kind) ? kit.BAD : "team-verify".equals(kind) || "team-paused".equals(kind) || "team-choose".equals(kind)

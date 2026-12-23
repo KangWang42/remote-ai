@@ -388,7 +388,7 @@ def main():
             press("#promote-go", "confirm promote")
             until("location.search.includes('do=team&item=')", "navigates to the promoted collaboration task", 20)
             promoted_ops = [op for op in computer.seen if op["action"] == "work_team_start"]
-            assert len(promoted_ops) == 1 and promoted_ops[0]["item"]["from_terminal"] == restarted and promoted_ops[0]["item"]["goal"] == "修复结算页金额小数问题" and promoted_ops[0]["item"]["mode"] == "lead" and promoted_ops[0]["item"]["auto_roster"] is True and promoted_ops[0]["item"]["rounds"] == 0, promoted_ops
+            assert len(promoted_ops) == 1 and promoted_ops[0]["item"]["from_terminal"] == restarted and promoted_ops[0]["item"]["goal"] == "修复结算页金额小数问题" and promoted_ops[0]["item"]["mode"] == "lead" and promoted_ops[0]["item"]["auto_roster"] is True, promoted_ops
             ask("Page.navigate", url=base + "chat/?id=" + restarted)
             until("document.getElementById('team-bar') && !document.getElementById('team-bar').hidden", "promoted chat shows live collaboration banner")
             press("#menu", "menu after promotion")

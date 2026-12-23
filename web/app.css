@@ -572,7 +572,6 @@ html[data-theme="dark"] #chains .card.rule .tool { background: #261d4a; color: #
 .team-slot-select { width: 100%; max-width: none; min-width: 0; min-height: 36px; padding: 0 10px; border: 0; border-radius: 10px; background: color-mix(in srgb, var(--raised) 80%, var(--bg)); color: var(--ink); font: inherit; font-size: .84rem; text-overflow: ellipsis; }
 .team-slot-select:disabled { opacity: .62; cursor: not-allowed; }
 .team-roster-add { width: 100%; min-height: 40px; padding: 0 14px; border: 1px dashed var(--card-border, var(--line)); border-radius: 14px; background: var(--panel); color: var(--accent-ink, var(--accent)); font-size: .84rem; font-weight: 600; }
-.team-roster-meta { margin: -2px 4px 0; color: var(--muted); font-size: .78rem; line-height: 1.4; }
 .team-more-card { display: grid; border-radius: 18px; background: var(--panel); border: 1px solid var(--card-border, var(--line)); overflow: hidden; box-shadow: var(--elevate); }
 .team-more-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; padding: 11px 14px; text-align: left; }
 .team-more-toggle:active { background: var(--raised); }
@@ -592,9 +591,6 @@ html[data-theme="dark"] #chains .card.rule .tool { background: #261d4a; color: #
 .team-slot-summary span.effort { background: var(--accent-soft); color: var(--accent-ink, var(--accent)); }
 .team-model-row-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; }
 .team-model-row-controls.single { grid-template-columns: minmax(0, 1fr); }
-.rs-seg.team-rounds-grid,
-.rs-seg.full.team-rounds-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; width: 100%; }
-.rs-seg.team-rounds-grid button { min-width: 0; padding: 0 6px; }
 .team-round-steps { display: grid; gap: 10px; padding: 11px 12px; border-radius: 16px; background: var(--surface-sub, var(--raised)); border: 1px solid var(--divider, var(--line)); min-width: 0; }
 .team-round-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .team-round-tag { font-size: .78rem; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -630,6 +626,7 @@ html[data-theme="dark"] #chains .card.rule .tool { background: #261d4a; color: #
 .team-chip .dot.n-pi, .team-slot-head .dot.n-pi { background: #fef3c7; color: #9a5b00; }
 .team-chip .member-main { flex: 1 1 auto; min-width: 0; display: grid; gap: 3px; }
 .team-chip .member-tags { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.team-chip .member-said { color: var(--muted); font-size: .76rem; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .team-chip .member-tail { flex: none; display: inline-flex; align-items: center; gap: 4px; }
 .team-chip .member-chev { display: grid; color: var(--muted); opacity: .6; }
 .team-chip .member-chev svg { width: 16px; height: 16px; }
@@ -638,6 +635,7 @@ html[data-theme="dark"] #chains .card.rule .tool { background: #261d4a; color: #
 .team-chip .effort { padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 12%, var(--raised)); color: var(--accent-ink, var(--accent)); font-size: .72rem; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-chip small.status-tag { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 8px; border-radius: 999px; background: var(--raised); color: var(--muted); font-size: .73rem; font-weight: 600; white-space: nowrap; }
 .team-chip small.status-tag.busy { background: var(--busy-soft); color: var(--busy-ink, var(--busy)); }
+.team-chip small.status-tag.done,
 .team-chip small.status-tag.live { background: var(--good-soft); color: var(--good-ink, var(--good)); }
 .team-chip small.status-tag.hist { background: var(--accent-soft); color: var(--accent-ink, var(--accent)); }
 .team-chip small.status-tag.pause { background: var(--raised); color: var(--ink); }
@@ -659,8 +657,6 @@ html[data-theme="dark"] #chains .card.rule .tool { background: #261d4a; color: #
 .team-jump-latest { position: sticky; bottom: 8px; justify-self: end; z-index: 3; min-height: 34px; padding: 0 14px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--card-border, var(--line))); background: var(--panel); color: var(--accent-ink, var(--accent)); font-size: .78rem; font-weight: 650; box-shadow: 0 6px 20px rgba(14, 17, 22, .14); }
 .team-jump-latest:active { transform: scale(.96); }
 .team-view .rs-who small span { overflow: hidden; text-overflow: ellipsis; }
-.rs-summary.team-verify { background: var(--busy-soft); color: var(--busy-ink, var(--ink)); }
-.rs-summary.team-verify svg { color: var(--busy-ink, var(--busy)); }
 .team-ask-banner { display: flex; align-items: center; gap: 10px; padding: 12px 13px; border-radius: 16px; background: color-mix(in srgb, var(--bad) 10%, var(--panel)); border: 1px solid color-mix(in srgb, var(--bad) 34%, transparent); }
 .team-ask-banner .copy { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .team-ask-banner b { font-size: .86rem; color: var(--bad); }
@@ -686,8 +682,7 @@ html[data-theme="dark"] #chains .card.rule .tool { background: #261d4a; color: #
 .team-msg { position: relative; display: grid; gap: 7px; padding: 12px 14px; border-radius: 16px; background: var(--panel); border: 1px solid var(--card-border, var(--line)); min-width: 0; max-width: 100%; box-shadow: var(--elevate); }
 .team-msg.mine { background: var(--chat-user-bg, var(--accent-soft)); border-color: var(--chat-user-border, color-mix(in srgb, var(--accent) 28%, var(--line))); }
 .team-msg.meta { background: var(--surface-sub, var(--raised)); border-style: solid; box-shadow: none; }
-.team-msg.kind-verify, .team-msg.kind-outcome { border-color: color-mix(in srgb, var(--good) 35%, var(--card-border, var(--line))); background: color-mix(in srgb, var(--good-soft) 55%, var(--panel)); }
-.team-msg.kind-dispatch { border-left: 3px solid var(--accent); }
+.team-msg.kind-outcome { border-color: color-mix(in srgb, var(--good) 35%, var(--card-border, var(--line))); background: color-mix(in srgb, var(--good-soft) 55%, var(--panel)); }
 .team-msg.switch { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 12px; background: var(--surface-sub, var(--raised)); border: 1px solid var(--divider, var(--line)); box-shadow: none; font-size: .78rem; color: var(--muted); }
 .team-msg.switch .switch-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--busy-dot, var(--busy)); }
 .team-msg.switch .switch-text { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
@@ -700,17 +695,12 @@ html[data-theme="dark"] #chains .card.rule .tool { background: #261d4a; color: #
 .team-stage-pill { justify-self: start; padding: 2px 9px; border-radius: 999px; background: var(--surface-sub, var(--raised)); border: 1px solid var(--divider, var(--line)); color: var(--muted); font-size: .7rem; font-weight: 650; letter-spacing: .01em; }
 .team-msg .head { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; min-width: 0; }
 .team-msg .action-tag { padding: 1px 7px; border-radius: 999px; font-size: .69rem; font-weight: 650; background: var(--raised); color: var(--muted); white-space: nowrap; }
-.team-msg .action-tag.kind-dispatch, .team-msg .action-tag.kind-lead { background: var(--accent-soft); color: var(--accent-ink, var(--accent)); }
+.team-msg .action-tag.kind-lead { background: var(--accent-soft); color: var(--accent-ink, var(--accent)); }
 .team-msg .action-tag.kind-work, .team-msg .action-tag.kind-discuss { background: var(--busy-soft); color: var(--busy-ink, var(--busy)); }
-.team-msg .action-tag.kind-verify, .team-msg .action-tag.kind-outcome { background: var(--good-soft); color: var(--good-ink, var(--good)); }
+.team-msg .action-tag.kind-outcome { background: var(--good-soft); color: var(--good-ink, var(--good)); }
 .team-msg .action-tag.kind-mine { background: var(--accent); color: var(--on-accent); }
 .team-msg .team-msg-open { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--card-border, var(--line)); background: var(--surface-sub, var(--bg)); color: var(--accent-ink, var(--accent)); font-size: .71rem; font-weight: 600; white-space: nowrap; }
 .team-msg .team-msg-open:active { background: var(--raised); }
-.team-assign-list { display: grid; gap: 8px; margin-top: 2px; min-width: 0; }
-.team-assign-card { display: grid; gap: 5px; padding: 9px 11px; border-radius: 12px; background: var(--surface-sub, var(--bg)); border: 1px solid var(--divider, var(--line)); min-width: 0; }
-.team-assign-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.team-assign-head b { font-size: .8rem; font-weight: 650; color: var(--ink); }
-.team-assign-body { margin: 0; font-size: .82rem; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; min-width: 0; }
 .team-msg .badge { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700; flex: none; }
 .team-msg .badge.n-cc { background: #fbe9e1; color: #a9441d; }
 .team-msg .badge.n-cx { background: #e6eefd; color: #1d4fbf; }

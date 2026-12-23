@@ -1,5 +1,5 @@
 """The teams orchestration on this machine (agent-linux/teams.py): the ways of working,
-turn handling, multi-line assignments, cards/grouping, cleanup, and persistence."""
+turn handling, cards/grouping, cleanup, and persistence."""
 import os
 import sys
 import tempfile
@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import delegations  # noqa: E402
 import teams  # noqa: E402
 
 
@@ -22,7 +23,9 @@ class FakeHands:
         self.applied = []
         self.fail_open = None
 
-    def begin_in(self, tool, dir_name, words, read, folder_override=None):
+    tasks, leads = None, ("claude", "codex")
+
+    def begin_in(self, tool, dir_name, words, read, folder_override=None, leads=False):
         if self.fail_open:
             raise self.fail_open
         self.count += 1
@@ -119,51 +122,6 @@ class TeamsTest(unittest.TestCase):
         self.teams.turned(reviewer, "done", "REVIEW: CHANGES\n还有问题")
         self.assertEqual(self.teams.of(team.id).state, "done")
         self.assertIn("最后一轮", self.teams.of(team.id).note)
-
-    def test_a_leader_assigns_multiline_tasks_and_collects_their_results(self):
-        team = self.teams.start(self.item(mode="lead", tools=("codex", "opencode", "pi")))
-        leader = self.opened_terminal(0)
-        self.teams.turned(
-            leader, "done",
-            "我来分派。\nASSIGN opencode: 写加法\n- 支持整数和浮点\n- 写文档注释\nASSIGN pi: 写测试\n- 覆盖负数和零")
-        self.assertEqual(len(self.hands.opened), 3)
-        self.assertEqual(self.hands.opened[1]["tool"], "opencode")
-        self.assertEqual(self.hands.opened[2]["tool"], "pi")
-        self.assertIn("支持整数和浮点", self.hands.opened[1]["words"])
-        self.assertIn("覆盖负数和零", self.hands.opened[2]["words"])
-        self.teams.turned(self.opened_terminal(1), "done", "加法写好了")
-        self.teams.turned(self.opened_terminal(2), "done", "测试写好了")
-        self.assertEqual(len(self.hands.said), 1)
-        self.assertIn("加法写好了", self.hands.said[0][1])
-        self.teams.turned(leader, "done", "DONE: 全部完成")
-        # a bare DONE opens the acceptance phase; the leader must then show evidence
-        self.assertEqual(self.teams.of(team.id).phase, "verify")
-        self.assertEqual(self.teams.of(team.id).state, "running")
-        self.teams.turned(leader, "done", "VERIFIED: 跑了测试，全部通过\nDONE: 全部完成")
-        self.assertEqual(self.teams.of(team.id).state, "done")
-
-    def test_a_leader_without_assignments_is_reminded_then_the_team_pauses(self):
-        team = self.teams.start(self.item(mode="lead", tools=("codex", "opencode")))
-        leader = self.opened_terminal(0)
-        self.teams.turned(leader, "done", "我想想")
-        self.assertEqual(len(self.hands.said), 1)
-        self.assertIn("ASSIGN", self.hands.said[0][1])
-        self.teams.turned(leader, "done", "还是想想")
-        self.assertEqual(self.teams.of(team.id).state, "paused")
-
-    def test_a_failed_member_with_no_backup_pauses_and_resume_clears_failure(self):
-        self.hands.available_tools = ["codex", "opencode"]
-        team = self.teams.start(self.item(mode="lead", tools=("codex", "opencode")))
-        leader = self.opened_terminal(0)
-        self.teams.turned(leader, "done", "ASSIGN opencode: 做事")
-        member = self.opened_terminal(1)
-        self.teams.turned(member, "failed", "hit your limit")
-        one = self.teams.of(team.id)
-        self.assertEqual(one.state, "paused")
-        self.assertEqual(one.failed.get("opencode"), "额度已用尽")
-        self.teams.resume(team.id)
-        self.assertEqual(self.teams.of(team.id).state, "running")
-        self.assertEqual(self.teams.of(team.id).failed, {})
 
     def test_short_quota_done_reply_triggers_failure_handling(self):
         self.hands.available_tools = ["claude", "opencode"]
@@ -262,8 +220,8 @@ class TeamsTest(unittest.TestCase):
         self.assertIn("最多同时运行 16 个终端", team.note)
 
 
-class RosterAndVerifyTest(unittest.TestCase):
-    """The Windows roster/acceptance additions now working on this machine."""
+class RosterTest(unittest.TestCase):
+    """Who leads and who works, as the phone sets it."""
 
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -303,19 +261,6 @@ class RosterAndVerifyTest(unittest.TestCase):
             with self.subTest(rows=rows), self.assertRaises(teams.OpError):
                 self.teams.start(dict(self.item, roster=rows))
 
-    def test_acceptance_needs_evidence_and_survives_a_restart(self):
-        team = self.teams.start(self.item)
-        leader = self.hands.opened[0]["terminal"]
-        self.teams.turned(leader, "done", "DONE: 写好了")
-        self.assertEqual(self.teams.of(team.id).phase, "verify")
-        self.teams.turned(leader, "done", "DONE: 还是写好了")
-        self.assertTrue(self.teams.of(team.id).reminded)
-        self.assertEqual(self.teams.of(team.id).state, "running")
-        self.teams.turned(leader, "done", "VERIFIED: 跑了 unittest\nDONE: 完成")
-        self.assertEqual(self.teams.of(team.id).state, "done")
-        again = teams.Teams(self.file, FakeHands())
-        self.assertEqual(again.of(team.id).state, "done")
-
     def test_model_and_effort_accept_only_safe_names(self):
         self.assertTrue(teams.model_ok(""))
         self.assertTrue(teams.model_ok("models/gemini-3-pro"))
@@ -340,77 +285,9 @@ class RosterAndVerifyTest(unittest.TestCase):
         with self.assertRaises(teams.OpError):
             self.teams.start(dict(self.item, roster=rows))
 
-    def test_auto_roster_creates_reuses_and_switches_member(self):
-        self.hands.limits = lambda tool: [{"name": "five_hour", "used": 100}] if tool == "pi" else []
-        team = self.teams.start(dict(self.item, auto_roster=True, rounds=5,
-                                     roster=[{"role": "leader", "tool": "codex"}]))
-        lead = self.hands.opened[0]["terminal"]
-        self.assertIn("ASSIGN member-1 ", self.hands.opened[0]["words"])
-        self.teams.turned(lead, "done", "ASSIGN member-1 pi: busy\nASSIGN member-2 unknown: absent")
-        self.assertEqual(len(self.hands.opened), 1)
-        self.teams.turned(lead, "done", "ASSIGN member-1 opencode: implement\ncheck the output")
-        worker = self.hands.opened[1]
-        self.assertEqual(worker["tool"], "opencode")
-        self.assertIn("implement\ncheck the output", worker["words"])
-        self.teams.turned(worker["terminal"], "done", "implemented")
-        self.teams.turned(lead, "done", "ASSIGN member-1: revise")
-        self.assertEqual(self.hands.said[-1][0], worker["terminal"])
-        self.teams.turned(worker["terminal"], "done", "revised")
-        self.teams.turned(lead, "done", "ASSIGN member-1 claude: verify")
-        self.assertEqual(self.hands.opened[-1]["tool"], "claude")
-        self.assertEqual(self.teams.cards()[0]["roster"][-1]["tool"], "claude")
-        again = teams.Teams(self.file, FakeHands()).of(team.id)
-        self.assertEqual(again.roster[-1]["tool"], "claude")
-        self.assertEqual(again.awaited, ["member-1"])
-
-    def test_same_tool_roles_return_separate_reports_for_final_acceptance(self):
-        rows = [{"role": role, "tool": "codex"} for role in ("leader", "member-1", "member-2")]
-        team = self.teams.start(dict(self.item, roster=rows, rounds=1))
-        leader = self.hands.opened[0]["terminal"]
-        self.teams.turned(leader, "done", "ASSIGN member-1: build\nASSIGN member-2: inspect")
-        first, second = self.hands.opened[1:]
-        self.assertEqual([first["tool"], second["tool"]], ["codex", "codex"])
-        self.assertNotEqual(first["terminal"], second["terminal"])
-        self.teams.turned(second["terminal"], "done", "inspection report")
-        self.assertEqual(self.teams.of(team.id).awaited, ["member-1"])
-        self.teams.turned(first["terminal"], "done", "build report")
-        self.assertEqual(self.teams.of(team.id).phase, "verify")
-        for report in ("inspection report", "build report"):
-            self.assertIn(report, self.hands.said[-1][1])
-        self.teams.turned(leader, "done", "DONE: finished")
-        self.assertEqual(self.teams.of(team.id).state, "running")
-        self.teams.turned(leader, "done", "VERIFIED: checked both reports\nDONE: finished")
-        self.assertEqual(self.teams.of(team.id).state, "done")
-
-    def test_final_round_repair_waits_for_resume_and_runs_in_its_role(self):
-        rows = [{"role": "leader", "tool": "codex"}, {"role": "member-1", "tool": "opencode"}]
-        team = self.teams.start(dict(self.item, roster=rows, rounds=1))
-        leader = self.hands.opened[0]["terminal"]
-        self.teams.turned(leader, "done", "ASSIGN member-1: implement")
-        member = self.hands.opened[1]["terminal"]
-        self.teams.turned(member, "done", "implemented")
-        self.teams.turned(leader, "done", "ASSIGN member-1: repair")
-        self.assertEqual(self.teams.of(team.id).state, "paused")
-        self.teams.resume(team.id)
-        self.assertEqual(self.hands.said[-1][0], member)
-        self.assertIn("repair", self.hands.said[-1][1])
-        self.teams.turned(member, "done", "repaired")
-        self.assertEqual(self.teams.of(team.id).phase, "verify")
-
     def test_a_non_list_roster_is_refused_not_ignored(self):
         with self.assertRaises(teams.OpError):
             self.teams.start(dict(self.item, roster={"role": "leader", "tool": "codex"}))
-
-    def test_assignment_in_the_acceptance_turn_is_not_lost(self):
-        team = self.teams.start(self.item)
-        leader = self.hands.opened[0]["terminal"]
-        self.teams.turned(leader, "done", "DONE: 写好了")
-        self.assertEqual(self.teams.of(team.id).phase, "verify")
-        self.teams.turned(leader, "done",
-                          "VERIFIED: 跑了 unittest\nDONE: 还有问题\nASSIGN opencode: 修掉失败的用例")
-        state = self.teams.of(team.id)
-        self.assertNotEqual(state.state, "done")   # a fix was asked for; it must run first
-        self.assertEqual(state.awaited, ["opencode"])
 
     def test_metadata_reaches_the_phone_and_survives_a_restart(self):
         given = dict(self.item, roster=[
@@ -425,6 +302,214 @@ class RosterAndVerifyTest(unittest.TestCase):
         self.assertEqual(cards[team.id]["models"], team.models)
         again = teams.Teams(self.file, FakeHands()).of(team.id)
         self.assertEqual(again.context, "只用标准库")
+
+
+class Computer:
+    """One computer: its conversations (all played), with the teams and the tasks wired as agent.py wires them."""
+
+    def __init__(self, file="", installed=("claude", "codex", "opencode")):
+        self.states, self.tools, self.words, self.stopped, self.closed, self.used = {}, {}, [], [], [], {}
+        self.installed, self.made = list(installed), 0
+        limits = lambda tool: [{"name": "five_hour", "used": self.used[tool]}] if tool in self.used else []
+
+        def begin(one):
+            self.open(one["terminal"], one["tool"], one["read"], one["words"])
+            return {"terminal": one["terminal"]}
+
+        def told(terminal, words):
+            self.say(terminal, words)
+            self.teams.told(terminal)
+
+        self.tasks = delegations.Delegations(delegations.Hands(
+            begin=begin, state_of=self.state_of, say=told, stop=self.stopped.append, close=self.close, answer=lambda *_: True,
+            card=lambda terminal, card: self.teams.board(terminal, card), session_of=lambda terminal: "session-" + terminal,
+            available=lambda parent: self.teams.crew_of(parent), limits=limits))
+
+        def lead(tool, dir_name, words, read, folder=None, leads=False):
+            self.made += 1
+            self.open("lead%d" % self.made, tool, read, words)
+            return "lead%d" % self.made
+
+        self.teams = teams.Teams(file, teams.Hands(
+            begin_in=lead, say=self.say, stop=self.stopped.append, close=self.close, changes=lambda name: "M cart.js",
+            available=lambda: self.installed, limits=limits, tasks=self.tasks, leads=("claude", "codex")))
+
+    def open(self, terminal, tool, read, words):
+        self.states[terminal], self.tools[terminal] = "busy", tool + (":read" if read else "")
+        self.words.append((terminal, words))
+
+    def state_of(self, terminal):
+        return self.states.get(terminal, "")
+
+    def say(self, terminal, words):
+        if not self.state_of(terminal):
+            raise RuntimeError("ended")
+        self.states[terminal] = "busy"
+        self.words.append((terminal, words))
+
+    def close(self, terminal):
+        self.closed.append(terminal)
+        self.states[terminal] = ""
+
+    def end(self, terminal, said, how="done"):
+        """A turn ends, heard in the order the agent hears it."""
+        self.states[terminal] = "idle"
+        self.teams.turned(terminal, how, said)
+        self.tasks.turned(terminal, how, said)
+
+    def give(self, leader, **args):
+        back = self.tasks.start(leader, "codex", args)
+        assert back["ok"], back
+        return back["task_id"]
+
+    def child(self, leader, task):
+        return next(one["child"] for one in self.tasks.given(leader) if one["id"] == task)
+
+    def last(self, terminal):
+        return next(words for one, words in reversed(self.words) if one == terminal)
+
+    def start(self, *tools, **extra):
+        self.id = teams.os.urandom(8).hex()
+        return self.teams.start(dict({"id": self.id, "mode": "lead", "dir": "demo", "goal": "修好购物车", "tools": list(tools)}, **extra)).members["leader"]
+
+    @property
+    def team(self):
+        return self.teams.of(self.id)
+
+
+class LeadTest(unittest.TestCase):
+    """分工协作 from its start to its end (the same cases as tests/LeadCheck.cs on Windows)."""
+
+    def setUp(self):
+        self.pc = Computer()
+
+    def test_each_result_reaches_the_leader_as_it_comes_and_its_last_turn_ends_it(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude", "opencode", rules="界面交给 Claude", rounds=4)
+        first = pc.last(leader)
+        for part in ("修好购物车", "delegate_task", "界面交给 Claude", "Claude Code、OpenCode"):
+            self.assertIn(part, first)
+        self.assertNotIn("ASSIGN", first)
+        self.assertEqual((pc.team.rounds, pc.team.awaited), (0, ["leader"]))
+        a, b = pc.give(leader, task="写接口", title="接口", tool="claude"), pc.give(leader, task="做页面", title="页面", tool="opencode")
+        self.assertIn("claude、opencode", pc.tasks.start(leader, "codex", {"task": "x", "tool": "codex"})["error"])
+        pc.end(leader, "已派出两项。")
+        self.assertEqual((pc.team.state, pc.team.phase, pc.team.awaited, len(pc.team.tasks)), ("running", "members", [], 2))
+        self.assertEqual(pc.teams.team_of(pc.child(leader, a)), pc.id)
+        pc.end(pc.child(leader, a), "接口写好了，测试通过。")
+        self.assertIn("接口写好了", pc.last(leader))
+        self.assertIn("还有 1 个", pc.last(leader))
+        self.assertEqual((pc.team.phase, pc.team.awaited), ("", ["leader"]))
+        # sent back to the same one while the other goes on
+        self.assertTrue(pc.tasks.send(leader, a, "空购物车返回 500，请修")["ok"])
+        pc.end(pc.child(leader, b), "页面做好了。")
+        self.assertNotIn("页面做好了", pc.last(leader))
+        pc.end(leader, "接口返工中。")
+        self.assertIn("页面做好了", pc.last(leader))
+        pc.end(leader, "等接口。")
+        self.assertEqual(pc.team.phase, "members")
+        pc.end(pc.child(leader, a), "已修好，补了测试。")
+        pc.end(leader, "购物车修好了，12 项测试通过。")
+        self.assertEqual(pc.team.state, "done")
+        self.assertIn("12 项测试通过", pc.team.note)
+        self.assertTrue(any("完成「接口" in step["text"] for step in pc.team.log))
+        self.assertTrue(any("接着做" in step["text"] for step in pc.team.log))
+        self.assertEqual(len(teams.Teams.shown(pc.team)["tasks"]), 2)
+        pc.teams.say(pc.id, "再加一个清空按钮")
+        self.assertIn("清空按钮", pc.last(leader))
+        pc.end(leader, "加好了。")
+        self.assertEqual(pc.team.state, "done")
+        pc.states[leader] = "busy"
+        pc.teams.sweep(pc.state_of)
+        self.assertEqual(pc.team.state, "running")
+
+    def test_who_may_lead_and_who_may_work(self):
+        pc = self.pc
+        with self.assertRaises(teams.OpError):
+            pc.start("opencode", "claude")
+        leader = pc.start("codex", auto_roster=True, roster=[{"role": "leader", "tool": "codex"}])
+        self.assertIn("按工作类型和剩余额度选 AI", pc.last(leader))
+        self.assertEqual(pc.teams.crew_of(leader), ["claude", "codex", "opencode"])
+        self.assertIsNone(pc.teams.crew_of("someone"))
+        look = pc.give(leader, task="查用法", kind="research")
+        self.assertEqual(pc.tools[pc.child(leader, look)], "claude:read")
+
+    def test_the_owner_speaks_to_a_member_gives_its_work_away_and_stops(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude", "opencode")
+        a = pc.give(leader, task="写接口", title="接口", tool="claude")
+        child, heard = pc.child(leader, a), len(pc.words)
+        pc.end(leader, "已派出。")
+        pc.teams.say(pc.id, "用 REST 就行", a)
+        self.assertIn("用 REST 就行", pc.last(child))
+        self.assertEqual(len(pc.words), heard + 1)
+        pc.teams.swap(pc.id, a, "opencode", "前端也看一下")
+        following = pc.child(leader, a)
+        self.assertIn(child, pc.closed)
+        self.assertEqual(pc.tools[following], "opencode")
+        for part in ("转交给你", "写接口", "前端也看一下"):
+            self.assertIn(part, pc.last(following))
+        self.assertEqual((pc.team.state, pc.team.phase), ("running", "members"))
+        pc.teams.stop(pc.id)
+        self.assertEqual((pc.team.state, pc.team.tasks[0]["state"]), ("stopped", "cancelled"))
+        pc.teams.say(pc.id, "接着做吧")
+        self.assertIn("没做完就停了", pc.last(leader))
+        self.assertNotIn("cut", teams.Teams.shown(pc.team)["tasks"][0])
+        pc.teams.say(pc.id, "快一点")
+        self.assertNotIn("没做完就停了", pc.last(leader))
+        with self.assertRaises(teams.OpError):
+            pc.teams.say(pc.id, "继续", "ffffffff")
+        pc.end(leader, "", "stopped")
+        self.assertEqual(pc.team.state, "paused")
+        pc.teams.resume(pc.id)
+        self.assertTrue(pc.last(leader).startswith(teams.GO_ON))
+
+    def test_a_leader_closed_or_out_of_quota_leaves_its_members_at_work(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude")
+        a = pc.give(leader, task="写接口", title="接口", tool="claude")
+        child = pc.child(leader, a)
+        pc.end(leader, "已派出。")
+        pc.states[leader] = ""
+        pc.teams.closed(leader)
+        pc.tasks.sweep()
+        self.assertEqual((pc.team.state, pc.team.tasks[0]["state"]), ("paused", "running"))
+        pc.teams.resume(pc.id)
+        second = pc.team.members["leader"]
+        self.assertNotEqual(second, leader)
+        self.assertIn("已派出的子任务", pc.last(second))
+        pc.end(second, "You've hit your usage limit.")
+        third = pc.team.members["leader"]
+        self.assertEqual((pc.tools[third], pc.team.state), ("claude", "running"))
+        pc.end(third, "等接口。")
+        pc.end(child, "接口好了")
+        self.assertIn("接口好了", pc.last(third))
+        pc.teams.swap(pc.id, "leader", "codex")
+        self.assertEqual(pc.tools[pc.team.members["leader"]], "codex")
+        with self.assertRaises(teams.OpError):
+            pc.teams.swap(pc.id, "leader", "opencode")
+
+    def test_kept_over_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = os.path.join(folder, "teams.json")
+            pc = Computer(file)
+            leader = pc.start("codex", "claude")
+            a = pc.give(leader, task="写接口", title="接口")
+            pc.teams.learn(pc.child(leader, a), "claude", "12345678-2222-4222-8222-123456789abc")
+            pc.end(leader, "已派出。")
+            again = Computer(file)
+            again.id = pc.id
+            self.assertEqual((again.team.state, again.team.awaited, again.team.tasks[0]["state"]), ("paused", ["leader"], "cancelled"))
+            self.assertEqual(again.team.tasks[0]["session"], "12345678-2222-4222-8222-123456789abc")
+            self.assertEqual(again.teams.team_of_session("claude", "12345678-2222-4222-8222-123456789abc"), pc.id)
+            again.teams.resume(pc.id)
+            back = again.team.members["leader"]
+            self.assertIn("没做完就停了", again.last(back))
+            again.end(back, "全部完成。")
+            self.assertEqual(Computer(file).teams.of(pc.id).state, "done")
+        # one kept by a version that worked in rounds: its leader goes on without them
+        old = teams.Team.from_json({"id": "c" * 24, "mode": "lead", "state": "paused", "phase": "verify", "rounds": 3, "awaited": ["opencode"], "tools": ["codex", "opencode"]})
+        self.assertEqual((old.rounds, old.phase, old.awaited), (0, "", ["leader"]))
 
 
 if __name__ == "__main__":

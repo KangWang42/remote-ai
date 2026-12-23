@@ -337,14 +337,15 @@ public class AcpChat : JsonRpcChat {
         return String.Join("\n", parts);
     }
     /// Which Remote AI tool (Peers.cs) a step calls: ACP carries its name in `name` or only in `title`, and some agents
-    /// give neither, so the arguments of `ask_ai`, `start_collaboration` and `delegate_task` tell them apart too.
+    /// give neither, so the arguments of `ask_ai`, `start_collaboration`, `delegate_task` and `task_send` tell them apart.
     static string OwnTool(string name, string title, object input) {
         string own = Peers.OwnTool(name);
         if (own.Length > 0) return own;
         foreach (string one in Peers.ToolNames.OrderByDescending(n => n.Length))
             if (title == one || title.IndexOf(one, StringComparison.Ordinal) >= 0) return one;
         if (Text(input, "question").Length > 0 && RemoteCli.Tool.Of(Text(input, "tool")) != null) return Peers.ToolName;
-        if (Text(input, "task").Length > 0 && RemoteCli.Tool.Of(Text(input, "tool")) != null) return Peers.DelegateToolName;
+        if (Text(input, "task").Length > 0 && (RemoteCli.Tool.Of(Text(input, "tool")) != null || Array.IndexOf(Crew.Kinds, Text(input, "kind")) >= 0)) return Peers.DelegateToolName;
+        if (Text(input, "task_id").Length > 0 && Text(input, "message").Length > 0) return Peers.SendToolName;
         if (Text(input, "goal").Length > 0 && (Text(input, "mode") == "lead" || Text(input, "mode") == "review")) return Peers.CollabToolName;
         return "";
     }

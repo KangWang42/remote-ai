@@ -247,6 +247,7 @@ install() {
     cp "$repo/agent-linux/agent.py" "$share/agent.py"
     cp "$repo/agent-linux/chat_checks.py" "$share/chat_checks.py"
     cp "$repo/agent-linux/claude_permissions.py" "$share/claude_permissions.py"
+    cp "$repo/agent-linux/crew.py" "$share/crew.py"
     cp "$repo/agent-linux/delegations.py" "$share/delegations.py"
     cp "$repo/agent-linux/ownership.py" "$share/ownership.py"
     cp "$repo/agent-linux/peers.py" "$share/peers.py"

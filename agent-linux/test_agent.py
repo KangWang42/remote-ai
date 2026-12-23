@@ -2428,9 +2428,10 @@ class TeamsQuiet(unittest.TestCase):
 
     def _bot(self, store):
         live = agent.Live.__new__(agent.Live)
-        live.closed, live.session, live.tool, live.dir = False, "s1", "opencode", "/tmp/demo"
+        live.closed, live.session, live.tool, live.dir, live.project = False, "s1", "opencode", "/tmp/demo", "demo"
         bot = agent.Agent.__new__(agent.Agent)
         bot.teams = store
+        bot.delegations = agent.delegations_mod.Delegations(None)
         bot.work = threading.RLock()
         bot.team_seen = {}
         bot.team_seen_lock = threading.Lock()
@@ -2845,6 +2846,100 @@ class HandoversTests(unittest.TestCase):
             self.assertEqual([m["text"] for m in delta_back if m["role"] == "assistant"], ["已汇总确认。"])
 
 
+class LeadWiring(unittest.TestCase):
+    """A leader and its members through the agent itself: the task tools offered to the leader's conversation, a member
+    run as a conversation and one in a terminal, and each result told as its turn ends (agent.Agent.heard)."""
+
+    class Spoken(agent.Chat):
+        """A conversation without its tool's program: what is said to it is kept."""
+
+        def __init__(self, terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp=None):
+            self.id, self.project, self.dir, self.tool, self.session, self.status = terminal_id, project, cwd, tool, session, "idle"
+            self.mode, self.mcp, self.resume, self.words, self.cards = mode, mcp, resume, [], []
+            self.gate, self.closed, self.closing_at, self.created = threading.RLock(), False, None, 0
+            self.turned = self.on_ask = self.on_session = self.on_close = None
+
+        def say(self, text, attachments=None):
+            self.status = "busy"
+            self.words.append(text)
+
+        def event(self, **card):
+            self.cards.append(card)
+
+        def stop_turn(self):
+            pass
+
+        def begin_close(self):
+            self.closed = True
+
+        def ends(self, said, how="done"):
+            self.status = "idle"
+            self.turned(how, said)
+
+    class Typed(agent.Live):
+        def __init__(self, terminal_id, project, cwd, cols, rows, argv, wake, tool="", session=""):
+            self.id, self.project, self.dir, self.tool, self.session = terminal_id, project, cwd, tool, session
+            self.argv, self.closed, self.closing_at, self.created, self.status, self.brackets = argv, False, None, 0, "", False
+            self.last_out_at, self.typed, self.on_close = 1.0, [], None
+
+        def write(self, data):
+            self.typed.append(data)
+
+        def begin_close(self):
+            self.closed = True
+
+    def test_a_leader_gives_work_to_a_conversation_and_to_a_terminal(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        place = os.path.join(folder.name, "demo")
+        os.makedirs(place)
+        for name, stand in (("open_chat", self.Spoken), ("Live", self.Typed), ("find_tool", lambda tool: "/bin/" + tool if tool in ("claude", "codex", "opencode") else None)):
+            before = getattr(agent, name)
+            setattr(agent, name, stand)
+            self.addCleanup(setattr, agent, name, before)
+        bot = agent.Agent(folder.name, "")
+        self.addCleanup(bot.peers.dispose_all)
+        bot.projects.all = lambda cfg: {"demo": place}
+        team = bot.owner_work("work_team_start", {"item": {"id": "d" * 24, "mode": "lead", "dir": "demo", "goal": "修好购物车",
+                                                           "tools": ["codex", "claude", "opencode"]}}, {"demo": place})["team"]
+        leader = bot.terminals[team["members"]["leader"]]
+        ask = lambda chat, name, **args: bot.peers.handle_request({"op": "task", "token": chat.mcp.args[-1], "name": name, "args": args})
+        offered = next(t for t in bot.peers.handle_request({"op": "list", "token": leader.mcp.args[-1]})["tools"] if t["name"] == "delegate_task")
+        self.assertEqual(offered["inputSchema"]["properties"]["tool"]["enum"], ["claude", "opencode"])
+        for tool in ("claude", "opencode"):
+            self.assertTrue(ask(leader, "delegate_task", task="做 " + tool, title=tool, tool=tool)["ok"])
+        shown = lambda: bot.owner_work("work_teams", {}, {})["teams"][0]
+        first, second = (bot.terminals[task["terminal"]] for task in shown()["tasks"])
+        self.assertIn("不能派出子任务", ask(first, "delegate_task", task="再派")["error"])
+        self.assertEqual(bot.task_of(first.id, "parent"), leader.id)
+        leader.ends("已派出。")
+        self.assertEqual((shown()["state"], shown()["phase"]), ("running", "members"))
+        first.ends("接口好了")
+        self.assertIn("接口好了", leader.words[-1])
+        self.assertTrue(first.closed)
+        self.assertEqual((shown()["phase"], leader.cards[-1]["state"]), ("", "completed"))
+        leader.ends("等另一位。")
+        # the member in a terminal: its record grows, then is quiet
+        now = time.time()
+        bot.sessions.updated_in_folder = lambda session, tool, cwd: int((now - 60) * 1000)
+        bot.sessions.read_folder = lambda session, tool, cwd: ({"messages": [{"role": "assistant", "text": "页面好了"}]}, None)
+        bot.teams_step({"demo": place}, now)
+        bot.teams_step({"demo": place}, now)
+        self.assertIn("页面好了", leader.words[-1])
+        self.assertTrue(second.closed)
+        # more for the first: in the conversation it had
+        done = next(task for task in shown()["tasks"] if task["tool"] == "claude")
+        self.assertTrue(ask(leader, "task_send", task_id=done["task_id"], message="补测试")["ok"])
+        again = bot.terminals[next(task["child"] for task in bot.delegations.given(leader.id) if task["tool"] == "claude")]
+        self.assertEqual((again.resume, again.session), (True, first.session))
+        self.assertIn("补测试", again.words[0])
+        again.ends("补好了")
+        leader.ends("看过页面了。")
+        self.assertEqual((shown()["state"], "补好了" in leader.words[-1]), ("running", True))
+        leader.ends("都好了，检查通过。")
+        self.assertEqual((shown()["state"], shown()["note"]), ("done", "都好了，检查通过。"))
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -2855,9 +2950,10 @@ class TeamsQuiet(unittest.TestCase):
 
     def _bot(self, store, said, begun):
         live = agent.Live.__new__(agent.Live)
-        live.closed, live.session, live.tool = False, "s1", "opencode"
+        live.closed, live.session, live.tool, live.project = False, "s1", "opencode", "demo"
         bot = agent.Agent.__new__(agent.Agent)
         bot.teams = store
+        bot.delegations = agent.delegations_mod.Delegations(None)
         bot.team_seen = {}
         bot.team_seen_lock = threading.RLock()
         bot.terminals = {"t1": live}
