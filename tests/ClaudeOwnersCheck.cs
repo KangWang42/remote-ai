@@ -10,6 +10,9 @@ using RemoteCli;
 
 public static class ClaudeOwnersCheck {
     static void Require(bool yes, string why) { if (!yes) throw new Exception(why); }
+    static bool Refused(Action action) {
+        try { action(); return false; } catch (InvalidOperationException) { return true; }
+    }
     // Only the terminal transport is substituted; ownership uses real Windows processes and fingerprints.
     sealed class Transport : IRunning {
         readonly Process process;
@@ -29,14 +32,26 @@ public static class ClaudeOwnersCheck {
     }
     public static int Main(string[] args) {
         string home = ClaudeSessions.Home, session = "11111111-2222-4333-8444-555555555555";
+        string stop = Path.Combine(home, "stop.request"), roster = Path.Combine(home, "daemon", "roster.json");
         if (args.Length > 0) {
+            if (args[0] == "stop") {
+                if (args[1] != "11111111" || File.Exists(Path.Combine(home, "refuse"))) return 1;
+                File.WriteAllText(stop, args[1]);
+                return 0;
+            }
+            if (args[0] == "detach") { Start("claude.exe", "hold bg").Dispose(); return 0; }
             if (args[0] == "host") { using (var child = Start("claude.exe", "hold busy")) child.WaitForExit(); return 0; }
             using (var own = Process.GetCurrentProcess()) {
                 File.WriteAllText(Path.Combine(home, "sessions", own.Id + ".json"), new JavaScriptSerializer().Serialize(new {
                     pid = own.Id, procStart = own.StartTime.ToUniversalTime().ToFileTimeUtc().ToString(), sessionId = session,
+                    kind = args[1] == "bg" ? "bg" : "interactive", jobId = args[1] == "bg" ? "11111111" : "",
                     cwd = Path.Combine(home, "work"), status = args[1], entrypoint = "cli"
                 }));
                 File.WriteAllText(Path.Combine(home, args[1] + ".ready"), own.Id.ToString());
+                if (args[1] == "bg") {
+                    for (int i = 0; i < 600 && !File.Exists(stop); i++) Thread.Sleep(50);
+                    return 0;
+                }
                 Thread.Sleep(Timeout.Infinite);
             }
             return 0;
@@ -71,6 +86,7 @@ public static class ClaudeOwnersCheck {
             var listed = agent.Scan(dirs).Single(s => s.Id == session);
             Require(listed.Origin == busy.Origin && listed.Status == "busy" && listed.MultipleOwners, "scan must keep the busy editor owner");
             Require(!listed.CanTakeover && Ways.Of(listed, null, null).End == "", "multiple owners cannot offer single-process takeover or end");
+            Require(Ways.Of(listed, new Reach.Open { Status = "busy" }, null).Say == "" && Refused(() => ClaudeRelay.Address(session)), "no delivery to an arbitrary owner");
             bool refused = false;
             try { Tool.Claude.Exclusive(session, true, new int[0], null, null); }
             catch (InvalidOperationException error) { refused = error.Message == ClaudeSessions.MultipleReason; }
@@ -92,6 +108,38 @@ public static class ClaudeOwnersCheck {
             terminals.Remove(phone.Id);
             listed = agent.Scan(dirs).Single(s => s.Id == session);
             Require(!listed.MultipleOwners && Ways.Of(listed, idleHook, null).Status == "idle", "single-process behavior unchanged");
+            idleProcess.Kill(); idleProcess.WaitForExit(3000);
+            string message = Guid.NewGuid().ToString("N");
+            agent.Reach.Leave("claude", session, "follow up", message);
+            Action release = () => agent.RequireClaudeRelease("claude", session);
+            Require(Refused(release), "queued follow-up prevents resume");
+            agent.Reach.Outbox.Deliver(message, text => Require(Refused(release), "a courier still owns the message"));
+            release();
+
+            // The fixture's parent exits so that a test run inside Remote AI has an independent CLI.
+            using (var parent = Start("Positron.exe", "detach")) Require(parent.WaitForExit(3000), "detached fixture");
+            string readyBg = Path.Combine(home, "bg.ready");
+            for (int n = 0; n < 100 && !File.Exists(readyBg); n++) Thread.Sleep(50);
+            var bg = Process.GetProcessById(Int32.Parse(File.ReadAllText(readyBg))); children.Add(bg);
+            string note = Path.Combine(home, "sessions", bg.Id + ".json");
+            Require(ClaudeSessions.Inspect(note).Background, "bg owner identified");
+            Action takeover = () => Tool.Claude.Exclusive(session, true, new int[0], null, null);
+            Require(Refused(takeover) && !bg.HasExited, "a missing roster cannot authorize killing a worker");
+            Directory.CreateDirectory(Path.GetDirectoryName(roster));
+            File.WriteAllText(roster, new JavaScriptSerializer().Serialize(new { workers = new Dictionary<string, object> {
+                { "11111111", new { pid = bg.Id, procStart = bg.StartTime.ToFileTimeUtc().ToString(), sessionId = session } }
+            } }));
+            File.Move(note, note + ".old");
+            Require(Refused(takeover), "supervisor blocks a second writer during a worker restart");
+            File.Move(note + ".old", note);
+            string bin = AppDomain.CurrentDomain.BaseDirectory;
+            Environment.SetEnvironmentVariable("PATH", bin + ";" + Environment.GetEnvironmentVariable("PATH"));
+            Require(TerminalAgent.FindTool("claude") == Path.Combine(bin, "claude.exe"), "only fixture CLI may run");
+            File.WriteAllText(Path.Combine(home, "refuse"), "");
+            Require(Refused(takeover) && !bg.HasExited, "failed claude stop cannot fall back to killing the child");
+            File.Delete(Path.Combine(home, "refuse"));
+            takeover();
+            Require(File.ReadAllText(stop) == "11111111" && bg.HasExited && !Tool.Claude.Open(session), "takeover waits for native stop, ignoring stale PID records");
             Console.WriteLine("Claude owners passed: real Positron process, duplicate records, idle hooks, phone overlap, exit and single-owner regression.");
             return 0;
         } catch (Exception error) {

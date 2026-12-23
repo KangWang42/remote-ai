@@ -791,6 +791,15 @@ public sealed class TerminalAgent {
     }
     readonly Dictionary<string, object> awakening = new Dictionary<string, object>();      // one at a time for each conversation
     readonly HashSet<string> retried = new HashSet<string>();                              // items this run has tried to hand over by itself
+    // A pending wake belongs to the existing CLI. A new --resume with an initial prompt
+    // would submit that prompt independently of the message already in flight.
+    internal void RequireClaudeRelease(string tool, string session) {
+        if (tool != "claude" || String.IsNullOrEmpty(session)) return;
+        if (terminals.Values.Any(t => t.Tool == tool && !t.Pty.Closed && String.Equals(t.Session, session, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("这段 Claude Code 对话已在 Remote AI 中运行，请回到原对话");
+        if (Reach.Outbox.Of(tool, session).Any(item => item.State == Outbox.Queued || item.State == Outbox.Sending))
+            throw new InvalidOperationException("还有消息正在发给原对话，请等待送达或撤回排队的消息后再操作");
+    }
     /// Hands what waits for a conversation that sits idle to it, by its tool's own way (Tools.cs): it is woken where
     /// it is, and stays where it is. Throws what the tool refuses, in words for the person.
     void Awaken(string tool, string session) {
@@ -2685,6 +2694,7 @@ public sealed class TerminalAgent {
                 if (open == null || endKind == null || !endKind.ValidSession(session)) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
                 var ways = WaysOf(open, Reach.Of(tool, session));
                 if (ways.End != Ways.Process) throw new InvalidOperationException(ways.Why["end"]);
+                RequireClaudeRelease(tool, session);
                 endKind.End(session, OwnRoots(), Parents());
                 nextScan = DateTime.MinValue;
                 result = new Dictionary<string, object>();
@@ -2816,19 +2826,21 @@ public sealed class TerminalAgent {
                     bool found = scanned.Any(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool
                         && (s.Dir == dir || (dir.Length == 0 && SamePath(s.Folder, folder)) || (dir.Length > 0 && dirs.ContainsKey(dir) && SamePath(s.Folder, dirs[dir]))));
                     if (!found) throw new ArgumentException("电脑上没有找到这个对话");
+                    RequireClaudeRelease(tool, session);
                     // a copy leaves the original where it is
                     if (!fork) kind.Exclusive(session, Get(op, "takeover") == "True", OwnRoots(), Parents(), null);
                 } else if (previous.Length > 0) {
                     if (!Regex.IsMatch(previous, @"\A[a-f0-9]{16,32}\z")) throw new ArgumentException("历史编号无效");
                     session = List(prefs, "RemoteSessions").Select(Convert.ToString).Where(s => s.StartsWith(previous + "|", StringComparison.Ordinal)).Select(s => s.Substring(previous.Length + 1)).FirstOrDefault() ?? "";
                     if (session.Length == 0) throw new ArgumentException("旧对话没有会话编号，请使用历史对话入口");
+                    RequireClaudeRelease(tool, session);
                     kind.Exclusive(session, false, OwnRoots(), Parents(), "原对话仍被占用，请从项目中选择接管原对话");
                 } else if (handed != null && Get(op, "form") == "chat") {
                     string candidate = Handovers.PreviousSession(handed.Tool, handed.Id, tool);
                     string handedPlace = handedRuns != null && !String.IsNullOrEmpty(handedRuns.WorktreePath) && Directory.Exists(handedRuns.WorktreePath) ? handedRuns.WorktreePath : dirs[dir];
                     if (candidate.Length > 0 && ConversationFile(tool, candidate, handedPlace) != null
                         && !terminals.Values.Any(t => !t.Pty.Closed && t.Tool == tool && String.Equals(t.Chat != null ? t.Chat.Session : t.Session, candidate, StringComparison.OrdinalIgnoreCase))) {
-                        try { kind.Exclusive(candidate, false, OwnRoots(), Parents(), null); session = candidate; }
+                        try { RequireClaudeRelease(tool, candidate); kind.Exclusive(candidate, false, OwnRoots(), Parents(), null); session = candidate; }
                         catch (InvalidOperationException) { }
                     }
                 }

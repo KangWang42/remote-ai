@@ -1436,6 +1436,15 @@ folders. It uses the owner record's `name` when the transcript has no title, the
 to the session start time. Reading a verified live conversation with no transcript returns
 `messages: []`, `more: false` and `stamp: "0.0"` until the transcript appears.
 
+Windows treats Claude Code `kind: "bg"` sessions as native hook clients, including when
+`CLAUDE_JOB_DIR` is set. A wake request leaves the text in the outbox for `Stop` or
+`PreToolUse`. SDK chats receive input on stdin and do not consume the CLI queue. Multiple
+live owners disable external controls for that session. While a message is `queued` or
+`sending`, the agent rejects ending or taking over the session. For a managed worker,
+the session record's `jobId` must match the supervisor's live `daemon/roster.json` entry
+for the same session. The agent uses `claude stop <jobId>` and verifies release before
+resuming. A supervisor with a live PTY still owns the session between worker processes.
+
 For Antigravity Desktop, the Windows adapter discovers a local Hub from
 `~/.gemini/antigravity/daemon/hub_*.json`. The record names `pid`, `httpPort`, `httpsPort`,
 `lsVersion` and `csrfToken`. The adapter checks the recorded language-server process and probes the

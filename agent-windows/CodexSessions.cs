@@ -114,7 +114,7 @@ public sealed class SessionOrigin {
 
 // Claude session records carry an exact Windows process start fingerprint. A PID alone is insufficient.
 public sealed class ClaudeSessions {
-    public const string MultipleReason = "这段 Claude Code 对话同时在多个终端打开，请先在电脑上关闭多余终端再接管或结束";
+    public const string MultipleReason = "多个进程正在使用同一段 Claude Code 对话，请先在电脑上检查后台任务和终端，只保留一个进程";
     // A resumed conversation can have more than one live process. A local editor must not be
     // replaced by a remote terminal's record just because that file was enumerated last.
     public static Owner Preferred(IEnumerable<Owner> owners) {
@@ -126,10 +126,10 @@ public sealed class ClaudeSessions {
         public string Session = "", Dir = "", Status = "", Host = "unknown", Origin = "", Reason = "无法核实 Claude Code 会话，请先在原终端结束后重试";
         public string Socket = "";      // where it takes messages from other sessions (Claude Code's own note), "" when it says none
         public string Entry = "";       // how it was started, as Claude Code notes it: "cli", "claude-desktop…", "claude-vscode"
-        public string HostSessionId = "", Name = "";
+        public string HostSessionId = "", Name = "", JobId = "";
         public int Pid;
         public long Started;
-        public bool Live, CanTakeover;
+        public bool Live, CanTakeover, Background;
     }
     /// Where Claude Code keeps its conversations and the notes of the programs that have them open: its own folder
     /// in the person's home, or the one CLAUDE_CONFIG_DIR names, as Claude Code itself reads it.
@@ -187,6 +187,8 @@ public sealed class ClaudeSessions {
                 result.Pid = pid; result.Started = started; result.Live = true;
                 if (record.TryGetValue("cwd", out value)) result.Dir = Convert.ToString(value);
                 if (record.TryGetValue("status", out value)) result.Status = Convert.ToString(value);
+                if (record.TryGetValue("jobId", out value)) result.JobId = value as string ?? "";
+                result.Background = result.JobId.Length > 0 || (record.TryGetValue("kind", out value) && ("bg".Equals(value) || "background".Equals(value)));
                 if (record.TryGetValue("hostSessionId", out value)) result.HostSessionId = value as string ?? "";
                 if (record.TryGetValue("name", out value)) result.Name = value as string ?? "";
                 if (record.TryGetValue("messagingSocketPath", out value) && value != null) result.Socket = Convert.ToString(value);
@@ -196,10 +198,43 @@ public sealed class ClaudeSessions {
                 if (record.TryGetValue("entrypoint", out value) && Convert.ToString(value).StartsWith("claude-desktop", StringComparison.OrdinalIgnoreCase)) result.Origin = "Claude 桌面版";
                 result.Host = origin.Remote ? "remote" : exact ? "cli" : "unknown";
                 result.CanTakeover = exact && !origin.Remote;
-                result.Reason = result.CanTakeover ? "接管会结束原终端中的这段 Claude Code 对话，再在手机恢复同一段历史" : origin.Remote ? "此对话由其它远程终端管理，请先在原终端结束后再接管" : result.Reason;
+                result.Reason = result.CanTakeover ? (result.Background ? "接管会先停止 Claude Code 后台任务，再在手机恢复同一段历史" : "接管会结束原终端中的这段 Claude Code 对话，再在手机恢复同一段历史") : origin.Remote ? "此对话由其它远程终端管理，请先在原终端结束后再接管" : result.Reason;
             }
         } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
         return result;
+    }
+
+    // The supervisor owns the PTY even while its Claude child is being replaced. A saved
+    // jobs/<id>/state.json alone is not evidence of ownership: it survives `claude stop`.
+    public static string BackgroundJob(string session) {
+        string path = Path.Combine(Home, "daemon", "roster.json");
+        if (!File.Exists(path)) return "";
+        const string unknown = "无法核实 Claude Code 后台任务，请在电脑上检查后重试";
+        try {
+            var roster = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+            object value;
+            var workers = roster != null && roster.TryGetValue("workers", out value) ? value as Dictionary<string, object> : null;
+            if (workers == null) throw new InvalidOperationException(unknown);
+            string job = "";
+            foreach (var pair in workers) {
+                var worker = pair.Value as Dictionary<string, object>;
+                if (worker == null || !worker.TryGetValue("sessionId", out value) || !String.Equals(session, value as string, StringComparison.OrdinalIgnoreCase)) continue;
+                int pid; long start;
+                if (!worker.TryGetValue("pid", out value) || !Int32.TryParse(Convert.ToString(value), out pid)
+                    || !worker.TryGetValue("procStart", out value) || !Int64.TryParse(Convert.ToString(value), out start)) throw new InvalidOperationException(unknown);
+                try {
+                    using (var process = Process.GetProcessById(pid)) {
+                        if (process.StartTime.ToFileTimeUtc() != start || !process.ProcessName.Equals("claude", StringComparison.OrdinalIgnoreCase)) continue;
+                    }
+                } catch (ArgumentException) { continue; }
+                if (job.Length > 0) throw new InvalidOperationException(MultipleReason);
+                if (!Regex.IsMatch(pair.Key, @"\A[0-9a-f]{8}\z")) throw new InvalidOperationException(unknown);
+                job = pair.Key;
+            }
+            return job;
+        } catch (IOException) { throw new InvalidOperationException(unknown); }
+        catch (UnauthorizedAccessException) { throw new InvalidOperationException(unknown); }
+        catch (ArgumentException) { throw new InvalidOperationException(unknown); }
     }
 
     public static List<Owner> LiveSessions(Dictionary<int, int> parents = null, string sessionsDir = null) {

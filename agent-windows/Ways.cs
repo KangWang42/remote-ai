@@ -54,6 +54,11 @@ public sealed class Ways {
     public static Ways Of(TerminalAgent.SessionInfo s, Reach.Open known, CodexDesktopSessions.State channel, AntigravityDesktopClient.State agyChannel = null) {
         var ways = new Ways { Status = TerminalAgent.ObservedStatus(s, known), Now = s.Now };
         if (!s.Live) { foreach (string thing in Things) ways.Why[thing] = "这段对话没有在电脑上开着"; return ways; }
+        if (s.Tool == "claude" && s.MultipleOwners) {
+            ways.Told = true;
+            foreach (string thing in Things) ways.Why[thing] = ClaudeSessions.MultipleReason;
+            return ways;
+        }
         if (agyChannel != null) {
             ways.Told = true;
             ways.channel = AgyApp;

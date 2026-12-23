@@ -30,8 +30,10 @@ public static class ReachCheck {
         return Event("PermissionRequest", session, ",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":" + Quoted(command) + ",\"description\":" + Quoted(why) + "}");
     }
     // The hook, started as a tool starts it: the event on its standard input, its answer on its standard output.
-    static Hooked Run(string tool, string hooked) {
-        var program = Process.Start(new ProcessStartInfo(agent, "--hook " + tool + " " + pipe) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true, StandardOutputEncoding = new UTF8Encoding(false) });
+    static Hooked Run(string tool, string hooked, string jobDir = null) {
+        var start = new ProcessStartInfo(agent, "--hook " + tool + " " + pipe) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true, StandardOutputEncoding = new UTF8Encoding(false) };
+        if (jobDir != null) start.EnvironmentVariables["CLAUDE_JOB_DIR"] = jobDir;
+        var program = Process.Start(start);
         byte[] bytes = new UTF8Encoding(false).GetBytes(hooked);
         program.StandardInput.BaseStream.Write(bytes, 0, bytes.Length); program.StandardInput.Close();
         return new Hooked { Program = program, Said = program.StandardOutput.ReadToEndAsync() };
@@ -407,6 +409,16 @@ public static class ReachCheck {
                 Require(Answer(Run("claude", Event("PreToolUse", steered, ",\"tool_name\":\"Read\",\"tool_input\":{}")), 3000, "the step after") == "" && Answer(Run("claude", Event("Stop", steered)), 3000, "its stop") == "", "once: neither at the step after nor at its stop");
                 Require(Answer(Run("claude", Event("PreToolUse", earlierOne, ",\"tool_name\":\"Read\",\"tool_input\":{}")), 3000, "an earlier Claude Code's step") == "", "an earlier version is not given it at a step");
                 Require(Answer(Run("claude", Event("Stop", earlierOne)), 3000, "but at its stop").Contains("顺便把标题也改了"), "it is given it when it stops");
+                string bg = Guid.NewGuid().ToString(), bgMessage = Guid.NewGuid().ToString("N");
+                string record = Path.Combine(notes, "sessions", "5.json");
+                File.WriteAllText(record, "{\"pid\":5,\"sessionId\":\"" + bg + "\",\"kind\":\"bg\",\"entrypoint\":\"cli\",\"version\":\"2.1.354\"}");
+                reach.Leave("claude", bg, "后台继续", bgMessage);
+                string delivered = Answer(Run("claude", Event("Stop", bg), folder), 3000, "background Stop");
+                Require(delivered.Contains("后台继续") && reach.Outbox.Find(bgMessage).State == Outbox.Handed, "background job receives the queued message");
+                Require(Answer(Run("claude", Event("Stop", bg), folder), 3000, "next background Stop") == "", "no duplicate delivery");
+                File.WriteAllText(record, "{\"pid\":5,\"sessionId\":\"" + bg + "\",\"entrypoint\":\"sdk-cli\",\"version\":\"2.1.354\"}");
+                reach.Leave("claude", bg, "此前的排队消息");
+                Require(Answer(Run("claude", Event("PreToolUse", bg)), 3000, "SDK step") == "" && reach.Outbox.Waiting("claude", bg), "SDK must not take a previous CLI's queue");
                 Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", null); idle = 0;
 
                 // ---- words left for a conversation that sits idle, also one that has told of nothing: its Stop hook gives

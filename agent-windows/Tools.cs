@@ -111,9 +111,9 @@ sealed class ClaudeTool : Tool {
         string folder = Path.Combine(ClaudeSessions.Home, "sessions");
         if (!Directory.Exists(folder)) return new KeyValuePair<string, ClaudeSessions.Owner>[0];
         return Directory.GetFiles(folder, "*.json").Select(file => new KeyValuePair<string, ClaudeSessions.Owner>(file, ClaudeSessions.Inspect(file)))
-            .Where(item => item.Value.Live && item.Value.Session == session);
+            .Where(item => item.Value.Live && String.Equals(item.Value.Session, session, StringComparison.OrdinalIgnoreCase));
     }
-    public override bool Open(string session) { return Owners(session).Any(); }
+    public override bool Open(string session) { return Owners(session).Any() || ClaudeSessions.BackgroundJob(session).Length > 0; }
     public override bool HeldUnder(string session, int root, Dictionary<int, int> parents) {
         var owner = Owners(session).Select(item => item.Value).FirstOrDefault();
         return owner != null && SessionOrigin.Descends(owner.Pid, new[] { root }, parents);
@@ -122,16 +122,33 @@ sealed class ClaudeTool : Tool {
     public override void Exclusive(string session, bool takeover, int[] roots, Dictionary<int, int> parents, string held) {
         var owners = Owners(session).ToArray();
         if (owners.Length > 1) throw new InvalidOperationException(ClaudeSessions.MultipleReason);
+        string job = ClaudeSessions.BackgroundJob(session);
+        if (job.Length > 0 && owners.Length == 0) throw new InvalidOperationException("Claude Code 后台任务仍占用这段对话，请稍后刷新");
         foreach (var item in owners) {
             string file = item.Key; var owner = item.Value;
             if (!takeover || !owner.CanTakeover || SessionOrigin.Descends(owner.Pid, roots, parents)) throw new InvalidOperationException(owner.Reason);
             using (var process = Process.GetProcessById(owner.Pid)) {
                 var current = ClaudeSessions.Inspect(file);
                 if (!current.CanTakeover || current.Session != session || current.Pid != owner.Pid || current.Started != owner.Started || process.StartTime.ToUniversalTime().ToFileTimeUtc() != owner.Started) throw new InvalidOperationException("Claude Code 会话归属已变化，请刷新后重试");
-                process.Kill();
-                if (!process.WaitForExit(5000)) throw new InvalidOperationException("原 Claude Code 会话尚未结束，已取消接管");
+                if (current.Background || owner.Background || job.Length > 0) {
+                    if (job.Length == 0 || current.JobId != job || owner.JobId != job)
+                        throw new InvalidOperationException("无法核实 Claude Code 后台任务，请在电脑上停止该任务后重试");
+                    StopBackground(job);
+                } else process.Kill();
+                if (!process.WaitForExit(5000) || Open(session)) throw new InvalidOperationException("原 Claude Code 会话尚未结束，已取消接管");
             }
         }
+    }
+    // Killing a single worker causes the supervisor to respawn it with --reply-on-resume.
+    static void StopBackground(string job) {
+        string program = TerminalAgent.FindTool("claude"), args = "stop " + job, output;
+        const string failed = "Claude Code 未能停止后台任务，请在电脑上检查后重试";
+        if (String.IsNullOrEmpty(program)) throw new InvalidOperationException(failed);
+        if (program.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)) {
+            args = "/d /c \"\"" + program + "\" " + args + "\"";
+            program = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
+        }
+        if (CodexQueue.Run(program, args, 10, out output) != 0) throw new InvalidOperationException(failed);
     }
     public override void Remove(string session, string root, string launcher) {
         Removal.Claude(Path.Combine(ClaudeSessions.Home, "projects", TerminalAgent.ProjectFolder(root), session + ".jsonl"));

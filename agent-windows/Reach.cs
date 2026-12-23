@@ -259,6 +259,15 @@ public sealed class Reach : IDisposable {
     /// for that for up to `seconds`. False: it still waits; a courier must reserve it before handing it over.
     public bool Taken(string id, int seconds) { return Outbox.Settled(id, seconds); }
     static string Joined(Outbox.Item[] items) { return String.Join("\n\n", items.Select(item => item.Text)); }
+    // Ownership can change after enqueueing. Check only when there are words to deliver.
+    Outbox.Item[] HandPending(string tool, string session) {
+        if (tool == "claude") {
+            if (!Outbox.Waiting(tool, session)) return new Outbox.Item[0];
+            var owners = ClaudeSessions.LiveSessions().Where(o => o.Session == session).ToArray();
+            if (owners.Length > 1 || owners.Any(o => o.Entry.StartsWith("sdk", StringComparison.OrdinalIgnoreCase))) return new Outbox.Item[0];
+        }
+        return Outbox.Hand(tool, session);
+    }
     /// What stands in front of a message that a hook hands to its tool as its user's words from the phone.
     // (How a tool takes a message hangs on its wording: these words were tried with the real tools, and a change
     // of them is tried again before it goes out.)
@@ -407,7 +416,9 @@ public sealed class Reach : IDisposable {
             // an earlier one is given the words when it stops, as before.)
             Version runs;
             if (!Outbox.Waiting(tool, session) || !System.Version.TryParse(ClaudeSessions.Version(session), out runs) || runs < ContextAtStop) return Nothing;
-            var said = Outbox.Hand(tool, session);
+            // An SDK chat takes input on stdin. It must not also drain a previous CLI's queue.
+            if (tool == "claude" && Scripted(tool, hooked)) return Nothing;
+            var said = HandPending(tool, session);
             if (said.Length == 0) return Nothing;
             return new[] { json.Serialize(new Dictionary<string, object> { { "hookSpecificOutput", new Dictionary<string, object> { { "hookEventName", Step }, { "additionalContext", BetweenSteps + Joined(said) } } } }), "0" };
         }
@@ -550,7 +561,7 @@ public sealed class Reach : IDisposable {
             bool interrupted = o.StopAsked;
             o.Completion = "";
             o.Last = Short(Text(hooked, "last_assistant_message"), 300); o.AskId = o.AskText = ""; o.Answerable = o.Held = o.StopAsked = false; turn = o.Turn;
-            var waited = Outbox.Hand(tool, o.Session);
+            var waited = HandPending(tool, o.Session);
             if (waited.Length > 0) { message = Joined(waited); Monitor.PulseAll(gate); }
             else if (!mine && idle() >= Unattended) {
                 // nobody is at the computer: it is the phone's turn. The hook is kept only where its owner chose a
@@ -568,7 +579,7 @@ public sealed class Reach : IDisposable {
                 bool let = false;
                 lock (gate) {
                     while (o.Status == "waiting" && o.Held && o.Turn == turn) {
-                        var said = Outbox.Hand(tool, o.Session);
+                        var said = HandPending(tool, o.Session);
                         if (said.Length > 0) { message = Joined(said); break; }
                         if (gone() || idle() < Unattended) { o.Status = "idle"; o.Held = false; break; }
                         // its time is over: the tool stops, and it is the phone's turn still
@@ -653,7 +664,8 @@ public sealed class Reach : IDisposable {
         }
     }
 
-    static readonly string[] ForeignClaudeHookVars = { "CLAUDE_JOB_DIR", "GROK_HOOK_EVENT", "DEVIN_PROJECT_DIR" };
+    // Claude Code sets CLAUDE_JOB_DIR for its own background sessions, including their Stop hooks.
+    static readonly string[] ForeignClaudeHookVars = { "GROK_HOOK_EVENT", "DEVIN_PROJECT_DIR" };
 
     public static int Hook(string tool, string pipeName) {
         try {

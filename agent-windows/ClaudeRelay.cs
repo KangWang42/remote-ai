@@ -23,13 +23,10 @@ public static class ClaudeRelay {
     public const int Seconds = 75;          // the longest a hand-over may take
     /// Where a conversation takes messages from other sessions, as Claude Code notes it; "" when no program has it open.
     public static string Address(string session) {
-        try {
-            foreach (string file in Directory.GetFiles(Path.Combine(ClaudeSessions.Home, "sessions"), "*.json")) {
-                var owner = ClaudeSessions.Inspect(file);
-                if (owner.Live && owner.Session == session && owner.Socket.Length > 0) return "uds:" + owner.Socket;
-            }
-        } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        return "";
+        var owners = ClaudeSessions.LiveSessions().Where(o => o.Session == session).ToArray();
+        if (owners.Length > 1) throw new InvalidOperationException(ClaudeSessions.MultipleReason);
+        return owners.Length == 1 && owners[0].Socket.Length > 0 && !owners[0].Entry.StartsWith("sdk", StringComparison.OrdinalIgnoreCase)
+            ? "uds:" + owners[0].Socket : "";
     }
     // The courier is the smallest model, and left to itself it often did not carry: it answered the message as if
     // it were meant for it, or held a pipe's address for no address. So it is told what the address is and whose the
