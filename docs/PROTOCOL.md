@@ -721,6 +721,15 @@ on as the operation `work_<action>` and keeps nothing.
 | `team_resume` | `team`: its `id` (must be `paused`) | `{}` |
 | `team_remove` | `team`: its `id` (must not be `running`) | `{}`: every terminal the task began (its leader's, members', and those it replaced) is closed; their conversations stay in the tools' history, listed by themselves |
 
+For a saved project chat, the client waits for confirmation before sending terminal `start` with `form: "chat"`,
+the existing `session`, `tool` and `dir`, and no `text`. It uses the returned terminal ID as `item.from_terminal`
+in `team_start`. An open chat skips `start`. The Windows agent checks remote control, write access, the configured
+project path and the actual chat folder. The UI path requires an idle chat. The first tool must match the chat.
+If `context` is omitted, the agent extracts up to 6,000 characters of available requests, recent reply and tool activity.
+When logs are unavailable it can use the last accepted request, attachment paths and reply held by the live chat.
+This is background for verification, not confirmation of earlier answers. Draft text is only included if explicitly
+selected as the goal. Unsent attachments are not included.
+
 Claude Code receives `team_say` screenshots as native image blocks. ACP members receive image blocks when the initialize
 result advertises `agentCapabilities.promptCapabilities.image`. Codex app-server and ACP members without that capability
 receive absolute-path references. The task history keeps `附图` and `附件` lines linking to the original files. When the leader receives

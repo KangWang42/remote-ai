@@ -393,7 +393,8 @@ public sealed partial class Teams {
         return usable.OrderBy(x => x.Item2).ThenBy(x => x.Item3).Select(x => x.Item1).FirstOrDefault();
     }
     static string ExtraRules(Team t) { return String.IsNullOrEmpty(t.Rules) ? "" : "\n\n【分工偏好】\n" + Cut(t.Rules, 1000); }
-    static string ContextBlock(Team t) { return String.IsNullOrEmpty(t.Context) ? "" : "\n\n## 前期已确认背景\n" + Fold(t.Context, 4000); }
+    static string ContextBlock(Team t) { return String.IsNullOrEmpty(t.Context) ? "" :
+        "\n\n## 原对话背景（仅供核对，历史答复和操作记录不代表用户已确认。按本轮要求处理，文件以项目中的最新版为准）\n" + Fold(t.Context, 6000); }
     static string SnapshotBlock(string snapshot) { return String.IsNullOrWhiteSpace(snapshot) ? "" : "\n\n## 工作区快照（只读）\n" + snapshot.Trim(); }
     public static string DiscussFirst(Team t, string tool, string snapshot = "") {
         return "【协作任务 · 方案讨论（只读）】目标：" + t.Goal + ContextBlock(t) + ExtraRules(t) + SnapshotBlock(snapshot)
@@ -603,7 +604,7 @@ public sealed partial class Teams {
         return Of(team.Id);
     }
 
-    /// Promotes an existing live conversation (`source`) in-place into a `lead` or `review` collaboration task,
+    /// Promotes an existing live conversation (`source`) in-place into a `lead`, `review` or `panel` collaboration task,
     /// binding its terminal and session as `leader` (for `lead`) or `writer` (for `review`) while preserving all prior
     /// context. When `source.InTurn` is true (triggered mid-turn via MCP), `initialPrompt` is returned to be handed
     /// back as the MCP tool result without sending a second turn; otherwise `initialPrompt` is delivered immediately.

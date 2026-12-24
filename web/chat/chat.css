@@ -165,7 +165,9 @@ main > .attach-tray { margin: 4px 12px 0; padding-left: 4px; }
 #stands.confirm .dot { background: var(--bad); opacity: 1; box-shadow: 0 0 0 3px var(--bad-soft); }
 #stands.idle .dot { background: var(--good-dot, var(--good)); opacity: 1; box-shadow: 0 0 0 3px var(--good-soft); }
 @keyframes working { 50% { opacity: .35; } }
-#standing { font-weight: 600; color: var(--ink); flex: none; }
+#standing { font-weight: 600; color: var(--ink); min-width: 0; }
+#promote { flex: none; color: var(--accent-ink, var(--accent)); background: transparent; min-height: 38px; padding: 0 6px; margin-left: auto; font-weight: 600; }
+#promote:not([hidden]) ~ #go { margin-left: 0; }
 #clock { font-variant-numeric: tabular-nums; font-size: .84rem; font-weight: 600; flex: none; }
 #again { margin-left: auto; min-height: 36px; padding: 0 14px; border-radius: 999px; font-size: .84rem; font-weight: 600; transition: transform .1s, opacity .12s; }
 #switch-bar { display: flex; align-items: center; gap: 8px; margin: 2px 12px 0; padding: 7px 10px 7px 12px; border-radius: 14px; background: color-mix(in srgb, var(--tool-tint, var(--accent)) 11%, var(--panel)); border: 1px solid color-mix(in srgb, var(--tool-tint, var(--accent)) 28%, var(--line)); font-size: .82rem; color: var(--ink); }

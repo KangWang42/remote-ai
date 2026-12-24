@@ -18,6 +18,7 @@
   <script defer src="../files/vendor/katex.min.js"></script>
   <script defer src="../ui/copy.js"></script>
   <script defer src="../ui/sheet.js"></script>
+  <script defer src="../ui/promotion.js"></script>
   <script defer src="../ui/work.js"></script>
   <script defer src="../team-defaults.js"></script>
   <script defer src="../ui/restart.js"></script>
@@ -71,6 +72,7 @@
     <section id="asks" aria-label="等你确认" hidden></section>
     <div id="stands" class="idle">
       <span class="dot" aria-hidden="true"></span><span id="standing" role="status"></span><span id="clock" role="timer"></span>
+      <button type="button" id="promote" aria-haspopup="dialog" hidden>转为协作</button>
       <button type="button" id="go" hidden>继续</button>
       <button type="button" id="again" hidden>继续这段对话</button>
     </div>

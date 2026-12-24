@@ -69,7 +69,7 @@ def main():
         compact_gate = base / "finish-compaction"
         environment = homes.environment(RCLI_PASSWORD=PASSWORD, STANDIN_MODEL_LOG=str(model_log),
                                         STANDIN_COMPACT_GATE=str(compact_gate),
-                                        STANDIN_SAVE_TRANSCRIPT="1", STANDIN_PROMPT_LOG=str(prompt_log))
+                                        STANDIN_SAVE_TRANSCRIPT="1", STANDIN_TEAM_AUTO="1", STANDIN_PROMPT_LOG=str(prompt_log))
         (data / "quotas").mkdir()
         (data / "quotas" / "claude.json").write_text(json.dumps({
             "tool": "claude", "why": "", "at": int(time.time() * 1000),
@@ -230,8 +230,11 @@ def main():
             assert value("Array.from(document.querySelectorAll('.ctx-item')).find(n => n.textContent.startsWith('转发给其他对话…')).disabled"), "forwarding is disabled when no other open conversation exists"
             assert value("Array.from(document.querySelectorAll('.ctx-item')).find(n => n.textContent.startsWith('停止这一轮')).disabled"), "a stop of what does not run is greyed"
             assert on_top(".ctx-menu .ctx-item"), "the menu is on top"
+            press(".ctx-item .ctx-label", "转为协作…")
+            until("document.querySelector('.promote-source')?.innerText.includes('恢复原对话')", "saved session promotion")
+            assert listed() == [], "opening setup does not resume or send"
             value("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
-            until("!document.querySelector('.ctx-menu')", "the menu closed")
+            until("!document.querySelector('.ctx-menu,.dlg')", "the menu closed")
 
             # ---- a saved conversation is gone on with by a message: a chat that runs it, listed once; thought expands without clipping
             value("""window.reads = [];
@@ -492,6 +495,20 @@ def main():
             last_claude = claude_prompts[-1]
             assert "--resume" in last_claude["args"] and last_claude["args"][last_claude["args"].index("--resume") + 1] == SAVED, last_claude["args"]
             assert last_claude["text"].startswith("【对话交接】上面你暂停之后，我切到 Codex"), last_claude["text"]
+            value("(b => { b.value = '优先审查表 2'; b.dispatchEvent(new Event('input',{bubbles:true})); })(document.querySelector('.composer textarea'))")
+            press(".head-actions .promote-btn", "转为协作")
+            until("document.querySelector('.promote-plan .seg .on')?.innerText==='会审'", "default to panel")
+            press(".promote-goals button", "使用输入框草稿")
+            assert value("document.querySelector('.promote-goal').value") == '优先审查表 2'
+            press(".promote-goals button", "论文精修")
+            assert value("document.querySelector('.promote-goal').value.includes('稿件版本')")
+            press(".promote-plan .team-row .seg button", "5 轮")
+            assert on_top(".dlg-foot .primary")
+            time.sleep(.25)
+            browser.picture(out / "promote-desktop.png")
+            press(".dlg-foot button", "取消")
+            until("!document.querySelector('.dlg')", "cancel promotion")
+            assert value("document.querySelector('.composer textarea').value") == '优先审查表 2'
             assert "继续核对优惠券边界" in last_claude["text"] and "【现在的要求】\n回到 Claude 汇总确认" in last_claude["text"], last_claude["text"]
             assert "下面是我在另一段对话里的进展" not in last_claude["text"], last_claude["text"]
 
@@ -709,6 +726,16 @@ def main():
             until("getComputedStyle(document.querySelector('.col-side')).display === 'none' && !!document.querySelector('.thread-head')", "the conversation, narrow")
             assert value("document.documentElement.scrollWidth <= innerWidth"), "nothing wider than the window"
             browser.picture(out / "narrow.png")
+            value("document.querySelector('.thread-head [title=更多操作]').click()")
+            press(".ctx-item .ctx-label", "转为协作…")
+            until("!!document.querySelector('.promote-plan')", "narrow promotion dialog")
+            for width in (320, 390, 430):
+                browser.ask("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=True)
+                until(f"innerWidth === {width}", "mobile viewport")
+                assert value("[innerWidth,document.documentElement.clientWidth,document.documentElement.scrollWidth,document.body.scrollWidth]") == [width] * 4
+                assert value("Array.from(document.querySelectorAll('.dlg,.dlg-body,.promote-plan,.team-row')).every(el=>el.scrollWidth<=el.clientWidth+1)")
+                browser.picture(out / f"promote-{width}.png")
+            press(".dlg-foot button", "取消")
             assert errors() == "[]", errors()
 
             # An empty Claude chat has an ID but no transcript until its first message.
@@ -747,6 +774,40 @@ def main():
             browser.picture(out / "empty-model-phone.png")
             value("document.getElementById('write').requestSubmit()")
             until("document.querySelector('.user:not(.going)')?.textContent.includes('手机首条消息草稿')", "first message reaches the switched chat")
+            assert errors() == "[]", errors()
+
+            # Convert a saved conversation with two real CLI protocol stand-ins. The original session edits.
+            saved_row = "Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.querySelector('.th-title')?.textContent === '结算页金额多一位小数')"
+            browser.open(origin + "/console/", f"!!{saved_row}", "saved chat for promotion", **WIDE)
+            value(saved_row + ".click()")
+            until("document.querySelector('.head-title')?.textContent === '结算页金额多一位小数' && !!document.querySelector('.head-actions .promote-btn')", "saved chat eligible")
+            press(".head-actions .promote-btn", "转为协作")
+            until("document.querySelector('.promote-source')?.innerText.includes('恢复原对话')", "will resume saved editor")
+            press(".promote-goals button", "论文精修")
+            # Only these two tools have scripted panel responses.
+            for wanted in (False, True):
+                value("""Array.from(document.querySelectorAll('.promote-plan .team-row .chip')).filter(n =>
+                    /Claude|Codex/.test(n.innerText) === %s && n.getAttribute('aria-pressed') !== '%s'
+                ).forEach(n => n.click())""" % (json.dumps(wanted), json.dumps(wanted)))
+            assert value("document.querySelectorAll('.promote-plan .chip.on').length") == 2
+            press(".dlg-foot button", "开始会审")
+            until("!!document.querySelector('.team-body')", "original chat promoted")
+            try:
+                until("document.querySelector('.thread-head')?.textContent.includes('已完成')", "editor received both reviews")
+            except AssertionError:
+                browser.picture(out / "promotion-failed.png")
+                print(value("document.querySelector('.team-body').innerText.slice(0, 1000)"))
+                raise
+            turns = [json.loads(line) for line in prompt_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+            reviews = [p for p in turns if p['text'].startswith('【协作任务 · 独立会审')]
+            edits = [p for p in turns if p['text'].startswith('【协作任务 · 会审主笔')]
+            assert len(reviews) == 2 and {p['tool'] for p in reviews} == {'claude', 'codex'}
+            assert reviews[0]['text'] == reviews[1]['text'] and '当前论文' in reviews[0]['text'] and '回到 Claude 汇总确认' in reviews[0]['text']
+            assert '优先审查表 2' not in reviews[0]['text']
+            assert len(edits) == 1 and edits[0]['session'] == SAVED and all(p['session'] != SAVED for p in reviews)
+            assert '已核对表图' in edits[0]['text'] and '已核对原稿' in edits[0]['text']
+            assert value("((el) => el.scrollWidth <= el.clientWidth + 1)(document.querySelector('.head-main .chip'))")
+            browser.picture(out / "promoted-team.png")
             assert errors() == "[]", errors()
         finally:
             if browser:

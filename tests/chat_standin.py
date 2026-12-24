@@ -179,7 +179,9 @@ def claude(args):
             return peer_reply(text)
         if in_team(text):
             record_standin("STANDIN_CLAUDE_LOG", {"event": "turn", "args": args, "text": text[:160]})
-            reply = "已完成执行成员子任务并自测通过。"
+            reply = ("REVIEW: PASS\n已核对原稿。" if text.startswith("【协作任务 · 独立会审") else
+                     "PANEL: DONE\n已在原对话汇总。" if text.startswith("【协作任务 · 会审主笔") else
+                     "已完成执行成员子任务并自测通过。")
             said(reply)
             put({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": session})
             return
@@ -310,7 +312,11 @@ def codex(args):
             return ended("completed", None)
         if in_team(text):
             msg_id = "msg_" + uuid.uuid4().hex[:10]
-            if text.startswith("【子任务结果】"):
+            if text.startswith("【协作任务 · 独立会审"):
+                reply = "REVIEW: PASS\n已核对表图。"
+            elif text.startswith("【协作任务 · 会审主笔"):
+                reply = "PANEL: DONE\n已在原对话汇总。"
+            elif text.startswith("【子任务结果】"):
                 reply = "成员的改动已合并，检查全部通过。"
             elif "【协作任务 · 领队】" in text or "【用户补充】" in text:
                 reply = give_out(args, {"task": "实现并自测目标改动", "title": "实现", "kind": "ui"})

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { workAction } from '../runtime/api';
-import { forwardTargets, isChatTool, type Thread } from '../runtime/threads';
+import { forwardTargets, teamToolsFor, type Thread } from '../runtime/threads';
 import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo } from '../runtime/types';
 import { Dialog } from './Dialog';
 
@@ -61,12 +61,8 @@ export function HandoffDialog({ from, device, threads, onClose, onDone }: Props)
   };
 
   const offers = useMemo<Offer[]>(() => {
-    const allTools = device?.tools || [];
-    const tools = allTools.filter((tool) => isChatTool(tool, features));
-    const flaggedTeam = allTools.filter((tool) => features.includes(`${tool}-team`));
-    const teamTools = flaggedTeam.length > 0 ? flaggedTeam : tools;
     if (member) {
-      return teamTools
+      return teamToolsFor(device)
         .filter((tool) => tool !== from.tool)
         .map((tool) => ({ key: `team:${tool}`, tool, label: toolLabel(tool), detail: `在协作任务中接手${remaining(tool)}` }));
     }

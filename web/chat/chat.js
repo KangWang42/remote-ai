@@ -547,6 +547,9 @@
     $('send').hidden = working && !typed && !sendingPictures && !handingOver && !startingChat;
     $('send').classList.toggle('ready', typed);
     $('again').hidden = !(ended && terminal.session && !lazy);
+    $('promote').hidden = !terminal?.dir || !!terminal.team || !work.has('teams-promote') || !work.usable() ||
+      !!pendingSwitch || kind === 'starting' || kind === 'confirm' || kind === 'busy' || (ended && !lazy) ||
+      terminal.mode === 'read' || !!terminal.worktree || work.data?.device?.max_mode === 'read';
     drawParams(ended && !lazy);
     $('write').hidden = !!(ended && !lazy);
     $('go').hidden = !(kind === 'idle' && (lastEnd === 'stopped' || lastEnd === 'failed') && !typed && !pendingSwitch);
@@ -903,6 +906,7 @@
         terminal.tool = listed.tool || terminal.tool;
         terminal.dir = listed.dir || '';
         terminal.folder = listed.folder || '';
+        terminal.team = listed.team || '';
         terminal.title = (listed.organize && listed.organize.title) || listed.title || terminal.title;
       }
       standbyCanChat = chatFeatureOk(terminal.tool, device);
@@ -1057,6 +1061,23 @@
     readfont: ['字体', [['sans', '默认'], ['serif', '衬线'], ['mono', '等宽']], 'sans'] };
   const STATE = { busy: ['正在执行', 'var(--busy)'], confirm: ['等你确认', 'var(--bad)'], starting: ['正在启动', 'var(--accent)'], idle: ['等你的消息', 'var(--good)'], ended: ['已结束', 'var(--muted)'] };
   const of = () => ({ id: terminal.session || '', tool: terminal.tool, title: terminal.title || TOOLS[terminal.tool], dir: terminal.dir || '', terminal: terminal.id, model: terminal.model || '', effort: terminal.effort || '', mode: terminal.mode || '' });
+  function promoteWhy() {
+    if (!terminal.dir) return '这段对话不在项目里';
+    if (terminal.worktree) return '独立工作区与项目文件不同，请先回到主项目';
+    if (terminal.mode === 'read' || work.data?.device?.max_mode === 'read') return '只读对话不能担任主笔或领队';
+    if (terminal.state === 'closed') return canLazyResume() ? '' : '请先继续这段对话';
+    if (state === 'busy' || state === 'confirm' || terminal.state === 'starting') return '请等本轮结束后再转为协作';
+    return '';
+  }
+  function promote(sheet) {
+    const why = promoteWhy();
+    if (why) return toast(why);
+    const page = work.promotePage({ ...of(), terminal: canLazyResume() ? '' : terminal.id, draft: box.value.trim() },
+      team => { if (team?.id) openTeam(team.id); });
+    if (sheet) sheet.push(page);
+    else RemoteSheet.open(page, '转为协作');
+  }
+  $('promote').onclick = () => promote();
   function menuPage() {
     const { ui } = RemoteSheet;
     let refreshed = false;
@@ -1082,17 +1103,10 @@
         if (terminal.session && work.has('work') && work.takersOf(terminal.session).length > 0) {
           rows.push(ui.row({ icon: 'hand', tint: 'muted', id: 'menu-forward', label: '转发给其他对话', detail: '把当前进展摘要发给另一段开着的对话', go: () => work.handoff(p.sheet, of()) }));
         }
-        const promoteWhy = !terminal.dir ? '这段对话不在项目里'
-          : ended ? '对话已结束，先继续这段对话'
-          : (state === 'busy' || state === 'confirm') ? '请等本轮对话结束后再转为协作'
-          : '';
         rows.push(ui.row({
           icon: 'spark', tint: 'agy', id: 'menu-promote', label: '转为协作',
-          detail: promoteWhy || '保留上下文，原地升级为多 AI 协作',
-          go: () => {
-            if (promoteWhy) return toast(promoteWhy);
-            p.sheet.push(work.promotePage(of(), team => { if (team && team.id) openTeam(team.id); }));
-          }
+          detail: promoteWhy() || '保留原对话，邀请其他 AI 会审、写审或分工',
+          go: () => promote(p.sheet)
         }));
       }
       if (!ended && (work.has('teams-models') || work.has('chat-params'))) {

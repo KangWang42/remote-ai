@@ -33,6 +33,28 @@ export function isChatTool(tool: string, features?: readonly string[]): boolean 
   return features.includes('chat') && features.includes(req);
 }
 
+export function teamToolsFor(device: DeviceInfo | null): string[] {
+  const tools = (device?.tools || []).filter(tool => tool !== 'shell');
+  const features = device?.features || [];
+  const flagged = tools.filter(tool => features.includes(`${tool}-team`));
+  return flagged.length ? flagged : tools.filter(tool => isChatTool(tool, features));
+}
+
+export function promotionBlock(t: Thread, device: DeviceInfo | null): string {
+  if (t.team) return '这段对话已在协作中';
+  if (!device?.online || !device.enabled) return '请先连接电脑并开启远控';
+  if (!device.features?.includes('teams-promote')) return '请更新支持转为协作的电脑端和中转';
+  if (!t.project || !device.workspaces.includes(t.project)) return '请先关联项目文件夹';
+  if (t.runtime === 'elsewhere') return '请先接管到这里';
+  if (t.runtime === 'screen') return '请先切换到对话界面';
+  if (t.worktree) return '当前在独立工作区，协作成员无法读取同一份文件';
+  if (device.max_mode === 'read' || t.terminal?.mode === 'read') return '只读对话不能担任主笔或领队';
+  if (t.runtime === 'idle' && (!t.session || !isChatTool(t.tool, device.features))) return '这段对话无法继续';
+  const tools = teamToolsFor(device);
+  if (!tools.includes(t.tool) || tools.length < 2) return '需要当前 AI 和另一款支持协作的工具';
+  return '';
+}
+
 export type Runtime = 'chat' | 'screen' | 'elsewhere' | 'idle';
 export type Needs = 'confirm' | 'failed' | 'done' | null;
 export type ThreadBucket = 'attention' | 'running' | 'open' | 'saved';
@@ -184,6 +206,7 @@ export function buildThreads(
     const seenAt = Math.max(seen[key] || 0, known?.terminal ? seen[`t:${known.terminal.id}`] || 0 : 0);
     if (known) {
       known.record = s;
+      if (!known.team && s.team) known.team = s.team;
       known.pinned = Boolean(s.pinned);
       if (known.runtime === 'idle' || (known.terminal && !LIVE(known.terminal))) applyRecord(known, s, seenAt, now);
       if (!known.title || known.title === toolShort(known.tool)) known.title = s.title || known.title;

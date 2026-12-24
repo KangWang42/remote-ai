@@ -1039,7 +1039,7 @@ public sealed class TerminalAgent {
         lock (work) {
             LiveTerminal live;
             if (!terminals.TryGetValue(terminalId, out live) || live.Pty.Closed || live.Chat == null) return false;
-            if (String.IsNullOrEmpty(live.Dir) || live.Mode == "read") return false;
+            if (String.IsNullOrEmpty(live.Dir) || live.Mode == "read" || live.WorktreeId.Length > 0) return false;
             tool = live.Tool;
             session = live.Chat.Session.Length > 0 ? live.Chat.Session : live.Session;
         }
@@ -1057,40 +1057,52 @@ public sealed class TerminalAgent {
         Wake();
         return allowed;
     }
-    string ExtractConversationContext(string tool, string session, string dir, string folder) {
-        if (String.IsNullOrEmpty(session)) return "";
+    void CheckPromotion(LiveTerminal live) {
+        var prefs = Preferences();
+        if (Get(prefs, "RemoteEnabled") != "True") throw new InvalidOperationException("电脑远控已关闭");
+        if (live.Mode == "read" || ClampMode("", Get(prefs, "RemoteMaxMode")) == "read")
+            throw new InvalidOperationException("只读对话不能担任主笔或领队");
+        string root;
+        if (String.IsNullOrEmpty(live.Dir) || !AllDirs(prefs).TryGetValue(live.Dir, out root))
+            throw new InvalidOperationException("这段对话没有可用的项目文件夹");
+        if (!SamePath(root, live.Chat.Folder))
+            throw new InvalidOperationException("对话工作目录与项目目录不同，协作成员无法读取同一份文件");
+    }
+    string ExtractConversationContext(Chat chat, string session) {
+        string recent = String.IsNullOrWhiteSpace(chat.LastRequest) ? "" : "最近要求及附件：\n" + chat.LastRequest;
+        string fallback = (recent + (String.IsNullOrWhiteSpace(chat.Said) ? "" : "\n最近答复：" + chat.Said)).Trim();
+        if (String.IsNullOrEmpty(session)) return fallback;
         try {
-            string file = ConversationFile(tool, session, folder);
-            if (file == null) return "";
-            var read = Said(file, tool);
+            string file = ConversationFile(chat.Tool, session, chat.Folder);
+            if (file == null) return fallback;
+            var read = Said(file, chat.Tool);
             var said = ((IEnumerable)read["messages"]).Cast<Dictionary<string, object>>().ToList();
-            if (said.Count == 0) return "";
-            Func<string, int, string> cut = (text, most) => ProcessText.TruncateSafe((text ?? "").Trim(), most, "…");
+            if (said.Count == 0) return fallback;
+            Func<string, int, string> cut = (text, most) => ProcessText.FoldHeadTail((text ?? "").Trim(), most);
             var asked = said.Where(m => Convert.ToString(m["role"]) == "user").Select(m => Convert.ToString(m["text"])).Where(s => !String.IsNullOrWhiteSpace(s)).ToList();
             string answered = said.Where(m => Convert.ToString(m["role"]) == "assistant").Select(m => Convert.ToString(m["text"])).LastOrDefault(s => !String.IsNullOrWhiteSpace(s)) ?? "";
             var steps = said.Where(m => Convert.ToString(m["role"]) == "tool").Select(m => Convert.ToString(m["text"])).Where(s => !String.IsNullOrWhiteSpace(s)).ToList();
             var sb = new StringBuilder();
-            if (asked.Count > 0) sb.AppendLine("最初要求：" + cut(asked[0], 600));
-            if (asked.Count > 1) sb.AppendLine("最近要求：" + cut(asked[asked.Count - 1], 600));
-            if (answered.Length > 0) sb.AppendLine("最近结论：" + cut(answered, 1800));
+            // Keep the end of a long handoff, where the user's latest instruction appears.
+            if (recent.Length > 0 && chat.LastRequest != cut(asked.LastOrDefault(), 1400)) asked.Add(chat.LastRequest);
+            if (asked.Count > 1) sb.AppendLine("较早要求：" + cut(asked[0], 600));
+            for (int i = Math.Max(1, asked.Count - 3); i < asked.Count - 1; i++)
+                sb.AppendLine("后续要求：" + cut(asked[i], 600));
+            if (asked.Count > 0) sb.AppendLine("最近要求及附件：" + cut(asked.Last(), 1400));
+            if (answered.Length > 0) sb.AppendLine("最近答复：" + cut(answered, 1600));
             if (steps.Count > 0) sb.AppendLine("最近操作：\n" + String.Join("\n", steps.Skip(Math.Max(0, steps.Count - 6)).Select(step => "- " + cut(step, 140))));
-            return sb.ToString().Trim();
-        } catch (Exception) { return ""; }
+            return sb.Length > 0 ? sb.ToString().Trim() : fallback;
+        } catch (Exception) { return fallback; }
     }
     Peers.CollabStarted PromoteFromMcp(string terminalId, Dictionary<string, object> item) {
         Teams.SourceChat source;
         Chat chat;
-        string folder = "";
         lock (work) {
             LiveTerminal live;
             if (!terminals.TryGetValue(terminalId, out live) || live.Pty.Closed || live.Chat == null)
                 throw new InvalidOperationException("当前对话已结束");
-            if (String.IsNullOrEmpty(live.Dir))
-                throw new InvalidOperationException("当前对话不在项目目录中，无法转为协作");
-            if (live.Mode == "read")
-                throw new InvalidOperationException("只读对话无法转为协作");
+            CheckPromotion(live);
             chat = live.Chat;
-            folder = chat.Folder;
             source = new Teams.SourceChat {
                 Terminal = live.Id,
                 Tool = live.Tool,
@@ -1102,7 +1114,7 @@ public sealed class TerminalAgent {
             };
         }
         if (String.IsNullOrWhiteSpace(Get(item, "context")))
-            source.Context = ExtractConversationContext(source.Tool, source.Session, source.Dir, folder);
+            source.Context = ExtractConversationContext(chat, source.Session);
         string prompt;
         var team = Teams.Promote(item, source, out prompt);
         chat.Notice("已转为协作任务（" + Teams.ModeLabel(team.Mode) + "）");
@@ -1290,10 +1302,7 @@ public sealed class TerminalAgent {
                 LiveTerminal live;
                 if (!terminals.TryGetValue(fromTerminal, out live) || live.Pty.Closed || live.Chat == null)
                     throw new InvalidOperationException("原对话已结束，无法转为协作");
-                if (live.Mode == "read")
-                    throw new InvalidOperationException("只读对话无法转为协作");
-                if (String.IsNullOrEmpty(live.Dir))
-                    throw new InvalidOperationException("这段对话不在项目里，无法转为协作");
+                CheckPromotion(live);
                 if (live.Chat.Status == "busy" || live.Chat.Status == "confirm")
                     throw new InvalidOperationException("对话正在执行或等待确认，请等本轮结束后再转为协作");
                 string session = live.Chat.Session.Length > 0 ? live.Chat.Session : live.Session;
@@ -1307,7 +1316,7 @@ public sealed class TerminalAgent {
                     InTurn = false
                 };
                 if (String.IsNullOrWhiteSpace(Get(item, "context")))
-                    source.Context = ExtractConversationContext(source.Tool, source.Session, source.Dir, live.Chat.Folder);
+                    source.Context = ExtractConversationContext(live.Chat, source.Session);
                 string unused;
                 var promoted = Teams.Promote(item, source, out unused);
                 live.Chat.Notice("已转为协作任务（" + Teams.ModeLabel(promoted.Mode) + "）");

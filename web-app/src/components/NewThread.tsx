@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { fetchTeamModels, opId, workAction } from '../runtime/api';
-import { isChatTool } from '../runtime/threads';
+import { isChatTool, teamToolsFor } from '../runtime/threads';
 import { TOOL_CATALOG, toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type ToolModelOption } from '../runtime/types';
 import { SelectPopover } from './SelectPopover';
 
@@ -28,8 +28,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
   const workspaces = device?.workspaces || [];
   const tools = (device?.tools || []).filter((t) => t !== 'shell');
   const chatTools = tools.filter((t) => isChatTool(t, features));
-  const flaggedTeamTools = tools.filter((t) => features.includes(`${t}-team`));
-  const teamTools = flaggedTeamTools.length > 0 ? flaggedTeamTools : chatTools;
+  const teamTools = teamToolsFor(device);
   const params = features.includes('chat-params');
   const teams = features.includes('teams') && teamTools.length >= 2;
 
@@ -387,7 +386,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
   );
 }
 
-function ToolChips({ tools, on, pick }: { tools: string[]; on: string[]; pick: (t: string) => void }) {
+export function ToolChips({ tools, on, pick }: { tools: string[]; on: string[]; pick: (t: string) => void }) {
   return (
     <span class="chips">
       {tools.map((t) => (

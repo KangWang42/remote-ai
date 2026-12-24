@@ -55,6 +55,7 @@ interface Props {
   onDraftDirtyChange?: (dirty: boolean) => void;
   onTurnSettled?: () => void;
   onMenu: (e: MouseEvent) => void;
+  onCollaborate?: () => void;
   onReopen: (to: 'chat' | 'screen') => Promise<void>;
   onRestart?: () => Promise<void>;
   onTakeOver: (text?: string) => Promise<void>;
@@ -517,6 +518,12 @@ export function ThreadView(p: Props) {
                     <circle cx="8.8" cy="8.8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5" />
                     <path d="m12.6 12.6 3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
                   </svg>
+                </button>
+              )}
+              {p.onCollaborate && (
+                <button type="button" class="btn quiet small head-secondary promote-btn" onClick={p.onCollaborate}
+                  title={t.team ? '打开所属协作任务' : '保留当前对话，邀请其他 AI 会审、写审或分工'}>
+                  {t.team ? '查看协作' : '转为协作'}
                 </button>
               )}
               {p.onRestart && (t.runtime === 'chat' || t.runtime === 'screen') && (

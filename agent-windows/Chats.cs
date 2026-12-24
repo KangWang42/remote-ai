@@ -93,6 +93,8 @@ public abstract class Chat : IRunning {
     public string LastOutcome { get; private set; }
     /// What it said last, one line, for the lists.
     public string Said { get; private set; }
+    // Some tools have no readable transcript. Keep the last accepted request for an in-place collaboration.
+    internal string LastRequest { get; private set; }
     /// What went wrong in the last failed turn, or "" when it did not fail.
     public string LastError { get; private set; }
     /// What it asks now, for the lists: its words, or "" when it asks nothing.
@@ -224,6 +226,8 @@ public abstract class Chat : IRunning {
     public void Say(string text, string id, IList<Attachment> attachments = null) {
         IsEmpty = false;
         SayCore(text, id, attachments);
+        string files = attachments == null ? "" : String.Join("\n", attachments.Select(a => a.RelativePath));
+        LastRequest = ProcessText.FoldHeadTail((files + "\n" + text).Trim(), 1400);
     }
     protected abstract void SayCore(string text, string id, IList<Attachment> attachments);
     /// Stops what it is at now. The conversation stays, and is told the next thing as before.

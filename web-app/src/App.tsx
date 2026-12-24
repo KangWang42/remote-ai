@@ -13,6 +13,7 @@ import {
   canRestart,
   canStop,
   canTakeOver,
+  promotionBlock,
   loadPinned,
   loadSeen,
   savePinned,
@@ -29,6 +30,7 @@ import { DiffView } from './components/DiffView';
 import { EndThreadsDialog } from './components/EndThreadsDialog';
 import { FilePreviewBody } from './components/FileExplorer';
 import { HandoffDialog } from './components/HandoffDialog';
+import { PromoteDialog } from './components/PromoteDialog';
 import { Home, type HomeView } from './components/Home';
 import { Inspector, type InspectorTab } from './components/Inspector';
 import { NewThread } from './components/NewThread';
@@ -97,6 +99,7 @@ export function App() {
 
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [handoff, setHandoff] = useState('');
+  const [promote, setPromote] = useState<{ key: string; terminal: string } | null>(null);
   const [settings, setSettings] = useState(false);
   const [palette, setPalette] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -460,6 +463,8 @@ export function App() {
     refresh();
   };
 
+  const collaborate = (t: Thread) => t.team ? openTeam(t.team) :
+    setPromote({ key: t.key, terminal: t.terminal?.id || '' });
   const threadMenu = (t: Thread): MenuItem[] => {
     const many = model.all.filter((x) => picked[x.key]);
     if (many.length > 1 && picked[t.key]) return manyMenu(many);
@@ -471,7 +476,8 @@ export function App() {
     const archive = canArchive(t);
     const items: MenuItem[] = [{ label: '打开', run: () => open(t) }];
     if (current && current.key !== t.key) items.push({ label: '在右侧分屏打开', run: () => setSplit(t.key) });
-    items.push(SEP, { label: t.team ? '在协作中换 AI…' : '转发给其他对话…', disabled: handOff.ok ? false : handOff.why, run: () => setHandoff(t.key) });
+    items.push(SEP, { label: t.team ? '查看协作任务' : '转为协作…', disabled: !t.team && (promotionBlock(t, device) || false), run: () => collaborate(t) },
+      { label: t.team ? '在协作中换 AI…' : '转发给其他对话…', disabled: handOff.ok ? false : handOff.why, run: () => setHandoff(t.key) });
     if (t.runtime === 'chat' || t.runtime === 'screen') {
       items.push({
         label: '重启对话',
@@ -962,6 +968,7 @@ export function App() {
   }
 
   const handoffThread = handoff ? model.byKey.get(handoff) || null : null;
+  const promotionThread = promote && findThread(promote.key, promote.terminal);
   const threadView = (t: Thread, isSplit: boolean) => {
     const childTasks = t.terminal
       ? model.all.filter((x) => x.terminal?.parent && x.terminal.parent === t.terminal!.id)
@@ -981,6 +988,7 @@ export function App() {
         onDraftDirtyChange={isSplit ? undefined : (dirty) => { composerDirtyRef.current = dirty; }}
         onTurnSettled={() => setChangesRefreshNonce((n) => n + 1)}
         onMenu={(e) => showMenu(threadMenu(t), e)}
+        onCollaborate={t.team || !promotionBlock(t, device) ? () => collaborate(t) : undefined}
         onReopen={(to) => reopenThread(t, to)}
         onRestart={() => restartThread(t)}
         onTakeOver={async (text) => openTerminal(await act.takeOver(t, text, features))}
@@ -1362,6 +1370,8 @@ export function App() {
       )}
 
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
+      {promotionThread && <PromoteDialog from={promotionThread} device={device} onClose={() => setPromote(null)}
+        onStarted={id => { setPromote(null); openTeam(id); refresh(); }} />}
       {handoffThread && (
         <HandoffDialog
           from={handoffThread}

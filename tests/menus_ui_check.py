@@ -378,11 +378,24 @@ def main():
             restarted = value("new URLSearchParams(location.search).get('id')")
 
             # ---- promote the conversation in-place to a collaboration task, then verify live team banner
+            until("!document.querySelector('#promote').hidden", "quick collaboration entry")
+            value("document.getElementById('box').value='先核对表 2'; document.getElementById('box').dispatchEvent(new Event('input'))")
+            press("#promote", "open collaboration from chat")
+            until("document.querySelectorAll('[aria-label=会审成员] [aria-pressed=true]').length===2", "default panel reviewers")
+            value("[...document.querySelectorAll('dialog[open] .rs-chip')].find(b=>b.innerText.trim()==='论文精修').click()")
+            until("document.querySelector('#promote-goal').value.includes('当前论文')", "paper goal")
+            picture("quick-panel.png")
+            value("[...document.querySelectorAll('dialog[open] .rs-chip')].find(b=>b.innerText.trim()==='使用输入框草稿').click()")
+            assert value("document.querySelector('#promote-goal').value") == '先核对表 2'
+            press(".rs-close", "cancel promotion")
+            until("!document.querySelector('dialog.rs')", "sheet closed")
+            assert value("document.getElementById('box').value") == "先核对表 2"
+            assert not any(op["action"] == "work_team_start" for op in computer.seen)
             press("#menu", "the menu for promote")
             until(sheet_title + " === '对话'", "the menu opens")
             press("#menu-promote", "promote to collaboration")
             until(sheet_title + " === '转为协作'", "the promote page opens")
-            assert value("document.getElementById('promote-goal').value") == "", value("document.getElementById('promote-goal').value")
+            assert value("document.getElementById('promote-goal').value").startswith("继续当前对话")
             value("(() => { const box = document.getElementById('promote-goal'); box.value = '修复结算页金额小数问题'; box.dispatchEvent(new Event('input')); })()")
             picture("menu-promote.png")
             value("[...document.querySelectorAll('dialog[open] button')].find(b=>b.innerText.trim()==='会审').click()")
@@ -457,6 +470,21 @@ def main():
             assert told and told[-1]["text"] == "继续", told
             until("!document.getElementById('select-bar') || document.getElementById('select-bar').hidden", "choosing ends")
 
+            # A saved phone conversation is resumed only after confirmation, without a preliminary message.
+            before = len(computer.seen)
+            ask("Page.navigate", url=base + "chat/?tool=claude&dir=web-shop&session=" + claude["session"])
+            until("document.querySelector('#promote')?.hidden === false", "saved chat offers collaboration")
+            press("#promote", "saved chat panel")
+            until("document.querySelector('dialog.rs')?.innerText.includes('确认后恢复原对话')", "resume is opt-in")
+            assert not any(op["action"] == "start" for op in computer.seen[before:])
+            press("#promote-go", "confirm saved chat promotion")
+            until("location.search.includes('do=team&item=')", "saved phone chat promoted", 20)
+            operations = [op for op in computer.seen[before:] if op["action"] in ("start", "say", "work_team_start")]
+            assert [op["action"] for op in operations] == ["start", "work_team_start"], operations
+            resumed, panel = operations[0], operations[1]["item"]
+            assert resumed["session"] == claude["session"] and not resumed.get("text")
+            assert panel["from_terminal"] == resumed["terminal"] and panel["mode"] == "panel" and panel["rounds"] == 3
+            assert panel["tools"] == ["claude", "codex", "claude"]
             assert not problems, problems
             print("menus: one sheet with pages for a conversation and a terminal; forwarded summary to another open conversation with brief preview; a question on weekdays set and switched off; the look; restarted with a model; the back key; several ended and told 继续 from the list")
         finally:

@@ -399,13 +399,14 @@
       const RULES_KEY = 'remotecli.team.rules';
       const savedRules = () => { try { return localStorage.getItem(RULES_KEY) || ''; } catch { return ''; } };
       const keepRules = text => { try { if (text) localStorage.setItem(RULES_KEY, text); else localStorage.removeItem(RULES_KEY); } catch { } };
-      const cleanTitle = (from.title || '').trim();
-      const genericTitle = !cleanTitle || cleanTitle === '对话' || cleanTitle === '新的对话' || cleanTitle === TOOLS[from.tool];
+      const { goals, resume } = window.RemotePromotion;
+      const presets = { ...goals };
+      if (from.draft && from.draft.length <= 4000) presets['使用输入框草稿'] = from.draft;
       const state = {
         id: newId(),
-        mode: 'lead',
+        mode: work.has('teams-panel') ? 'panel' : 'lead',
         autoRoster: true,
-        goal: genericTitle ? '' : cleanTitle,
+        goal: goals['接着完善'],
         rules: savedRules(),
         rounds: 3,
         members: [],
@@ -463,7 +464,13 @@
           }, { label: '方式', full: true }), modeHint));
 
           const goal = ui.area({ id: 'promote-goal', value: state.goal, placeholder: '要协作完成什么（可补充要求或约束）', max: 4000, rows: 3, label: '目标' }, value => { state.goal = value; });
-          p.body.append(ui.section('目标', goal));
+          const shortcuts = el('div', { className: 'rs-chips' }, ...Object.entries(presets).map(([title, text]) =>
+            el('button', { type: 'button', className: 'rs-chip', textContent: title, onclick: () => {
+              goal.box.value = text;
+              goal.box.dispatchEvent(new Event('input'));
+            } })));
+          p.body.append(ui.section('共同要求', [shortcuts, goal], (from.terminal ? '' : '确认后恢复原对话。') +
+            '电脑会从可读取的对话记录提取背景摘要。可补充稿件路径和本轮重点。每个成员单独消耗额度。'));
 
           if (state.mode === 'lead') {
             p.body.append(ui.section('组队方式', ui.seg([['auto', '自动组队'], ['manual', '指定成员']], state.autoRoster ? 'auto' : 'manual', value => {
@@ -543,6 +550,10 @@
               }
             }
             if (trimmedRules) item.rules = trimmedRules;
+            if (!from.terminal) {
+              from.terminal = await resume(payload => work.terminal(payload), { session: from.id, tool: from.tool, dir: from.dir });
+              item.from_terminal = from.terminal;
+            }
             const made = await work.work('team_start', { item });
             p.sheet.close(made.team || true, true);
             work.toast('已转为协作任务');
