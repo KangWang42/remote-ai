@@ -104,7 +104,12 @@ def main():
             errors = lambda: value("JSON.stringify(window.__errors)")
 
             # ---- the list: conversations by project, each once; today badges and sidebar filters
-            browser.open(origin + "/console/#p=" + PASSWORD, "document.querySelectorAll('.proj .th-row').length === 3", "the console's list", **WIDE)
+            browser.open(origin + "/console/#p=" + PASSWORD, "!!document.querySelector('.proj')", "the console's projects", **WIDE)
+            # The first scan of the fixture histories can finish after the first 20-second overview poll.
+            deadline = time.monotonic() + 40
+            while value("document.querySelectorAll('.proj .th-row').length") != 3:
+                assert time.monotonic() < deadline, ("initial history scan", value(titles), errors())
+                time.sleep(0.2)
             until("document.documentElement.dataset.skin === 'pixel' && document.querySelector('.brand-mark')?.naturalWidth === 180", "fresh install theme and logo")
             assert value("RemoteAiConsoleIdle()") == "home"
             assert sorted(value(titles)) == sorted(["整理周报", "补充单元测试", "结算页金额多一位小数"]), value(titles)
@@ -499,6 +504,13 @@ def main():
             press(".cselect-menu .cselect-item-label", "notes")
             assert value("document.querySelector('.new-field .cselect-val').textContent") == "notes"
             browser.picture(out / "new.png")
+            press(".new-field .seg button", "多个 AI 协作")
+            press(".team-mode-bar button", "会审")
+            until("document.querySelector('.team-plan')?.innerText.includes('只读审查')", "panel reviewer selection")
+            press(".team-row .seg button", "5 轮")
+            until("document.querySelector('.team-row .seg .on')?.innerText === '5 轮'", "panel rounds")
+            browser.picture(out / "panel.png")
+            press(".new-field .seg button", "一个 AI")
 
             # ---- a file's changes and file explorer recency/git badges, sort, filter, direct diff, and per-thread file memory
             value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes('结算页')).click()")

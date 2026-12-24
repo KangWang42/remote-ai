@@ -37,6 +37,7 @@ export interface QuotaEntry {
 export interface TeamCardEntry {
   id: string;
   mode: string;
+  phase?: string;
   goal: string;
   dir: string;
   state: string;

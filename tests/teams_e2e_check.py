@@ -131,7 +131,7 @@ def main():
                 time.sleep(0.5)
 
         device = wait_online()
-        for feat in ("teams", "teams-v2", "teams-models", "teams-roster", "teams-effort"):
+        for feat in ("teams", "teams-v2", "teams-models", "teams-roster", "teams-effort", "teams-panel"):
             assert feat in device["features"], device["features"]
 
         # 1) Model catalog from CLI (`codex model/list` + `claude initialize`)

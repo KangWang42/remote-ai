@@ -196,7 +196,7 @@ def _team_cards(items):
     what each is, how it stands, whom it waits for, and whether one of them asks for a confirmation."""
     cards = []
     for c in items[:10] if isinstance(items, list) else []:
-        if not (isinstance(c, dict) and isinstance(c.get("id"), str) and _id.fullmatch(c["id"]) and c.get("mode") in ("review", "lead", "compare")
+        if not (isinstance(c, dict) and isinstance(c.get("id"), str) and _id.fullmatch(c["id"]) and c.get("mode") in ("review", "lead", "compare", "panel")
                 and c.get("state") in TEAM_STATES and type(c.get("updated")) is int and c["updated"] >= 0):
             continue
         tools = [t for t in c["tools"][:4] if t in TEAM_TOOLS] if isinstance(c.get("tools"), list) else []
@@ -204,7 +204,7 @@ def _team_cards(items):
         efforts_raw = c.get("efforts") if isinstance(c.get("efforts"), dict) else {}
         efforts = {tool: e.strip().lower() for tool, e in efforts_raw.items() if tool in tools and isinstance(e, str) and e.strip() and _effort.fullmatch(e.strip().lower())}
         card = {"id": c["id"], "dir": str(c.get("dir") or "")[:60], "goal": str(c.get("goal") or "")[:200], "mode": c["mode"], "state": c["state"],
-                "phase": c.get("phase") if c.get("phase") in ("discuss", "members", "decision", "verify") else "", "note": str(c.get("note") or "")[:200], "updated": c["updated"],
+                "phase": c.get("phase") if c.get("phase") in ("discuss", "members", "decision", "verify", "inspect", "edit", "brief") else "", "note": str(c.get("note") or "")[:200], "updated": c["updated"],
                 "awaited": [a for a in c["awaited"][:8] if isinstance(a, str) and re.fullmatch(r"(?:discuss:)?(?:[a-z]{1,16}|member-[123])", a)] if isinstance(c.get("awaited"), list) else [],
                 "tools": tools, "models": {tool: m for tool, m in models.items() if tool in tools and isinstance(m, str) and _model.fullmatch(m)}}
         if efforts:
@@ -2097,7 +2097,7 @@ class Relay:
                 if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not _id.fullmatch(item["id"]):
                     raise RemoteError("协作任务无效")
                 mode, goal, tools, rounds, folder = item.get("mode"), item.get("goal"), item.get("tools"), item.get("rounds", 3), item.get("dir")
-                if mode not in ("review", "lead", "compare"):
+                if mode not in ("review", "lead", "compare", "panel"):
                     raise RemoteError("协作方式无效")
                 if not isinstance(folder, str) or folder not in self._device["workspaces"]:
                     raise RemoteError("电脑没有报告这个项目")
@@ -2122,6 +2122,13 @@ class Relay:
                     raise RemoteError("这台电脑不能让这个工具参与协作")
                 if mode == "review" and len(tools) != 2:
                     raise RemoteError("写审需要一个写的 AI 和一个审查的 AI")
+                if mode == "panel":
+                    if "teams-panel" not in features:
+                        raise RemoteError("当前电脑端不支持会审")
+                    if not 3 <= len(tools) <= 4 or len(set(tools[1:])) != len(tools) - 1:
+                        raise RemoteError("会审需要一位主笔和 2 至 3 个不同的审查工具")
+                    if item.get("discuss", False) is not False:
+                        raise RemoteError("会审不另设讨论")
                 if mode == "lead" and roster is None and (not 2 <= len(tools) <= 4 or len(set(tools)) != len(tools)):
                     raise RemoteError("领队需要一个领队和 1 至 3 个不同的成员")
                 if mode == "compare" and (not 2 <= len(tools) <= 3 or len(set(tools)) != len(tools)):
@@ -2163,8 +2170,8 @@ class Relay:
                     raise RemoteError("前期背景不能超过 6000 字")
                 if (from_terminal or context.strip()) and "teams-promote" not in features:
                     raise RemoteError("这台电脑的电脑端版本较旧，不支持将对话转为协作，请更新电脑端")
-                if from_terminal and mode not in ("lead", "review"):
-                    raise RemoteError("对话转为协作只支持分工协作或写审")
+                if from_terminal and mode == "compare":
+                    raise RemoteError("对话转为协作不支持比稿")
                 if from_terminal and discuss:
                     raise RemoteError("对话转为协作不支持先议后写")
                 question["item"] = {"id": item["id"], "mode": mode, "dir": folder, "goal": goal.strip(), "tools": tools, "rounds": rounds}
@@ -2349,7 +2356,7 @@ class Relay:
                            at_desk=info.get("at_desk") is True,
                            version=str(info.get("version") or "")[:20], newer=str(info.get("newer") or "")[:20], shell=_shell(info.get("shell")),
                            max_mode=info.get("max_mode") if info.get("max_mode") in ("full", "edit", "read") else "",
-                           features=[x for x in info.get("features", []) if x in ("codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes", "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "file-find", "tasks") + tuple(CHAT_FEATURES.values()) + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS) + tuple(tool + "-team" for tool in TEAM_TOOLS)],
+                           features=[x for x in info.get("features", []) if x in ("codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes", "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "handover", "reopen", "file-find", "tasks") + tuple(CHAT_FEATURES.values()) + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS) + tuple(tool + "-team" for tool in TEAM_TOOLS)],
                            tools=[x for x in info.get("tools", []) if isinstance(x, str) and x in LABELS],
                            agy_external=[x for x in info["agy_external"][:16] if type(x) is int and 0 < x < 8640000000000000]
                            if info.get("enabled") is True and isinstance(info.get("agy_external"), list) else [],

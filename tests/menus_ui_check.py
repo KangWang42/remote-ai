@@ -28,7 +28,7 @@ from ws_client import Socket        # noqa: E402
 
 CODEX = "0199cccc-dddd-7eee-8fff-000000000001"
 BRIEF = "【对话交接】下面是我在另一段对话里的进展（Codex，“结算页的金额”，项目 web-shop），请接着处理。\n\n我最初的要求：\n结算页的金额有时多出一位小数"
-FEATURES = ["chat", "files", "peek", "work", "chains", "brief", "schedule-days", "teams", "teams-v2", "teams-models", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote"]
+FEATURES = ["chat", "files", "peek", "work", "chains", "brief", "schedule-days", "teams", "teams-v2", "teams-models", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "teams-panel"]
 MODELS = {"codex": [{"id": "gpt-6.2-sol", "label": "Sol", "efforts": ["medium", "high"]}, {"id": "gpt-6.2-astra", "label": "Astra", "efforts": ["high", "xhigh"]}]}
 
 
@@ -385,6 +385,10 @@ def main():
             assert value("document.getElementById('promote-goal').value") == "", value("document.getElementById('promote-goal').value")
             value("(() => { const box = document.getElementById('promote-goal'); box.value = '修复结算页金额小数问题'; box.dispatchEvent(new Event('input')); })()")
             picture("menu-promote.png")
+            value("[...document.querySelectorAll('dialog[open] button')].find(b=>b.innerText.trim()==='会审').click()")
+            until("document.querySelectorAll('[aria-label=会审成员] [aria-pressed=true]').length===2", "panel reviewers")
+            picture("menu-panel.png")
+            value("[...document.querySelectorAll('dialog[open] button')].find(b=>b.innerText.trim()==='分工协作').click()")
             press("#promote-go", "confirm promote")
             until("location.search.includes('do=team&item=')", "navigates to the promoted collaboration task", 20)
             promoted_ops = [op for op in computer.seen if op["action"] == "work_team_start"]

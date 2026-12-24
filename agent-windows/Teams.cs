@@ -24,13 +24,19 @@ namespace RemoteCli {
 /// - compare (并行比稿): 2–3 distinct AIs work in parallel inside isolated Git worktrees (`Worktrees.cs`); once done,
 ///   the task enters `choose` so the owner can compare diffs, ask for refinements (`Say`), and pick one to apply (`Pick`)
 ///   or discard all, cleaning up temporary worktrees automatically.
-public sealed class Teams {
+/// - panel (会审): independent read-only reviews of the same material, then one editor. See Panel.cs.
+public sealed partial class Teams {
     public const int Most = 10, MostRounds = 10, MaxTotalRounds = 20;
-    public static readonly string[] Modes = { "review", "lead", "compare" };
+    public static readonly string[] Modes = { "review", "lead", "compare", "panel" };
+    public static string ModeLabel(string mode) {
+        return mode == "panel" ? "会审" : mode == "review" ? "写审" : mode == "compare" ? "比稿" : "分工协作";
+    }
     public sealed class Step { public long At; public string Who = "", Text = ""; }
     public sealed class Team {
         public string Id = "", Dir = "", Mode = "", Goal = "", Context = "", Rules = "", State = "running", Note = "", Phase = "", Picked = "";
         public bool Discuss;
+        public string Guidance = "", QueuedGuidance = "";
+        internal HashSet<string> Reviewing = new HashSet<string>();
         public string[] Tools = new string[0];          // review: writer, reviewer; lead: leader + members; compare: candidates
         public RosterMember[] Roster = new RosterMember[0];
         public bool AutoRoster;
@@ -72,6 +78,7 @@ public sealed class Teams {
         public List<string> Opened = new List<string>();
         internal Team Copy() {
             var copy = (Team)MemberwiseClone();
+            copy.Reviewing = new HashSet<string>(Reviewing);
             copy.Log = Log.ToList(); copy.Members = new Dictionary<string, string>(Members); copy.Awaited = Awaited.ToList();
             copy.Tasks = Tasks.Select(t => new Dictionary<string, object>(t)).ToList();
             copy.Answers = new Dictionary<string, string>(Answers); copy.Tools = Tools.ToArray(); copy.Roster = Roster.ToArray();
@@ -173,6 +180,7 @@ public sealed class Teams {
             AutoRoster = String.Equals(word("auto_roster"), "True", StringComparison.OrdinalIgnoreCase),
             Tasks = many("tasks").OfType<Dictionary<string, object>>().Where(t => t.ContainsKey("task_id") && t.ContainsKey("state")).ToList(),
             Spent = String.Equals(word("spent"), "True", StringComparison.OrdinalIgnoreCase), Held = map("held"),
+            Guidance = word("guidance"), QueuedGuidance = word("queued_guidance"),
             Tools = many("tools").Select(Convert.ToString).ToArray(),
             Members = map("members"), Answers = map("answers"), Awaited = many("awaited").Select(Convert.ToString).ToList(),
             Worktrees = map("worktrees"), BaseCommits = map("base_commits"),
@@ -202,6 +210,7 @@ public sealed class Teams {
             { "id", t.Id }, { "dir", t.Dir }, { "mode", t.Mode }, { "goal", t.Goal }, { "context", t.Context }, { "rules", t.Rules },
             { "state", t.State }, { "note", t.Note }, { "phase", t.Phase }, { "picked", t.Picked },
             { "discuss", t.Discuss }, { "spent", t.Spent }, { "held", t.Held },
+            { "guidance", t.Guidance }, { "queued_guidance", t.QueuedGuidance },
             { "tools", t.Tools }, { "rounds", t.Rounds }, { "round", t.Round }, { "created", t.Created },
             { "roster", t.Roster.Length == 0 ? null : t.Roster.Select(member => member.Shown()).ToArray() }, { "auto_roster", t.AutoRoster },
             { "tasks", t.Tasks },
@@ -522,6 +531,14 @@ public sealed class Teams {
         if (!Regex.IsMatch(team.Id, @"\A[a-f0-9]{16,32}\z") || Array.IndexOf(Modes, team.Mode) < 0) throw new ArgumentException("协作任务无效");
         if (team.Goal.Length == 0 || team.Goal.Length > 4000) throw new ArgumentException("目标需为 1 至 4000 字");
         if (team.Mode == "review" && tools.Length != 2) throw new ArgumentException("写审需要一个写的 AI 和一个审查的 AI");
+        if (mode == "panel") {
+            if (tools.Length < 3 || tools.Length > 4 || tools.Skip(1).Distinct().Count() != tools.Length - 1)
+                throw new ArgumentException("会审需要一位主笔和 2 至 3 个不同的审查工具");
+            if (tools.Except(hands.Available == null ? Models.Tools : hands.Available()).Any())
+                throw new ArgumentException("会审成员不可用");
+            if (rounds < 0 || rounds > MostRounds || given.ContainsKey("discuss") && !false.Equals(given["discuss"]))
+                throw new ArgumentException("会审只支持 1 至 10 轮，不另设讨论");
+        }
         if (team.Mode == "lead" && roster.Length == 0 && (tools.Length < 2 || tools.Length > 4 || tools.Distinct().Count() != tools.Length))
             throw new ArgumentException("领队需要一个领队和 1 至 3 个不同的成员");
         if (team.Mode == "compare" && (tools.Length < 2 || tools.Length > 3 || tools.Distinct().Count() != tools.Length))
@@ -563,6 +580,10 @@ public sealed class Teams {
         }
 
         Log(team, "目标", team.Goal);
+        if (team.Mode == "panel") {
+            StartPanel(team);
+            return Of(team.Id);
+        }
         if (team.Discuss && team.Mode == "review") {
             string[] discussants = team.Tools.Distinct().ToArray();
             lock (gate) {
@@ -590,8 +611,7 @@ public sealed class Teams {
         if (source == null || String.IsNullOrEmpty(source.Terminal) || String.IsNullOrEmpty(source.Tool))
             throw new ArgumentException("来源对话无效");
         var team = ParseTeam(given);
-        if (team.Mode != "lead" && team.Mode != "review")
-            throw new ArgumentException("对话转为协作只支持分工协作或写审");
+        if (team.Mode == "compare") throw new ArgumentException("对话转为协作不支持比稿");
         if (team.Discuss)
             throw new ArgumentException("对话转为协作不支持先议后写");
         if (!String.Equals(team.Dir, source.Dir, StringComparison.Ordinal))
@@ -613,8 +633,8 @@ public sealed class Teams {
             if (cleanEffort.Length > 0 && !team.Efforts.ContainsKey(source.Tool)) team.Efforts[source.Tool] = cleanEffort;
         }
 
-        string firstRole = team.Mode == "review" ? "writer" : "leader";
-        initialPrompt = team.Mode == "review"
+        string firstRole = team.Mode == "lead" ? "leader" : "writer";
+        initialPrompt = team.Mode == "panel" ? PanelIntro : team.Mode == "review"
             ? PromotedWriterFirst(team, source.InTurn)
             : PromotedLeaderFirst(team, source.InTurn);
 
@@ -627,6 +647,7 @@ public sealed class Teams {
             if (items.Count(t => t.State == "running" || t.State == "paused") >= 3)
                 throw new InvalidOperationException("最多同时进行 3 个协作任务，请先结束一个");
             team.Members[firstRole] = source.Terminal;
+            if (team.Mode == "panel") team.Phase = "brief";
             if (firstRole == "leader") team.Lead = source.Terminal;
             team.Opened.Add(source.Terminal);
             team.Awaited.Add(firstRole);
@@ -644,8 +665,11 @@ public sealed class Teams {
             Save();
         }
         Log(team, "目标", team.Goal);
-        Log(team, "切换", "由当前对话转为协作任务（" + Label(source.Tool) + " 担任" + (team.Mode == "review" ? "写手" : "领队") + "）");
-        if (!source.InTurn) DeliverOrReopen(team, firstRole, source.Terminal, initialPrompt);
+        Log(team, "切换", "由当前对话转为协作任务（" + Label(source.Tool) + " 担任" + (team.Mode == "panel" ? "主笔" : team.Mode == "review" ? "写手" : "领队") + "）");
+        if (!source.InTurn) {
+            if (team.Mode == "panel") StartPanel(team);
+            else DeliverOrReopen(team, firstRole, source.Terminal, initialPrompt);
+        }
         return Of(team.Id);
     }
 
@@ -656,6 +680,7 @@ public sealed class Teams {
             if (team == null) throw new ArgumentException("没有找到这个协作任务");
             busy = team.Awaited.Select(role => team.Members.ContainsKey(role) ? team.Members[role] : "").Where(x => x.Length > 0).ToArray();
             team.State = "stopped"; team.Note = "已停止"; team.Awaited.Clear(); team.Spent = false; team.Held.Clear();
+            team.Reviewing.Clear();
             Save();
         }
         if (team.Mode == "lead" && hands.Tasks != null) {
@@ -677,6 +702,7 @@ public sealed class Teams {
             if (team == null) throw new ArgumentException("没有找到这个协作任务");
             if (team.State != "paused") throw new InvalidOperationException("这个协作任务没有暂停");
         }
+        if (team.Mode == "panel") { ContinuePanel(team, "", null); return; }
         if (team.Spent) { Extend(team, ""); return; }
         lock (gate) {
             team.State = "running"; team.Note = "";
@@ -717,6 +743,11 @@ public sealed class Teams {
         var stopTerminals = new List<string>();
         lock (gate) team = items.FirstOrDefault(t => t.Id == id);
         if (team != null && team.Mode == "lead") return SayToLead(team, text, target, attachments);
+        if (team != null && team.Mode == "panel") {
+            if (target.Length > 0) throw new ArgumentException("会审只接受整组补充要求");
+            ContinuePanel(team, text, attachments);
+            return Of(id);
+        }
         lock (gate) {
             team = items.FirstOrDefault(t => t.Id == id);
             if (team == null) throw new ArgumentException("没有找到这个协作任务");
@@ -890,6 +921,7 @@ public sealed class Teams {
         string same = null;
         lock (gate) {
             var found = items.FirstOrDefault(t => t.Id == id);
+            if (found != null && found.Mode == "panel") throw new InvalidOperationException("会审成员固定，中断后请在任务中继续");
             if (found != null && found.Mode != "compare" && found.State != "failed") {
                 string asked = role.Length > 0 ? ResolveRole(found, role) : DefaultSwapRole(found);
                 if (asked != null && ToolOf(found, asked) == newTool) same = asked;
@@ -1008,6 +1040,7 @@ public sealed class Teams {
             team = items.FirstOrDefault(t => t.Id == id);
             if (team == null) throw new ArgumentException("没有找到这个协作任务");
             if (team.State == "failed") throw new InvalidOperationException("这个协作任务没有启动成功，请重新新建");
+            if (team.Mode == "panel") throw new InvalidOperationException("请在会审任务中继续");
             string resolved = ResolveRole(team, (role ?? "").Trim());
             if (resolved == null) throw new ArgumentException("没有找到这个成员");
             if (team.Phase == "discuss" && !resolved.StartsWith("discuss:", StringComparison.Ordinal) && team.Members.ContainsKey("discuss:" + resolved)) resolved = "discuss:" + resolved;
@@ -1078,7 +1111,7 @@ public sealed class Teams {
             team.Members[role] = terminal;
             if (!team.Opened.Contains(terminal)) team.Opened.Add(terminal);
             ClearFailure(team, role, tool);
-            bool resume = team.Awaited.Contains(role) && (team.State == "running" || team.State == "paused" && !team.Spent);
+            bool resume = team.Mode != "panel" && team.Awaited.Contains(role) && (team.State == "running" || team.State == "paused" && !team.Spent);
             if (resume) { team.State = "running"; team.Note = ""; }
             go = !told && resume;
             Save();
@@ -1094,11 +1127,12 @@ public sealed class Teams {
         if (String.IsNullOrEmpty(terminal)) return;
         Team team;
         lock (gate) {
-            team = items.FirstOrDefault(t => t.State == "running" && t.Members.ContainsValue(terminal));
+            team = items.FirstOrDefault(t => (t.State == "running" || t.Mode == "panel" && t.State == "paused") && t.Members.ContainsValue(terminal));
             if (team == null) return;
             string role = team.Members.First(p => p.Value == terminal).Key;
             if (team.Mode == "lead" && !team.Awaited.Contains(role)) team.Awaited.Add(role);
             if (!team.Awaited.Contains(role)) return;
+            team.Reviewing.Remove(role);
             team.State = "paused";
             team.Note = Label(ToolOf(team, role)) + " 的对话已中断：点“继续”重新打开接着做";
             Save();
@@ -1119,7 +1153,7 @@ public sealed class Teams {
                 team.State = "running"; team.Note = ""; team.Phase = ""; ClearFailures(team);
                 if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
                 Save(); changed = true;
-            } else if (team.State == "paused" && !team.Spent && team.Awaited.Contains(role)) {
+            } else if (team.Mode != "panel" && team.State == "paused" && !team.Spent && team.Awaited.Contains(role)) {
                 team.State = "running"; team.Note = "";
                 ClearFailure(team, role, ToolOf(team, role));
                 Save();
@@ -1304,7 +1338,7 @@ public sealed class Teams {
         string model, effort, resumeSession = "";
         lock (gate) {
             opening++;
-            team.Pending[role] = Cut(Attachments.WithText(fallbackWords ?? words, attachments), 6000);
+            if (team.Mode != "panel") team.Pending[role] = Cut(Attachments.WithText(fallbackWords ?? words, attachments), 6000);
             var member = RosterOf(team, role);
             model = member != null ? member.Model : team.Models.ContainsKey(tool) ? team.Models[tool] : "";
             effort = member != null ? member.Effort : team.Efforts.ContainsKey(tool) ? team.Efforts[tool] : "";
@@ -1340,7 +1374,8 @@ public sealed class Teams {
             Log(team, role, "开始：" + Cut(usedWords, 240));
         } catch (Exception problem) {
             lock (gate) {
-                team.State = team.Members.Count == 0 && team.Log.Count <= 1 ? "failed" : "paused";
+                team.Reviewing.Remove(role);
+                team.State = team.Mode != "panel" && team.Members.Count == 0 && team.Log.Count <= 1 ? "failed" : "paused";
                 team.Note = Label(tool) + " 没有开始：" + (problem is ArgumentException || problem is InvalidOperationException ? problem.Message : "电脑端出错");
                 if (team.State == "failed") team.Awaited.Remove(role);
                 else if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
@@ -1353,7 +1388,7 @@ public sealed class Teams {
         string terminal;
         lock (gate) {
             team.Members.TryGetValue(role, out terminal);
-            team.Pending[role] = Cut(Attachments.WithText(fallbackWords ?? words, attachments), 6000);
+            if (team.Mode != "panel") team.Pending[role] = Cut(Attachments.WithText(fallbackWords ?? words, attachments), 6000);
             if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
             Save();
         }
@@ -1389,7 +1424,10 @@ public sealed class Teams {
                 Monitor.Wait(gate, 200);
                 team = items.FirstOrDefault(t => t.State == "running" && t.Members.ContainsValue(terminal));
             }
-            if (team == null) {
+            if (team == null) team = items.FirstOrDefault(t => t.State == "paused" && t.Mode == "panel" && t.Members.ContainsValue(terminal));
+            if (team != null && team.Mode == "panel") {
+                role = team.Members.First(p => p.Value == terminal).Key;
+            } else if (team == null) {
                 team = items.FirstOrDefault(t => t.State != "failed" && t.Members.ContainsValue(terminal));
                 if (team == null) return;
                 role = team.Members.First(p => p.Value == terminal).Key;
@@ -1414,6 +1452,7 @@ public sealed class Teams {
                 Save();
             }
         }
+        if (team.Mode == "panel") { PanelTurn(team, role, how, said ?? ""); return; }
         if (team.Mode == "lead" && how == "done") {
             lock (gate) if (ClearFailure(team, role, ToolOf(team, role))) Save();
             Led(team, terminal, said ?? "");

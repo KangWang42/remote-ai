@@ -247,6 +247,24 @@ public static class PeersCheck {
             }
         }
 
+        canPromote = true;
+        using (var panelPeers = new Peers(Peers.PipeName(root + "-panel"), t => launchers.ContainsKey(t) ? launchers[t] : null, quotas, mcpDir, selfExe, 20, hooks))
+        using (var seat = panelPeers.Offer("claude", workDir, "term-1", "demo-proj"))
+        using (var bridge = Process.Start(new ProcessStartInfo(seat.Command, String.Join(" ", seat.Args.Select(a => "\"" + a + "\""))) {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false) })) {
+            try {
+                Rpc(bridge, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-11-25" } });
+                Call(bridge, Peers.CollabToolName, new { mode = "panel", goal = "核对稿件", members = new[] { "codex", "agy" }, rounds = 5 });
+                Require(lastConfirmDetail.Contains("会审") && lastConfirmDetail.Contains("只读") && lastConfirmDetail.Contains("5 轮")
+                    && Text(promotedItem, "mode") == "panel" && ((string[])At(promotedItem, "tools")).SequenceEqual(new[] { "claude", "codex", "agy" }),
+                    "panel shows roles before promotion, preserving the editor and reviewers");
+            } finally {
+                bridge.StandardInput.Close();
+                if (!bridge.WaitForExit(3000)) bridge.Kill();
+            }
+        }
+
         // 3b. Task tools (`delegate_task`, `task_status`, `task_cancel`, `task_answer`): offered to a conversation the
         //     phone runs, not to one that is a task itself; a call over the pipe reaches Delegations and is said in words.
         string pipe3 = Peers.PipeName(root + "-tasks");

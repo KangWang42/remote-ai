@@ -538,6 +538,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until(opened('team-goal'), 'the sheet of a new team')
         chips = lambda label: value("[...document.querySelector('dialog.rs[open] [aria-label=%s]').querySelectorAll('.rs-chip')].map(c => c.textContent + (c.getAttribute('aria-pressed') === 'true' ? '*' : ''))" % json.dumps(label))
         assert chips('写的 AI') == ['Claude Code*', 'Codex', 'Antigravity CLI'] and chips('审查的 AI') == ['Claude Code', 'Codex', 'Antigravity CLI*'], chips('审查的 AI')
+        assert not value("[...document.querySelectorAll('dialog[open] button')].some(b=>b.innerText==='会审')")
         press('开始')
         until("document.querySelector('dialog.rs[open]').innerText.includes('请写下要完成什么')", 'a goal is asked for')
         typed('team-goal', '给结算页加上优惠券，并补上测试')
@@ -1328,6 +1329,32 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until("!!document.querySelector('dialog.rs[open] [aria-label=组队方式]') && !document.querySelector('dialog.rs[open] [aria-label=轮数]')", 'a leader needs no rounds')
         value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
         until(closed, 'closed the form')
+
+        played.info["features"] = played.info["features"] + ["teams-panel"]
+        for width, skin in ((320, "night"), (390, "paper")):
+            browser.open(played.origin + '/?tab=together&do=team&skin=' + skin, opened('team-goal'), 'panel form', **phone(width))
+            press('会审')
+            until("!!document.querySelector('[aria-label=会审成员]')", "panel mode")
+            typed('team-goal', '核对论文结果与审稿回复，修正明确错误，结论变更先问我')
+            value("[...document.querySelectorAll('dialog[open] [aria-label=项目] .rs-chip')].find(c=>c.textContent==='web-shop').click()")
+            metrics = value("[innerWidth,document.documentElement.clientWidth,document.documentElement.scrollWidth,document.body.scrollWidth,devicePixelRatio,window.__errors]")
+            assert metrics == [width, width, width, width, 1, []], metrics
+            browser.picture(out / f'panel-{width}.png')
+        assert len([c for c in chips('会审成员') if c.endswith('*')]) == 2
+        select_codex = "[...document.querySelectorAll('dialog[open] [aria-label=会审成员] .rs-chip')].find(c=>c.textContent.includes('Codex')).click()"
+        value(select_codex)
+        press('开始')
+        until("document.querySelector('dialog[open]').innerText.includes('请选择 2 至 3 个审查工具')", 'panel needs two reviewers')
+        value(select_codex)
+        press('开始')
+        until("document.querySelector('#team-round-steps')?.innerText.includes('独立审查')", 'panel progress')
+        panel = played.teams[-1]
+        assert panel['mode'] == 'panel' and panel['tools'][0] == 'claude' and set(panel['tools'][1:]) == {'agy', 'codex'} and panel['rounds'] == 3, panel
+        panel.update(phase='decision', state='paused', note='请回复主笔的问题', awaited=[], members={'writer': '1'*32})
+        browser.open(played.origin + '/?tab=tasks&do=team&item=' + panel['id'], "!!document.querySelector('#team-pause-reason')", 'panel decision', **phone(390))
+        assert value("document.querySelector('#team-resume').hidden && document.querySelector('#team-say-input').placeholder.includes('回复主笔')")
+        browser.picture(out / 'panel-decision.png')
+        played.teams.remove(panel)
 
         # 3.7) Pictures with a message (ui/attach.js): no button where the computer does not take them; two picked,
         #      one removed; a failed upload keeps words and pictures; sent up into .remote-ai/attachments and named in

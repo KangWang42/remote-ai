@@ -720,6 +720,22 @@ class TerminalRelayTests(unittest.TestCase):
         asking.join(5)
         return {k: v for k, v in asked.items() if k not in ("at", "terminal")}, got.get("value")
 
+    def test_panel_requires_support_and_distinct_reviewers(self):
+        self.info.update(tools=["claude", "codex", "agy"], features=["work", "chat", "chat-agy", "teams", "teams-v2", "teams-promote"])
+        self.relay.agent({"info": self.info}, now=1001)
+        item = dict(id="d"*32, mode="panel", dir="demo", goal="核对当前稿", tools=["claude", "codex", "agy"], rounds=3, from_terminal="f"*32)
+        with self.assertRaisesRegex(RemoteError, "不支持会审"):
+            self.relay.work(dict(id="a"*32, action="team_start", item=item), now=1002, wait=0)
+        self.info["features"].append("teams-panel")
+        self.relay.agent({"info": self.info}, now=1003)
+        self.assertIn("teams-panel", self.relay.overview(now=1003)["device"]["features"])
+        for bad in (dict(item, tools=["claude", "codex"]), dict(item, tools=["claude", "codex", "codex"]),
+                    dict(item, discuss=True), dict(item, rounds=0), dict(item, rounds=11)):
+            with self.assertRaises(RemoteError):
+                self.relay.work(dict(id="b"*32, action="team_start", item=bad), now=1003, wait=0)
+        asked, _ = self._carried(dict(id="c"*32, action="team_start", item=item), {"team": {}})
+        self.assertEqual(asked["item"], item)
+
     def test_a_team_member_model_is_checked_and_passed_on(self):
         # a computer without `teams-models`: no list, no model with a task or a swap (an empty choice is the default)
         self.info.update(tools=["claude", "codex", "agy"], features=["work", "chat", "chat-agy", "teams", "teams-v2"])

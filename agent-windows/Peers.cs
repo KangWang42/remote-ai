@@ -220,7 +220,7 @@ public sealed class Peers : IDisposable {
         }
         if (CanPromoteSeat(seat)) {
             string[] allTools = AvailableTools();
-            string desc = "将当前对话原地升级为多 AI 协作任务（保留当前对话全部上下文，当前对话担任分工协作的领队或写审的写手）。"
+            string desc = "将当前对话原地升级为多 AI 协作任务，保留上下文。用同一提示词让多位 AI 独立审查、汇总修改并循环复审时选 panel（会审），当前对话担任主笔。"
                 + "仅在用户明确要求开启协作任务时调用，不要未经用户请求擅自发起；只是把一项工作交给另一位 AI，用 delegate_task。调用时会先在用户手机上弹出确认卡片，用户允许后才正式开启。\n"
                 + "默认方式为分工协作（mode=\"lead\"，自动组队）。请在 context 中精炼写明已与用户确认的背景、方案、约束、关键文件路径和已完成进展，它会随任务保存，换领队或审查时一并交接。\n"
                 + "当前可用工具：" + String.Join(" / ", allTools.Select(t => t + "（" + Tool.LabelOf(t) + "）")) + "。";
@@ -228,11 +228,11 @@ public sealed class Peers : IDisposable {
                 { "type", "object" },
                 { "properties", new Dictionary<string, object> {
                     { "goal", new Dictionary<string, object> { { "type", "string" }, { "description", "本次协作要完成的总目标（1 至 4000 字）" } } },
-                    { "mode", new Dictionary<string, object> { { "type", "string" }, { "enum", new[] { "lead", "review" } }, { "description", "协作方式：lead 为分工协作（默认，当前对话当领队）；review 为写审（当前对话当写手，另一个 AI 只读审查）" } } },
+                    { "mode", new Dictionary<string, object> { { "type", "string" }, { "enum", new[] { "lead", "review", "panel" } }, { "description", "lead 分工协作（默认），review 一写一审，panel 多人独立只读会审后由当前对话统一处理" } } },
                     { "context", new Dictionary<string, object> { { "type", "string" }, { "description", "前期对话中已确认的需求细节、方案决策、约束边界、关键文件路径与已有进展；换领队或审查时一并交接" } } },
-                    { "members", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" }, { "enum", allTools } } }, { "description", "仅 lead 模式选填：手动指定 1 至 3 个执行成员的工具名；省略则由领队自动组队" } } },
+                    { "members", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" }, { "enum", allTools } } }, { "description", "lead 可指定 1 至 3 个执行成员，默认自动组队。panel 可指定 2 至 3 个不同的审查工具，默认选两个" } } },
                     { "reviewer", new Dictionary<string, object> { { "type", "string" }, { "enum", allTools }, { "description", "仅 review 模式选填：负责只读审查的 AI 工具名；省略则自动选另一位可用 AI" } } },
-                    { "rounds", new Dictionary<string, object> { { "type", "integer" }, { "description", "仅 review 模式选填：最多审查几轮（1 至 10，默认 3）" } } },
+                    { "rounds", new Dictionary<string, object> { { "type", "integer" }, { "description", "review 或 panel 最多审查几轮（1 至 10，默认 3）" } } },
                     { "rules", new Dictionary<string, object> { { "type", "string" }, { "description", "选填：分工偏好或额外协作约定（最多 1000 字）" } } } } },
                 { "required", new[] { "goal" } },
                 { "additionalProperties", false } };
@@ -492,7 +492,7 @@ public sealed class Peers : IDisposable {
         if (goal.Length > 4000) goal = goal.Substring(0, 4000);
         string mode = Text(args, "mode").Trim().ToLowerInvariant();
         if (mode.Length == 0) mode = "lead";
-        if (mode != "lead" && mode != "review") return Fail("对话转为协作仅支持分工协作（lead）或写审（review）");
+        if (mode != "lead" && mode != "review" && mode != "panel") return Fail("不支持该协作方式");
         string context = Text(args, "context").Trim();
         if (context.Length > 6000) context = context.Substring(0, 6000);
         string rules = Text(args, "rules").Trim();
@@ -503,8 +503,8 @@ public sealed class Peers : IDisposable {
 
         int rounds = 3;
         object rawRounds = At(args, "rounds");
-        if (mode == "review" && rawRounds != null && (!Int32.TryParse(Convert.ToString(rawRounds, CultureInfo.InvariantCulture), out rounds) || rounds < 1 || rounds > Teams.MostRounds))
-            return Fail("写审轮数需在 1 至 10 之间");
+        if (mode != "lead" && rawRounds != null && (!Int32.TryParse(Convert.ToString(rawRounds, CultureInfo.InvariantCulture), out rounds) || rounds < 1 || rounds > Teams.MostRounds))
+            return Fail("审查轮数需在 1 至 10 之间");
 
         var item = new Dictionary<string, object> {
             { "id", Guid.NewGuid().ToString("N") },
@@ -512,12 +512,24 @@ public sealed class Peers : IDisposable {
             { "dir", seat.ProjectDir },
             { "goal", goal }
         };
-        if (mode == "review") item["rounds"] = rounds;
+        if (mode != "lead") item["rounds"] = rounds;
         if (context.Length > 0) item["context"] = context;
         if (rules.Length > 0) item["rules"] = rules;
 
         var detail = new StringBuilder();
-        if (mode == "lead") {
+        if (mode == "panel") {
+            object raw = At(args, "members");
+            if (raw != null && !(raw is IList)) return Fail("会审成员无效");
+            var reviewers = raw == null ? available.OrderBy(t => t == seat.CallerTool).Take(2).ToArray()
+                : ((IList)raw).Cast<object>().Select(x => Convert.ToString(x).Trim().ToLowerInvariant()).ToArray();
+            if (reviewers.Length < 2 || reviewers.Length > 3 || reviewers.Distinct().Count() != reviewers.Length || reviewers.Except(available).Any())
+                return Fail("会审需要 2 至 3 个不同且可用的审查工具");
+            item["tools"] = new[] { seat.CallerTool }.Concat(reviewers).ToArray();
+            detail.AppendLine("方式：会审（最多 " + rounds + " 轮）");
+            detail.AppendLine("项目：" + seat.ProjectDir);
+            detail.AppendLine("主笔：当前对话（" + Tool.LabelOf(seat.CallerTool) + "），按目标汇总或修改，修改后自动复审");
+            detail.AppendLine("独立只读审查：" + String.Join("、", reviewers.Select(Tool.LabelOf)));
+        } else if (mode == "lead") {
             var members = new List<string>();
             object rawMembers = At(args, "members");
             var memberEnum = rawMembers as IEnumerable;
@@ -900,7 +912,7 @@ public sealed class Peers : IDisposable {
     }
     /// Formats a step title for a `start_collaboration` tool call across chat drivers.
     public static string CollabStepTitle(string mode, string goal) {
-        string kind = String.Equals(mode, "review", StringComparison.OrdinalIgnoreCase) ? "写审" : "分工协作";
+        string kind = Teams.ModeLabel((mode ?? "").ToLowerInvariant());
         string first = (goal ?? "").Replace("\r\n", "\n").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
         if (first.Length > 140) first = first.Substring(0, 140) + "…";
         return "发起协作 · " + kind + (first.Length > 0 ? "：" + first : "");

@@ -1105,7 +1105,7 @@ public sealed class TerminalAgent {
             source.Context = ExtractConversationContext(source.Tool, source.Session, source.Dir, folder);
         string prompt;
         var team = Teams.Promote(item, source, out prompt);
-        chat.Notice("已转为协作任务（" + (team.Mode == "review" ? "写审" : "分工协作") + "）");
+        chat.Notice("已转为协作任务（" + Teams.ModeLabel(team.Mode) + "）");
         Wake();
         return new Peers.CollabStarted { TeamId = team.Id, Prompt = prompt };
     }
@@ -1310,7 +1310,7 @@ public sealed class TerminalAgent {
                     source.Context = ExtractConversationContext(source.Tool, source.Session, source.Dir, live.Chat.Folder);
                 string unused;
                 var promoted = Teams.Promote(item, source, out unused);
-                live.Chat.Notice("已转为协作任务（" + (promoted.Mode == "review" ? "写审" : "分工协作") + "）");
+                live.Chat.Notice("已转为协作任务（" + Teams.ModeLabel(promoted.Mode) + "）");
                 Wake();
                 return new Dictionary<string, object> { { "team", Teams.Shown(promoted) } };
             }
@@ -3217,7 +3217,7 @@ public sealed class TerminalAgent {
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-promote", "chat-model", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
                     .Concat(Tool.All.Where(t => t.Chats && t.Name != "claude" && t.Name != "codex").Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])

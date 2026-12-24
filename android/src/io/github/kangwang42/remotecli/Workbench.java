@@ -1527,6 +1527,7 @@ final class Workbench {
         if (snapshot == null || !"on".equals(snapshot.state)) return null;
         JSONObject op = new JSONObject().put("id", UUID.randomUUID().toString().replace("-", ""));
         boolean quiet = !AggregateSessions.needs(task.kind) && !AggregateSessions.working(task.kind);
+        if (entry.team && "panel".equals(entry.teamMode) && "decision".equals(entry.teamPhase)) return null;
         if (entry.team) return "paused".equals(entry.state) ? new String[]{"/api/work", op.put("action", "team_resume").put("team", entry.id).toString()} : null;
         if (entry.terminal && entry.running()) return quiet ? new String[]{"/api/terminal", op.put("action", "say").put("terminal", entry.id).put("text", "继续").toString()} : null;
         if (entry.live) return quiet && entry.reached && entry.canSay ? new String[]{"/api/conversation", op.put("action", "say").put("session", entry.id).put("text", "继续").toString()} : null;

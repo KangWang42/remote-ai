@@ -28,7 +28,7 @@
 
   // 继续: what it takes for each to go on; null where it cannot
   function goOn(x) {
-    if (x.team) return x.team.state === 'paused' ? () => work('team_resume', { team: x.team.id }) : null;
+    if (x.team) return x.team.state === 'paused' && !(x.team.mode === 'panel' && x.team.phase === 'decision') ? () => work('team_resume', { team: x.team.id }) : null;
     if (x.t && x.live) return x.phase !== 'confirm' && quiet(x.phase) ? () => operate({ action: 'say', terminal: x.t.id, text: '继续' }) : null;
     const s = x.s || null, t = x.t || null;
     if (s && s.live) return quiet(x.phase) && Array.isArray(s.reach) && s.reach.includes('say') && !s.ask

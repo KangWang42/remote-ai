@@ -9,7 +9,7 @@
   const page = window.RemoteCliPage, { el, svg, TOOLS, api, newId, toast } = page;
   const kit = window.RemoteSheet.ui;
   const TEAM = svg('<circle cx="8" cy="8.500" r="2.800"/><circle cx="16.500" cy="8.500" r="2.800"/><path d="M3.500 18.500c.6-3 2.400-4.500 4.500-4.500s3.900 1.500 4.500 4.500M12 18.500c.6-3 2.400-4.500 4.500-4.500s3.900 1.500 4.500 4.500"/>');
-  const MODES = { review: '写审', lead: '分工协作', compare: '比稿' }, ROUNDS = [1, 2, 3, 5, 10];
+  const MODES = { review: '写审', panel: '会审', lead: '分工协作', compare: '比稿' }, ROUNDS = [1, 2, 3, 5, 10];
   const STATES = { running: ['进行中', 'starting'], choose: ['待选方案', 'confirm'], paused: ['已暂停', 'confirm'], done: ['已完成', 'ended'], stopped: ['已停止', 'ended'], failed: ['没有开始', 'ended'] };
   // in the record: what is no one's words
   const META = ['目标', '结果', '切换', '成员', '验收'];
@@ -51,7 +51,7 @@
     const flagged = (device.tools || []).filter(tool => feats.includes(tool + '-team'));
     return flagged.length ? flagged : ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi', 'omp'].filter(tool => page.chatOk(tool));
   };
-  const PHASE_LABELS = new Map([['discuss', '讨论方案'], ['members', '成员在做']]);
+  const PHASE_LABELS = new Map([['discuss', '讨论方案'], ['members', '成员在做'], ['inspect', '独立审查'], ['edit', '主笔汇总'], ['brief', '交接中']]);
   const phaseLabel = phase => PHASE_LABELS.get(phase) || '';
   const stateInfo = team => {
     if (!team) return ['已结束', 'ended'];
@@ -123,6 +123,7 @@
       return '讨论 · ' + (title ? title + ' · ' : '') + (TOOLS[tool] || tool);
     }
     const tool = toolOf(team, role);
+    if (team && team.mode === 'panel') return (role === 'writer' ? '主笔 · ' : '审查 · ') + (TOOLS[tool] || tool);
     if (team && team.mode === 'compare') return '候选 · ' + (TOOLS[tool] || tool);
     const title = roleTitle(role);
     return (title ? title + ' · ' : '执行成员 · ') + (TOOLS[tool] || tool);
@@ -136,6 +137,7 @@
       return rest.length ? leadName + ' 带 ' + summarizeTools(rest) : leadName + (team.auto_roster ? ' 自动组队' : '');
     }
     const list = (team && team.tools) || [];
+    if (team && team.mode === 'panel') return (TOOLS[list[0]] || list[0]) + ' 主笔 · ' + summarizeTools(list.slice(1)) + ' 独立审查';
     if (team && team.mode === 'review') return (TOOLS[list[0]] || list[0] || '') + ' 写 · ' + (TOOLS[list[1]] || list[1] || '') + ' 审';
     if (team && team.mode === 'compare') return list.map(t => TOOLS[t] || t).join(' vs ');
     return (TOOLS[list[0]] || list[0] || '') + (list.length > 1 ? ' 带 ' + summarizeTools(list.slice(1)) : team && team.auto_roster ? ' 自动组队' : '');
@@ -232,6 +234,7 @@
     const roster = rosterOf(team);
     if (roster.length) return roster.map(r => r.role);
     const list = team.tools || [];
+    if (team.mode === 'panel') return ['writer', ...list.slice(1)];
     if (team.mode === 'review') return list.length >= 2 ? ['writer', 'reviewer'] : ['writer'];
     return list.slice();
   }
@@ -323,6 +326,7 @@
       id: newId(), mode: tools.length < 2 && rosterSupported ? 'lead' : 'review', goal: '', rules: savedRules(), discuss: false,
       dir: projects.length === 1 ? projects[0] : '',
       writer: defaultWriter, reviewer: defaultReviewer, leader: defaultLeader,
+      reviewers: tools.filter(t => t !== defaultWriter).concat(defaultWriter).slice(0, 2),
       members: tools.filter(t => t !== defaultLeader),
       autoRoster: restoredTool && typeof restored.autoRoster === 'boolean' ? restored.autoRoster : hasRoster(),
       leaderModel: '', leaderCustomModel: false,
@@ -362,6 +366,9 @@
 
     let beginSheet = null, rosterBox = null, moreHost = null;
     function activeRoleRows() {
+      if (plan.mode === 'panel') return [...new Set([plan.writer, ...plan.reviewers])].map(tool => ({
+        role: tool !== plan.writer ? '审查' : plan.reviewers.includes(tool) ? '主笔 / 审查' : '主笔', tool
+      }));
       if (plan.mode === 'review') {
         if (plan.writer === plan.reviewer) return [{ role: '写手 / 审查', tool: plan.writer }];
         return [{ role: '写手', tool: plan.writer }, { role: '审查', tool: plan.reviewer }];
@@ -658,7 +665,7 @@
             onclick: () => { if (beginSheet) beginSheet.close(null, true); location.href = 'computer/#part-team-defaults'; }
           })));
       }
-      if (plan.mode !== 'compare' && hasV2() && !(plan.mode === 'lead' && hasRoster() && plan.autoRoster)) {
+      if (['lead', 'review'].includes(plan.mode) && hasV2() && !(plan.mode === 'lead' && hasRoster() && plan.autoRoster)) {
         const discussToggle = kit.toggle(plan.discuss, on => { plan.discuss = on; }, '先议后写');
         discussToggle.id = 'team-discuss';
         panelChildren.push(kit.group(kit.row({ icon: 'chat', tint: 'agy', label: '先讨论再动手', detail: '先由各 AI 只读分析方案并汇总共识，再开始改代码', end: discussToggle })));
@@ -675,18 +682,23 @@
     }
     beginSheet = window.RemoteSheet.open({ title: '协作任务', build(p) {
       const modeHint = plan.mode === 'review' ? '一个写，另一个只读审查；审查意见交回去改，直到通过'
+        : plan.mode === 'panel' ? '同一要求发给多位 AI 独立审查。主笔汇总意见，按授权修改后自动复审。'
         : plan.mode === 'lead' ? '领队把工作交给合适的 AI，每做完一份就接着推进，最后由它检查收尾'
         : '2–3 个 AI 在独立 Git worktree 副本中并行完成，互不干扰，做完后并排对比改动、任选一个合并';
-      const modeKeys = hasV2() && tools.length >= 2 ? Object.keys(MODES) : tools.length >= 2 ? ['review', 'lead'] : ['lead'];
+      const modeKeys = hasV2() && tools.length >= 2 ? Object.keys(MODES).filter(k => k !== 'panel' || page.has('teams-panel')) : tools.length >= 2 ? ['review', 'lead'] : ['lead'];
       p.body.append(kit.section('方式', kit.seg(modeKeys.map(key => [key, MODES[key]]), plan.mode, value => {
         plan.mode = value;
         p.refresh();
       }, { label: '方式', full: true }), modeHint));
-      const goal = kit.area({ id: 'team-goal', value: plan.goal, placeholder: '要完成什么', max: 4000, rows: 4, label: '目标' }, value => { plan.goal = value; });
+      const goal = kit.area({ id: 'team-goal', value: plan.goal, placeholder: plan.mode === 'panel' ? '写明文件和要求，例如核对论文与审稿回复，修正明确错误，结论变更先问我' : '要完成什么', max: 4000, rows: 4, label: '目标' }, value => { plan.goal = value; });
       p.body.append(kit.section('目标', goal));
       p.body.append(kit.section('项目', kit.chips(projects.map(name => [name, name]), { chosen: plan.dir, label: '项目' }, value => { plan.dir = value; })));
       const named = namedTools(tools);
-      if (plan.mode === 'review') {
+      if (plan.mode === 'panel') {
+        rosterBox = null;
+        p.body.append(kit.section('主笔', kit.chips(named, { chosen: plan.writer, label: '主笔' }, value => { plan.writer = value; renderMore(); })));
+        p.body.append(kit.section('独立审查', kit.chips(named, { chosen: plan.reviewers, multi: true, label: '会审成员' }, value => { plan.reviewers = value; renderMore(); }), '选 2 至 3 个工具。与主笔用同一工具时，另开只读对话。'));
+      } else if (plan.mode === 'review') {
         rosterBox = null;
         p.body.append(kit.section('写', kit.chips(named, { chosen: plan.writer, label: '写的 AI' }, value => {
           plan.writer = value;
@@ -712,7 +724,7 @@
         rosterBox = null;
         p.body.append(kit.section('参与比稿的 AI', kit.chips(named, { chosen: plan.compareTools, multi: true, label: '比稿 AI' }, value => { plan.compareTools = value; renderMore(); }), '至少选 2 个不同 AI；要求项目目录是已有提交的 Git 仓库'));
       }
-      if (plan.mode === 'review') {
+      if (plan.mode === 'review' || plan.mode === 'panel') {
         p.body.append(kit.section('最多几轮', kit.seg(ROUNDS.map(n => [n, n + ' 轮']), plan.rounds, value => { plan.rounds = value; }, { label: '轮数', full: true })));
       }
       moreHost = el('div', { className: 'team-more-host' });
@@ -747,12 +759,14 @@
           if (plan.discuss && !plan.autoRoster) item.discuss = true;
         } else {
           const chosen = plan.mode === 'review' ? [plan.writer, plan.reviewer]
+            : plan.mode === 'panel' ? [plan.writer, ...plan.reviewers]
             : plan.mode === 'lead' ? [plan.leader].concat(plan.members)
             : plan.compareTools.slice(0, 3);
           if (plan.mode === 'lead' && chosen.length < 2) throw new Error('请至少选一个执行成员');
+          if (plan.mode === 'panel' && (chosen.length < 3 || chosen.length > 4)) throw new Error('请选择 2 至 3 个审查工具');
           if (plan.mode === 'compare' && chosen.length < 2) throw new Error('并行比稿请至少选 2 个 AI');
           item = { id: plan.id, mode: plan.mode, dir: plan.dir, goal: plan.goal.trim(), tools: chosen };
-          if (plan.mode === 'review') item.rounds = plan.rounds;
+          if (plan.mode === 'review' || plan.mode === 'panel') item.rounds = plan.rounds;
           if (hasModels()) {
             const chosenModels = {};
             const chosenEfforts = {};
@@ -767,7 +781,7 @@
             if (Object.keys(chosenModels).length) item.models = chosenModels;
             if (Object.keys(chosenEfforts).length) item.efforts = chosenEfforts;
           }
-          if (plan.discuss && plan.mode !== 'compare') item.discuss = true;
+          if (plan.discuss && ['review', 'lead'].includes(plan.mode)) item.discuss = true;
         }
         if (trimmedRules) item.rules = trimmedRules;
         const made = await work('team_start', { item });
@@ -816,7 +830,7 @@
       const waitingResume = isPaused && awaited;
       const asking = !!liveTerm && (page.phaseOf(liveTerm) === 'confirm' || !!liveTerm.ask) || !!task && task.state === 'waiting';
       const askText = task && task.question ? task.question : liveTerm ? (liveTerm.ask || (liveTerm.asks || []).join('\n') || (asking ? '需要你确认后才能继续' : '')) : '';
-      const rawFailed = !task && !!(team.failed && (team.failed[role] || team.failed[tool]));
+      const rawFailed = !task && !!(team.failed && (team.failed[role] || (team.mode !== 'panel' && team.failed[tool])));
       const failed = rawFailed && !active;
       const canOpen = !!liveTerm || !!sessionRef || !!t;
       const route = liveTerm ? 'live' : sessionRef ? 'history' : t ? 'terminal' : 'none';
@@ -943,6 +957,15 @@
       };
       const round = team.round || 1, rounds = roundsOf(team);
       const awaited = team.awaited || [];
+      if (team.mode === 'panel') {
+        const reviewing = ['inspect', 'brief'].includes(team.phase);
+        const active = team.state === 'running' ? 'active' : team.state === 'paused' ? 'pause' : '';
+        const count = team.tools.length - 1;
+        return renderTrack('第 ' + round + ' / ' + rounds + ' 轮', [
+          [team.phase === 'inspect' ? `独立审查 ${count - awaited.length}/${count}` : '独立审查', reviewing ? active : 'done'],
+          [team.phase === 'decision' ? '等你决定' : '主笔汇总', reviewing ? '' : team.state === 'done' ? 'done' : active]
+        ], '会审进度');
+      }
       if (team.mode === 'review') {
         const hasDiscuss = !!team.discuss || team.phase === 'discuss';
         let discussState = '', writeState = '', reviewState = '', passState = '';
@@ -1190,6 +1213,7 @@
         if (step.who === '目标') return { kind: 'goal', tag: '协作目标', stage: '任务起点' };
         if (step.who === '切换') return { kind: 'switch', tag: '流程切换', stage: '' };
         if (step.who === '成员') return { kind: 'switch', tag: '分工进展', stage: '' };
+        if (step.who === '结果' && team.mode === 'panel') return { kind: 'outcome', tag: '会审进展', stage: '' };
         if (step.who === '结果') return { kind: 'outcome', tag: '最终结论', stage: team.mode === 'lead' ? '' : '协作完成' };
         if (step.who === 'user') return { kind: 'mine', tag: '你的补充', stage: '' };
         if (isSystemPulse(step)) {
@@ -1198,6 +1222,7 @@
         }
         if (step.who.startsWith('discuss:')) return { kind: 'discuss', tag: '方案讨论', stage: '方案讨论' };
         if (step.who === 'leader') return { kind: 'lead', tag: '领队回复', stage: '' };
+        if (team.mode === 'panel') return step.who === 'writer' ? { kind: 'work', tag: '主笔回复', stage: '' } : { kind: 'review', tag: '独立意见', stage: '' };
         if (step.who === 'writer') return { kind: 'work', tag: '写手交付', stage: '写手实现' };
         if (step.who === 'reviewer') return { kind: 'review', tag: '审阅意见', stage: '只读审查' };
         if (team.mode === 'compare') return { kind: 'work', tag: '候选方案', stage: '独立实现' };
@@ -1365,7 +1390,7 @@
     }
 
     const isRosterLeadOf = team => team.mode === 'lead' && (rosterOf(team).length > 0 || hasRoster());
-    const canSwap = team => hasV2() && team.mode !== 'compare' && (team.state === 'running' || team.state === 'paused') && able().length >= (isRosterLeadOf(team) ? 1 : 2);
+    const canSwap = team => hasV2() && !['compare', 'panel'].includes(team.mode) && (team.state === 'running' || team.state === 'paused') && able().length >= (isRosterLeadOf(team) ? 1 : 2);
 
     // 换 AI 接手: a page of the detail's sheet, reached from its menu (it takes the menu's place, so it goes back to the detail)
     function swapPage() {
@@ -1483,7 +1508,7 @@
     // 重启成员: a member's tool started anew on the same conversation (after its account changed or its quota came
     // back), with the model and effort it goes on with; the task goes on where it waited for it
     const restartable = team => memberRolesOf(team).filter(role => !taskOf(team, role) && (terminalOf(team, role) || sessionOf(team, role)));
-    const canRestart = team => hasV2() && team.mode !== 'compare' && (team.state === 'running' || team.state === 'paused')
+    const canRestart = team => hasV2() && !['compare', 'panel'].includes(team.mode) && (team.state === 'running' || team.state === 'paused')
       && restartable(team).length > 0;
     function restartPage() {
       const team = currentTeam;
@@ -1525,6 +1550,7 @@
 
     // whom a message goes to, named short for the composer's one line (the member cards name each in full)
     function targetOptions(team) {
+      if (team.mode === 'panel') return [['', '整组会审']];
       const first = ['', team.mode === 'compare' ? '全部候选' : '自动分配'];
       if (team.mode === 'lead') return [['', '领队']].concat(tasksOf(team).filter(taskOpen).map(t => [t.task_id, taskTitle(t).slice(0, 12)]));
       return [first].concat(team.mode === 'review' ? [['writer', '写手'], ['reviewer', '审查']] : (team.tools || []).map(t => [t, TOOLS[t] || t]));
@@ -1597,7 +1623,9 @@
       }
       if (lone) lone.remove();
 
-      const placeholder = team.state === 'running' ? '插话补充或纠正'
+      const placeholder = team.mode === 'panel' && team.phase === 'decision' ? '回复主笔，例如只改第 1、3 条'
+        : team.mode === 'panel' && team.state === 'running' ? '补充要求，下一步生效'
+        : team.state === 'running' ? '插话补充或纠正'
         : paused ? '补充说明并继续'
         : team.state === 'choose' ? '对候选方案提意见'
         : '新要求，接着做';
@@ -1634,6 +1662,7 @@
         targetBtn.setAttribute('aria-expanded', String(targetOpen));
       };
       const syncTargets = list => {
+        targetBtn.hidden = currentTeam.mode === 'panel';
         const sig = JSON.stringify(list);
         if (!list.some(([v]) => v === targetRole)) targetRole = '';
         const chosen = list.find(([v]) => v === targetRole) || list[0] || ['', '自动分配'];
@@ -1665,7 +1694,7 @@
       form = el('form', { id: 'team-say-form', className: 'team-composer' }, input, targetTray, bar);
       form.syncTargets = syncTargets;
       form.showAction = () => {
-        const resuming = currentTeam.state === 'paused' && !input.value.trim() && !form.picker.count;
+        const resuming = currentTeam.state === 'paused' && !(currentTeam.mode === 'panel' && currentTeam.phase === 'decision') && !input.value.trim() && !form.picker.count;
         resumeBtn.hidden = !resuming;
         sendBtn.hidden = resuming;
       };
@@ -1812,7 +1841,7 @@
   function cardProgress(team) {
     const given = tasksOf(team);
     if (given.length) return el('span', { textContent: given.filter(t => t.state === 'completed').length + ' / ' + given.length + ' 项' });
-    return team.mode === 'review' ? el('span', { textContent: '第 ' + (team.round || 1) + ' / ' + roundsOf(team) + ' 轮' }) : '';
+    return ['review', 'panel'].includes(team.mode) ? el('span', { textContent: '第 ' + (team.round || 1) + ' / ' + roundsOf(team) + ' 轮' }) : '';
   }
   function card(team) {
     const state = stateInfo(team);

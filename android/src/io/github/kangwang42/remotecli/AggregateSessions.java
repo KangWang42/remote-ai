@@ -179,6 +179,7 @@ final class AggregateSessions {
     static String teamModeLabel(String mode) {
         if ("lead".equals(mode)) return "分工协作";
         if ("compare".equals(mode)) return "比稿";
+        if ("panel".equals(mode)) return "会审";
         return "写审";
     }
     static String teamWho(Entry entry) {
@@ -195,7 +196,7 @@ final class AggregateSessions {
             } else {
                 sb.append(toolName(entry.teamTools.get(0)));
                 if (entry.teamTools.size() > 1) {
-                    sb.append(" 带 ");
+                    sb.append("panel".equals(entry.teamMode) ? " 主笔 · 审查 " : " 带 ");
                     for (int i = 1; i < entry.teamTools.size(); i++) {
                         if (i > 1) sb.append("、");
                         sb.append(toolName(entry.teamTools.get(i)));

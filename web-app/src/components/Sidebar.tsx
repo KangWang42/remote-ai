@@ -1078,7 +1078,7 @@ export function Sidebar(p: Props) {
 }
 
 const NEED_WORD: Record<string, string> = { confirm: '等你确认', failed: '出错', done: '已完成' };
-const TEAM_MODE: Record<string, string> = { lead: '分工', review: '写审', race: '比稿', compare: '比稿', discuss: '讨论' };
+const TEAM_MODE: Record<string, string> = { lead: '分工', review: '写审', panel: '会审', race: '比稿', compare: '比稿', discuss: '讨论' };
 
 const FOLD_KEY = 'rcli-console-folded-v1';
 const STATUS_FOLD_KEY = 'rcli-console-status-folded-v1';

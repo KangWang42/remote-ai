@@ -47,7 +47,7 @@ const NEED_STATUS: Record<string, { label: string; cls: string }> = {
   done: { label: '已完成', cls: 'st-good' },
 };
 
-const TEAM_MODE: Record<string, string> = { lead: '分工协作', review: '写审协作', compare: '多方比稿', discuss: '讨论' };
+const TEAM_MODE: Record<string, string> = { lead: '分工协作', review: '写审协作', panel: '会审', compare: '多方比稿', discuss: '讨论' };
 const TEAM_STATE: Record<string, { label: string; cls: string; pulse?: boolean }> = {
   running: { label: '进行中', cls: 'st-busy', pulse: true },
   choose: { label: '待选方案', cls: 'st-bad' },
@@ -455,7 +455,7 @@ export function Home({
             )}
           </span>
           <span class="auto-card-acts">
-            {(c.state === 'running' || c.state === 'paused') && (
+            {(c.state === 'running' || c.state === 'paused' && !(c.mode === 'panel' && c.phase === 'decision')) && (
               <button
                 type="button"
                 class="link-btn"

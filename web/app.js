@@ -1170,7 +1170,7 @@
   // and one that a program has open by what the computer says uses it (a command line inside an editor's terminal
   // is a terminal's); a computer of an earlier version says only where the program runs
   const sourceOf = s => !s.live || s.kind ? sourceOfKind(s.kind) : /桌面版|后台服务/.test(s.origin || '') || isNativeApp(s.transport) || sessionHost(s) === 'shared' || (s.origin && s.origin !== '命令行' && s.origin !== '电脑独立终端') ? 'app' : 'term';
-  const TEAM_MODES = { review: '写审', lead: '分工协作', compare: '比稿' };
+  const TEAM_MODES = { review: '写审', panel: '会审', lead: '分工协作', compare: '比稿' };
   const teamUpdatedMs = value => { const n = Number(value) || 0; return n > 0 && n < 10000000000 ? n * 1000 : n; };
   const summarizeTeamTools = list => {
     const counts = new Map();
@@ -1186,6 +1186,7 @@
       return rest.length ? leadName + ' 带 ' + summarizeTeamTools(rest) : leadName + (card.auto_roster ? ' 自动组队' : '');
     }
     const list = Array.isArray(card.tools) ? card.tools : [];
+    if (card.mode === 'panel') return (TOOLS[list[0]] || list[0]) + ' 主笔 · ' + summarizeTeamTools(list.slice(1)) + ' 独立审查';
     if (card.mode === 'review') return (TOOLS[list[0]] || list[0] || '') + ' 写 · ' + (TOOLS[list[1]] || list[1] || '') + ' 审';
     if (card.mode === 'compare') return list.map(t => TOOLS[t] || t).join(' vs ');
     return (TOOLS[list[0]] || list[0] || '') + (list.length > 1 ? ' 带 ' + summarizeTeamTools(list.slice(1)) : card.auto_roster ? ' 自动组队' : '');

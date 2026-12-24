@@ -309,6 +309,80 @@ public static class TeamsCheck {
             "review mode reviewer receives pre-collaboration Context alongside diff: " + Last(reviewer));
     }
 
+    static void Panel(string folder) {
+        string file = Path.Combine(folder, "panel.dat"), id = "abcdefabcdefabcd";
+        var input = new Dictionary<string, object> { { "id", id }, { "mode", "panel" }, { "dir", "paper" },
+            { "goal", "检查当前稿件并按授权修订" }, { "context", "当前文件 draft.docx" }, { "rules", "保留原始数据" },
+            { "tools", new[] { "claude", "codex", "agy" } }, { "rounds", 2 } };
+        var teams = new Teams(file, Hands());
+        var t = teams.Start(input);
+        string a = t.Members["codex"], b = t.Members["agy"];
+        Require(tools[a] == "codex:read" && tools[b] == "agy:read" && Last(a) == Last(b) &&
+            Last(a).Contains("draft.docx") && Last(a).Contains("保留原始数据") && !t.Members.ContainsKey("writer"), "same independent brief before editing");
+        teams.Turned(b, "done", "REVIEW: CHANGES\n表注不全");
+        teams.Turned(b, "done", "重复消息");
+        teams = new Teams(file, Hands());
+        Require(Team(teams, id).State == "paused" && Team(teams, id).Awaited.SequenceEqual(new[] { "codex" }), "keep only missing reviewer on restart");
+        int count = told.Count;
+        teams.Resume(id);
+        Require(told.Count == count + 1 && Last(a) == Last(b), "only missing review restarted with the same brief");
+        teams.Turned(a, "done", "REVIEW: CHANGES\n敏感性分析漏报");
+        t = Team(teams, id);
+        string w = t.Members["writer"];
+        Require(tools[w] == "claude" && Last(w).Contains("表注不全") && Last(w).Contains("敏感性分析漏报")
+            && Last(w).IndexOf("敏感性") < Last(w).IndexOf("表注") && !Last(w).Contains("重复消息"), "single editor sees every review in roster order");
+        teams.Turned(w, "done", "**PANEL: WAIT**\n1. 表注 2. 结论 3. 回复");
+        teams = new Teams(file, Hands());
+        bool refused = false;
+        try { teams.Resume(id); } catch (InvalidOperationException) { refused = true; }
+        Require(refused && Team(teams, id).Phase == "decision", "cannot silently approve pending choices");
+        teams.Say(id, "只改第 1、3 条");
+        Require(Last(w).Contains("只改第 1、3 条") && Last(w).Contains("2. 结论"), "decision returned to original editor");
+        teams.Turned(w, "done", "PANEL: REVISED\n已同步回复");
+        Require(Team(teams, id).Round == 2 && Last(a) == Last(b) && Last(a).Contains("只改第 1、3 条") && !Last(a).Contains("敏感性分析漏报"), "same independent recheck and owner constraints");
+        teams.Turned(a, "failed", "额度用尽");
+        count = told.Count;
+        teams.Resume(id);
+        Require(told.Count == count + 1 && told.Last()[0] == a, "no resubmission to a reviewer still running");
+        teams.Turned(b, "done", "REVIEW: PASS");
+        teams.Turned(a, "done", "REVIEW: CHANGES\n另有一处错误");
+        teams.Say(id, "核对表注");
+        teams.Turned(w, "done", "PANEL: REVISED");
+        Require(Team(teams, id).Spent && Team(teams, id).Note.Contains("尚未复审"), "no automatic approval at the limit");
+        teams.Resume(id);
+        Require(Team(teams, id).Round == 3 && Team(teams, id).Awaited.Count == 2 && Last(a).Contains("核对表注"), "extend rechecks revised files with new guidance");
+        count = told.Count;
+        System.Threading.Tasks.Parallel.Invoke(() => teams.Turned(a, "done", "REVIEW: PASS\n甲"), () => teams.Turned(b, "done", "REVIEW: PASS\n乙"));
+        Require(told.Count == count + 1 && Last(w).Contains("甲") && Last(w).Contains("乙"), "concurrent replies start a single editor");
+        teams.Say(id, "再检查摘要");
+        teams.Turned(w, "done", "PANEL: DONE");
+        Require(Team(teams, id).State == "running" && Last(w).Contains("再检查摘要"), "no dropped guidance during editing");
+        teams.Turned(w, "done", "PANEL: DONE");
+        Require(Team(teams, id).Note == "会审一致通过", "verified completion");
+        teams.Say(id, "继续检查");
+        teams.Stop(id);
+        count = told.Count;
+        teams.Turned(a, "done", "迟到回答");
+        Require(Team(teams, id).State == "stopped" && told.Count == count, "stop is terminal until asked");
+
+        var promoted = new Teams(null, Hands());
+        input["tools"] = new[] { "claude", "claude", "codex" };
+        string intro;
+        t = promoted.Promote(input, new Teams.SourceChat { Terminal = "source", Dir = "paper", Tool = "claude", InTurn = true }, out intro);
+        Require(intro.Contains("结束当前回合") && t.Phase == "brief" && t.Members.Count == 1, "let the current turn finish first");
+        promoted.Turned("source", "done", "开始");
+        t = Team(promoted, id);
+        Require(tools[t.Members["claude"]] == "claude:read" && t.Members["writer"] == "source", "same tool in a separate read-only conversation");
+        promoted.Turned(t.Members["claude"], "done", "不确定");
+        promoted.Turned(t.Members["codex"], "done", "REVIEW: PASS");
+        Require(Last("source").Contains("不确定"), "original chat receives opinions");
+        promoted.Turned("source", "done", "已结束");
+        Require(Team(promoted, id).State == "paused", "missing editor status does not pass");
+        promoted.Resume(id);
+        promoted.Turned("source", "done", "PANEL: DONE");
+        Require(Team(promoted, id).Note.Contains("未核实"), "missing verdict never equals unanimous approval");
+    }
+
     public static int Main() {
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-teams-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -526,6 +600,7 @@ public static class TeamsCheck {
             Rounds();
             CollaborationAttachments(folder);
             Promoting(folder);
+            Panel(folder);
         } catch (Exception problem) {
             Console.Error.WriteLine("teams check failed: " + problem.Message + "\n" + problem.StackTrace);
             return 1;

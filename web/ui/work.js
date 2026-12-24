@@ -410,6 +410,7 @@
         rounds: 3,
         members: [],
         reviewer: '',
+        reviewers: null,
         loaded: false
       };
       return {
@@ -433,7 +434,7 @@
           p.body.append(ui.who({
             icon: mark(from.tool), tint: tint(from.tool),
             title: from.title || TOOLS[from.tool] || '对话',
-            line: (state.mode === 'review' ? '当前对话将担任写手 · ' : '当前对话将担任领队 · ') + (TOOLS[from.tool] || from.tool) + (from.dir ? ' · ' + from.dir : '')
+            line: (state.mode === 'panel' ? '当前对话将担任主笔 · ' : state.mode === 'review' ? '当前对话将担任写手 · ' : '当前对话将担任领队 · ') + (TOOLS[from.tool] || from.tool) + (from.dir ? ' · ' + from.dir : '')
           }));
           if (why) { p.body.append(ui.summary(why, 'bad', 'spark')); return; }
           if (!work.has('teams-promote')) { p.body.append(ui.summary('电脑端或中转版本较旧，不支持将对话转为协作，请更新后再试', 'bad', 'spark')); return; }
@@ -450,9 +451,11 @@
           }
 
           const modeChoices = tools.length >= 2 ? [['lead', '分工协作'], ['review', '写审']] : [['lead', '分工协作']];
+          if (tools.length >= 2 && work.has('teams-panel')) modeChoices.push(['panel', '会审']);
           if (!modeChoices.some(([k]) => k === state.mode)) state.mode = 'lead';
           const modeHint = state.mode === 'lead'
             ? '当前对话担任领队，保留已有上下文，把工作派给合适的 AI 并负责收尾'
+            : state.mode === 'panel' ? '各自按相同要求只读审查，意见收齐后回到当前对话。主笔按授权修改，改后自动复审。'
             : '当前对话担任写手继续完成，另一个 AI 只读审查并给出修改意见';
           p.body.append(ui.section('方式', ui.seg(modeChoices, state.mode, value => {
             state.mode = value;
@@ -497,7 +500,10 @@
               p.body.append(ui.section('执行成员', memberNodes, '点成员行可切换工具；同账号共用额度'));
             }
           } else {
-            p.body.append(ui.section('审查', ui.chips(named, { chosen: state.reviewer, label: '审查的 AI' }, value => { state.reviewer = value; }), '审查的 AI 以只读方式运行'));
+            if (state.mode === 'panel') {
+              if (!state.reviewers) state.reviewers = tools.filter(t => t !== from.tool).concat(from.tool).slice(0, 2);
+              p.body.append(ui.section('独立审查', ui.chips(named, { chosen: state.reviewers, multi: true, label: '会审成员' }, value => { state.reviewers = value; }), '选 2 至 3 个工具。与主笔用同一工具时，另开只读对话。'));
+            } else p.body.append(ui.section('审查', ui.chips(named, { chosen: state.reviewer, label: '审查的 AI' }, value => { state.reviewer = value; }), '审查的 AI 以只读方式运行'));
             p.body.append(ui.section('最多几轮', ui.seg(ROUNDS.map(n => [n, n + ' 轮']), state.rounds, value => { state.rounds = value; }, { label: '轮数', full: true })));
           }
 
@@ -526,10 +532,15 @@
               item = { id: state.id, mode: 'lead', dir: from.dir, goal: text, tools: roster.map(r => r.tool), roster, from_terminal: from.terminal };
               if (state.autoRoster) item.auto_roster = true;
             } else {
-              item = { id: state.id, mode: 'review', dir: from.dir, goal: text, tools: [from.tool, state.reviewer], rounds: state.rounds, from_terminal: from.terminal };
-              const rm = defaultModel(state.reviewer), re = defaultEffort(state.reviewer);
-              if (rm) item.models = { [state.reviewer]: rm };
-              if (re) item.efforts = { [state.reviewer]: re };
+              const reviewers = state.mode === 'panel' ? state.reviewers : [state.reviewer];
+              if (state.mode === 'panel' && (reviewers.length < 2 || reviewers.length > 3)) throw new Error('请选择 2 至 3 个审查工具');
+              item = { id: state.id, mode: state.mode, dir: from.dir, goal: text, tools: [from.tool, ...reviewers], rounds: state.rounds, from_terminal: from.terminal };
+              for (const tool of reviewers) {
+                if (state.mode === 'panel' && tool === from.tool) continue;
+                const rm = defaultModel(tool), re = defaultEffort(tool);
+                if (rm) (item.models ||= {})[tool] = rm;
+                if (re) (item.efforts ||= {})[tool] = re;
+              }
             }
             if (trimmedRules) item.rules = trimmedRules;
             const made = await work.work('team_start', { item });

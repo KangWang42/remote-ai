@@ -346,7 +346,7 @@ public class AcpChat : JsonRpcChat {
         if (Text(input, "question").Length > 0 && RemoteCli.Tool.Of(Text(input, "tool")) != null) return Peers.ToolName;
         if (Text(input, "task").Length > 0 && (RemoteCli.Tool.Of(Text(input, "tool")) != null || Array.IndexOf(Crew.Kinds, Text(input, "kind")) >= 0)) return Peers.DelegateToolName;
         if (Text(input, "task_id").Length > 0 && Text(input, "message").Length > 0) return Peers.SendToolName;
-        if (Text(input, "goal").Length > 0 && (Text(input, "mode") == "lead" || Text(input, "mode") == "review")) return Peers.CollabToolName;
+        if (Text(input, "goal").Length > 0 && (Text(input, "mode") == "lead" || Text(input, "mode") == "review" || Text(input, "mode") == "panel")) return Peers.CollabToolName;
         return "";
     }
     protected override void Requested(object id, string method, object p) {

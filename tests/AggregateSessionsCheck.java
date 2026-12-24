@@ -331,6 +331,7 @@ public final class AggregateSessionsCheck {
         java.util.Map<String, String> teamModels = new java.util.LinkedHashMap<>();
         teamModels.put("codex", "gpt-5.4");
         teamModels.put("claude", "claude-sonnet-4-6");
+        require("会审".equals(AggregateSessions.teamModeLabel("panel")), "Panel label on task cards");
         AggregateSessions.Entry teamVerify = AggregateSessions.Entry.teamCard(
             teamRunId, "web-shop", "重构结算页并验收", "lead", "running", "verify", "正在核对改动",
             nowSec - 120, false, Arrays.asList("codex", "claude", "agy"), teamModels, Collections.singletonList("leader"));

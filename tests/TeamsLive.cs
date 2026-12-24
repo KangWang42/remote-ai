@@ -22,10 +22,12 @@ public static class TeamsLive {
         using (var p = Process.Start(info)) { string said = p.StandardOutput.ReadToEnd(); p.StandardError.ReadToEnd(); p.WaitForExit(); return said; }
     }
     public static int Main(string[] args) {
-        Require(args.Length == 4 && args[0] == "review", "TeamsLive.exe review <empty folder> <writer> <reviewer>");
+        Require(args.Length == 4 && args[0] == "review" || args.Length == 5 && args[0] == "panel",
+            "TeamsLive.exe review|panel <empty folder> <writer> <reviewer> [<reviewer>]");
         string mode = args[0], folder = Path.GetFullPath(args[1]);
         var tools = args.Skip(2).ToArray();
         Directory.CreateDirectory(folder);
+        Require(!Directory.EnumerateFileSystemEntries(folder).Any(), "expected an empty folder");
         File.WriteAllText(Path.Combine(folder, "add.py"), "def add(a, b):\n    return a - b\n", new UTF8Encoding(false));
         File.WriteAllText(Path.Combine(folder, "README.md"), "# demo\n", new UTF8Encoding(false));
         Git(folder, "init -q"); Git(folder, "add -A"); Git(folder, "-c user.name=t -c user.email=t@t commit -q -m start");
@@ -86,6 +88,7 @@ public static class TeamsLive {
         Require(team.State == "done", "it ended: " + team.State + " " + team.Note);
         string added = File.ReadAllText(Path.Combine(folder, "add.py"));
         Require(added.Contains("a + b"), "the work was done: " + added);
+        if (mode == "panel") Require(team.Round >= 2 && team.Note == "会审一致通过", "the revision was independently checked");
         Console.WriteLine("teams on the real tools: " + mode + " with " + String.Join(", ", tools) + " went to its end");
         return 0;
     }
