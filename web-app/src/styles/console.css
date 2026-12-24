@@ -594,7 +594,8 @@ html[data-theme="dark"] .ft-md { background: #261d4a; color: #bca9f8; }
 }
 .login h1 { margin: 0; font-size: 20px; }
 .login p { margin: 0; color: var(--muted); font-size: 13px; }
-.login input { padding: 10px 13px; border: 1px solid var(--card-border); border-radius: 10px; background: var(--surface-sub); }
+.login input { padding: 10px 13px; border: 1px solid var(--card-border); border-radius: 10px; background: var(--surface-sub); outline: none; }
+.login input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: var(--panel); }
 
 .shell { --rail-width: 84px; display: flex; height: 100%; width: 100%; overflow: hidden; background: var(--bg); }
 .col-side { flex: none; min-width: 0; height: 100%; background: var(--bg); }
@@ -768,7 +769,7 @@ html[data-theme="dark"] .tool-mark { background: var(--tb-dbg); color: var(--tb-
   height: 38px; border-radius: 11px; background: var(--panel); border: 1px solid var(--card-border);
   padding: 0 8px 0 9px; gap: 6px; color: var(--muted); transition: border-color 0.14s, background-color 0.14s;
 }
-.side-search-wrap:focus-within { border-color: var(--card-border); background: var(--panel); color: var(--ink); }
+.side-search-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); background: var(--panel); color: var(--ink); }
 .side-search-wrap.has-query {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--card-border));
   background: color-mix(in srgb, var(--accent-soft, var(--raised)) 36%, var(--panel));
@@ -1140,6 +1141,7 @@ html[data-theme="dark"] :is(.btn.danger, .toast.bad, .nav-badge.is-bad, .pill-n.
 
 .find-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 14px; border-bottom: 1px solid var(--divider); }
 .find-bar input { flex: 1; min-width: 0; height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--card-border); background: var(--panel); font-size: 12.5px; outline: none; }
+.find-bar input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .find-count { font-size: 11.5px; color: var(--muted); min-width: 56px; text-align: center; font-variant-numeric: tabular-nums; }
 
 .screen-host { flex: 1 1 auto; min-height: 0; position: relative; background: var(--bg); }
@@ -1359,6 +1361,7 @@ html[data-theme="dark"] :is(.btn.danger, .toast.bad, .nav-badge.is-bad, .pill-n.
 
 .palette { width: min(600px, 100%); background: var(--panel); border: 1px solid var(--card-border); border-radius: 14px; box-shadow: 0 24px 64px rgb(0 0 0 / .24); overflow: hidden; }
 .palette input { width: 100%; border: 0; border-bottom: 1px solid var(--divider); padding: 14px 16px; font-size: 14.5px; outline: none; background: transparent; }
+.palette input:focus { border-bottom-color: var(--accent); }
 .palette-list { max-height: 50vh; overflow-y: auto; padding: 4px; }
 .palette-sec { padding: 6px 10px 3px; font-size: 11px; font-weight: 650; color: var(--muted); }
 .palette-row { width: 100%; display: flex; align-items: center; gap: 9px; border: 0; background: none; padding: 7px 10px; border-radius: 8px; text-align: left; cursor: pointer; }
@@ -1566,6 +1569,7 @@ html[data-theme="dark"] .quota-bar:not(.high):not(.elevated) span { background: 
 .fc-n { flex: none; display: flex; gap: 5px; }
 .commit { flex: none; position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--divider); background: var(--panel); }
 .commit textarea { width: 100%; resize: none; border: 1px solid var(--card-border); border-radius: 9px; padding: 7px 10px; font-size: 12.5px; background: var(--surface-sub); outline: none; }
+.commit textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); background: var(--panel); }
 .commit-row { display: flex; gap: 6px; }
 
 /* ---- one file's changes */
