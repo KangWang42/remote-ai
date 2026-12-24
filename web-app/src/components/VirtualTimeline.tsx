@@ -116,6 +116,92 @@ function ExpandedToolOutput({ threadKey, item }: { threadKey: string; item: Chat
   );
 }
 
+interface HeadingAnchor {
+  level: number;
+  text: string;
+  ordinal: number;
+}
+
+const LONG_TOC_MIN_CHARS = 1100;
+
+/** Extracts markdown ATX headings outside fenced code blocks for quick in-message navigation. */
+function extractHeadings(markdown: string): HeadingAnchor[] {
+  if (!markdown || markdown.length < LONG_TOC_MIN_CHARS || !markdown.includes('#')) return [];
+  const lines = markdown.split(/\r?\n/);
+  const out: HeadingAnchor[] = [];
+  let inFence = false;
+  let ordinal = 0;
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (/^(?:`{3,}|~{3,})/.test(t)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = /^(#{1,4})\s+(.+?)\s*#*$/.exec(t);
+    if (!m) continue;
+    const clean = m[2].replace(/\*\*|__|`/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').trim();
+    if (clean) {
+      out.push({ level: m[1].length, text: clean, ordinal });
+      ordinal += 1;
+      if (out.length >= 24) break;
+    }
+  }
+  return out.length >= 2 ? out : [];
+}
+
+function LongReplyToc({
+  headings,
+  hostRef,
+}: {
+  headings: HeadingAnchor[];
+  hostRef: { current: HTMLDivElement | null };
+}) {
+  const [open, setOpen] = useState(false);
+
+  const jumpToHeading = (ordinal: number) => {
+    const root = hostRef.current;
+    if (!root) return;
+    const nodes = root.querySelectorAll<HTMLElement>('.md-root h1, .md-root h2, .md-root h3, .md-root h4');
+    const target = nodes[ordinal];
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    target.classList.remove('md-heading-flash');
+    void target.offsetWidth;
+    target.classList.add('md-heading-flash');
+    setOpen(false);
+  };
+
+  return (
+    <div class={`msg-toc${open ? ' is-open' : ''}`}>
+      <button
+        type="button"
+        class="msg-toc-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span class="msg-toc-icon" aria-hidden="true">☰</span>
+        <span>本条目录 · {headings.length} 节</span>
+        <span class="caret" aria-hidden="true">{open ? '▾' : '▸'}</span>
+      </button>
+      {open && (
+        <div class="msg-toc-list" role="navigation" aria-label="本条输出章节">
+          {headings.map((h) => (
+            <button
+              key={h.ordinal}
+              type="button"
+              class={`msg-toc-item lv-${h.level}`}
+              onClick={() => jumpToHeading(h.ordinal)}
+            >
+              {h.text}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const TimelineRow = memo(function TimelineRow({
   threadKey,
   item,
@@ -274,9 +360,11 @@ const TimelineRow = memo(function TimelineRow({
       />
     );
   } else {
+    const headings = !streaming ? extractHeadings(item.text) : [];
     content = (
       <div class="msg msg-assistant">
-        <MarkdownView text={item.text} />
+        {headings.length > 0 && <LongReplyToc headings={headings} hostRef={hostRef} />}
+        <MarkdownView text={item.text} streaming={streaming} />
       </div>
     );
     actions = !streaming;
@@ -644,17 +732,68 @@ export function VirtualTimeline({
 
   // Timeline minimap ticks (user prompts & approval/error landmarks)
   const minimapTicks = useMemo(() => {
-    const out: Array<{ idx: number; kind: 'user' | 'ask' | 'error'; label: string }> = [];
-    for (let i = messages.length - 1; i >= 0 && out.length < 40; i--) {
+    const out: Array<{ idx: number; kind: 'user' | 'ask' | 'error'; label: string; turnNum?: number }> = [];
+    let turnNum = 0;
+    const allTicks: Array<{ idx: number; kind: 'user' | 'ask' | 'error'; label: string; turnNum?: number }> = [];
+    for (let i = 0; i < messages.length; i++) {
       const m = messages[i];
       if (m.role === 'user') {
-        out.push({ idx: i, kind: 'user', label: m.text.slice(0, 40) || '提问' });
+        turnNum += 1;
+        allTicks.push({ idx: i, kind: 'user', turnNum, label: `第 ${turnNum} 轮：${m.text.slice(0, 40) || '提问'}` });
       } else if (m.role === 'ask' || m.role === 'error') {
-        out.push({ idx: i, kind: m.role, label: m.title || m.text.slice(0, 40) });
+        allTicks.push({ idx: i, kind: m.role, label: m.title || m.text.slice(0, 40) });
       }
     }
-    return out.length >= 3 ? out.reverse() : [];
+    const tail = allTicks.length > 40 ? allTicks.slice(-40) : allTicks;
+    out.push(...tail);
+    return out.length >= 3 ? out : [];
   }, [messages]);
+
+  // Turn indices for reading progress indicator & quick turn-to-turn jumping (`Alt+Up` / `Alt+Down`).
+  const turnIndices = useMemo(() => {
+    const indices: number[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i].role === 'user') indices.push(i);
+    }
+    return indices;
+  }, [messages]);
+
+  const topVisibleIdx = messages.length > 0 ? rowAt(layout.offsets, scrollTop + 28) : 0;
+  const currentTurnPos = useMemo(() => {
+    if (turnIndices.length === 0) return -1;
+    let pos = 0;
+    for (let i = 0; i < turnIndices.length; i++) {
+      if (turnIndices[i] <= topVisibleIdx) pos = i;
+      else break;
+    }
+    return pos;
+  }, [turnIndices, topVisibleIdx]);
+
+  const stepTurn = useCallback(
+    (delta: number) => {
+      if (turnIndices.length === 0) return;
+      const base = currentTurnPos < 0 ? 0 : currentTurnPos;
+      const next = Math.max(0, Math.min(turnIndices.length - 1, base + delta));
+      scrollToIndex(turnIndices[next]);
+    },
+    [turnIndices, currentTurnPos, scrollToIndex],
+  );
+
+  useEffect(() => {
+    if (turnIndices.length < 2) return;
+    const onTurnKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing || e.defaultPrevented) return;
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      if (modalOpen()) return;
+      const owner = scrollRef.current?.closest('.thread');
+      if (!owner?.getClientRects().length || document.hidden) return;
+      if (owner.closest('.split') && !owner.contains(document.activeElement)) return;
+      e.preventDefault();
+      stepTurn(e.key === 'ArrowUp' ? -1 : 1);
+    };
+    window.addEventListener('keydown', onTurnKey);
+    return () => window.removeEventListener('keydown', onTurnKey);
+  }, [turnIndices.length, stepTurn]);
 
   // Compute rendered range (direct below threshold, windowed + selection-pinned above threshold)
   const useVirtual = messages.length >= VIRTUAL_THRESHOLD;
@@ -755,23 +894,57 @@ export function VirtualTimeline({
           class={`tl-minimap${draggingSelection || pinnedRange ? ' is-passthrough' : ''}`}
           aria-label="对话导航刻度"
         >
-          {minimapTicks.map((tick) => (
-            <button
-              key={tick.idx}
-              type="button"
-              class={`tl-tick is-${tick.kind}`}
-              title={tick.label}
-              aria-label={`跳转到：${tick.label}`}
-              onClick={() => scrollToIndex(tick.idx)}
-            />
-          ))}
+          {minimapTicks.map((tick, tIdx) => {
+            const nextTickIdx = tIdx + 1 < minimapTicks.length ? minimapTicks[tIdx + 1].idx : messages.length;
+            const isCurrent = topVisibleIdx >= tick.idx && topVisibleIdx < nextTickIdx;
+            return (
+              <button
+                key={tick.idx}
+                type="button"
+                class={`tl-tick is-${tick.kind}${isCurrent ? ' is-current' : ''}`}
+                title={tick.label}
+                aria-label={`跳转到：${tick.label}`}
+                aria-current={isCurrent ? 'location' : undefined}
+                onClick={() => scrollToIndex(tick.idx)}
+              />
+            );
+          })}
         </nav>
       )}
 
       {showJumpBottom && messages.length > 0 && (
-        <button type="button" class="jump-bottom-pill" onClick={jumpToBottom}>
-          ↓ {unreadCount > 0 ? `${unreadCount} 条新消息` : '回到底部'}
-        </button>
+        <div class="tl-float-nav" role="navigation" aria-label="长输出快速定位">
+          {turnIndices.length >= 2 && (
+            <div class="tl-turn-stepper">
+              <button
+                type="button"
+                class="tl-step-btn"
+                disabled={currentTurnPos <= 0}
+                title="跳到上一轮提问 (Alt+↑)"
+                aria-label="上一轮"
+                onClick={() => stepTurn(-1)}
+              >
+                ↑
+              </button>
+              <span class="tl-turn-pos" title="当前阅读进度">
+                {Math.max(1, currentTurnPos + 1)}/{turnIndices.length} 轮
+              </span>
+              <button
+                type="button"
+                class="tl-step-btn"
+                disabled={currentTurnPos >= turnIndices.length - 1}
+                title="跳到下一轮提问 (Alt+↓)"
+                aria-label="下一轮"
+                onClick={() => stepTurn(1)}
+              >
+                ↓
+              </button>
+            </div>
+          )}
+          <button type="button" class="jump-bottom-pill" onClick={jumpToBottom}>
+            ↓ {unreadCount > 0 ? `${unreadCount} 条新消息` : '回到底部'}
+          </button>
+        </div>
       )}
     </div>
   );

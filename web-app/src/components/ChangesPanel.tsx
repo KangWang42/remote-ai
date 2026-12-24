@@ -155,6 +155,7 @@ export function ChangesPanel({ project, worktree: given, openFile, refreshNonce 
           {worktrees.length > 0 ? (
             <SelectPopover
               compact
+              label="工作区"
               value={worktree}
               onChange={setWorktree}
               options={[

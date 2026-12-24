@@ -96,12 +96,28 @@ export function useConversation(t: Thread | null): Conversation {
       afterRef.current = kept?.after || 0;
       setHasOlderHistory(!!reducer.historyCursor);
       let deferred: ChatMessageItem[] | null = null;
+      let coalesceTimer: number | null = null;
+      let lastPaintedLen = kept?.messages.length || 0;
       let historyRequest = 0;
       let readingHistory = false;
       let unsubscribeRpc: (() => void) | null = null;
       const hub = getConsoleRpcHub(API_BASE);
 
-      const applyReply = (reply: ChatReply) => {
+      const flushPendingPaint = () => {
+        if (coalesceTimer !== null) {
+          window.clearTimeout(coalesceTimer);
+          coalesceTimer = null;
+        }
+        if (!alive || !deferred) return;
+        const snap = deferred;
+        deferred = null;
+        lastPaintedLen = snap.length;
+        setPhase(reducer.phase);
+        setMessages(snap);
+        setLoading(false);
+      };
+
+      const applyReply = (reply: ChatReply, forceImmediate = false) => {
         if (!alive) return false;
         const chunks = reply.chunks || [];
         if (reply.reset) {
@@ -121,8 +137,15 @@ export function useConversation(t: Thread | null): Conversation {
         cache.upsert(source, { after: afterRef.current, reducer, messages: next });
         setHasOlderHistory(!!reducer.historyCursor);
         mirrorTailToLeafStore(source, next);
+        const tail = next[next.length - 1];
         const urgent =
+          forceImmediate ||
           reply.reset ||
+          lastPaintedLen === 0 ||
+          next.length !== lastPaintedLen ||
+          tail?.role === 'user' ||
+          tail?.role === 'ask' ||
+          tail?.role === 'error' ||
           reply.terminal?.state === 'closed' ||
           reducer.phase?.state === 'idle' ||
           reducer.phase?.state === 'confirm' ||
@@ -131,11 +154,21 @@ export function useConversation(t: Thread | null): Conversation {
         if (document.hidden && !urgent) {
           deferred = next;
           setPhase(reducer.phase);
-        } else {
+        } else if (urgent) {
+          if (coalesceTimer !== null) {
+            window.clearTimeout(coalesceTimer);
+            coalesceTimer = null;
+          }
           deferred = null;
+          lastPaintedLen = next.length;
           setPhase(reducer.phase);
           setMessages(next);
           setLoading(false);
+        } else {
+          deferred = next;
+          if (coalesceTimer === null) {
+            coalesceTimer = window.setTimeout(flushPendingPaint, 32);
+          }
         }
         return reply.terminal?.state === 'closed';
       };
@@ -150,7 +183,7 @@ export function useConversation(t: Thread | null): Conversation {
           const page = await fetchThreadHistoryWindow(terminal, reducer.historyCursor);
           if (!alive || request !== historyRequest) return;
           reducer.prepend(page.items, page.has_more);
-          applyReply({});
+          applyReply({}, true);
         } catch (err: any) {
           if (alive && request === historyRequest) setProblem(err?.message || '读取更早的记录失败，请重试');
         } finally {
@@ -221,6 +254,10 @@ export function useConversation(t: Thread | null): Conversation {
 
       return () => {
         alive = false;
+        if (coalesceTimer !== null) {
+          window.clearTimeout(coalesceTimer);
+          coalesceTimer = null;
+        }
         applyRef.current = null;
         olderRef.current = null;
         stop.abort();

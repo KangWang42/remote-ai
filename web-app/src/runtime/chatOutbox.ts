@@ -12,7 +12,10 @@ export interface PendingMessage {
   text: string;
   pictures: string[];
   state: PendingState;
+  createdAt?: number;
 }
+
+const DUPLICATE_ENQUEUE_WINDOW_MS = 1500;
 
 function mergeItems(list: PendingMessage[]): { text: string; pictures: string[] } {
   const text = list
@@ -79,9 +82,40 @@ class ChatOutbox {
 
   /** Queues a follow-up locally while a turn runs so stacked messages can be merged and sent in one turn. */
   enqueue(terminal: string, text: string, pictures: string[]) {
+    const now = Date.now();
+    const picKey = pictures.join('\n');
+    const dup = this.items.find(
+      (p) =>
+        p.terminal === terminal &&
+        p.state === 'waiting' &&
+        p.text === text &&
+        p.pictures.join('\n') === picKey &&
+        typeof p.createdAt === 'number' &&
+        now - p.createdAt < DUPLICATE_ENQUEUE_WINDOW_MS,
+    );
+    if (dup) return dup.id;
     const id = opId();
-    this.save([...this.items, { id, terminal, text, pictures: [...pictures], state: 'waiting' }]);
+    this.save([...this.items, { id, terminal, text, pictures: [...pictures], state: 'waiting', createdAt: now }]);
     return id;
+  }
+
+  /** Idempotently retries an uncertain delivery reusing its exact original operation ID. */
+  async retryUnknown(thread: Thread, id: string): Promise<void> {
+    const item = this.items.find((p) => p.id === id && p.state === 'unknown');
+    if (!item || !thread.terminal) return;
+    this.mark(new Set([id]), 'sending');
+    try {
+      await say(thread, item.text, item.pictures, id);
+      if (this.items.some((p) => p.id === id)) this.mark(new Set([id]), 'sent');
+    } catch (e) {
+      if (!this.items.some((p) => p.id === id)) return;
+      if (e instanceof ApiError && e.status < 500) {
+        this.remove(new Set([id]));
+        throw e;
+      }
+      this.mark(new Set([id]), 'unknown');
+      throw new Error('重试后送达结果仍未知，请先检查对话');
+    }
   }
 
   /** Pauses waiting messages (e.g. when user clicks Stop) so they never auto-fire before a new instruction. */

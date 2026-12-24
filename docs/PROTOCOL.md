@@ -1744,7 +1744,7 @@ Public relay spaces (`/c/<20-hex>/`) and optional self-hosted relays support end
 
 - `POST /api/git` (and WS RPC `review.*`) adds `review_notes_list`, `review_note_upsert`, `review_note_mark_sent`, and `review_note_delete` scoped by `(project, worktree)` so line/range/whole-file diff and Markdown annotations survive file switches and sync across devices. Editing a sent note clears `sentAt`.
 - Standalone PTY bridge hosts (`agent-linux/pty_host.py`, `remoted/crates/pty-host`) speak `pty-bridge-v1` (`8B` header `[u32be length][u16be opcode][u16be flags]`) with a bounded `4 MiB` UTF-8-safe circular replay buffer, monotonic `CMD_FENCED_WRITE` input barriers, and `CMD_HANDOVER` zero-downtime controller swaps so daemon restarts preserve live PTYs.
-- Native shells (Android, iOS, Windows WebView2) inject `window.RemoteCliShellDescriptor` with declarative `grants` (`native.clipboard`, `native.haptics`, `native.speech.dictation`, `native.fold.hinge`, `native.terminal.keyrail`, etc.) and coordinate double-rAF first-paint splash dismissal (`RemoteCliNative.pagePainted`) plus safe hot-swap gating (`window.RemoteAiConsoleSwapSafe`).
+- Native shells (Android, iOS, Windows WebView2) inject `window.RemoteCliShellDescriptor` with declarative `grants` (`native.clipboard`, `native.haptics`, `native.speech.dictation`, `native.fold.hinge`, `native.terminal.keyrail`, etc.) and coordinate double-rAF first-paint splash dismissal (`RemoteCliNative.pagePainted`) plus safe hot-swap gating (`shell.isSwapSafe` / `window.RemoteAiConsoleSwapSafe`).
 
 ### Windows desktop console lifecycle
 

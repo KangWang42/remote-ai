@@ -189,6 +189,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
             <span>项目</span>
             {workspaces.length ? (
               <SelectPopover
+                label="项目"
                 value={dir}
                 options={projectOptions}
                 onChange={(v) => (v === ADD ? onAddProject() : setDir(v))}
@@ -202,7 +203,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
           {!together && (
             <label class="new-field">
               <span>AI</span>
-              <SelectPopover value={tool} options={toolOptions} onChange={setTool} />
+              <SelectPopover label="AI 工具" value={tool} options={toolOptions} onChange={setTool} />
             </label>
           )}
           {teams && (
@@ -333,6 +334,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
               {params && models.length > 0 && (
                 <SelectPopover
                   compact
+                  label="模型"
                   value={model}
                   options={[
                     { value: '', label: defaultModel ? `默认模型 · ${defaultModel.label || defaultModel.id}` : '默认模型' },
@@ -345,6 +347,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
               {params && efforts.length > 0 && (
                 <SelectPopover
                   compact
+                  label="思考深度"
                   value={effort}
                   options={[{ value: '', label: '默认思考深度' }, ...efforts.map((e) => ({ value: e, label: `思考 ${e}` }))]}
                   onChange={setEffort}

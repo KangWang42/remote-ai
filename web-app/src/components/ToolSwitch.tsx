@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { fetchTeamModels } from '../runtime/api';
+import { summarizeToolQuota } from '../runtime/quota';
 import { isChatTool, type Thread } from '../runtime/threads';
 import { toolBadgeStyle, toolLabel, toolMeta, toolShort, type DeviceInfo, type ToolModelOption } from '../runtime/types';
 
@@ -92,8 +93,11 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
   const labelOf = (tool: string, id: string) => (id ? allModels?.[tool]?.find((m) => m.id === id)?.label || id : '工具默认');
   const left = (tool: string) => {
     const q = (device?.quotas || []).find((one) => one.tool === tool);
-    const all = q?.windows || [], main = all.filter((w) => !w.group), pool = main.length ? main : all;
-    return pool.length ? `剩余 ${Math.round(Math.min(...pool.map((w) => Math.max(0, Math.min(100, 100 - (Number(w.used) || 0))))))}%` : '';
+    if (!q) return '';
+    const s = summarizeToolQuota(q);
+    if (!s) return '';
+    const pct = s.level === 'exhausted' ? '额度已用完' : `剩余 ${Math.round(s.remaining)}%`;
+    return s.shortReset ? `${pct} · ${s.shortReset}` : pct;
   };
 
   const run = async (key: string, work: () => Promise<void>) => {

@@ -109,13 +109,13 @@ export function Sidebar(p: Props) {
   const matchesFilter = (t: Thread) => {
     if (filter === 'attention') return !!t.needs;
     if (filter === 'running') return isRunningThread(t);
-    if (filter === 'open') return isOpenIdleThread(t);
+    if (filter === 'open') return !t.needs && isOpenIdleThread(t);
     if (filter === 'today') return t.at >= today;
     return true;
   };
 
   const runningTotal = p.model.running.length;
-  const openTotal = useMemo(() => p.model.all.filter(isOpenIdleThread).length, [p.model.all]);
+  const openTotal = p.model.open.length;
   const todayTotal = useMemo(() => p.model.all.filter((t) => t.at >= today).length, [p.model.all, today]);
 
   const q = query.trim().toLowerCase();
@@ -712,12 +712,17 @@ export function Sidebar(p: Props) {
           )}
         </div>
 
-        <div class="side-search-wrap">
+        <div class={`side-search-wrap${query ? ' has-query' : ''}`}>
           <SearchIcon />
           <input
             ref={searchBox}
             type="search"
+            name="rcli-sidebar-search"
             class="side-search"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellcheck={false}
             aria-label="搜索对话、项目、工具或消息"
             placeholder="搜索对话、项目或消息"
             value={query}
@@ -739,7 +744,7 @@ export function Sidebar(p: Props) {
             }}
           />
           {query && (
-            <button type="button" class="search-clear" aria-label="清除搜索" onClick={() => {
+            <button type="button" class="search-clear" aria-label="清除搜索" title="清除搜索 (Esc)" onClick={() => {
               setQuery('');
               searchBox.current?.focus();
             }}>
@@ -749,14 +754,40 @@ export function Sidebar(p: Props) {
         </div>
 
         <div class="side-filters" role="group" aria-label="对话筛选">
-          {filters.map(({ key, name, count }) => (
-            <button key={key} type="button" aria-pressed={filter === key}
-              class={`filter-pill${filter === key ? ' on' : ''}`}
-              onClick={() => changeFilter(filter === key ? 'all' : key)}>
-              {name}{count ? <span class="pill-n">{count}</span> : null}
-            </button>
-          ))}
+          {filters.map(({ key, name, count }) => {
+            const urgentTone = key === 'attention' && urgent.length > 0;
+            const busyTone = key === 'running' && runningTotal > 0;
+            return (
+              <button key={key} type="button" aria-pressed={filter === key}
+                class={`filter-pill${filter === key ? ' on' : ''}${urgentTone ? ' has-urgent' : busyTone ? ' has-busy' : ''}`}
+                onClick={() => changeFilter(filter === key ? 'all' : key)}>
+                {name}{count ? <span class={`pill-n${urgentTone ? ' is-bad' : busyTone ? ' is-busy' : ''}`}>{count}</span> : null}
+              </button>
+            );
+          })}
         </div>
+
+        {(q || filter !== 'all') && (
+          <div class="side-filter-banner" role="status" aria-live="polite">
+            <span class="sfb-text">
+              {q && filter !== 'all'
+                ? `已筛选「${query.trim()}」· ${filterHeading} (${found?.length ?? 0})`
+                : q
+                  ? `正在按「${query.trim()}」筛选左侧列表 (${found?.length ?? 0})`
+                  : `仅显示：${filterHeading}`}
+            </span>
+            <button
+              type="button"
+              class="sfb-reset"
+              onClick={() => {
+                setQuery('');
+                changeFilter('all');
+              }}
+            >
+              显示全部
+            </button>
+          </div>
+        )}
 
         {showLiveBar && (
           <div class="side-live-bar" role="region" aria-label="运行对话快捷管理">

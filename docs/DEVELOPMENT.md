@@ -6,7 +6,7 @@
 
 `useConversation.ts` 通过 `rpcTransport.ts` 接收实时消息，向前翻页时按序号衔接历史和实时记录。`VirtualTimeline.tsx` 在插入旧记录时保留阅读位置。手机经典对话页的 `web/chat/find.js` 查找已加载的消息和工具输出，Android 工作台由 `AggregateSessions.BoardIndex` 处理跨字段搜索和排序。
 
-修改总控台后，运行 `npm --prefix web-app run typecheck` 和 `npm --prefix web-app run build`，同步提交 `web/console/` 的入口和构建文件。用 `python tests/console_scale_check.py <chrome.exe> <输出目录>` 检查大列表、键盘导航、窄屏工具栏与工作台布局，用 `python tests/console_history_check.py <chrome.exe>` 检查实时连接下的历史翻页、滚动位置、并发消息和待确认操作。`tests/console_ui_check.py` 配合 Windows 测试程序验证工作台快捷入口、待处理筛选和输入框命令与文件引用。`tests/chat_ui_check.py` 检查手机经典对话页的提问定位、模型名称和输入区宽度。
+修改总控台后，运行 `npm --prefix web-app run typecheck` 和 `npm --prefix web-app run build`，同步提交 `web/console/` 的入口和构建文件（构建自动清理旧的哈希资源）。用 `python tests/console_scale_check.py <chrome.exe> <输出目录>` 检查大列表、键盘导航、窄屏工具栏与工作台布局，用 `python tests/console_history_check.py <chrome.exe>` 检查实时连接下的历史翻页、滚动位置、并发消息和待确认操作，用 `python tests/console_ux_check.py <chrome.exe>` 检查侧栏搜索筛选提示、下拉无障碍与筛选、并行看板确认态与待发队列、额度重置提示、长输出目录定位、运行诊断及移动端零溢出。`tests/console_ui_check.py` 配合 Windows 测试程序验证工作台快捷入口、待处理筛选和输入框命令与文件引用。`tests/chat_ui_check.py` 检查手机经典对话页的提问定位、模型名称和输入区宽度。
 
 ## 内嵌页面与终端
 

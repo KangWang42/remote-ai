@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { workAction } from '../runtime/api';
+import { pickHealthyPeerTool, summarizeAllQuotas } from '../runtime/quota';
 import { formatExactTime, formatRelativeTime, getRecencyTier, startOfToday } from '../runtime/time';
 import { useAutomations } from '../runtime/useAutomations';
 import { PagedGrid } from './PagedGrid';
@@ -177,6 +178,12 @@ export function Home({
   const activeSchedules = useMemo(() => schedules.filter((s) => s.on), [schedules]);
   const activeChains = useMemo(() => chains.filter((c) => c.left > 0), [chains]);
   const runningTeams = useMemo(() => teamCards.filter((t) => t.state === 'running' || t.confirm || t.state === 'choose'), [teamCards]);
+  const quotaSummaries = useMemo(() => summarizeAllQuotas(device, now), [device?.quotas, now]);
+  const hotQuota = quotaSummaries.find((q) => q.level === 'exhausted' || q.level === 'critical') || null;
+  const hotFallback = useMemo(
+    () => (hotQuota ? pickHealthyPeerTool(hotQuota.tool, device, now) : null),
+    [hotQuota?.tool, device, now],
+  );
   useEffect(() => {
     onAutoCount?.(activeSchedules.length + activeChains.length);
   }, [onAutoCount, activeSchedules, activeChains]);
@@ -724,6 +731,46 @@ export function Home({
                   </button>
                 ))}
               </div>
+            )}
+
+            {!tasks && quotaSummaries.length > 0 && (
+              <section class={`home-quota-strip${hotQuota ? ` is-${hotQuota.level}` : ''}`} aria-label="AI 额度与重置时间">
+                <div class="hq-items">
+                  {quotaSummaries.map((q) => (
+                    <div key={q.tool} class={`hq-item is-${q.level}`} title={`${q.label}（${q.windowLabel}）：已用 ${q.used}%${q.resetText ? ` · ${q.resetText}` : ''}`}>
+                      <span class="tool-mark tiny" style={toolBadgeStyle(q.tool)} aria-hidden="true">
+                        {toolMeta(q.tool).mono}
+                      </span>
+                      <span class="hq-meta">
+                        <span class="hq-top">
+                          <strong>{toolMeta(q.tool).short}</strong>
+                          <span class="hq-pct">
+                            {q.level === 'exhausted' ? '已用完' : `剩 ${Math.round(q.remaining)}%`}
+                          </span>
+                        </span>
+                        <span class="hq-bar" aria-hidden="true">
+                          <span style={{ width: `${Math.min(100, q.used)}%` }} />
+                        </span>
+                        {q.shortReset && <span class="hq-reset">{q.shortReset}</span>}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {hotQuota && (
+                  <div class="hq-alert">
+                    <span>
+                      {hotQuota.label} {hotQuota.level === 'exhausted' ? '额度已用完' : `余量不足 (${Math.round(hotQuota.remaining)}%)`}
+                      {hotQuota.resetText ? ` · ${hotQuota.resetText}` : ''}
+                      {hotFallback ? ` · 建议改用 ${hotFallback.label}${hotFallback.remaining !== null ? `（剩 ${Math.round(hotFallback.remaining)}%）` : ''}` : ''}
+                    </span>
+                    {onSettings && (
+                      <button type="button" class="link-btn" onClick={onSettings}>
+                        额度详情
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
             )}
 
             {tasks && (

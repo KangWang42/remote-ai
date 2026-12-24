@@ -552,14 +552,26 @@ export function Composer(p: Props) {
             {(!p.busy || !p.canStop || hasDraft) && (
               <button
                 type="submit"
-                class={`round-btn send${hasDraft ? ' ready' : ''}`}
-                title={p.queueMode ? '加入待发' : '发送'}
+                class={`round-btn send${hasDraft ? ' ready' : ''}${p.queueMode ? ' is-queue' : ''}`}
+                title={p.queueMode ? '加入待发队列（本轮结束后自动合并发送）' : '立即发送'}
+                aria-label={sending ? '发送中' : p.queueMode ? '加入待发' : '发送'}
                 disabled={sending || uploading || Boolean(p.disabled) || !hasDraft}
               >
-                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                  <path d="M12 19V5.5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                <span class="vh">{sending ? '发送中' : p.queueMode ? '加入待发' : '发送'}</span>
+                {p.queueMode ? (
+                  <>
+                    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                      <path d="M5 7h10M5 12h7M5 17h7M17 11v8M13 15h8" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span class="send-mode-tag">{sending ? '发送中' : '加入待发'}</span>
+                  </>
+                ) : (
+                  <>
+                    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                      <path d="M12 19V5.5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span class="vh">{sending ? '发送中' : '发送'}</span>
+                  </>
+                )}
               </button>
             )}
           </div>

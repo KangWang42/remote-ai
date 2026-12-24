@@ -3,6 +3,7 @@ import * as act from '../runtime/actions';
 import { terminalEmbedUrl } from '../runtime/api';
 import { chatOutbox, usePending } from '../runtime/chatOutbox';
 import { buildConversationOutline } from '../runtime/composerHelpers';
+import { isQuotaErrorText, pickHealthyPeerTool, summarizeToolQuota } from '../runtime/quota';
 import { normalizeMs } from '../runtime/time';
 import { canAutoTakeOver, canReopen, canRestart, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
@@ -285,6 +286,22 @@ export function ThreadView(p: Props) {
   const childTasks = p.childTasks || [];
   const waitingChildConfirm = childTasks.find((c) => c.needs === 'confirm') || null;
   const activeChildCount = childTasks.filter((c) => c.busy || c.needs === 'confirm').length;
+
+  const latestError = useMemo(() => {
+    for (let i = conv.messages.length - 1; i >= 0; i--) {
+      const m = conv.messages[i];
+      if (m.role === 'user') return null;
+      if (m.role === 'error') return m;
+    }
+    return null;
+  }, [conv.messages]);
+  const quotaHit = useMemo(() => {
+    if (!latestError || !isQuotaErrorText(latestError.text, latestError.failureKind)) return null;
+    const raw = (p.device?.quotas || []).find((q) => q.tool === t.tool);
+    const summary = raw ? summarizeToolQuota(raw) : null;
+    const peer = pickHealthyPeerTool(t.tool, p.device);
+    return { summary, peer };
+  }, [latestError, p.device, t.tool]);
 
   const switchTo = async (to: 'chat' | 'screen') => {
     if (switching) return;
@@ -715,6 +732,28 @@ export function ThreadView(p: Props) {
               )}
             </div>
           )}
+          {quotaHit && !pendingSwitch && (
+            <div class="quota-recovery-banner" role="status">
+              <span class="qrb-text">
+                <strong>{toolLabel(t.tool)} 额度受限</strong>
+                <span>
+                  {quotaHit.summary?.resetText ? ` · ${quotaHit.summary.resetText}` : ''}
+                  {quotaHit.peer
+                    ? ` · 可无缝换用 ${quotaHit.peer.label}${quotaHit.peer.remaining !== null ? `（剩余 ${Math.round(quotaHit.peer.remaining)}%）` : ''}继续`
+                    : ''}
+                </span>
+              </span>
+              {quotaHit.peer && t.session && p.features.includes('handover') && !working && (
+                <button
+                  type="button"
+                  class="btn primary small"
+                  onClick={() => setPendingSwitch({ tool: quotaHit.peer!.tool, model: '', effort: '' })}
+                >
+                  换用 {quotaHit.peer.label}
+                </button>
+              )}
+            </div>
+          )}
           <div class="thread-feedback">
             <RunStatus key={t.terminal?.id || t.key} phase={phase} since={since} workingMode={workingMode} stale={isStale} />
             {(pending.length > 0 || queued.length > 0) && (
@@ -883,6 +922,27 @@ export function ThreadView(p: Props) {
                           <span class="pending-text">
                             {[m.text, ...m.pictures.map((path) => path.split('/').pop())].filter(Boolean).join(' · ')}
                           </span>
+                          {unknown && t.runtime === 'chat' && t.terminal && (
+                            <button
+                              type="button"
+                              class="link-btn"
+                              disabled={flushingNow}
+                              onClick={async () => {
+                                setFlushingNow(true);
+                                setProblem('');
+                                try {
+                                  await chatOutbox.retryUnknown(t, m.id);
+                                  p.onChanged();
+                                } catch (err: any) {
+                                  setProblem(err?.message || '重试发送失败');
+                                } finally {
+                                  setFlushingNow(false);
+                                }
+                              }}
+                            >
+                              安全重试
+                            </button>
+                          )}
                           {unknown && (
                             <button type="button" class="link-btn" onClick={() => chatOutbox.remove(new Set([m.id]))}>
                               已核对

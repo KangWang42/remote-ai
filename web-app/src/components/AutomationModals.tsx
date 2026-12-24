@@ -139,7 +139,7 @@ export function ScheduleDialog({ threads, features, editing, onSaved, onClose }:
         <div class="auto-form">
           <div class="field">
             <span>目标对话</span>
-            <SelectPopover value={session} options={options} onChange={setSession} />
+            <SelectPopover label="目标对话" value={session} options={options} onChange={setSession} />
           </div>
 
           <div class="field">
@@ -311,12 +311,12 @@ export function ChainDialog({ threads, editing, onSaved, onClose }: ChainDialogP
         <div class="auto-form">
           <div class="field">
             <span>当这段对话完成一轮后</span>
-            <SelectPopover value={from} options={options} onChange={setFrom} />
+            <SelectPopover label="起点对话" value={from} options={options} onChange={setFrom} />
           </div>
 
           <div class="field">
             <span>自动把结果交给</span>
-            <SelectPopover value={to} options={options} onChange={setTo} />
+            <SelectPopover label="接收对话" value={to} options={options} onChange={setTo} />
           </div>
 
           <label class="field">

@@ -590,6 +590,7 @@ export function FileExplorer({ scopeKey, workspaces, activeProject, worktree = '
           <div style={{ flex: 1, minWidth: 0 }}>
             <SelectPopover
               compact
+              label="项目目录"
               value={browseDir}
               options={projectOptions}
               onChange={(next) => {

@@ -28,17 +28,54 @@ function literal(source: string): string {
   return source.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-export function renderMarkdown(text: string): string {
+const ALLOWED_TAGS = [
+  'span', 'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li',
+  'strong', 'em', 'del', 'code', 'pre', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td',
+];
+const ALLOWED_ATTR = ['href', 'start', 'class'];
+
+const CACHE_LIMIT = 256;
+const MAX_CACHEABLE_CHARS = 120_000;
+const htmlCache = new Map<string, string>();
+let cacheHits = 0;
+let cacheMisses = 0;
+let cachedRenderer: MarkdownRenderer | null = null;
+let cachedMarkedRef: unknown = null;
+
+function getRenderer(): MarkdownRenderer {
+  if (cachedRenderer && cachedMarkedRef === window.marked) return cachedRenderer;
   const renderer = new window.marked.Renderer();
   renderer.html = literal;
   renderer.image = (_href, _title, alt) => literal(alt);
-  const html = window.RemoteReplyMarkdown.parse(text, { renderer });
+  cachedRenderer = renderer;
+  cachedMarkedRef = window.marked;
+  return renderer;
+}
+
+export function getMarkdownCacheStats(): { hits: number; misses: number; size: number } {
+  return { hits: cacheHits, misses: cacheMisses, size: htmlCache.size };
+}
+
+export function renderMarkdown(text: string): string {
+  if (!text) return '';
+  if (text.length <= MAX_CACHEABLE_CHARS) {
+    const hit = htmlCache.get(text);
+    if (hit !== undefined) {
+      cacheHits += 1;
+      // Refresh LRU recency.
+      htmlCache.delete(text);
+      htmlCache.set(text, hit);
+      return hit;
+    }
+  }
+  cacheMisses += 1;
+
+  const html = window.RemoteReplyMarkdown.parse(text, { renderer: getRenderer() });
   const body = document.createElement('div');
   body.append(window.DOMPurify.sanitize(html, {
     RETURN_DOM_FRAGMENT: true,
-    ALLOWED_TAGS: ['span', 'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li',
-      'strong', 'em', 'del', 'code', 'pre', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td'],
-    ALLOWED_ATTR: ['href', 'start', 'class'],
+    ALLOWED_TAGS,
+    ALLOWED_ATTR,
   }));
   window.RemoteReplyMarkdown.typeset(body);
   for (const link of body.querySelectorAll('a')) {
@@ -57,5 +94,14 @@ export function renderMarkdown(text: string): string {
     wrap.append(table);
   }
   window.RemoteReplyMarkdown.codeHeads(body);
-  return body.innerHTML;
+  const out = body.innerHTML;
+
+  if (text.length <= MAX_CACHEABLE_CHARS) {
+    if (htmlCache.size >= CACHE_LIMIT) {
+      const oldest = htmlCache.keys().next().value;
+      if (oldest !== undefined) htmlCache.delete(oldest);
+    }
+    htmlCache.set(text, out);
+  }
+  return out;
 }

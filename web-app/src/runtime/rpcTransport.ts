@@ -27,6 +27,8 @@ export class ConsoleRpcHub {
   readonly rpc: RpcClientV2;
   readonly sidebarFeed = new SidebarFeedClient();
   private disabledUntil = 0;
+  private fallbackCount = 0;
+  private lastFallbackAt = 0;
 
   constructor(apiBase: string) {
     this.wsUrl = resolveWsRpcUrl(apiBase);
@@ -37,8 +39,27 @@ export class ConsoleRpcHub {
     return Date.now() >= this.disabledUntil && this.rpc.isAvailable;
   }
 
+  getDiagnostics(): {
+    mode: 'ws-rpc-v2' | 'http-fallback';
+    rpcAvailable: boolean;
+    cooldownRemainingMs: number;
+    fallbackCount: number;
+    lastFallbackAt: number;
+  } {
+    const rem = Math.max(0, this.disabledUntil - Date.now());
+    return {
+      mode: this.canTryRpc ? 'ws-rpc-v2' : 'http-fallback',
+      rpcAvailable: this.rpc.isAvailable,
+      cooldownRemainingMs: rem,
+      fallbackCount: this.fallbackCount,
+      lastFallbackAt: this.lastFallbackAt,
+    };
+  }
+
   markFallbackCooldown(ms = 30_000): void {
     this.disabledUntil = Date.now() + ms;
+    this.fallbackCount += 1;
+    this.lastFallbackAt = Date.now();
   }
 
   async tryCall<T>(method: string, params: Record<string, unknown> = {}, timeoutMs = 28_000): Promise<T | null> {

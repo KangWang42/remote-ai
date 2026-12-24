@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'preact/hooks';
-import { fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
+import { API_BASE, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
+import { chatOutbox } from '../runtime/chatOutbox';
+import { getMarkdownCacheStats } from '../runtime/markdown';
+import { formatResetCountdown, quotaWindowName } from '../runtime/quota';
+import { getConsoleRpcHub } from '../runtime/rpcTransport';
 import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type RouteEntry } from '../runtime/types';
 import { Dialog } from './Dialog';
 
@@ -23,17 +27,6 @@ const SKINS: Array<{ id: string; label: string; side: string; main: string; ink:
   { id: 'pixel', label: '像素山谷', side: '#f6eedc', main: '#fffaf0', ink: '#136c70' },
 ];
 
-// as the phone names them (web/me.js)
-const WINDOWS: Record<string, string> = { five_hour: '5 小时', seven_day: '本周' };
-function windowName(name: string): string {
-  if (WINDOWS[name]) return WINDOWS[name];
-  if (/_five_hour$/.test(name)) return '5 小时';
-  if (/_seven_day$/.test(name)) return '本周';
-  const minutes = /^(\d+)m$/.exec(name);
-  if (minutes) return Number(minutes[1]) >= 1440 ? `${Math.round(Number(minutes[1]) / 1440)} 天` : `${Math.round(Number(minutes[1]) / 60)} 小时`;
-  return name;
-}
-
 const ROUTE: Record<string, string> = { lan: '局域网', tailscale: 'Tailscale', tunnel: '公网隧道', own: '自有中转', public: '公共中转' };
 
 export function SettingsDialog({ device, skin, onSkin, onToast, onClose }: Props) {
@@ -41,8 +34,14 @@ export function SettingsDialog({ device, skin, onSkin, onToast, onClose }: Props
   const [loadingRoutes, setLoadingRoutes] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [updating, setUpdating] = useState(false);
+  const [, setDiagTick] = useState(0);
   const desktop = typeof (window as any).chrome?.webview?.postMessage === 'function';
   const canRemoteUpdate = Boolean(device?.features?.includes('update'));
+  const rpcDiag = getConsoleRpcHub(API_BASE).getDiagnostics();
+  const mdStats = getMarkdownCacheStats();
+  const mdTotal = mdStats.hits + mdStats.misses;
+  const mdHitRate = mdTotal > 0 ? `${Math.round((mdStats.hits / mdTotal) * 100)}%` : '—';
+  const outboxCount = chatOutbox.items.length;
 
   const reloadRoutes = () => {
     setLoadingRoutes(true);
@@ -189,14 +188,16 @@ export function SettingsDialog({ device, skin, onSkin, onToast, onClose }: Props
 
       {quotas.length > 0 && (
         <section class="set-sec">
-          <h3>额度</h3>
+          <h3>额度与重置</h3>
           {quotas.map((q) =>
             (q.windows.some((w) => !w.group) ? q.windows.filter((w) => !w.group) : q.windows).map((w) => {
               const used = Math.min(100, Math.max(0, w.used));
+              const reset = formatResetCountdown(w.resets);
               return (
                 <div key={`${q.tool}:${w.name}`} class="quota">
                   <span class="quota-name">
-                    {w.group || toolLabel(q.tool)} · {windowName(w.name)}
+                    <span>{w.group || toolLabel(q.tool)} · {quotaWindowName(w.name)}</span>
+                    {reset.full && <span class="quota-reset">{reset.full}</span>}
                   </span>
                   <span class={`quota-bar${used >= 80 ? ' high' : used > 50 ? ' elevated' : ''}`}>
                     <span style={{ width: `${used}%` }} />
@@ -208,6 +209,42 @@ export function SettingsDialog({ device, skin, onSkin, onToast, onClose }: Props
           )}
         </section>
       )}
+
+      <section class="set-sec">
+        <div class="set-sec-head">
+          <h3>运行诊断</h3>
+          <button
+            type="button"
+            class="link-btn"
+            onClick={() => {
+              getConsoleRpcHub(API_BASE).kickReconnect();
+              (window as any).RemoteAiConsoleRefresh?.();
+              setDiagTick((n) => n + 1);
+              onToast?.('已触发同步与通道重连检查');
+            }}
+          >
+            重新同步
+          </button>
+        </div>
+        <div class="diag-grid">
+          <div class="diag-cell">
+            <span>实时通道</span>
+            <strong>{rpcDiag.mode === 'ws-rpc-v2' ? 'WS RPC v2' : 'HTTP 回退'}</strong>
+          </div>
+          <div class="diag-cell">
+            <span>通道回退</span>
+            <strong>{rpcDiag.fallbackCount} 次</strong>
+          </div>
+          <div class="diag-cell">
+            <span>待发队列</span>
+            <strong>{outboxCount} 条</strong>
+          </div>
+          <div class="diag-cell">
+            <span>渲染缓存</span>
+            <strong>{mdStats.size} 条 ({mdHitRate})</strong>
+          </div>
+        </div>
+      </section>
     </Dialog>
   );
 }

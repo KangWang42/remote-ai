@@ -52,8 +52,8 @@ class SharedVisibilityObserver {
 
 const sharedVisibility = new SharedVisibilityObserver();
 
-export function useVisibleAnimation(ref: { current: HTMLElement | null }): boolean {
-  const [visible, setVisible] = useState(true);
+export function useVisibleAnimation(ref: { current: HTMLElement | null }, initialVisible = true): boolean {
+  const [visible, setVisible] = useState(initialVisible);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
