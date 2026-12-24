@@ -468,7 +468,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/terminal":
                 wait = max(0.0, min(25.0, float(first("wait", "0"))))
                 rev = max(0, int(first("rev", "0")))
-                return self._json(200, terminals.overview(first("terminal"), int(first("after", "0")), wait=wait, rev=rev))
+                term = first("terminal")
+                if not term:
+                    body, is_gz = terminals.overview_encoded(wait=wait, rev=rev, want_gzip=self._gzip())
+                    extra = {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"} if is_gz else None
+                    return self._send(200, body, extra=extra)
+                return self._json(200, terminals.overview(term, int(first("after", "0")), wait=wait, rev=rev))
             if path == "/api/terminal/stream":
                 lines = terminals.stream(first("terminal"), int(first("after", "0")))
                 item = next(lines)

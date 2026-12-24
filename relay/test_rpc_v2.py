@@ -145,6 +145,64 @@ class RpcV2UnitTest(unittest.TestCase):
         self.assertEqual(broker.account_queued("c1", 1024, now=21.0), "drop")
         broker.close_conn("c1")
 
+    def test_sidebar_feed_selective_domains_and_noop_fast_path(self) -> None:
+        feed = rpc_v2.SidebarFeed()
+        ov = {
+            "device": {"online": True, "enabled": True, "version": "2.4.4", "tools": ["claude"], "features": ["chat"]},
+            "terminals": [{"id": "a" * 32, "state": "running", "status": "busy", "said": "step 1"}],
+            "sessions": [{"id": "11111111-2222-4333-8444-555555555555", "tool": "claude", "title": "t1"}],
+        }
+        bell1 = feed.update_from_overview(ov)
+        self.assertIsNotNone(bell1)
+        rev1 = feed.revision
+        # Identical overview triggers zero revision bumps.
+        self.assertIsNone(feed.update_from_overview(ov))
+        self.assertEqual(feed.revision, rev1)
+        # Selective domain update leaves untouched domains (like sessions) intact.
+        ov2 = {
+            "device": {},
+            "terminals": [{"id": "a" * 32, "state": "running", "status": "idle", "said": "step 2"}],
+            "sessions": [],
+        }
+        bell2 = feed.update_from_overview(ov2, domains=("terminals", "activity"))
+        self.assertIsNotNone(bell2)
+        self.assertEqual(set(bell2["domains"]), {"terminals", "activity"})
+        snap = feed.read_page(since_rev=0)
+        sessions_item = next(p for p in snap["patches"] if p["domain"] == "sessions")
+        self.assertIn("claude:11111111-2222-4333-8444-555555555555", sessions_item["replace"])
+
+    def test_relay_overview_encoded_cache_and_invalidation(self) -> None:
+        import gzip
+        import relay as relay_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            r = relay_mod.Relay(os.path.join(tmp, "terminals.json"))
+            inst = secrets.token_hex(16)
+            sessions = [
+                {"id": f"{i:08x}-1111-4222-8333-{i:012x}", "tool": "claude", "dir": "demo", "title": f"会话 {i}", "updated": 1000 + i}
+                for i in range(40)
+            ]
+            r.agent({
+                "info": {"instance": inst, "enabled": True, "tools": ["claude"], "features": ["chat", "chat-agy", "claude-desktop-open", "codex-team"], "workspaces": ["demo"]},
+                "sessions": sessions,
+            }, now=1000.0)
+            b1, gz1 = r.overview_encoded(want_gzip=True, now=1001.0)
+            b2, gz2 = r.overview_encoded(want_gzip=True, now=1002.0)
+            self.assertTrue(gz1 and gz2)
+            self.assertIs(b1, b2)
+            decoded = json.loads(gzip.decompress(b1).decode("utf-8"))
+            self.assertEqual(decoded["device"]["online"], True)
+            self.assertIn("chat-agy", decoded["device"]["features"])
+            self.assertIn("codex-team", decoded["device"]["features"])
+            # Online expiry (>25s) invalidates cache automatically.
+            b3, gz3 = r.overview_encoded(want_gzip=True, now=1030.0)
+            self.assertIsNot(b1, b3)
+            decoded3 = json.loads((gzip.decompress(b3) if gz3 else b3).decode("utf-8"))
+            self.assertEqual(decoded3["device"]["online"], False)
+            # Matching rev returns tiny unchanged sentinel without gzip.
+            unchanged, is_gz = r.overview_encoded(rev=decoded["rev"], want_gzip=True, now=1002.0)
+            self.assertFalse(is_gz)
+            self.assertEqual(json.loads(unchanged.decode("utf-8"))["unchanged"], True)
+
 
 class RpcV2EndToEndTest(unittest.TestCase):
     def setUp(self) -> None:

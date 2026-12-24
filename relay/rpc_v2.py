@@ -40,8 +40,11 @@ def _utf8_len(text: str) -> int:
     return len(text.encode("utf-8"))
 
 
+_CANONICAL_ENCODE = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode
+
+
 def _canonical_json(value) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return _CANONICAL_ENCODE(value)
 
 
 def _trim_tail_on_newline(text: str, max_chars: int) -> tuple[str, bool]:
@@ -324,6 +327,7 @@ class SidebarFeed:
         self._rev = 0
         self._domains: dict[str, dict[str, object]] = {d: {} for d in SIDEBAR_DOMAINS}
         self._domain_json: dict[str, dict[str, str]] = {d: {} for d in SIDEBAR_DOMAINS}
+        self._domain_blob: dict[str, str] = {}
         self._log: deque[dict] = deque()
         self._log_bytes = 0
         self._pins: OrderedDict[str, dict] = OrderedDict()
@@ -333,100 +337,111 @@ class SidebarFeed:
         with self._lock:
             return self._rev
 
+    def _update_domain_locked(self, domain: str, entries: dict[str, object]) -> dict | None:
+        normalized = {str(key): val for key, val in entries.items()}
+        whole_blob = _canonical_json(normalized)
+        if whole_blob == self._domain_blob.get(domain):
+            return None
+
+        old_json = self._domain_json[domain]
+        new_json: dict[str, str] = {}
+        upserts: dict[str, object] = {}
+        for k, val in normalized.items():
+            encoded = _canonical_json(val)
+            new_json[k] = encoded
+            if old_json.get(k) != encoded:
+                upserts[k] = val
+        removed = [k for k in old_json.keys() if k not in new_json]
+        self._domain_blob[domain] = whole_blob
+        if not upserts and not removed:
+            return None
+
+        self._domains[domain] = normalized
+        self._domain_json[domain] = new_json
+        self._rev += 1
+        patch = {"domain": domain}
+        if upserts:
+            patch["upsert"] = upserts
+        if removed:
+            patch["remove"] = removed
+        entry_bytes = _utf8_len(_canonical_json(patch))
+        self._log.append({"rev": self._rev, "patch": patch, "bytes": entry_bytes})
+        self._log_bytes += entry_bytes
+        while len(self._log) > self._max_revisions or (len(self._log) > 1 and self._log_bytes > self._max_log_bytes):
+            dropped = self._log.popleft()
+            self._log_bytes -= dropped["bytes"]
+        return {"generation": self.generation, "revision": self._rev, "domains": [domain]}
+
     def update_domain(self, domain: str, entries: dict[str, object]) -> dict | None:
         """Diffs canonical serialized entries and records a compact delta if anything changed."""
         if domain not in self._domains or not isinstance(entries, dict):
             return None
         with self._lock:
-            old_json = self._domain_json[domain]
-            new_json: dict[str, str] = {}
-            upserts: dict[str, object] = {}
-            for key, val in entries.items():
-                k = str(key)
-                encoded = _canonical_json(val)
-                new_json[k] = encoded
-                if old_json.get(k) != encoded:
-                    upserts[k] = val
-            removed = [k for k in old_json.keys() if k not in new_json]
-            if not upserts and not removed:
-                return None
+            return self._update_domain_locked(domain, entries)
 
-            self._domains[domain] = dict(entries)
-            self._domain_json[domain] = new_json
-            self._rev += 1
-            patch = {"domain": domain}
-            if upserts:
-                patch["upsert"] = upserts
-            if removed:
-                patch["remove"] = removed
-            entry_bytes = _utf8_len(_canonical_json(patch))
-            self._log.append({"rev": self._rev, "patch": patch, "bytes": entry_bytes})
-            self._log_bytes += entry_bytes
-            while len(self._log) > self._max_revisions or (len(self._log) > 1 and self._log_bytes > self._max_log_bytes):
-                dropped = self._log.popleft()
-                self._log_bytes -= dropped["bytes"]
-            return {"generation": self.generation, "revision": self._rev, "domains": [domain]}
-
-    def update_from_overview(self, overview: dict) -> dict | None:
-        """Projects a Relay overview payload into the 10 keyed domains, returning a doorbell if changed."""
+    def update_from_overview(self, overview: dict, domains: list[str] | tuple[str, ...] | set[str] | None = None) -> dict | None:
+        """Projects a Relay overview payload into the keyed domains, returning a doorbell if changed.
+        When `domains` is given, only those domains are constructed and diffed."""
+        wanted = None if domains is None else set(domains)
         device = overview.get("device") if isinstance(overview.get("device"), dict) else {}
         terminals = overview.get("terminals") if isinstance(overview.get("terminals"), list) else []
         sessions = overview.get("sessions") if isinstance(overview.get("sessions"), list) else []
 
-        changed_domains: list[str] = []
-        host_map = {
-            "self": {
-                "online": bool(device.get("online")),
-                "enabled": bool(device.get("enabled")),
-                "version": device.get("version", ""),
-                "newer": device.get("newer", ""),
-                "environment_id": device.get("environment_id", ""),
-                "shell": device.get("shell", ""),
-                "max_mode": device.get("max_mode", ""),
-                "tools": device.get("tools", []),
-                "features": device.get("features", []),
-            }
-        }
-        routes_map = {str(i): r for i, r in enumerate(device.get("routes") or [])}
-        projects_map = {str(p.get("name") or i): p for i, p in enumerate(device.get("projects") or []) if isinstance(p, dict)}
-        terminals_map = {str(t.get("id")): t for t in terminals if isinstance(t, dict) and t.get("id")}
-        sessions_map = {f"{s.get('tool','')}:{s.get('id','')}": s for s in sessions if isinstance(s, dict) and s.get("id")}
-        activity_map = {
-            str(t.get("id")): {
-                "state": t.get("state", ""),
-                "phase": t.get("phase", ""),
-                "status": t.get("status", ""),
-                "working_mode": t.get("working_mode", ""),
-                "outcome": t.get("outcome", ""),
-                "phase_at": t.get("phase_at", 0),
-                "seen_at": t.get("seen_at", 0),
-                "done": bool(t.get("done")),
-                "stale": bool(t.get("stale")),
-                "ask": t.get("ask", ""),
-                "said": t.get("said", ""),
-            }
-            for t in terminals
-            if isinstance(t, dict) and t.get("id")
-        }
-        teams_map = {str(c.get("id") or i): c for i, c in enumerate(device.get("team_cards") or []) if isinstance(c, dict)}
-        quotas_map = {str(q.get("tool") or i): q for i, q in enumerate(device.get("quotas") or []) if isinstance(q, dict)}
+        updates: list[tuple[str, dict[str, object]]] = []
+        if wanted is None or "host" in wanted:
+            updates.append(("host", {
+                "self": {
+                    "online": bool(device.get("online")),
+                    "enabled": bool(device.get("enabled")),
+                    "version": device.get("version", ""),
+                    "newer": device.get("newer", ""),
+                    "environment_id": device.get("environment_id", ""),
+                    "shell": device.get("shell", ""),
+                    "max_mode": device.get("max_mode", ""),
+                    "tools": device.get("tools", []),
+                    "features": device.get("features", []),
+                }
+            }))
+        if wanted is None or "routes" in wanted:
+            updates.append(("routes", {str(i): r for i, r in enumerate(device.get("routes") or [])}))
+        if wanted is None or "projects" in wanted:
+            updates.append(("projects", {str(p.get("name") or i): p for i, p in enumerate(device.get("projects") or []) if isinstance(p, dict)}))
+        if wanted is None or "terminals" in wanted:
+            updates.append(("terminals", {str(t.get("id")): t for t in terminals if isinstance(t, dict) and t.get("id")}))
+        if wanted is None or "sessions" in wanted:
+            updates.append(("sessions", {f"{s.get('tool','')}:{s.get('id','')}": s for s in sessions if isinstance(s, dict) and s.get("id")}))
+        if wanted is None or "activity" in wanted:
+            updates.append(("activity", {
+                str(t.get("id")): {
+                    "state": t.get("state", ""),
+                    "phase": t.get("phase", ""),
+                    "status": t.get("status", ""),
+                    "working_mode": t.get("working_mode", ""),
+                    "outcome": t.get("outcome", ""),
+                    "phase_at": t.get("phase_at", 0),
+                    "seen_at": t.get("seen_at", 0),
+                    "done": bool(t.get("done")),
+                    "stale": bool(t.get("stale")),
+                    "ask": t.get("ask", ""),
+                    "said": t.get("said", ""),
+                }
+                for t in terminals
+                if isinstance(t, dict) and t.get("id")
+            }))
+        if wanted is None or "teams" in wanted:
+            updates.append(("teams", {str(c.get("id") or i): c for i, c in enumerate(device.get("team_cards") or []) if isinstance(c, dict)}))
+        if wanted is None or "quotas" in wanted:
+            updates.append(("quotas", {str(q.get("tool") or i): q for i, q in enumerate(device.get("quotas") or []) if isinstance(q, dict)}))
 
-        for dom, data in (
-            ("host", host_map),
-            ("routes", routes_map),
-            ("projects", projects_map),
-            ("terminals", terminals_map),
-            ("sessions", sessions_map),
-            ("activity", activity_map),
-            ("teams", teams_map),
-            ("quotas", quotas_map),
-        ):
-            bell = self.update_domain(dom, data)
-            if bell:
-                changed_domains.append(dom)
-        if not changed_domains:
-            return None
-        return {"generation": self.generation, "revision": self.revision, "domains": changed_domains}
+        changed_domains: list[str] = []
+        with self._lock:
+            for dom, data in updates:
+                bell = self._update_domain_locked(dom, data)
+                if bell:
+                    changed_domains.append(dom)
+            if not changed_domains:
+                return None
+            return {"generation": self.generation, "revision": self._rev, "domains": changed_domains}
 
     def read_page(
         self,

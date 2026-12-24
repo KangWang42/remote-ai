@@ -8,6 +8,7 @@ import contextlib
 import base64
 import binascii
 import copy
+import gzip
 import json
 import os
 import re
@@ -84,6 +85,14 @@ _session_re = {
     "copilot": _safe_session,
 }
 SESSION_TOOLS = ("claude", "codex", "agy", "gemini", "opencode", "cursor", "qoder", "cline", "pi", "omp", "kiro", "copilot")
+SESSION_TOOLS_SET = frozenset(SESSION_TOOLS)
+_COMPACT_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
+_QUOTA_NAME_RE = re.compile(r"[a-z0-9_]{1,32}")
+_BALANCE_RE = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+_UNIT_RE = re.compile(r"(?:[A-Z]{2,8}|%)")
+_CREDITS_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_PARENT_RE = re.compile(r"[a-f0-9]{32}")
+_TASK_RE = re.compile(r"[a-f0-9]{8}")
 
 
 def session_id_ok(tool, session):
@@ -136,7 +145,7 @@ def _quotas(items):
             continue
         windows = []
         for w in (item.get("windows") if isinstance(item.get("windows"), list) else [])[:8]:
-            if not (isinstance(w, dict) and isinstance(w.get("name"), str) and re.fullmatch(r"[a-z0-9_]{1,32}", w["name"])
+            if not (isinstance(w, dict) and isinstance(w.get("name"), str) and _QUOTA_NAME_RE.fullmatch(w["name"])
                     and type(w.get("used")) in (int, float) and 0 <= w["used"] <= 100):
                 continue
             entry = {"name": w["name"], "used": float(w["used"]), "resets": w["resets"] if type(w.get("resets")) is int and w["resets"] >= 0 else 0}
@@ -150,13 +159,13 @@ def _quotas(items):
             if billing.get("type") == "api":
                 reading["billing"] = {"type": "api"}
                 unit = billing.get("unit")
-                if (isinstance(balance, str) and len(balance) <= 32 and re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", balance)
-                        and isinstance(unit, str) and re.fullmatch(r"(?:[A-Z]{2,8}|%)", unit)):
+                if (isinstance(balance, str) and len(balance) <= 32 and _BALANCE_RE.fullmatch(balance)
+                        and isinstance(unit, str) and _UNIT_RE.fullmatch(unit)):
                     reading["billing"].update(balance=balance, unit=unit)
             elif billing.get("type") == "credits":
                 if billing.get("unlimited") is True:
                     reading["billing"] = {"type": "credits", "unlimited": True}
-                elif isinstance(balance, str) and len(balance) <= 24 and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", balance):
+                elif isinstance(balance, str) and len(balance) <= 24 and _CREDITS_RE.fullmatch(balance):
                     reading["billing"] = {"type": "credits", "balance": balance}
         kept.append(reading)
     return kept
@@ -567,6 +576,20 @@ CHAT_FEATURES = {
     "pi": "chat-pi",
     "omp": "chat-omp",
 }
+ALLOWED_FEATURES = frozenset(
+    (
+        "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage",
+        "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes",
+        "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work",
+        "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control",
+        "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped",
+        "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote",
+        "chat-model", "handover", "reopen", "file-find", "tasks",
+    )
+    + tuple(CHAT_FEATURES.values())
+    + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS)
+    + tuple(tool + "-team" for tool in TEAM_TOOLS)
+)
 CHAT_ACTIONS = ("say", "stop", "answer", "close", "rename")
 CHAT_DECISIONS = re.compile(r"^(allow|always|deny|choice:[0-9]{1,2})$")
 ATTACHMENT_PATH = re.compile(r'^\.remote-ai/attachments/[0-9]{8}-[0-9]{6}-[0-9a-f]{6}(?:\.(?:png|jpg|jpeg|webp|gif)|-[^<>:"/\\|?*\x00-\x1f\x7f-\x9f\u2028\u2029]{1,60}(?<![. ]))$')
@@ -699,6 +722,8 @@ class Relay:
         self._env_path = os.path.join(os.path.dirname(os.path.abspath(path)), "environment.json")
         self._device = {"seen": 0, "instance": "", "environment_id": self._load_environment_id(), "enabled": False, "workspaces": [], "tools": [], "projects": [], "candidates": [], "team_cards": [], "routes": []}
         self._sessions = []         # conversations saved on the computer, as its last report listed them
+        self._session_titles = {}   # session id -> title (rebuilt only when self._sessions changes)
+        self._last_attached = None  # last attached map pushed to sidebar_feed
         self._screens = {}          # terminal -> (instance, Screen): rebuilt from the kept output when it is missing
         self.command_hub = _rpc_v2.CommandOutputHub()
         self.sidebar_feed = _rpc_v2.SidebarFeed()
@@ -707,6 +732,8 @@ class Relay:
         self._viewers = 0           # open streams and sockets of readers (SSE, terminal WS, RPC WS)
         self._viewed = 0.0          # the time of a reader's last request, or of its last stream closing
         self._watch_seq = 0         # counts the moments someone began to look after nobody did
+        self._pruned_folder = False
+        self._overview_cache = None  # (list_rev, tick, seen, online, raw_bytes, gz_bytes)
 
     def _watching(self, now):
         """Whether a phone, page or console looks now. Called with self._lock held."""
@@ -987,15 +1014,20 @@ class Relay:
                 _write(file + ".tmp", _lines(output))
                 _replace(file + ".tmp", file)
                 self._logged[key] = [last, sum(len(c["data"]) for c in output)]
-        _write(self.path + ".tmp", json.dumps({"threads": {key: {k: v for k, v in term.items() if k not in ("output", "_asks_cache")} for key, term in state["threads"].items()}}, ensure_ascii=False))
+        _write(self.path + ".tmp", _COMPACT_ENCODER({"threads": {key: {k: v for k, v in term.items() if k not in ("output", "_asks_cache")} for key, term in state["threads"].items()}}))
         _replace(self.path + ".tmp", self.path)
-        for name in os.listdir(folder):
-            if name.endswith(".jsonl") and name[:-6] not in state["threads"]:
-                self._logged.pop(name[:-6], None)
-                try:
-                    os.remove(os.path.join(folder, name))
-                except OSError:
-                    pass
+        orphan_logged = [k for k in self._logged if k not in state["threads"]]
+        if not self._pruned_folder or orphan_logged:
+            self._pruned_folder = True
+            for k in orphan_logged:
+                self._logged.pop(k, None)
+            for name in os.listdir(folder):
+                if name.endswith(".jsonl") and name[:-6] not in state["threads"]:
+                    self._logged.pop(name[:-6], None)
+                    try:
+                        os.remove(os.path.join(folder, name))
+                    except OSError:
+                        pass
 
     def _state(self):
         if self._kept is None:
@@ -1164,12 +1196,16 @@ class Relay:
                 raise RemoteError("对话正在执行或等待确认，请等这一轮结束或先停止")
         return saved, running
 
-    def _public(self, term):
+    def _public(self, term, session_titles=None):
         shown = {k: v for k, v in term.items() if k not in ("output", "instance", "size", "out_at", "touched", "calm_until", "modes", "modes_rest", "asking", "_asks_cache", "handed_from")}
         shown["team"] = term.get("team", "")
         # Until the owner names a terminal, it carries the name of the conversation it has open.
         if not term.get("renamed"):
-            shown["title"] = next((s["title"] for s in self._sessions if s["id"] == term.get("session")), term["title"])
+            sid = term.get("session")
+            if session_titles is not None:
+                shown["title"] = session_titles.get(sid, term["title"])
+            else:
+                shown["title"] = next((s["title"] for s in self._sessions if s["id"] == sid), term["title"])
         return shown
 
     def _expire(self, now):
@@ -1259,19 +1295,60 @@ class Relay:
                 return
             self._wait(tick, min(deadline - now, beat - (now - last)) + 0.01)
 
+    def overview_encoded(self, wait=0, rev=0, want_gzip=False, now=None):
+        """Returns pre-encoded (bytes, is_gzipped) for the list overview (`GET /api/terminal` without `terminal`).
+        Reuses a per-Relay single-entry cache keyed by `(list_rev, tick, seen, online)` so repeated viewer polls
+        on unchanged state avoid rebuilding dicts, JSON serialization and gzip compression."""
+        self.note_viewer(now)
+        deadline = time.monotonic() + min(max(wait, 0), 25)
+        while True:
+            ts = time.time() if now is None else now
+            if rev > 0:
+                with self._lock:
+                    current_rev = self._list_rev[0]
+                    online = ts - self._device["seen"] < 15
+                if current_rev == rev:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return _COMPACT_ENCODER({"unchanged": True, "rev": current_rev, "online": online}).encode("utf-8"), False
+                    self._wait_list(current_rev, remaining)
+                    continue
+            with self._lock:
+                self._expire(ts)
+                state = self._state()
+                key = (self._list_rev[0], self._tick[0], self._device["seen"], ts - self._device["seen"] < 25)
+                cached = self._overview_cache
+                if cached is not None and cached[0] == key:
+                    raw, gz = cached[1], cached[2]
+                    if want_gzip and gz is not None:
+                        return gz, True
+                    return raw, False
+                payload = self._build_list_overview_locked(state, ts)
+            raw = _COMPACT_ENCODER(payload).encode("utf-8")
+            gz = gzip.compress(raw, 3, mtime=0) if len(raw) > 2048 else None
+            with self._lock:
+                self._overview_cache = (key, raw, gz)
+            if want_gzip and gz is not None:
+                return gz, True
+            return raw, False
+
+    def _build_list_overview_locked(self, state, now):
+        attached = {t.get("session"): t["id"] for t in state["threads"].values() if t["state"] in ("starting", "running")}
+        session_titles = self._session_titles
+        for gone in [key for key in self._screens if key not in state["threads"]]:
+            del self._screens[gone]
+        return {"rev": self._list_rev[0], "device": self._view(now), "terminals": sorted(
+            [dict(self._public(t, session_titles), said=self._said(t) if t["state"] == "running" else "",
+                  asks=self._question(t) if t["state"] == "running" and t.get("phase") == "confirm" else [])
+             for t in state["threads"].values()], key=lambda t: -t["created"]),
+            "sessions": [_public_session(s, attached.get(s["id"], "")) for s in self._sessions]}
+
     def _overview(self, terminal, after, now, recent_turns=False):
         with self._lock:
             self._expire(now)
             state = self._state()
             if not terminal:
-                attached = {t.get("session"): t["id"] for t in state["threads"].values() if t["state"] in ("starting", "running")}
-                for gone in [key for key in self._screens if key not in state["threads"]]:
-                    del self._screens[gone]
-                return {"rev": self._list_rev[0], "device": self._view(now), "terminals": sorted(
-                    [dict(self._public(t), said=self._said(t) if t["state"] == "running" else "",
-                          asks=self._question(t) if t["state"] == "running" and t.get("phase") == "confirm" else [])
-                     for t in state["threads"].values()], key=lambda t: -t["created"]),
-                    "sessions": [_public_session(s, attached.get(s["id"], "")) for s in self._sessions]}
+                return self._build_list_overview_locked(state, now)
             term = state["threads"].get(terminal)
             if not term:
                 raise RemoteError("终端已不存在")
@@ -2336,25 +2413,44 @@ class Relay:
             before_sessions = list(self._sessions) if isinstance(payload.get("sessions"), list) else None
             dirty = wrote = answered = list_dirty = False
             if isinstance(payload.get("sessions"), list):
-                self._sessions[:] = [
-                    {"id": s["id"], "tool": s["tool"], **_placed(s), "title": s["title"].strip()[:80], "updated": s["updated"],
-                     **{mark: s.get(mark) is True for mark in MARKS}, "now": s.get("live") is True and s.get("now") is not False,
-                     "live": s.get("live") is True, "status": s.get("status") if s.get("status") in ("idle", "busy", "confirm", "waiting") else "", **_reached(s),
-                     "host": s.get("host") if s.get("host") in ("cli", "shared", "remote", "unknown") else "",
-                     "origin": str(s.get("origin") or "")[:60],
-                     "completion": str(s.get("completion") or "")[:200],
-                     # the operation ("app_open") it came of, where it began in a desktop application opened for it from the phone
-                     "opened": s["opened"] if isinstance(s.get("opened"), str) and _id.fullmatch(s["opened"]) else "",
-                     # by what it is used, in the computer's words: by the program that has it open, else by what started it
-                     "kind": str(s.get("kind") or "")[:20],
-                     "can_takeover": s.get("can_takeover") is True, "ownership_known": s.get("ownership_known") is True,
-                     "takeover_reason": str(s.get("takeover_reason") or "")[:200],
-                     # the collaboration task it is or was a member of, while the computer keeps that task
-                     "team": _team(s.get("team")),
-                     **({"organize": _organize(s.get("organize"))} if isinstance(s.get("organize"), dict) else {})}
-                    for s in payload["sessions"][:120]
-                    if isinstance(s, dict) and isinstance(s.get("id"), str) and session_id_ok(s.get("tool"), s["id"]) and s.get("tool") in SESSION_TOOLS
-                    and _placed(s) and isinstance(s.get("title"), str) and s["title"].strip() and type(s.get("updated")) is int]
+                parsed_sessions = []
+                for s in payload["sessions"][:120]:
+                    if not isinstance(s, dict):
+                        continue
+                    sid = s.get("id")
+                    stool = s.get("tool")
+                    stitle = s.get("title")
+                    if not (isinstance(sid, str) and stool in SESSION_TOOLS_SET and session_id_ok(stool, sid)
+                            and isinstance(stitle, str) and type(s.get("updated")) is int):
+                        continue
+                    title_clean = stitle.strip()
+                    if not title_clean:
+                        continue
+                    placed = _placed(s)
+                    if not placed:
+                        continue
+                    live = s.get("live") is True
+                    status_val = s.get("status")
+                    host_val = s.get("host")
+                    opened_val = s.get("opened")
+                    entry = {
+                        "id": sid, "tool": stool, **placed, "title": title_clean[:80], "updated": s["updated"],
+                        **{mark: s.get(mark) is True for mark in MARKS}, "now": live and s.get("now") is not False,
+                        "live": live, "status": status_val if status_val in ("idle", "busy", "confirm", "waiting") else "", **_reached(s),
+                        "host": host_val if host_val in ("cli", "shared", "remote", "unknown") else "",
+                        "origin": str(s.get("origin") or "")[:60],
+                        "completion": str(s.get("completion") or "")[:200],
+                        "opened": opened_val if isinstance(opened_val, str) and _id.fullmatch(opened_val) else "",
+                        "kind": str(s.get("kind") or "")[:20],
+                        "can_takeover": s.get("can_takeover") is True, "ownership_known": s.get("ownership_known") is True,
+                        "takeover_reason": str(s.get("takeover_reason") or "")[:200],
+                        "team": _team(s.get("team")),
+                    }
+                    org = s.get("organize")
+                    if isinstance(org, dict):
+                        entry["organize"] = _organize(org)
+                    parsed_sessions.append(entry)
+                self._sessions[:] = parsed_sessions
             host_pub = info.get("host_pub_b64")
             if isinstance(host_pub, str) and len(host_pub) >= 32:
                 try:
@@ -2370,7 +2466,7 @@ class Relay:
                            at_desk=info.get("at_desk") is True,
                            version=str(info.get("version") or "")[:20], newer=str(info.get("newer") or "")[:20], shell=_shell(info.get("shell")),
                            max_mode=info.get("max_mode") if info.get("max_mode") in ("full", "edit", "read") else "",
-                           features=[x for x in info.get("features", []) if x in ("codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes", "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "handover", "reopen", "file-find", "tasks") + tuple(CHAT_FEATURES.values()) + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS) + tuple(tool + "-team" for tool in TEAM_TOOLS)],
+                           features=[x for x in info.get("features", []) if x in ALLOWED_FEATURES],
                            tools=[x for x in info.get("tools", []) if isinstance(x, str) and x in LABELS],
                            agy_external=[x for x in info["agy_external"][:16] if type(x) is int and 0 < x < 8640000000000000]
                            if info.get("enabled") is True and isinstance(info.get("agy_external"), list) else [],
@@ -2382,9 +2478,17 @@ class Relay:
             if not was_online or was_enabled != self._device["enabled"]:
                 wrote = True
                 list_dirty = True
-            if before_sessions is not None and self._sessions != before_sessions:
+            sessions_changed = before_sessions is not None and self._sessions != before_sessions
+            if sessions_changed:
                 list_dirty = True
-            if {k: v for k, v in self._device.items() if k != "seen"} != before_device:
+                titles = {}
+                for s in self._sessions:
+                    sid = s["id"]
+                    if sid not in titles:
+                        titles[sid] = s["title"]
+                self._session_titles = titles
+            device_changed = (not was_online) or ({k: v for k, v in self._device.items() if k != "seen"} != before_device)
+            if device_changed:
                 list_dirty = True
             for term in state["threads"].values():
                 if term.get("instance") != instance and term["state"] in ("starting", "running"):
@@ -2497,8 +2601,8 @@ class Relay:
                                      ("branch", lambda v: isinstance(v, str) and len(v) <= 120),
                                      ("worktree", lambda v: isinstance(v, str) and len(v) <= 80),
                                      # a task another conversation gave out: that conversation's terminal, and the task's id
-                                     ("parent", lambda v: isinstance(v, str) and (not v or bool(re.fullmatch(r"[a-f0-9]{32}", v)))),
-                                     ("task", lambda v: isinstance(v, str) and (not v or bool(re.fullmatch(r"[a-f0-9]{8}", v))))):
+                                     ("parent", lambda v: isinstance(v, str) and (not v or bool(_PARENT_RE.fullmatch(v)))),
+                                     ("task", lambda v: isinstance(v, str) and (not v or bool(_TASK_RE.fullmatch(v))))):
                         if k in item and check(item[k]):
                             val = item[k].strip().lower() if k == "effort" else item[k].strip()
                             if val != term.get(k, ""):
@@ -2571,14 +2675,22 @@ class Relay:
             if dirty or wrote or list_dirty:
                 if dirty or list_dirty:
                     attached = {t.get("session"): t["id"] for t in state["threads"].values() if t["state"] in ("starting", "running")}
-                    self.sidebar_feed.update_from_overview({
-                        "device": self._view(now),
+                    attached_changed = attached != self._last_attached
+                    self._last_attached = attached
+                    domains = ["terminals", "activity"]
+                    if device_changed:
+                        domains.extend(("host", "routes", "projects", "teams", "quotas"))
+                    if sessions_changed or attached_changed:
+                        domains.append("sessions")
+                    overview_patch = {
+                        "device": self._view(now) if device_changed else {},
                         "terminals": [
-                            dict(self._public(t), said=t.get("said", "") if t.get("form") == "chat" else "")
+                            dict(self._public(t, self._session_titles), said=t.get("said", "") if t.get("form") == "chat" else "")
                             for t in state["threads"].values()
                         ],
-                        "sessions": [_public_session(s, attached.get(s["id"], "")) for s in self._sessions],
-                    })
+                        "sessions": [_public_session(s, attached.get(s["id"], "")) for s in self._sessions] if (sessions_changed or attached_changed) else [],
+                    }
+                    self.sidebar_feed.update_from_overview(overview_patch, domains=domains)
                 self._wake(list_changed=dirty or list_dirty)
             if answered:
                 self._wake_ops()
