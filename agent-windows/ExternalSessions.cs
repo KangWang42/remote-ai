@@ -426,10 +426,10 @@ public sealed class ExternalSessions {
     }
 
     /// Inspects one Qoder session metadata JSON (`~/.qoder/sessions/*.json`), mirroring ClaudeSessions.Inspect.
-    public static ExternalOwner InspectQoderRecord(string file, Dictionary<int, int> parents = null) {
+    public static ExternalOwner InspectQoderRecord(string file, Dictionary<int, int> parents = null, Dictionary<string, object> preloaded = null) {
         var result = new ExternalOwner { Known = true, Reason = "无法核实 Qoder 会话，请先在原终端结束后重试" };
         try {
-            var record = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file, Encoding.UTF8));
+            var record = preloaded ?? Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file, Encoding.UTF8));
             if (record == null) return result;
             int pid;
             if (!Int32.TryParse(GetStr(record, "pid"), out pid) || pid <= 0) return result;
@@ -472,17 +472,14 @@ public sealed class ExternalSessions {
         try {
             foreach (string file in Directory.GetFiles(folder, "*.json")) {
                 try {
-                    if (!String.IsNullOrEmpty(sessionFilter)) {
-                        string text = File.ReadAllText(file, Encoding.UTF8);
-                        if (text.IndexOf(sessionFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                    }
-                    var owner = InspectQoderRecord(file, parents);
-                    if (owner.Live) {
-                        var rec = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file, Encoding.UTF8));
-                        string sid = GetStr(rec, "sessionId");
-                        if (String.IsNullOrEmpty(sessionFilter) || String.Equals(sid, sessionFilter, StringComparison.OrdinalIgnoreCase))
-                            live.Add(new KeyValuePair<string, ExternalOwner>(sid, owner));
-                    }
+                    string text = File.ReadAllText(file, Encoding.UTF8);
+                    if (!String.IsNullOrEmpty(sessionFilter) && text.IndexOf(sessionFilter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    var rec = Json.Deserialize<Dictionary<string, object>>(text);
+                    if (rec == null) continue;
+                    string sid = GetStr(rec, "sessionId");
+                    if (!String.IsNullOrEmpty(sessionFilter) && !String.Equals(sid, sessionFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                    var owner = InspectQoderRecord(file, parents, rec);
+                    if (owner.Live) live.Add(new KeyValuePair<string, ExternalOwner>(sid, owner));
                 } catch { }
             }
         } catch { }

@@ -489,3 +489,53 @@ test('RpcClientV2 auto-reconnects, sends fresh cursor via getParams, replays ini
   sub.unsubscribe();
   client.close();
 });
+
+test('RpcClientV2 resetAvailability recovers WS RPC after cold-start network failure', async () => {
+  let attempt = 0;
+  const client = new RpcClientV2(
+    'ws://127.0.0.1/api/rpc/ws',
+    () => {
+      attempt += 1;
+      const failNow = attempt === 1;
+      const sock: RpcWebSocketLike = {
+        readyState: 0,
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        send(raw: string) {
+          const f = JSON.parse(raw);
+          if (f.t === 'req') {
+            queueMicrotask(() => {
+              sock.onmessage?.({ data: JSON.stringify({ t: 'res', id: f.id, ok: true, result: { pong: true } }) });
+            });
+          }
+        },
+        close() {
+          (sock as any).readyState = 3;
+          sock.onclose?.({});
+        },
+      };
+      queueMicrotask(() => {
+        if (failNow) {
+          sock.onerror?.({});
+          (sock as any).readyState = 3;
+          sock.onclose?.({});
+        } else {
+          (sock as any).readyState = 1;
+          sock.onopen?.({});
+        }
+      });
+      return sock;
+    },
+  );
+
+  await assert.rejects(() => client.call('sidebar.read', {}));
+  assert.equal(client.isAvailable, false, 'cold-start failure temporarily marks WS unavailable');
+
+  client.resetAvailability();
+  assert.equal(client.isAvailable, true, 'resetAvailability re-enables WS probing after network recovers');
+  const res = await client.call<{ pong: boolean }>('sidebar.read', {});
+  assert.deepEqual(res, { pong: true });
+  client.close();
+});

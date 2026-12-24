@@ -118,6 +118,8 @@ export class ConsoleRpcHub {
   }
 
   kickReconnect(): void {
+    this.disabledUntil = 0;
+    this.rpc.resetAvailability();
     this.rpc.kickReconnect();
   }
 

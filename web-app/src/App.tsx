@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as act from './runtime/actions';
-import { bootstrapAuthFromHash, checkSession, fetchOverview, loginWithPassword, markTerminalsSeen, postDesktopMessage, terminalOp } from './runtime/api';
+import { API_BASE, bootstrapAuthFromHash, checkSession, fetchOverview, loginWithPassword, markTerminalsSeen, postDesktopMessage, terminalOp } from './runtime/api';
+import { getConsoleRpcHub } from './runtime/rpcTransport';
 import { chatOutbox } from './runtime/chatOutbox';
 import { normalizeMs } from './runtime/time';
 import { isEditing, modalOpen, useModal } from './runtime/useModal';
@@ -172,6 +173,7 @@ export function App() {
 
     const triggerNow = (resetRev = true) => {
       if (resetRev) rev.current = 0;
+      if (wasDisconnected || retryWake) getConsoleRpcHub(API_BASE).kickReconnect();
       abort?.abort();
       if (retryWake) {
         const fn = retryWake;
@@ -186,6 +188,7 @@ export function App() {
     const onOnline = () => {
       if (!alive) return;
       consecutiveFailures = 0;
+      getConsoleRpcHub(API_BASE).kickReconnect();
       triggerNow(true);
     };
     const onVisible = () => {

@@ -60,8 +60,19 @@
   // Quick tunnels buffer SSE; a held JSON response is delivered without that delay.
   let after = 0, terminal = null, loaded = false, streamed = !location.hostname.endsWith('.trycloudflare.com'), failures = 0, reader = null, run = 0, fetching = false, gone = false;
   let socketMode = typeof WebSocket === 'function', everSocket = false, socket = null, socketTimer = null;
+  let retryStep = 0, retryTimer = null;
   const link = { transport: socketMode ? 'websocket' : streamed ? 'sse' : 'http', state: 'connecting', reconnects: 0, lastLatency: null, everConnected: false };
   let lastLinkReport = '', latencyTimer = null, latencyReader = null, latencyRun = 0;
+
+  function scheduleRead(delay) {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => { retryTimer = null; read(); }, delay);
+  }
+  function nextRetryDelay() {
+    const delay = Math.min(10000, 1500 * Math.pow(2, retryStep));
+    retryStep = Math.min(retryStep + 1, 3);
+    return delay;
+  }
 
   function reportLink() {
     const target = ui();
@@ -81,6 +92,7 @@
     link.transport = transport;
     link.state = 'connected';
     link.everConnected = true;
+    retryStep = 0;
     reportLink();
     if (!latencyReader && latencyTimer === null) measureLatency();
   }
@@ -162,7 +174,7 @@
       if (event && event.code === 1008) return home();
       // An older relay or a proxy without WebSocket support uses the HTTP interfaces.
       if (!got) socketMode = false;
-      if (!document.hidden) setTimeout(read, got ? 300 : 0);
+      if (!document.hidden) scheduleRead(got ? 300 : 0);
       flush();
     }
     channel.onclose = failed;
@@ -224,7 +236,7 @@
     if (!(got && completed && Date.now() - startedAt >= 50000)) lostLink();
     if (failures >= 2) { streamed = false; return held(); }
     if (!got) problem();
-    if (!document.hidden) setTimeout(read, got ? 30 : 1500);
+    if (!document.hidden) scheduleRead(got ? 30 : nextRetryDelay());
   }
   async function held() {
     if (gone || !loaded || fetching || document.hidden) return;
@@ -243,18 +255,19 @@
       fetching = false; reader = null;
       connectedLink('http');
       receive(item);
-    } catch (error) { if (mine === run) { fetching = false; reader = null; lostLink(); problem(); setTimeout(read, 1500); } }
+    } catch (error) { if (mine === run) { fetching = false; reader = null; lostLink(); problem(); if (!document.hidden) scheduleRead(nextRetryDelay()); } }
     finally { clearTimeout(timer); }
   }
   function read() { if (!hasTerminalId) return; if (socketMode) connectSocket(); else if (streamed) stream(); else held(); }
   function hangUp() {
-    run++; fetching = false; clearTimeout(socketTimer); pauseLatency();
+    run++; fetching = false; clearTimeout(socketTimer); clearTimeout(retryTimer); retryTimer = null; pauseLatency();
     if (socket) { socket.close(); socket = null; resetPending(); }
     if (reader) { reader.abort(); reader = null; }
     if (document.hidden) { link.state = 'paused'; reportLink(); }
   }
   function resume() {
     if (gone || !loaded || document.hidden) return;
+    retryStep = 0;
     // A brief outage during backgrounding or Wi-Fi/5G handoff should not lock the session off WebSocket forever.
     if (everSocket && !socketMode) socketMode = true;
     read();
@@ -262,6 +275,7 @@
   document.addEventListener('visibilitychange', () => { if (document.hidden) hangUp(); else resume(); });
   if (typeof addEventListener === 'function') addEventListener('online', () => {
     if (gone || !loaded || document.hidden) return;
+    retryStep = 0;
     if (everSocket && !socketMode) socketMode = true;
     if (link.state !== 'connected' || (everSocket && link.transport !== 'websocket')) { hangUp(); read(); }
   });

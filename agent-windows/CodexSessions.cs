@@ -168,6 +168,7 @@ public sealed class ClaudeSessions {
         } catch (IOException) { } catch (UnauthorizedAccessException) { }
         return "";
     }
+    static readonly Regex SessionUuidRe = new Regex(@"\A[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\z", RegexOptions.Compiled);
     public static Owner Inspect(string file, Dictionary<int, int> parents = null) {
         var result = new Owner();
         try {
@@ -176,7 +177,7 @@ public sealed class ClaudeSessions {
             if (record == null || !record.TryGetValue("pid", out value) || !Int32.TryParse(Convert.ToString(value), out pid)) return result;
             if (!record.TryGetValue("sessionId", out value)) return result;
             result.Session = Convert.ToString(value);
-            if (!Regex.IsMatch(result.Session, @"\A[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\z")) return result;
+            if (!SessionUuidRe.IsMatch(result.Session)) return result;
             using (var process = Process.GetProcessById(pid)) {
                 if (!process.ProcessName.Equals("claude", StringComparison.OrdinalIgnoreCase) && !process.ProcessName.Equals("node", StringComparison.OrdinalIgnoreCase)) return result;
                 started = process.StartTime.ToUniversalTime().ToFileTimeUtc();

@@ -167,6 +167,17 @@ async function check() {
   buffered.advance(1500);
   buffered.requests.findLast(item => /&wait=20$/.test(item.url)).reject(new Error('still offline')); await settle();
   assert.equal(buffered.connections.at(-1).reconnects, beforeHide + 1, 'HTTP failure retries must use the same reconnect count as WebSocket');
+  const countBeforeBackoff = buffered.requests.length;
+  buffered.advance(1500);
+  assert.equal(buffered.requests.length, countBeforeBackoff, 'second consecutive failure must back off past 1500ms');
+  buffered.advance(1500);
+  assert.equal(buffered.requests.length, countBeforeBackoff + 1, 'second consecutive failure retries at 3000ms');
+  buffered.requests.at(-1).reject(new Error('still offline 2')); await settle();
+  // Hiding the page cancels pending backoff timers so stale retries cannot fire while hidden.
+  buffered.context.document.hidden = true; buffered.listeners.visibilitychange(); await settle();
+  const countWhileHidden = buffered.requests.length;
+  buffered.advance(10000);
+  assert.equal(buffered.requests.length, countWhileHidden, 'hidden page must not fire queued retry timers');
   const suspended = page();
   suspended.context.ProjectTerminal.ready(); suspended.sockets[0].open(); suspended.sockets[0].message(output);
   suspended.context.document.hidden = true; suspended.listeners.visibilitychange(); await settle();

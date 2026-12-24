@@ -102,10 +102,18 @@ export class RpcClientV2 {
     };
   }
 
+  /** Allows re-probing WS RPC after a transient cold-start outage (e.g. network returned online). */
+  resetAvailability(): void {
+    if (this.closed) return;
+    this.available = true;
+    this.reconnectAttempt = 0;
+  }
+
   /** Prompts immediate reconnect if the socket is down and subscriptions are waiting. */
   kickReconnect(): void {
-    if (this.closed || this.isOpen || this.connectPromise || this.subs.size === 0) return;
-    if (!this.available && !this.hasConnectedOnce) return;
+    if (this.closed || this.isOpen || this.connectPromise) return;
+    this.available = true;
+    if (this.subs.size === 0) return;
     this.clearReconnectTimer();
     this.reconnectAttempt = 0;
     this.ensureConnected().catch(() => {
