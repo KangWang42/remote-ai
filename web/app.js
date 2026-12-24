@@ -1135,7 +1135,7 @@
             .map(c => el('button', { type: 'button', className: 'choice', onclick: () => finish({ path: c.path, name: '' }) },
               el('span', null, c.name, el('small', { textContent: (c.kinds || []).concat(c.path).join(' · ') })))));
         };
-        if (offered.length > FEW) form.append(el('input', { type: 'search', className: 'find', placeholder: '搜索文件夹', ariaLabel: '搜索电脑上有对话的文件夹', autocapitalize: 'off', spellcheck: false, oninput: event => show(event.target.value) }));
+        if (offered.length > FEW) form.append(el('input', { type: 'search', className: 'find', placeholder: '搜索文件夹', ariaLabel: '搜索电脑上有对话的文件夹', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, oninput: event => show(event.target.value) }));
         form.append(list);
         show('');
       }
@@ -1740,8 +1740,8 @@
         const source = Object.keys(SOURCE).filter(key => uses.has(key)).map(key => SOURCE[key]).join(' · ');
         const need = own.filter(needsYou).length, work = own.filter(working).length, opened = own.length - need - work;
         const meta = el('span', { className: 'meta' });
-        if (need) { const c = el('span', { className: 'count', textContent: need + ' 个等你确认' }); c.prepend(el('i')); c.style.setProperty('--c', 'var(--bad)'); c.style.color = 'var(--bad)'; meta.append(c); }
-        if (work) { const c = el('span', { className: 'count', textContent: work + ' 个正在运行' }); c.prepend(el('i')); c.style.setProperty('--c', 'var(--busy)'); c.style.color = 'var(--busy)'; meta.append(c); }
+        if (need) { const c = el('span', { className: 'count count-confirm', textContent: need + ' 个等你确认' }); c.prepend(el('i')); c.style.setProperty('--c', 'var(--bad)'); c.style.color = 'var(--bad)'; meta.append(c); }
+        if (work) { const c = el('span', { className: 'count count-busy', textContent: work + ' 个正在运行' }); c.prepend(el('i')); c.style.setProperty('--c', 'var(--busy-dot, var(--busy))'); c.style.color = 'var(--busy-ink, var(--busy))'; meta.append(c); }
         if (opened) meta.append(el('span', { textContent: opened + ' 个已打开' }));
         meta.append(el('span', { textContent: (source ? source + ' · ' : '') + (count ? count + ' 段对话' : '还没有对话') }));
         const folderTone = need ? ' confirm' : work ? ' busy' : opened ? ' active' : '';
@@ -1855,18 +1855,43 @@
     head.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleProjectFold(key); } });
   });
 
-  async function refresh() {
+  let lastRev = 0, refreshFailures = 0, lastDrawAt = 0;
+  function hasBusyRunning(snapshot) {
+    return !!(snapshot && (snapshot.terminals || []).some(t => running(t) && (phaseOf(t) === 'busy' || t.status === 'busy')));
+  }
+  async function refresh(force) {
     clearTimeout(timer);
     const first = !data;
     try {
       const asked = early; early = null;
-      data = (asked && await asked) || await api('api/terminal');
-      if (data.device.shell) TOOLS.shell = data.device.shell;
-      if (first && views[tab] && views[tab].open) views[tab].open();
-      const returnList = first ? startParams.get('backList') || history.state?.listKey : '';
-      if (!returnList || !restoreListPosition(returnList)) draw();
-      peeks();
-      if (window.RemoteTeams && window.RemoteTeams.sync) window.RemoteTeams.sync();
+      const useRev = !force && !asked && data && lastRev > 0 && !hasBusyRunning(data);
+      const reply = (asked && await asked) || await api(useRev ? 'api/terminal?rev=' + lastRev : 'api/terminal');
+      refreshFailures = 0;
+      if (reply && reply.unchanged) {
+        const nextOnline = !!reply.online;
+        const now = Date.now();
+        if (data && data.device && data.device.online !== nextOnline) {
+          data.device.online = nextOnline;
+          lastDrawAt = now;
+          draw();
+        } else if (views[tab] && views[tab].draw && now - lastDrawAt >= 15000) {
+          lastDrawAt = now;
+          views[tab].draw();
+        } else if (now - lastDrawAt >= 60000) {
+          lastDrawAt = now;
+          draw();
+        }
+      } else {
+        data = reply;
+        lastRev = Number(data && data.rev) || 0;
+        if (data.device.shell) TOOLS.shell = data.device.shell;
+        if (first && views[tab] && views[tab].open) views[tab].open();
+        const returnList = first ? startParams.get('backList') || history.state?.listKey : '';
+        lastDrawAt = Date.now();
+        if (!returnList || !restoreListPosition(returnList)) draw();
+        peeks();
+        if (window.RemoteTeams && window.RemoteTeams.sync) window.RemoteTeams.sync();
+      }
       if (wantedTeam && tab !== 'together') {
         const id = wantedTeam;
         wantedTeam = '';
@@ -1904,15 +1929,22 @@
         sheet.result.then(() => leave(false));
       }
     }
-    catch (error) { if (!$('home').hidden) { $('device-text').textContent = error.message; $('dot').className = 'off'; } }
-    if (!$('home').hidden) timer = setTimeout(refresh, document.hidden ? 15000 : 2500);
+    catch (error) {
+      refreshFailures = Math.min(refreshFailures + 1, 3);
+      if (!$('home').hidden) { $('device-text').textContent = error.message; $('dot').className = 'off'; }
+    }
+    if (!$('home').hidden) {
+      const delay = document.hidden ? 15000 : Math.min(15000, 2500 * Math.pow(2, refreshFailures));
+      timer = setTimeout(() => refresh(false), delay);
+    }
   }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('home').hidden) refresh(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('home').hidden) { refreshFailures = 0; refresh(true); } });
+  window.addEventListener('online', () => { if (!$('home').hidden) { refreshFailures = 0; refresh(true); } });
   window.addEventListener('pageshow', event => {
     if (!event.persisted || $('home').hidden) return;
     const key = history.state?.listKey;
     if (key) restoreListPosition(key, false);
-    refresh();
+    refresh(true);
   });
 
   // What the views of their own work with: the page's helpers, what the computer last said, and the ways into a
@@ -1926,7 +1958,7 @@
     get project() { return project; },
     get computerName() { return computerName; },
     has: feature => !!data && (data.device.features || []).includes(feature),
-    refresh: () => refresh(),
+    refresh: () => refresh(true),
     view(name, made) { views[name] = made; if (data) { if (tab === name && made.open) made.open(); draw(); } }
   };
 

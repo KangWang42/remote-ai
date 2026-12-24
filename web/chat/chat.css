@@ -123,7 +123,7 @@ main > .attach-tray { margin: 4px 12px 0; padding-left: 4px; }
 .task .state { flex: none; color: var(--muted); font-size: .76rem; }
 .task .chev { transform: none; }
 .steps > [hidden]:first-child + .task { border-top: 0; }
-.task[data-state="waiting"] .state { color: var(--busy-dot, var(--busy)); font-weight: 600; }
+.task[data-state="waiting"] .state { color: var(--busy-ink, var(--busy)); font-weight: 600; }
 .task[data-state="failed"] .state { color: var(--bad); }
 /* what Remote AI brought back from those tasks: folded, since it is not the user's words */
 .relayed { display: grid; gap: 4px; }
@@ -176,8 +176,12 @@ main > .attach-tray { margin: 4px 12px 0; padding-left: 4px; }
 #switch-bar.tool-agy { --tool-tint: #6366f1; }
 #switch-bar-icon { flex: none; display: grid; place-items: center; color: var(--tool-tint, var(--accent)); }
 #switch-bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
-#switch-cancel { flex: none; padding: 3px 9px; border-radius: 999px; font-size: .78rem; font-weight: 600; color: var(--muted); background: color-mix(in srgb, var(--panel) 80%, transparent); }
+#switch-cancel { flex: none; min-height: 32px; padding: 4px 10px; border-radius: 999px; font-size: .78rem; font-weight: 600; color: var(--muted); background: color-mix(in srgb, var(--panel) 80%, transparent); }
 #switch-cancel:active { background: var(--raised); }
+html[data-skin="dawn"] .note.bad,
+html[data-skin="dawn"] .ask .answers .no,
+html[data-skin="dawn"] .step.fail .more,
+html[data-skin="dawn"] .task[data-state="failed"] .state { color: #9c3350; }
 /* Keep the full writing width even when attachments and model switching are available. */
 #write { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin: 4px 10px 10px; padding: 6px; border: 1px solid var(--chat-composer-border, var(--line)); border-radius: 18px; background: var(--chat-composer-bg, var(--bg)); }
 #write:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }

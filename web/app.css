@@ -157,7 +157,7 @@ html[data-theme="dark"] .tool.shell { background: var(--raised); color: var(--in
 .pill.busy::before { animation: live 1.8s ease-out infinite; }
 .pill.confirm { --c: var(--bad); --pbg: var(--bad-soft); }
 .pill.done, .pill.waiting { --c: var(--accent-ink, var(--accent)); --pbg: var(--accent-soft); --pdot: var(--accent); }
-.pill.stopped, .pill.idle, .pill.locked { --c: var(--muted); --pbg: var(--raised); }
+.pill.stopped, .pill.idle, .pill.locked { --c: color-mix(in srgb, var(--ink) 74%, var(--muted)); --pbg: var(--raised); }
 .pill.stopped::before, .pill.idle::before { display: none; }
 .pill.starting, .pill.pc { --c: var(--accent-ink, var(--accent)); --pbg: var(--accent-soft); }
 .pill.ended { --c: var(--muted); --pbg: transparent; padding-left: 0; }
@@ -298,7 +298,7 @@ dialog.window .confirm:not(.state):not(.head-dot) .answers .no { color: var(--ba
 .card .ask .answers button { flex: 1; min-height: 44px; border-radius: 14px; font-weight: 600; border: 1px solid var(--card-border, var(--line)); background: var(--raised); }
 .card .ask .answers .yes { background: var(--ink-solid, var(--accent)); border-color: transparent; color: var(--on-ink-solid, var(--on-accent)); }
 .card .ask .answers .no { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
-.card .ask .answers .see { flex: 0 0 auto; padding: 0 14px; font-weight: 500; color: var(--muted); }
+.card .ask .answers .see { flex: 0 0 auto; padding: 0 14px; font-weight: 500; color: color-mix(in srgb, var(--ink) 74%, var(--muted)); }
 .card .ask .answers .there { flex: 1; align-self: center; color: var(--muted); font-size: .85rem; }
 .card.asking { flex-wrap: wrap; }
 .card.asking > .open { flex: 1 1 0; min-width: 0; }
@@ -377,7 +377,15 @@ button.row:disabled { opacity: 1; cursor: default; }
 #tabs .glyph svg { width: 22px; height: 22px; }
 #tabs button[aria-current="page"] svg { stroke-width: 2.15; }
 #tab-count { position: absolute; top: 5px; left: calc(50% + 7px); min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px; background: var(--bad); color: #fff; font-size: .65rem; font-style: normal; font-weight: 700; line-height: 17px; text-align: center; box-shadow: 0 0 0 2px var(--panel); }
+html[data-theme="dark"] #tab-count { color: var(--on-accent); }
 #tabs button[aria-current="page"] #tab-count { box-shadow: 0 0 0 2px var(--accent-soft); }
+html[data-skin="dawn"] .pill.confirm,
+html[data-skin="dawn"] .pill.failed,
+html[data-skin="dawn"] .card .ask .answers .no,
+html[data-skin="dawn"] dialog.window .confirm:not(.state):not(.head-dot) .answers .no,
+html[data-skin="dawn"] .metrics > div:has(#metric-needs[data-active]) span,
+html[data-skin="dawn"] #metric-needs[data-active],
+html[data-skin="dawn"] .count.count-confirm { --c: #9c3350; color: #9c3350; }
 body.typing #tabs { display: none; }
 #tabs:not([hidden]) ~ #toast { bottom: calc(96px + env(safe-area-inset-bottom)); }
 body.typing #tabs ~ #toast { bottom: calc(26px + env(safe-area-inset-bottom)); }

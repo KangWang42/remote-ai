@@ -304,7 +304,7 @@
     const streak = computeStreak(stats);
     const bestStreak = Math.max(streak, Number(stats.best_streak) || 0);
     const cell = (name, value, sub) => el('div', null, el('span', { textContent: name }), figure(value), sub ? el('small', { className: 'sum-sub', textContent: sub }) : '');
-    const parts = [head('近 ' + span + ' 天', seg('时间范围', [[7, '7 天'], [14, '14 天'], [30, '30 天']], span, value => { span = value; picked = -1; pickedHour = -1; draw(); }))];
+    const parts = [head('近 ' + span + ' 天', seg('时间范围', [[7, '7 天'], [14, '14 天'], [30, '30 天']], span, value => { span = value; picked = -1; pickedHour = -1; tried = 0; draw(); }))];
     if (!sum('prompts') && !sum('tokens')) return el('section', { id: 'period' }, ...parts, el('p', { className: 'panel none', textContent: '这段时间没有记录' }));
     parts.push(
       el('div', { className: 'panel sums' },

@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "relay"))
@@ -130,12 +131,15 @@ class Played:
                 self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
             def do_GET(self):
-                if self.path == "/api/session":
+                parsed = urlsplit(self.path)
+                if parsed.path == "/api/session":
                     return self.reply({"signed_in": played.signed_in})
-                if self.path == "/api/terminal":
+                if parsed.path == "/api/terminal":
                     played.relay.agent({"info": played.info, "sessions": played.sessions})
-                    return self.reply(played.relay.overview())
-                if self.path == "/favicon.ico":
+                    qs = parse_qs(parsed.query)
+                    rev = max(0, int((qs.get("rev") or ["0"])[0]))
+                    return self.reply(played.relay.overview(rev=rev))
+                if parsed.path == "/favicon.ico":
                     self.send_response(204); self.end_headers(); return
                 super().do_GET()
 
