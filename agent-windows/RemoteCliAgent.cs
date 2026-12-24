@@ -1267,12 +1267,19 @@ public sealed class TerminalAgent {
     Dictionary<string, object> Work(string action, Dictionary<string, object> op, Dictionary<string, object> prefs) {
         if (action == "work_schedules") return new Dictionary<string, object> { { "schedules", Schedules.All().Select(Schedules.Shown).ToArray() } };
         if (action == "work_schedule_set") {
-            // for a conversation this computer lists: its title is kept with it, to name it by later
+            // for a conversation this computer lists: its title is kept with it, to name it by later.
+            // Updating an existing schedule whose session aged out of the recent 120 list preserves its saved title.
             var item = (op.ContainsKey("item") ? op["item"] : null) as Dictionary<string, object>;
             if (item == null) throw new ArgumentException("定时提问无效");
-            var of = sessions.FirstOrDefault(s => s.Tool == Get(item, "tool") && s.Id == Get(item, "session"));
-            if (of == null) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
-            item["title"] = of.Title;
+            string itemId = Get(item, "id"), itemTool = Get(item, "tool"), itemSession = Get(item, "session");
+            var of = sessions.FirstOrDefault(s => s.Tool == itemTool && String.Equals(s.Id, itemSession, StringComparison.OrdinalIgnoreCase));
+            if (of != null) {
+                item["title"] = of.Title;
+            } else {
+                var kept = Schedules.All().FirstOrDefault(x => x.Id == itemId && x.Tool == itemTool && String.Equals(x.Session, itemSession, StringComparison.OrdinalIgnoreCase));
+                if (kept == null) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
+                item["title"] = kept.Title;
+            }
             return new Dictionary<string, object> { { "schedule", Schedules.Shown(Schedules.Set(item, DateTime.Now)) } };
         }
         if (action == "work_schedule_remove") {
@@ -1283,10 +1290,15 @@ public sealed class TerminalAgent {
         if (action == "work_chain_set") {
             var item = (op.ContainsKey("item") ? op["item"] : null) as Dictionary<string, object>;
             if (item == null) throw new ArgumentException("接力无效");
-            var first = sessions.FirstOrDefault(s => s.Tool == Get(item, "from_tool") && s.Id == Get(item, "from"));
-            var then = sessions.FirstOrDefault(s => s.Tool == Get(item, "to_tool") && s.Id == Get(item, "to"));
-            if (first == null || then == null) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
-            item["from_title"] = first.Title; item["to_title"] = then.Title;
+            string itemId = Get(item, "id"), fromTool = Get(item, "from_tool"), fromId = Get(item, "from"), toTool = Get(item, "to_tool"), toId = Get(item, "to");
+            var first = sessions.FirstOrDefault(s => s.Tool == fromTool && String.Equals(s.Id, fromId, StringComparison.OrdinalIgnoreCase));
+            var then = sessions.FirstOrDefault(s => s.Tool == toTool && String.Equals(s.Id, toId, StringComparison.OrdinalIgnoreCase));
+            var kept = (first == null || then == null)
+                ? Chains.All().FirstOrDefault(x => x.Id == itemId && x.FromTool == fromTool && String.Equals(x.From, fromId, StringComparison.OrdinalIgnoreCase) && x.ToTool == toTool && String.Equals(x.To, toId, StringComparison.OrdinalIgnoreCase))
+                : null;
+            if ((first == null || then == null) && kept == null) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
+            item["from_title"] = first != null ? first.Title : kept.FromTitle;
+            item["to_title"] = then != null ? then.Title : kept.ToTitle;
             return new Dictionary<string, object> { { "chain", Chains.Shown(Chains.Set(item)) } };
         }
         if (action == "work_chain_remove") {
@@ -3342,8 +3354,13 @@ public sealed class TerminalAgent {
                 if (link.Active) link.RecordFailure();
             }
             if (!link.Active) break;
-            if (!waiting || (!brought && DateTime.UtcNow - started < TimeSpan.FromMilliseconds(40))) {
-                try { await Task.Delay(waiting ? 40 : 2000, link.Token).ConfigureAwait(false); } catch { break; }
+            if (waiting) {
+                link.ResetListenBackoff();
+                if (!brought && DateTime.UtcNow - started < TimeSpan.FromMilliseconds(40)) {
+                    try { await Task.Delay(40, link.Token).ConfigureAwait(false); } catch { break; }
+                }
+            } else {
+                await link.WaitListenBackoffAsync(link.NextListenDelayMs()).ConfigureAwait(false);
             }
         }
     }

@@ -153,15 +153,21 @@ public sealed class Outbox {
     void Delete(Item item) { if (folder == null) return; try { File.Delete(FileOf(item)); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
     void Write(Item item) {
         if (folder == null) return;
+        string fresh = null;
         try {
             Directory.CreateDirectory(folder);
             var kept = new Dictionary<string, object> { { "id", item.Id }, { "tool", item.Tool }, { "session", item.Session }, { "state", item.State }, { "order", item.Order },
                 { "at", item.At.ToString("o") }, { "settled", item.Settled.ToString("o") } };
             if (item.Open) kept["text"] = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(item.Text), null, DataProtectionScope.CurrentUser));
-            string file = FileOf(item), fresh = file + ".tmp";
+            string file = FileOf(item);
+            fresh = file + ".tmp";
             File.WriteAllText(fresh, json.Serialize(kept), new UTF8Encoding(false));
             if (File.Exists(file)) File.Replace(fresh, file, null); else File.Move(fresh, file);
+            fresh = null;
         } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (CryptographicException) { }
+        finally {
+            if (fresh != null) try { if (File.Exists(fresh)) File.Delete(fresh); } catch { }
+        }
     }
     Item Read(string file) {
         try {

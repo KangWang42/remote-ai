@@ -64,8 +64,22 @@ public static class Setup {
     // What was done is written down beside the settings (a test writes elsewhere); what failed is left for the program
     // to tell its owner when it starts, since a quiet installation has nobody to tell.
     static string Notes { get { return Sandbox ? Path.Combine(Path.GetTempPath(), "RemoteCli-Sandbox") : Data; } }
+    const long MaxInstallLogBytes = 256 * 1024;
+    static void AppendBoundedLog(string path, string line, long maxBytes = MaxInstallLogBytes) {
+        string dir = Path.GetDirectoryName(path);
+        if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        try {
+            var info = new FileInfo(path);
+            if (info.Exists && info.Length >= maxBytes) {
+                string rotated = path + ".1";
+                if (File.Exists(rotated)) File.Delete(rotated);
+                File.Move(path, rotated);
+            }
+        } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        File.AppendAllText(path, line, new UTF8Encoding(false));
+    }
     static void Note(string line) {
-        try { Directory.CreateDirectory(Notes); File.AppendAllText(Path.Combine(Notes, "install.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + Version + " " + line + "\r\n", new UTF8Encoding(false)); }
+        try { AppendBoundedLog(Path.Combine(Notes, "install.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + Version + " " + line + "\r\n"); }
         catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
     static void Failed(string why) {

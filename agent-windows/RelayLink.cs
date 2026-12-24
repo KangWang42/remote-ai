@@ -32,14 +32,18 @@ public sealed class RelayLink : IDisposable {
     readonly object stateGate = new object();
     readonly Dictionary<string, long> ackSeq = new Dictionary<string, long>();
     readonly HashSet<string> reported = new HashSet<string>();
+    readonly Queue<string> reportedOrder = new Queue<string>();
+    const int MaxReportedOps = 5000;
     readonly CancellationTokenSource cancel = new CancellationTokenSource();
     readonly SemaphoreSlim reportWake = new SemaphoreSlim(0, 1);
+    readonly SemaphoreSlim listenWake = new SemaphoreSlim(0, 1);
 
     HttpClient client;
     DateTime nextLogin = DateTime.MinValue;
     DateTime lastSuccessUtc = DateTime.MinValue;
     int loginFailures;
     int transportFailures;
+    int listenFailures;
     volatile bool acceptsGzip;
     string sentSessions = "";
     DateTime sessionsSent = DateTime.MinValue;
@@ -90,6 +94,11 @@ public sealed class RelayLink : IDisposable {
         catch (SemaphoreFullException) { } catch (ObjectDisposedException) { }
     }
 
+    public void WakeListen() {
+        try { if (!disposed && listenWake.CurrentCount == 0) listenWake.Release(); }
+        catch (SemaphoreFullException) { } catch (ObjectDisposedException) { }
+    }
+
     public async Task<bool> WaitReportAsync(int milliseconds) {
         if (disposed || cancel.IsCancellationRequested) return false;
         try { return await reportWake.WaitAsync(milliseconds, cancel.Token).ConfigureAwait(false); }
@@ -97,12 +106,33 @@ public sealed class RelayLink : IDisposable {
         catch (ObjectDisposedException) { return false; }
     }
 
+    public async Task<bool> WaitListenBackoffAsync(int milliseconds) {
+        if (disposed || cancel.IsCancellationRequested) return false;
+        try { return await listenWake.WaitAsync(milliseconds, cancel.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return false; }
+        catch (ObjectDisposedException) { return false; }
+    }
+
+    public int NextListenDelayMs() {
+        lock (stateGate) {
+            int step = listenFailures;
+            listenFailures = Math.Min(listenFailures + 1, 5);
+            return step <= 0 ? 1000 : step == 1 ? 2000 : step == 2 ? 4000 : step == 3 ? 8000 : 15000;
+        }
+    }
+
+    public void ResetListenBackoff() {
+        lock (stateGate) listenFailures = 0;
+    }
+
     public void RecordSuccess(DateTime nowUtc) {
         lock (stateGate) {
             lastSuccessUtc = nowUtc;
             loginFailures = 0;
             transportFailures = 0;
+            listenFailures = 0;
         }
+        WakeListen();
     }
 
     /// Records a transport timeout or network error; drops the HttpClient pool after 2 consecutive failures
@@ -131,9 +161,22 @@ public sealed class RelayLink : IDisposable {
     }
 
     public void MarkReported(string opId) {
+        if (String.IsNullOrEmpty(opId)) return;
         lock (stateGate) {
-            reported.Add(opId);
-            if (reported.Count > 5000) reported.Clear();
+            if (!reported.Add(opId)) return;
+            reportedOrder.Enqueue(opId);
+            while (reported.Count > MaxReportedOps && reportedOrder.Count > 0) {
+                reported.Remove(reportedOrder.Dequeue());
+            }
+            // Compact stale entries removed earlier via ClearReported if queue grows well past the set size.
+            if (reportedOrder.Count > MaxReportedOps * 2) {
+                var live = new Queue<string>(reported.Count);
+                while (reportedOrder.Count > 0) {
+                    string id = reportedOrder.Dequeue();
+                    if (reported.Contains(id)) live.Enqueue(id);
+                }
+                while (live.Count > 0) reportedOrder.Enqueue(live.Dequeue());
+            }
         }
     }
 
@@ -280,8 +323,10 @@ public sealed class RelayLink : IDisposable {
                 acceptsGzip = false;
                 loginFailures = 0;
                 transportFailures = 0;
+                listenFailures = 0;
                 nextLogin = DateTime.MinValue;
             }
+            WakeListen();
             if (old != null) try { old.Dispose(); } catch { }
             return true;
         } catch (Exception) {
@@ -300,6 +345,7 @@ public sealed class RelayLink : IDisposable {
         }
         try { cancel.Cancel(); } catch { }
         try { reportWake.Dispose(); } catch { }
+        try { listenWake.Dispose(); } catch { }
         try { cancel.Dispose(); } catch { }
         if (old != null) try { old.Dispose(); } catch { }
     }

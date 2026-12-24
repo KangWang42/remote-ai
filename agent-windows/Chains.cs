@@ -49,15 +49,20 @@ public sealed class Chains {
     }
     void Save() {
         if (file == null) return;
+        string fresh = null;
         try {
             var kept = items.Select(item => new Dictionary<string, object> { { "id", item.Id }, { "from_tool", item.FromTool }, { "from", item.From }, { "from_title", item.FromTitle }, { "to_tool", item.ToTool }, { "to", item.To },
                 { "to_title", item.ToTitle }, { "left", item.Left }, { "rounds", item.Rounds }, { "runs", item.Runs }, { "last_at", item.LastAt }, { "last_ok", item.LastOk }, { "last_note", item.LastNote },
                 { "text", Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(item.Text), null, DataProtectionScope.CurrentUser)) } }).ToArray();
             Directory.CreateDirectory(Path.GetDirectoryName(file));
-            string fresh = file + ".tmp";
+            fresh = file + ".tmp";
             File.WriteAllText(fresh, json.Serialize(kept), new UTF8Encoding(false));
             if (File.Exists(file)) File.Replace(fresh, file, null); else File.Move(fresh, file);
+            fresh = null;
         } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (CryptographicException) { }
+        finally {
+            if (fresh != null) try { if (File.Exists(fresh)) File.Delete(fresh); } catch { }
+        }
     }
     void Tell() { var told = Changed; if (told != null) { try { told(); } catch { } } }
 

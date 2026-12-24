@@ -221,12 +221,17 @@ public sealed partial class Teams {
             { "sessions", t.Sessions.ToDictionary(p => p.Key, p => p.Value.Tool + ":" + p.Value.Id) }, { "past", t.Past.Select(s => s.Tool + ":" + s.Id).ToArray() }, { "opened", t.Opened },
             { "log", t.Log.Select(s => new Dictionary<string, object> { { "at", s.At }, { "who", s.Who }, { "text", s.Text } }).ToArray() }
         }).ToArray();
+        string fresh = null;
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(file));
-            string fresh = file + ".new";
+            fresh = file + ".new";
             File.WriteAllBytes(fresh, ProtectedData.Protect(Encoding.UTF8.GetBytes(json.Serialize(all)), null, DataProtectionScope.CurrentUser));
             if (File.Exists(file)) File.Replace(fresh, file, null); else File.Move(fresh, file);
+            fresh = null;
         } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        finally {
+            if (fresh != null) try { if (File.Exists(fresh)) File.Delete(fresh); } catch { }
+        }
     }
     void Tell() { var told = Changed; if (told != null) try { told(); } catch (Exception) { } }
     static Seat SeatOf(string kept) {
@@ -1399,17 +1404,24 @@ public sealed partial class Teams {
         }
         Open(team, role, tool, words, read, folderOverride, attachments, true, fallbackWords);
     }
+    void AppendLogLocked(Team team, string who, string text) {
+        team.Log.Add(new Step { At = Now(), Who = who, Text = CutKeepingAttachments(text, 4000) });
+        if (team.Log.Count > 200) team.Log.RemoveRange(0, team.Log.Count - 200);
+    }
     void Log(Team team, string who, string text) {
         lock (gate) {
-            team.Log.Add(new Step { At = Now(), Who = who, Text = CutKeepingAttachments(text, 4000) });
-            if (team.Log.Count > 200) team.Log.RemoveRange(0, team.Log.Count - 200);
+            AppendLogLocked(team, who, text);
             Save();
         }
         Tell();
     }
     void End(Team team, string state, string note) {
-        lock (gate) { team.State = state; team.Note = note; team.Awaited.Clear(); Save(); }
-        Log(team, "结果", note);
+        lock (gate) {
+            team.State = state; team.Note = note; team.Awaited.Clear();
+            AppendLogLocked(team, "结果", note);
+            Save();
+        }
+        Tell();
     }
 
     /// A member's turn ended (Chat.Turned): what it said is passed on by the team's way of working.
@@ -1654,9 +1666,9 @@ public sealed partial class Teams {
             team.Note = "已到 " + team.Round + " 轮，" + why + "：点“继续”追加一轮";
             team.Awaited.Clear();
             foreach (string role in held.Keys) team.Awaited.Add(role);
+            AppendLogLocked(team, "结果", team.Note);
             Save();
         }
-        Log(team, "结果", team.Note);
         Tell();
     }
     /// One more round for a review whose rounds were spent: the findings kept go to the writer, with the owner's
