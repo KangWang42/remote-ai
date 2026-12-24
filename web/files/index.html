@@ -10,11 +10,13 @@
   <link rel="stylesheet" href="../app.css">
   <link rel="stylesheet" href="../ui/sheet.css">
   <link rel="stylesheet" href="files.css">
+  <link rel="stylesheet" href="manager.css">
   <script defer src="../terminal/skins.js"></script>
   <script defer src="../ui/copy.js"></script>
   <script defer src="../ui/sheet.js"></script>
   <script defer src="kinds.js"></script>
   <script defer src="transfers.js"></script>
+  <script defer src="manager.js"></script>
   <script defer src="files.js"></script>
 </head>
 <body>
@@ -40,8 +42,12 @@
     </section>
 
     <!-- a folder -->
-    <div id="folder" hidden>
+    <div id="folder" class="fm fm-phone" tabindex="-1" hidden>
       <nav id="crumbs" aria-label="所在位置" hidden></nav>
+      <div id="folder-tools">
+        <div class="fm-bar" role="group" aria-label="文件操作"></div>
+        <div class="fm-status" role="status" hidden></div>
+      </div>
       <input id="search" type="search" placeholder="在这个文件夹里找" aria-label="按名称筛选" hidden>
       <ul class="group" id="entries"></ul>
       <p id="folder-note" class="note" hidden></p>

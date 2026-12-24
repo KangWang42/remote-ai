@@ -470,8 +470,37 @@ export async function fetchProjectScripts(
   });
 }
 
-export async function listFiles(dir: string, path = ''): Promise<{ path: string; entries: FileEntry[]; more?: boolean }> {
-  const res = await requestJson<{ path?: string; entries?: any[]; more?: boolean }>('/api/files', {
+export function fileRequest(dir: string, action: string, path: string, offset = 0, extra = {}) {
+  return requestJson<{ offset: number; data: string; size: number; modified: number; end: boolean }>('/api/files', {
+    method: 'POST', body: JSON.stringify({ id: opId(), action, dir, path, offset, ...extra }),
+  });
+}
+
+export async function downloadFile(dir: string, path: string, progress: (at: number, size: number) => void, signal: AbortSignal) {
+  const parts: Blob[] = [];
+  let at = 0;
+  const first = await fileRequest(dir, 'file_read', path);
+  if (first.size > 300 * 1024 * 1024) throw new Error('单个文件下载上限为 300 MB');
+  for (;;) {
+    const piece = at ? await fileRequest(dir, 'file_read', path, at) : first;
+    if (signal.aborted) throw new Error('已取消下载');
+    if (piece.offset !== at || piece.modified !== first.modified || piece.size !== first.size) throw new Error('文件已变化，请重新下载');
+    const bytes = base64ToBytes(piece.data);
+    parts.push(new Blob([new Uint8Array(bytes)]));
+    at += bytes.length;
+    progress(at, first.size);
+    if (piece.end && at === first.size) break;
+    if (piece.end || !bytes.length || at >= first.size) throw new Error('文件未完整下载，请重试');
+  }
+  const link = document.createElement('a');
+  link.download = path.split('/').pop()!;
+  link.href = URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' }));
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+export async function listFiles(dir: string, path = ''): Promise<{ path: string; entries: FileEntry[]; more?: boolean; manage: boolean; upload: boolean }> {
+  const res = await requestJson<{ path?: string; entries?: any[]; more?: boolean; manage?: boolean; upload?: boolean }>('/api/files', {
     method: 'POST',
     body: JSON.stringify({ id: opId(), action: 'file_list', dir, path }),
   });
@@ -482,7 +511,7 @@ export async function listFiles(dir: string, path = ''): Promise<{ path: string;
     modified: typeof e?.modified === 'number' ? e.modified : undefined,
     hidden: !!e?.hidden,
   }));
-  return { path: res.path || path, entries, more: !!res.more };
+  return { path: res.path || path, entries, more: !!res.more, manage: !!res.manage, upload: res.upload !== false };
 }
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -517,6 +546,9 @@ export async function readFileBytes(
       signal,
       body: JSON.stringify({ id: opId(), action: 'file_read', dir, path, offset }),
     });
+    if (piece.offset !== offset || (offset && (piece.size !== totalSize || piece.modified !== modified))) {
+      throw new Error('文件内容已变化，请重新打开');
+    }
     totalSize = typeof piece.size === 'number' ? piece.size : totalSize;
     modified = typeof piece.modified === 'number' ? piece.modified : modified;
     const part = base64ToBytes(piece.data || '');
@@ -531,7 +563,8 @@ export async function readFileBytes(
       chunks.push(part);
       offset += part.byteLength;
     }
-    if (piece.end || part.byteLength === 0 || offset >= totalSize) break;
+    if (piece.end && offset === totalSize) break;
+    if (piece.end || part.byteLength === 0 || offset >= totalSize) throw new Error('文件未完整读取，请重试');
   }
 
   const merged = new Uint8Array(offset);

@@ -39,6 +39,17 @@ static class DesktopIdleCheck {
         timer.Interval = 2400;
         var view = await Open(form, origin, id, false);
         var core = view.CoreWebView2;
+        // Observe the native boundary without changing the user's Windows clipboard or launching Explorer.
+        string received = null;
+        form.ProjectFiles = (sender, body) => { if (sender == origin) received = body; };
+        await view.ExecuteScriptAsync("chrome.webview.postMessage('project-files:' + JSON.stringify({action:'copy',dir:'demo',paths:['资料/a.txt']}))");
+        await Until(() => received != null, "local console file message");
+        if (!received.Contains("资料/a.txt")) throw new Exception("Project path lost in WebView2");
+        received = null;
+        await view.ExecuteScriptAsync("chrome.webview.postMessage('project-files:' + JSON.stringify({action:'open',dir:'demo',paths:['']}))");
+        await Until(() => received != null, "open project folder message");
+        if (received != "{\"action\":\"open\",\"dir\":\"demo\",\"paths\":[\"\"]}") throw new Exception("Project root lost in WebView2");
+        form.ProjectFiles = null;
         form.WindowState = FormWindowState.Minimized;
         await Until(() => !view.Visible && core.IsSuspended, "suspend minimized console");
         if (timer.Enabled) throw new Exception("Minimize must not schedule disposal");

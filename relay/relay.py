@@ -505,7 +505,8 @@ def _public_session(session, terminal=""):
 
 
 UPLOAD_ACTIONS = ("file_upload_start", "file_upload_chunk", "file_upload_finish", "file_upload_cancel")
-FILE_ACTIONS = ("file_list", "file_read", "file_find") + UPLOAD_ACTIONS
+MANAGE_ACTIONS = ("file_copy", "file_move", "file_mkdir", "file_recycle")
+FILE_ACTIONS = ("file_list", "file_read", "file_find") + UPLOAD_ACTIONS + MANAGE_ACTIONS
 FILE_SECONDS = 25
 WAKE_SECONDS = 85       # a message that is handed to a conversation where it sits idle takes a short run of its tool on the computer
 _ROUTE_URL = re.compile(r"^https?://[^/\s]+(?:/c/[a-f0-9]{20})?$")
@@ -1572,6 +1573,17 @@ class Relay:
         if type(payload.get("offset", 0)) is not int or payload.get("offset", 0) < 0:
             raise RemoteError("位置无效")
         question = {"id": op_id, "action": action, "dir": folder, "path": where, "offset": payload.get("offset", 0)}
+        if action in MANAGE_ACTIONS:
+            if action in ("file_copy", "file_move"):
+                question["to"] = payload.get("to")
+            for path in (where, question.get("to", where)):
+                if (not isinstance(path, str) or len(path) > 1000 or "\\" in path or ":" in path
+                        or any(ord(c) < 32 for c in path) or any(p in ("", ".", "..") for p in path.split("/"))):
+                    raise RemoteError("请选择项目内的文件或文件夹")
+            if action == "file_recycle":
+                if payload.get("confirmed") is not True:
+                    raise RemoteError("请先确认删除")
+                question["confirmed"] = True
         if action in UPLOAD_ACTIONS:
             upload = payload.get("upload")
             if not isinstance(upload, str) or not re.fullmatch(r"[a-f0-9]{32}", upload):
@@ -1603,6 +1615,8 @@ class Relay:
                 raise RemoteError("电脑端版本不支持按文件名查找，请更新电脑端")
             if action in UPLOAD_ACTIONS and "file-upload" not in self._device.get("features", []):
                 raise RemoteError("这台电脑暂不支持上传文件，请更新 Windows 电脑端")
+            if action in MANAGE_ACTIONS and "file-manage" not in self._device.get("features", []):
+                raise RemoteError("这台电脑暂不支持文件管理，请更新 Windows 电脑端")
             if folder not in self._device["workspaces"]:
                 raise RemoteError("没有这个项目")
             return self._held(question, now, wait)
@@ -2356,7 +2370,7 @@ class Relay:
                            at_desk=info.get("at_desk") is True,
                            version=str(info.get("version") or "")[:20], newer=str(info.get("newer") or "")[:20], shell=_shell(info.get("shell")),
                            max_mode=info.get("max_mode") if info.get("max_mode") in ("full", "edit", "read") else "",
-                           features=[x for x in info.get("features", []) if x in ("codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes", "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "handover", "reopen", "file-find", "tasks") + tuple(CHAT_FEATURES.values()) + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS) + tuple(tool + "-team" for tool in TEAM_TOOLS)],
+                           features=[x for x in info.get("features", []) if x in ("codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes", "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "handover", "reopen", "file-find", "tasks") + tuple(CHAT_FEATURES.values()) + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS) + tuple(tool + "-team" for tool in TEAM_TOOLS)],
                            tools=[x for x in info.get("tools", []) if isinstance(x, str) and x in LABELS],
                            agy_external=[x for x in info["agy_external"][:16] if type(x) is int and 0 < x < 8640000000000000]
                            if info.get("enabled") is True and isinstance(info.get("agy_external"), list) else [],

@@ -2502,7 +2502,7 @@ public sealed class TerminalAgent {
         if (relaying.Contains(id)) return;       // being handed over: answered when that is done
         string error = ""; Dictionary<string, object> result = null;
         try {
-            bool project = action == "project_add" || action == "project_remove" || action == "project_rename", file = action == "file_list" || action == "file_read" || action == "file_find" || FileTransfers.Handles(action), update = action == "update";
+            bool project = action == "project_add" || action == "project_remove" || action == "project_rename", file = action == "file_list" || action == "file_read" || action == "file_find" || FileTransfers.Handles(action) || FileOperations.Handles(action), update = action == "update";
             bool desktop = action == "app_open", organize = action == "session_organize";
             bool peek = action == "session_read" || action == "session_say" || action == "session_withdraw" || action == "session_release" || action == "session_stop" || action == "session_answer" || action == "session_mark" || action == "session_delete" || action == "session_end";
             bool computer = Array.IndexOf(ComputerActions, action) >= 0, ownWork = Array.IndexOf(WorkActions, action) >= 0, git = Array.IndexOf(GitActions, action) >= 0;
@@ -2510,6 +2510,8 @@ public sealed class TerminalAgent {
             if (!ownWork && action.StartsWith("work_", StringComparison.Ordinal)) throw new ArgumentException("这台电脑的电脑端版本不支持这项操作，请更新电脑端");
             if (!project && !file && !update && !peek && !computer && !ownWork && !git && !desktop && !organize && !Regex.IsMatch(terminal, @"\A[a-f0-9]{32}\z")) throw new ArgumentException("操作编号无效");
             double at; if (!Double.TryParse(Get(op, "at"), out at) || Math.Abs((DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds - at) > 300) throw new ArgumentException("操作已过期（请检查电脑与服务器时间是否同步）");
+            // The report that delivered this operation may predate a permission or workspace change.
+            if (file) prefs = Preferences();
             if (Get(prefs, "RemoteEnabled") != "True") throw new InvalidOperationException("电脑远控已关闭");
             if (op.ContainsKey("receipt") && (!(op["receipt"] is bool) || true.Equals(op["receipt"]) && !nativeControl && !agyControl))
                 throw new ArgumentException("回执查询无效");
@@ -2768,7 +2770,17 @@ public sealed class TerminalAgent {
             else if (file) {
                 string root;
                 if (!AllDirs(prefs).TryGetValue(Get(op, "dir"), out root)) throw new ArgumentException("目录未获允许");
-                result = FileTransfers.Handles(action) ? uploads.Run(root, op) : action == "file_find" ? FileSearch.Find(root, Get(op, "path")) : Files(root, Get(op, "path"), action, op.ContainsKey("offset") ? Convert.ToInt64(op["offset"]) : 0);
+                bool manage = ClampMode("", Get(prefs, "RemoteMaxMode")) != "read";
+                if (FileOperations.Handles(action)) {
+                    if (!manage) throw new ArgumentException("电脑端当前为只读模式，不能更改项目文件");
+                    if (action == "file_recycle" && (!op.ContainsKey("confirmed") || !true.Equals(op["confirmed"]))) throw new ArgumentException("请先确认删除");
+                    RunAsync(id, () => FileOperations.Run(root, action, Get(op, "path"), Get(op, "to")),
+                        problem => problem is ArgumentException ? problem.Message : problem is FileNotFoundException || problem is DirectoryNotFoundException
+                        ? "文件或文件夹已不存在，请刷新目录" : "操作失败，请检查权限、文件占用或剩余空间");
+                    return;
+                }
+                result = FileTransfers.Handles(action) ? uploads.Run(root, op, manage) : action == "file_find" ? FileSearch.Find(root, Get(op, "path")) : Files(root, Get(op, "path"), action, op.ContainsKey("offset") ? Convert.ToInt64(op["offset"]) : 0);
+                if (action == "file_list") result["upload"] = result["manage"] = manage;
             }
             else if (action == "start") {
                 if (terminals.ContainsKey(terminal)) return;
@@ -3217,7 +3229,7 @@ public sealed class TerminalAgent {
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
                     .Concat(Tool.All.Where(t => t.Chats && t.Name != "claude" && t.Name != "codex").Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])

@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { fileViewerUrl, gitStatus, listFiles, readFileBytes } from '../runtime/api';
 import { fileMemory, type FileFilterMode } from '../runtime/fileMemory';
+import { useFileManager } from '../runtime/useFileManager';
+import { useModal } from '../runtime/useModal';
 import { formatExactTime, formatRelativeTime, getRecencyTier, isToday, normalizeMs } from '../runtime/time';
 import type { FileEntry, FilePreviewTarget, GitFileSummary } from '../runtime/types';
 import type { DiffTarget } from './ChangesPanel';
 import { MarkdownView } from './MarkdownView';
 import { SelectPopover } from './SelectPopover';
+import { FolderTree } from './FolderTree';
 
 type PreviewKind = 'markdown' | 'image' | 'rich' | 'text';
 
@@ -20,7 +23,7 @@ const IMAGE_EXTS: Record<string, string> = {
   ico: 'image/x-icon',
 };
 
-const RICH_EXTS = new Set(['pdf', 'docx', 'xlsx', 'xls', 'pptx']);
+const RICH_EXTS = new Set(['pdf', 'docx', 'xlsx', 'xls', 'xlsm', 'ods', 'pptx', 'csv', 'tsv', 'ipynb']);
 const MD_EXTS = new Set(['md', 'mdx', 'markdown']);
 
 function fileExt(name: string): string {
@@ -94,6 +97,7 @@ export function FilePreviewBody({ target, expanded = false, onBack, onToggleExpa
   const [truncated, setTruncated] = useState(false);
   const [size, setSize] = useState(0);
   const [imgUrl, setImgUrl] = useState('');
+  const [actualSize, setActualSize] = useState(false);
   const [mdMode, setMdMode] = useState<'rendered' | 'source'>(() => fileMemory.getPreview(target).mdMode);
   const [copied, setCopied] = useState<'' | 'done' | 'failed'>('');
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -119,6 +123,7 @@ export function FilePreviewBody({ target, expanded = false, onBack, onToggleExpa
     setTruncated(false);
     setSize(0);
     setCopied('');
+    setActualSize(false);
 
     if (kind === 'rich') {
       setLoading(false);
@@ -267,10 +272,13 @@ export function FilePreviewBody({ target, expanded = false, onBack, onToggleExpa
             {err}
           </div>
         ) : kind === 'rich' ? (
-          <iframe src={viewerUrl} title={target.name} class="fpreview-iframe" />
+          <iframe src={`${viewerUrl}&embedded=1`} title={target.name} class="fpreview-iframe" />
         ) : kind === 'image' ? (
           <div class="fpreview-image-stage">
-            {imgUrl ? <img src={imgUrl} alt={target.name} /> : <div class="empty-hint">图片无法显示</div>}
+            {truncated ? <a href={viewerUrl} target="_blank" rel="noreferrer">在完整查看器打开大图</a> :
+              imgUrl ? <button type="button" class={actualSize ? 'image-actual' : ''} aria-pressed={actualSize}
+                title={actualSize ? '适应窗口' : '原始大小'} onClick={() => setActualSize(!actualSize)}>
+                <img src={imgUrl} alt={target.name} /></button> : <div class="empty-hint">图片无法显示</div>}
           </div>
         ) : isBinary ? (
           <div class="empty-hint">
@@ -307,12 +315,13 @@ export function FilePreviewBody({ target, expanded = false, onBack, onToggleExpa
   );
 }
 
-type FileSortMode = 'name' | 'modified';
+type FileSortMode = 'name' | 'modified' | 'size' | 'type';
 
 const SORT_KEY = 'rcli-console-files-sort-v1';
 function loadFileSort(): FileSortMode {
   try {
-    return localStorage.getItem(SORT_KEY) === 'modified' ? 'modified' : 'name';
+    const value = localStorage.getItem(SORT_KEY);
+    return value === 'modified' || value === 'size' || value === 'type' ? value : 'name';
   } catch {
     return 'name';
   }
@@ -351,6 +360,15 @@ export function FileExplorer({ scopeKey, workspaces, activeProject, worktree = '
   const [browseDir, setBrowseDir] = useState(initial.browseDir);
   const [folderPath, setFolderPath] = useState(initial.folderPath);
   const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [listed, setListed] = useState('');
+  const [manage, setManage] = useState(false);
+  const [canUpload, setCanUpload] = useState(false);
+  const [wide, setWide] = useState(false);
+  const [showTree, setShowTree] = useState(true);
+  const [selectedFile, setSelectedFile] = useState('');
+  const [reverse, setReverse] = useState(false);
+  const [history, setHistory] = useState<{ back: string[]; forward: string[] }>({ back: [], forward: [] });
+  const host = useModal(() => setWide(false), wide);
   const [gitFilesList, setGitFilesList] = useState<GitFileSummary[]>([]);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -366,6 +384,7 @@ export function FileExplorer({ scopeKey, workspaces, activeProject, worktree = '
   const workspacesKey = workspaces.join('|');
 
   const activeWorktree = browseDir === activeProject ? worktree : '';
+  const locationKey = JSON.stringify([browseDir, folderPath]);
 
   const updateState = (next: {
     browseDir?: string;
@@ -404,6 +423,10 @@ export function FileExplorer({ scopeKey, workspaces, activeProject, worktree = '
   }, [scopeKey, activeProject, workspacesKey]);
 
   useEffect(() => {
+    setHistory({ back: [], forward: [] });
+  }, [browseDir, scopeKey]);
+
+  useEffect(() => {
     if (!browseDir) {
       setEntries([]);
       setGitFilesList([]);
@@ -417,11 +440,16 @@ export function FileExplorer({ scopeKey, workspaces, activeProject, worktree = '
       .then((res) => {
         if (!alive) return;
         setEntries(res.entries || []);
+        setListed(locationKey);
+        setManage(res.manage);
+        setCanUpload(res.upload);
         setMore(!!res.more);
       })
       .catch((e: any) => {
         if (!alive) return;
         setEntries([]);
+        setManage(false);
+        setCanUpload(false);
         setErr(e?.message || '无法读取目录');
       })
       .finally(() => {
@@ -469,8 +497,8 @@ export function FileExplorer({ scopeKey, workspaces, activeProject, worktree = '
 
   const visibleBase = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return entries.filter((e) => (showHidden || !e.hidden) && (!q || e.name.toLowerCase().includes(q)));
-  }, [entries, showHidden, search]);
+    return listed === locationKey ? entries.filter((e) => (showHidden || !e.hidden) && (!q || e.name.toLowerCase().includes(q))) : [];
+  }, [entries, showHidden, search, listed, locationKey]);
 
   const entryGitState = (entry: FileEntry) => {
     const rel = folderPath ? `${folderPath}/${entry.name}` : entry.name;
@@ -496,275 +524,329 @@ export function FileExplorer({ scopeKey, workspaces, activeProject, worktree = '
     });
     return list.sort((a, b) => {
       if (a.dir !== b.dir) return a.dir ? -1 : 1;
-      if (sortMode === 'modified') {
-        const diff = normalizeMs(b.modified) - normalizeMs(a.modified);
-        if (diff !== 0) return diff;
-      }
-      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+      const diff = sortMode === 'modified' ? normalizeMs(b.modified) - normalizeMs(a.modified)
+        : sortMode === 'size' ? (b.size || 0) - (a.size || 0)
+        : sortMode === 'type' ? fileExt(a.name).localeCompare(fileExt(b.name)) : 0;
+      return (reverse ? -1 : 1) * (diff || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
     });
-  }, [visibleBase, filterMode, sortMode, now, folderPath, gitFileMap, gitDirCounts]);
+  }, [visibleBase, filterMode, sortMode, reverse, now, folderPath, gitFileMap, gitDirCounts]);
 
   const hiddenCount = useMemo(() => entries.filter((e) => e.hidden).length, [entries]);
 
-  const toggleSort = () => {
-    const next: FileSortMode = sortMode === 'name' ? 'modified' : 'name';
+  const sortBy = (next: FileSortMode) => {
+    setReverse(sortMode === next && !reverse);
     setSortMode(next);
     saveFileSort(next);
   };
+  const crumbs = folderPath ? folderPath.split('/').filter(Boolean) : [];
+  const parent = crumbs.slice(0, -1).join('/');
+  const go = (path: string, direction?: 'back' | 'forward') => {
+    if (path === folderPath) return;
+    setHistory(prev => direction === 'back'
+      ? { back: prev.back.slice(0, -1), forward: [...prev.forward, folderPath] }
+      : { back: [...prev.back, folderPath], forward: direction === 'forward' ? prev.forward.slice(0, -1) : [] });
+    updateState({ folderPath: path, previewTarget: null, filterMode: 'all' });
+    setSearch('');
+    manager.root.current?.focus({ preventScroll: true });
+    manager.root.current?.querySelector('.file-scroll')?.scrollTo(0, 0);
+  };
+  const targetFor = (name: string) => ({ dir: browseDir, path: folderPath, name });
+  const manager = useFileManager({
+    dir: browseDir, folder: folderPath, entries: filtered, manage: manage && listed === locationKey,
+    upload: canUpload && listed === locationKey,
+    navigate: go,
+    open: name => {
+      if (filtered.find(entry => entry.name === name)?.dir) go(folderPath ? `${folderPath}/${name}` : name);
+      else { updateState({ previewTarget: targetFor(name) }); setWide(false); }
+    },
+    up: () => go(parent),
+    select: setSelectedFile,
+    refresh: () => setTick(n => n + 1),
+  });
 
   if (!browseDir) {
     return <div class="empty-hint">请先在左侧添加至少一个项目文件夹，即可在此快速浏览与预览所有文件。</div>;
   }
 
-  if (previewTarget) {
-    return (
-      <FilePreviewBody
-        target={previewTarget}
-        onBack={() => updateState({ previewTarget: null })}
-        onToggleExpand={() => {
-          onExpandPreview(previewTarget);
-        }}
-        onCiteFile={onCiteFile}
-      />
-    );
-  }
-
-  const crumbs = folderPath ? folderPath.split('/').filter(Boolean) : [];
   const projectOptions = (workspaces.length > 0 ? workspaces : [browseDir]).map((w) => ({
     value: w,
     label: w,
   }));
 
   return (
-    <div class="files-panel">
-      <div class="files-top-row">
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <SelectPopover
-            compact
-            value={browseDir}
-            options={projectOptions}
-            onChange={(next) => {
-              const remembered = fileMemory.resolveProject(next, workspaces);
-              updateState({
-                browseDir: remembered.browseDir,
-                folderPath: remembered.folderPath,
-                previewTarget: remembered.previewTarget,
-                filterMode: remembered.filterMode,
-              });
-              setSearch('');
-            }}
+    <div ref={host} class={`file-host${wide ? ' file-wide' : ''}`} role={wide ? 'dialog' : undefined}
+      aria-label="项目文件管理器" aria-modal={wide || undefined} tabIndex={-1}>
+      {previewTarget && <FilePreviewBody target={previewTarget} onBack={() => updateState({ previewTarget: null })}
+        onToggleExpand={() => onExpandPreview(previewTarget)} onCiteFile={onCiteFile} />}
+      <div class="files-panel fm" ref={manager.root} tabIndex={-1} hidden={!!previewTarget}>
+        <div class="files-top-row">
+          {wide && <button type="button" class="icon-btn file-tree-toggle" title="切换文件夹树"
+            aria-pressed={showTree} onClick={() => setShowTree(!showTree)}>目录树</button>}
+          <button type="button" class="icon-btn" title="后退" disabled={!history.back.length}
+            onClick={() => go(history.back[history.back.length - 1], 'back')}>←</button>
+          <button type="button" class="icon-btn" title="前进" disabled={!history.forward.length}
+            onClick={() => go(history.forward[history.forward.length - 1], 'forward')}>→</button>
+          <button type="button" class="icon-btn" title="上一级 (Alt+↑)" disabled={!folderPath} onClick={() => go(parent)}>↑</button>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <SelectPopover
+              compact
+              value={browseDir}
+              options={projectOptions}
+              onChange={(next) => {
+                const remembered = fileMemory.resolveProject(next, workspaces);
+                updateState({
+                  browseDir: remembered.browseDir,
+                  folderPath: remembered.folderPath,
+                  previewTarget: remembered.previewTarget,
+                  filterMode: remembered.filterMode,
+                });
+                setSearch('');
+                setWide(false);
+              }}
+            />
+          </div>
+          <button
+            type="button"
+            class={`icon-btn${showHidden ? ' is-on' : ''}`}
+            title={showHidden ? '隐藏点文件' : `显示隐藏文件 (${hiddenCount})`}
+            onClick={() => setShowHidden((v) => !v)}
+          >
+            {showHidden ? '显隐' : '隐藏'}
+          </button>
+          <button type="button" class="icon-btn" title="刷新目录" onClick={() => setTick((n) => n + 1)}>
+            ↻
+          </button>
+          <button type="button" class="icon-btn file-wide-btn" title={wide ? '收回侧栏' : '展开文件管理器'}
+            aria-pressed={wide} onClick={() => setWide(!wide)}>{wide ? '收起' : '展开'}</button>
+        </div>
+
+        <div class="file-location">
+          <div class="files-crumb">
+            <button
+              type="button"
+              class={`crumb-btn${crumbs.length === 0 ? ' current' : ''}`}
+              data-folder=""
+              onClick={() => go('')}
+            >
+              {browseDir}
+            </button>
+            {crumbs.map((seg, idx) => {
+              const target = crumbs.slice(0, idx + 1).join('/');
+              const isLast = idx === crumbs.length - 1;
+              return (
+                <span key={target} class="crumb-seg">
+                  <span class="crumb-sep">/</span>
+                  <button
+                    type="button"
+                    class={`crumb-btn${isLast ? ' current' : ''}`}
+                    disabled={isLast}
+                    data-folder={target}
+                    onClick={() => go(target)}
+                  >
+                    {seg}
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+
+          <input
+            type="search"
+            class="search-input compact-search"
+            aria-label="筛选当前目录文件"
+            placeholder="筛选当前目录文件…"
+            value={search}
+            onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
           />
         </div>
-        <button
-          type="button"
-          class={`icon-btn${showHidden ? ' is-on' : ''}`}
-          title={showHidden ? '隐藏点文件' : `显示隐藏文件 (${hiddenCount})`}
-          onClick={() => setShowHidden((v) => !v)}
-        >
-          {showHidden ? '显隐' : '隐藏'}
-        </button>
-        <button type="button" class="icon-btn" title="刷新目录" onClick={() => setTick((n) => n + 1)}>
-          ↻
-        </button>
-      </div>
 
-      <div class="files-crumb">
-        <button
-          type="button"
-          class={`crumb-btn${crumbs.length === 0 ? ' current' : ''}`}
-          onClick={() => {
-            updateState({ folderPath: '', previewTarget: null });
-            setSearch('');
-          }}
-        >
-          {browseDir}
-        </button>
-        {crumbs.map((seg, idx) => {
-          const target = crumbs.slice(0, idx + 1).join('/');
-          const isLast = idx === crumbs.length - 1;
-          return (
-            <span key={target} class="crumb-seg">
-              <span class="crumb-sep">/</span>
-              <button
-                type="button"
-                class={`crumb-btn${isLast ? ' current' : ''}`}
-                disabled={isLast}
-                onClick={() => {
-                  updateState({ folderPath: target, previewTarget: null });
-                  setSearch('');
-                }}
-              >
-                {seg}
-              </button>
-            </span>
-          );
-        })}
-      </div>
-
-      <input
-        type="search"
-        class="search-input compact-search"
-        placeholder="筛选当前目录文件…"
-        value={search}
-        onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
-      />
-
-      <div class="files-controls">
-        <div class="mini-pills" role="tablist" aria-label="文件筛选">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filterMode === 'all'}
-            class={`filter-pill${filterMode === 'all' ? ' on' : ''}`}
-            onClick={() => updateState({ filterMode: 'all' })}
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filterMode === 'today'}
-            class={`filter-pill${filterMode === 'today' ? ' on' : ''}`}
-            onClick={() => updateState({ filterMode: filterMode === 'today' ? 'all' : 'today' })}
-          >
-            今日{todayCount > 0 ? <span class="pill-n">{todayCount}</span> : null}
-          </button>
-          {gitFilesList.length > 0 && (
+        <input type="file" hidden multiple ref={manager.picker} onChange={manager.upload} />
+        <div class="fm-bar" role="group" aria-label="文件操作" />
+        {manager.progress && <div class="file-progress" role="status" data-console-idle="busy">
+          <span>{manager.progress.text} · {manager.progress.percent}%</span>
+          <button type="button" class="ghost-btn compact" onClick={manager.cancel}>取消传输</button>
+          <progress value={manager.progress.percent} max={100} />
+        </div>}
+        <div class="files-controls">
+          <div class="mini-pills" role="tablist" aria-label="文件筛选">
             <button
               type="button"
               role="tab"
-              aria-selected={filterMode === 'changed'}
-              class={`filter-pill${filterMode === 'changed' ? ' on' : ''}`}
-              onClick={() => updateState({ filterMode: filterMode === 'changed' ? 'all' : 'changed' })}
+              aria-selected={filterMode === 'all'}
+              class={`filter-pill${filterMode === 'all' ? ' on' : ''}`}
+              onClick={() => updateState({ filterMode: 'all' })}
             >
-              有改动{changedCount > 0 ? <span class="pill-n">{changedCount}</span> : null}
+              全部
             </button>
-          )}
-        </div>
-        <button
-          type="button"
-          class={`files-sort-btn${sortMode === 'modified' ? ' on' : ''}`}
-          title={sortMode === 'modified' ? '当前按最近修改优先排序，点击切换为按名称排序' : '当前按名称排序，点击切换为最近修改优先'}
-          onClick={toggleSort}
-        >
-          {sortMode === 'modified' ? '最近修改 ↓' : '按名称'}
-        </button>
-      </div>
-
-      {err && <div class="panel-feedback is-error">{err}</div>}
-
-      {loading && entries.length === 0 ? (
-        <div class="empty-hint">正在加载项目文件…</div>
-      ) : filtered.length === 0 ? (
-        <div class="empty-hint">
-          {search
-            ? `未找到包含“${search}”的文件`
-            : filterMode === 'today'
-              ? '当前目录今日没有修改记录'
-              : filterMode === 'changed'
-                ? '当前目录没有未提交的 Git 改动'
-                : hiddenCount > 0 && !showHidden
-                  ? `此目录仅有 ${hiddenCount} 个隐藏项，可点击上方“隐藏”按钮显示`
-                  : '空目录'}
-        </div>
-      ) : (
-        <div class="file-rows">
-          {crumbs.length > 0 && (
             <button
               type="button"
-              class="file-row"
-              onClick={() => {
-                updateState({ folderPath: crumbs.slice(0, -1).join('/'), previewTarget: null });
-                setSearch('');
-              }}
+              role="tab"
+              aria-selected={filterMode === 'today'}
+              class={`filter-pill${filterMode === 'today' ? ' on' : ''}`}
+              onClick={() => updateState({ filterMode: filterMode === 'today' ? 'all' : 'today' })}
             >
-              <span class="file-badge ft-dir">..</span>
-              <span class="file-name">返回上级目录</span>
+              今日{todayCount > 0 ? <span class="pill-n">{todayCount}</span> : null}
             </button>
-          )}
-          {filtered.map((entry) => {
-            const badge = fileBadge(entry);
-            const tier = getRecencyTier(entry.modified, now);
-            const exact = formatExactTime(entry.modified);
-            const relTime = formatRelativeTime(entry.modified, now);
-            const { gitFile, dirChanges } = entryGitState(entry);
-            const gitCode = gitFile ? (gitFile.status === '?' ? 'U' : gitFile.status) : '';
-            const recClass = tier === 'recent' ? ' is-recent' : tier === 'today' ? ' is-today' : '';
-            const gitClass = gitFile || dirChanges > 0 ? ' is-git-changed' : '';
-            return (
-              <div key={entry.name} class={`file-row-wrap${entry.hidden ? ' is-hidden' : ''}${recClass}${gitClass}`}>
-                <button
-                  type="button"
-                  class="file-row"
-                  onClick={() => {
-                    if (entry.dir) {
-                      updateState({ folderPath: folderPath ? `${folderPath}/${entry.name}` : entry.name, previewTarget: null });
-                      setSearch('');
-                    } else {
-                      updateState({ previewTarget: { dir: browseDir, path: folderPath, name: entry.name } });
-                    }
-                  }}
-                >
-                  <span class={`file-badge ${badge.cls}`}>{badge.tag}</span>
-                  <span class="file-row-text">
-                    <span class="file-name-line">
-                      <span class="file-name">{entry.name}</span>
-                      {tier === 'recent' ? (
-                        <span class="rec-tag is-recent" title={exact ? `刚刚修改：${exact}` : '最近一小时内修改'}>
-                          刚改
-                        </span>
-                      ) : tier === 'today' ? (
-                        <span class="rec-tag is-today" title={exact ? `今日修改：${exact}` : '今日修改'}>
-                          今日
-                        </span>
-                      ) : null}
-                      {dirChanges > 0 && (
-                        <span class="git-dir-tag" title={`包含 ${dirChanges} 个未提交改动的文件`}>
-                          {dirChanges} 改
-                        </span>
-                      )}
-                    </span>
-                    <span class="file-sub">
-                      {!entry.dir && formatSize(entry.size) ? <span>{formatSize(entry.size)}</span> : null}
-                      {!entry.dir && formatSize(entry.size) && relTime ? <span> · </span> : null}
-                      <span class={`file-mtime is-${tier}`} title={exact || undefined}>
-                        {relTime || (entry.dir ? '文件夹' : '')}
-                      </span>
-                    </span>
-                  </span>
-                  {entry.dir && <span class="file-chev">›</span>}
-                </button>
-                {gitFile && (
-                  <button
-                    type="button"
-                    class={`git-st-btn st-${gitCode}`}
-                    title={`${GIT_STATUS_TITLE[gitFile.status] || 'Git 改动'}${onOpenDiff ? ' · 点击查看 Diff' : ''}`}
-                    disabled={!onOpenDiff}
-                    onClick={() => onOpenDiff?.({ project: browseDir, worktree: activeWorktree, file: gitFile })}
-                  >
-                    {gitCode}
-                  </button>
-                )}
-                {!entry.dir && (
-                  <button
-                    type="button"
-                    class="file-quick-expand"
-                    title="在主区域大屏预览"
-                    onClick={() => {
-                      const target = { dir: browseDir, path: folderPath, name: entry.name };
-                      updateState({ previewTarget: target });
-                      onExpandPreview(target);
-                    }}
-                  >
-                    ⤢
-                  </button>
-                )}
-              </div>
-            );
-          })}
+            {gitFilesList.length > 0 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filterMode === 'changed'}
+                class={`filter-pill${filterMode === 'changed' ? ' on' : ''}`}
+                onClick={() => updateState({ filterMode: filterMode === 'changed' ? 'all' : 'changed' })}
+              >
+                有改动{changedCount > 0 ? <span class="pill-n">{changedCount}</span> : null}
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            class={`files-sort-btn${sortMode === 'modified' ? ' on' : ''}`}
+            title={sortMode === 'modified' ? '当前按最近修改优先排序，点击切换为按名称排序' : '当前按名称排序，点击切换为最近修改优先'}
+            onClick={() => sortBy(sortMode === 'name' ? 'modified' : 'name')}
+          >
+            {({ modified: '修改时间', name: '按名称', size: '大小', type: '类型' })[sortMode]}
+            {(sortMode === 'modified' || sortMode === 'size') !== reverse ? ' ↓' : ' ↑'}
+          </button>
         </div>
-      )}
-      {more && <div class="muted-code" style={{ textAlign: 'center' }}>目录项较多，已显示前 3000 项</div>}
+
+        {err && <div class="panel-feedback is-error">{err}</div>}
+        <div class="file-content">
+          {wide && showTree && <FolderTree key={browseDir} project={browseDir} current={folderPath}
+            entries={listed === locationKey ? entries : []} hidden={showHidden} revision={tick} navigate={go} />}
+          <div class="file-scroll" aria-busy={loading}>
+            {wide && <div class="file-columns">
+              {(['name','modified','type','size'] as const).map(key =>
+                <button type="button" onClick={() => sortBy(key)} class={sortMode === key ? 'current' : ''}>
+                  {({ name: '名称', modified: '修改时间', type: '类型', size: '大小' })[key]}
+                  {sortMode === key ? (key === 'modified' || key === 'size') !== reverse ? ' ↓' : ' ↑' : ''}
+                </button>)}
+            </div>}
+            {loading && listed !== locationKey ? (
+              <div class="empty-hint">正在加载项目文件…</div>
+            ) : filtered.length === 0 ? (
+              <div class="empty-hint">
+                {search
+                  ? `未找到包含“${search}”的文件`
+                  : filterMode === 'today'
+                    ? '当前目录今日没有修改记录'
+                    : filterMode === 'changed'
+                      ? '当前目录没有未提交的 Git 改动'
+                      : hiddenCount > 0 && !showHidden
+                        ? `此目录仅有 ${hiddenCount} 个隐藏项，可点击上方“隐藏”按钮显示`
+                        : '空目录'}
+              </div>
+            ) : (
+              <div class="file-rows">
+                {crumbs.length > 0 && (
+                  <button
+                    type="button"
+                    class="file-row"
+                    data-folder={parent}
+                    onClick={() => go(parent)}
+                  >
+                    <span class="file-badge ft-dir">..</span>
+                    <span class="file-name">返回上级目录</span>
+                  </button>
+                )}
+                {filtered.map((entry) => {
+                  const badge = fileBadge(entry);
+                  const tier = getRecencyTier(entry.modified, now);
+                  const exact = formatExactTime(entry.modified);
+                  const relTime = formatRelativeTime(entry.modified, now);
+                  const { gitFile, dirChanges } = entryGitState(entry);
+                  const gitCode = gitFile ? (gitFile.status === '?' ? 'U' : gitFile.status) : '';
+                  const recClass = tier === 'recent' ? ' is-recent' : tier === 'today' ? ' is-today' : '';
+                  const gitClass = gitFile || dirChanges > 0 ? ' is-git-changed' : '';
+                  return (
+                    <div key={entry.name} data-entry={entry.name}
+                      data-folder={entry.dir ? (folderPath ? `${folderPath}/${entry.name}` : entry.name) : undefined}
+                      draggable={manage}
+                      class={`file-row-wrap${entry.hidden ? ' is-hidden' : ''}${recClass}${gitClass}`}>
+                      <button type="button" data-pick="" aria-label={`选择 ${entry.name}`} />
+                      <button
+                        type="button"
+                        class="file-row"
+                        data-open=""
+                        title={`${entry.name} · 双击或按 Enter 打开`}
+                      >
+                        {entry.dir ? <svg class="file-folder" width="24" height="22" viewBox="0 0 24 22" aria-hidden="true">
+                          <path fill="#d39325" d="M1 5a2 2 0 0 1 2-2h6l3 3h9a2 2 0 0 1 2 2v10H1z"/>
+                          <path fill="#ffcf62" d="M1 9h22v9a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2z"/>
+                        </svg> : <span class={`file-badge ${badge.cls}`}>{badge.tag}</span>}
+                        <span class="file-row-text">
+                          <span class="file-name-line">
+                            <span class="file-name">{entry.name}</span>
+                            {tier === 'recent' ? (
+                              <span class="rec-tag is-recent" title={exact ? `刚刚修改：${exact}` : '最近一小时内修改'}>
+                                刚改
+                              </span>
+                            ) : tier === 'today' ? (
+                              <span class="rec-tag is-today" title={exact ? `今日修改：${exact}` : '今日修改'}>
+                                今日
+                              </span>
+                            ) : null}
+                            {dirChanges > 0 && (
+                              <span class="git-dir-tag" title={`包含 ${dirChanges} 个未提交改动的文件`}>
+                                {dirChanges} 改
+                              </span>
+                            )}
+                          </span>
+                          <span class="file-sub">
+                            {!entry.dir && formatSize(entry.size) ? <span>{formatSize(entry.size)}</span> : null}
+                            {!entry.dir && formatSize(entry.size) && relTime ? <span> · </span> : null}
+                            <span class={`file-mtime is-${tier}`} title={exact || undefined}>
+                              {relTime || (entry.dir ? '文件夹' : '')}
+                            </span>
+                          </span>
+                        </span>
+                        {wide && <>
+                          <span class="file-detail">{exact.slice(0, 16)}</span>
+                          <span class="file-detail">{entry.dir ? '文件夹' : fileExt(entry.name).toUpperCase() || '文件'}</span>
+                          <span class="file-detail">{entry.dir ? '' : formatSize(entry.size)}</span>
+                        </>}
+                        {entry.dir && <span class="file-chev">›</span>}
+                      </button>
+                      {gitFile && (
+                        <button
+                          type="button"
+                          class={`git-st-btn st-${gitCode}`}
+                          title={`${GIT_STATUS_TITLE[gitFile.status] || 'Git 改动'}${onOpenDiff ? ' · 点击查看 Diff' : ''}`}
+                          disabled={!onOpenDiff}
+                          onClick={() => { setWide(false); onOpenDiff?.({ project: browseDir, worktree: activeWorktree, file: gitFile }); }}
+                        >
+                          {gitCode}
+                        </button>
+                      )}
+                      {!entry.dir && !wide && (
+                        <button
+                          type="button"
+                          class="file-quick-expand"
+                          title="在主区域大屏预览"
+                          onClick={() => {
+                            const target = { dir: browseDir, path: folderPath, name: entry.name };
+                            updateState({ previewTarget: target });
+                            onExpandPreview(target);
+                          }}
+                        >
+                          ⤢
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {more && <div class="muted-code" style={{ textAlign: 'center' }}>目录项较多，已显示前 3000 项</div>}
+          </div>
+        </div>
+        <div class="fm-status" role="status" />
+      </div>
+      {wide && <aside class="file-side-preview" aria-label="预览窗格">
+        {selectedFile ? <FilePreviewBody key={locationKey + selectedFile + tick} target={targetFor(selectedFile)}
+          onCiteFile={onCiteFile ? (path, project) => { setWide(false); onCiteFile(path, project); } : undefined} />
+          : <div class="file-preview-help"><strong>预览窗格</strong><p>选择一个文件即可预览</p><p>双击打开 · 按住 Ctrl 或 Shift 多选</p></div>}
+      </aside>}
     </div>
   );
 }

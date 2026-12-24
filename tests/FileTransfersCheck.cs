@@ -56,9 +56,9 @@ public static class FileTransfersCheck {
             using (var independent = new FileTransfers()) { independent.Run(root, Op("start", "independent")); independent.Run(root, Op("finish", "independent")); }
             for (int i = 0; i < 4; i++) files.Run(root, Op("cancel", "pending" + i, 0, 0, "", i.ToString("x32")));
             string screenshot = ".remote-ai/attachments/20261121-123456-a1b2c3.png";
-            files.Run(root, Op("start", screenshot, 3, 0, "", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
-            files.Run(root, Op("chunk", screenshot, 3, 0, "YWJj", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
-            files.Run(root, Op("finish", screenshot, 3, 3, "", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+            files.Run(root, Op("start", screenshot, 3, 0, "", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), false);
+            files.Run(root, Op("chunk", screenshot, 3, 0, "YWJj", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), false);
+            files.Run(root, Op("finish", screenshot, 3, 3, "", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), false);
             Require(File.Exists(Path.Combine(root, screenshot.Replace('/', Path.DirectorySeparatorChar))), "attachment upload missing");
             Require(File.ReadAllText(Path.Combine(root, ".remote-ai", ".gitignore")) == "*", "attachment gitignore");
             var images = Attachments.Read(root, new object[] { screenshot });
@@ -85,6 +85,38 @@ public static class FileTransfersCheck {
             Refused(() => Attachments.Read(root, new object[] { screenshot, screenshot, screenshot, screenshot, screenshot }));
         }
         Require(!Directory.GetFiles(root, ".remoteai-upload-*", SearchOption.AllDirectories).Any(), "temporary files leaked");
-        Console.WriteLine("Windows uploads: bytes, paths, names, partial writes, collisions, parent locks and cleanup passed");
+        FileOperations.Run(root, "file_mkdir", "资料", "");
+        FileOperations.Run(root, "file_copy", "子目录", "资料/副本");
+        Require(File.ReadAllBytes(Path.Combine(root, "资料/副本/手机文件.bin")).SequenceEqual(File.ReadAllBytes(Path.Combine(root, "子目录/手机文件.bin"))), "folder copy");
+        FileOperations.Run(root, "file_move", "资料/副本", "已改名");
+        var shell = FileOperations.ShellPaths(root, "copy", new[] { "已改名", "已改名/手机文件.bin" });
+        Require(shell.Length == 2 && Directory.Exists(shell[0]) && File.Exists(shell[1]), "native shell selection");
+        Require(FileOperations.ShellPaths(root, "open", new[] { "" }).Single() == TerminalAgent.RealPath(root), "project root");
+        string drive = Path.GetPathRoot(root);
+        Require(FileOperations.ShellPaths(drive, "open", new[] { "" }).Single() == drive, "drive root");
+        var folder = FileOperations.ExplorerStart(FileOperations.ShellPaths(root, "open", new[] { "已改名" }).Single(), false);
+        Require(folder.Arguments == "\"" + shell[0] + "\"" && Path.IsPathRooted(folder.FileName) && !folder.UseShellExecute, "open folder");
+        var reveal = FileOperations.ExplorerStart(FileOperations.ShellPaths(root, "reveal", new[] { "已改名/手机文件.bin" }).Single(), true);
+        Require(reveal.Arguments == "/select,\"" + shell[1] + "\"", "locate file");
+        Refused(() => FileOperations.ShellPaths(root, "copy", new[] { "已改名", "../outside" }));
+        Refused(() => FileOperations.ShellPaths(root, "open", new[] { "已改名/手机文件.bin" }));
+        Refused(() => FileOperations.ShellPaths(root, "open", new[] { "missing" }));
+        Refused(() => FileOperations.ShellPaths(root, "open", new[] { "", "资料" }));
+        Refused(() => FileOperations.ShellPaths(root, "reveal", new[] { "" }));
+        Refused(() => FileOperations.ShellPaths(root, "run", new[] { "已改名" }));
+        FileOperations.Run(root, "file_move", "已改名/手机文件.bin", "已改名/手机文件.BIN");
+        Require(Path.GetFileName(Directory.GetFiles(shell[0]).Single()) == "手机文件.BIN", "rename extension case");
+        FileOperations.Run(root, "file_mkdir", "Report", "");
+        FileOperations.Run(root, "file_move", "Report", "report");
+        Require(Directory.GetDirectories(root).Any(p => Path.GetFileName(p) == "report"), "rename directory case");
+        Require(!Directory.Exists(Path.Combine(root, "资料/副本")) && Directory.Exists(Path.Combine(root, "已改名")), "folder move");
+        foreach (string bad in new[] { "", ".", "../outside", "CON", "a:n", "/x", "missing/name", "资料/名字.", "资料", "子目录/自身" }) {
+            Refused(() => FileOperations.Run(root, "file_copy", "子目录", bad));
+            Refused(() => FileOperations.Run(root, "file_move", "子目录", bad));
+        }
+        Refused(() => FileOperations.Run(root, "file_mkdir", "资料", ""));
+        Refused(() => FileOperations.Run(root, "file_recycle", "", ""));
+        Require(!Directory.GetFileSystemEntries(root, ".remoteai-copy-*").Any(), "copy staging leaked");
+        Console.WriteLine("Windows uploads and file management: bytes, paths, names, parent locks, conflicts, folder copies, moves and cleanup passed");
     }
 }

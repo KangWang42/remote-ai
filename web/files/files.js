@@ -5,6 +5,7 @@
   'use strict';
   const K = window.RemoteCliKinds, $ = id => document.getElementById(id), native = window.RemoteCliNative || null;
   const asked = new URLSearchParams(location.search), dir = asked.get('dir') || '';
+  if (asked.get('embedded') === '1' && window.parent !== window) document.querySelector('header.top').hidden = true;
   const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
   const saved = (key, fallback) => {
     if (native && native.pref && (key === 'skin' || key === 'text')) { const chosen = native.pref(key); if (chosen) return chosen; }
@@ -111,12 +112,16 @@
     let piece = first || await ask('file_read', path, 0);
     if (piece.size > limit) { const error = new Error('large'); error.size = piece.size; throw error; }
     const whole = new Uint8Array(piece.size);
+    const modified = piece.modified;
     let at = 0;
     for (;;) {
+      if (piece.size !== whole.length || piece.offset !== at || modified !== piece.modified) throw new Error('文件已变化，请重新打开');
       const part = bytesOf(piece.data);
-      whole.set(part.subarray(0, Math.min(part.length, whole.length - at)), at);
+      if (at + part.length > whole.length) throw new Error('文件长度不一致，请重新打开');
+      whole.set(part, at);
       at += part.length;
-      if (piece.end || !part.length || at >= whole.length) break;
+      if (piece.end && at === whole.length) break;
+      if (piece.end || !part.length || at >= whole.length) throw new Error('文件未完整读取，请重试');
       if (mine !== run) throw new Error('left');
       $('progress').hidden = false;
       $('progress-text').textContent = '正在读取 ' + K.size(at) + ' / ' + K.size(piece.size);
@@ -169,7 +174,7 @@
   function show() {
     run++;
     $('upload').hidden = !!place.file;
-    if (!saving && !uploading) { $('transfer').hidden = true; $('transfer').classList.remove('error'); }
+    if (!saving && !manager.transfer) { $('transfer').hidden = true; $('transfer').classList.remove('error'); }
     $('problem').hidden = true; $('progress').hidden = true;
     for (const url of handed.splice(0)) URL.revokeObjectURL(url);
     if (place.file) showFile(run); else showFolder(run);
@@ -184,22 +189,42 @@
 
   // ---- a folder
   const folders = new Map();      // what was listed before is shown at once and then brought up to date
+  const manager = new window.RemoteFileManager($('folder'), true);
   let sort = saved('files-sort', 'name'), hidden = saved('files-hidden', '') === '1';
   function drawFolder(listing) {
+    $('upload').hidden = listing.upload === false;
     const all = listing.entries.filter(e => hidden || !e.hidden), wanted = $('search').value.trim().toLowerCase();
     const found = K.order(wanted ? all.filter(e => e.name.toLowerCase().includes(wanted)) : all, sort);
-    $('search').hidden = all.length <= 12 && !wanted;
+    $('search').hidden = !all.length && !wanted;
     const skipped = listing.entries.length - all.length;
     $('where').textContent = all.length + ' 项' + (skipped ? ' · ' + skipped + ' 项隐藏' : '');
     $('entries').replaceChildren(...found.map(entry => {
       const picture = K.picture(entry.name, entry.dir);
       const about = entry.dir ? ago(entry.modified) : K.size(entry.size) + ' · ' + ago(entry.modified);
-      return el('li', { className: 'card' + (entry.hidden ? ' dim' : '') }, el('button', { type: 'button', className: 'open',
-        onclick: () => go(entry.dir ? { path: join(place.path, entry.name), file: '' } : { path: place.path, file: entry.name }) },
+      const row = el('li', { className: 'card' + (entry.hidden ? ' dim' : ''), 'data-entry': entry.name,
+        draggable: !!listing.manage && matchMedia('(pointer: fine)').matches },
+        el('button', { type: 'button', 'data-open': '', className: 'open' },
         el('span', { className: 'tool kind-' + picture, html: ICON[picture] }),
         el('span', { className: 'text' }, el('b', { textContent: entry.name }), el('span', { className: 'meta', textContent: about })),
-        entry.dir ? el('span', { className: 'chev', html: ICON.chev }) : ''));
+        entry.dir ? el('span', { className: 'chev', html: ICON.chev }) : ''),
+        el('button', { type: 'button', 'data-pick': '', ariaLabel: '选择 ' + entry.name }));
+      if (entry.dir) row.dataset.folder = join(place.path, entry.name);
+      return row;
     }));
+    const folder = place.path;
+    manager.update({
+      dir, folder, entries: found, manage: listing.manage, upload: listing.upload, ask, newId,
+      navigate: path => go({ path, file: '' }),
+      open: name => go(found.find(e => e.name === name)?.dir ? { path: join(folder, name), file: '' } : { path: folder, file: name }),
+      up: () => { if (folder) go({ path: folder.split('/').slice(0, -1).join('/'), file: '' }); },
+      refresh: () => {
+        for (const key of folders.keys()) if (key !== place.path || place.file) folders.delete(key);
+        if (!place.file) show();
+      },
+      pick: () => $('upload').click(), saving: () => saving,
+      progress: (text, at, size) => transfer(text + ' · ' + K.size(at) + ' / ' + K.size(size), at, size),
+      finish: transferDone, download: name => save(name),
+    });
     const note = $('folder-note');
     note.hidden = found.length > 0 && !listing.more;
     note.textContent = listing.more ? '该文件夹内容过多，仅列出前 3000 项。' : wanted ? '没有名称里带“' + wanted + '”的。' : skipped ? '这里只有隐藏的文件，可在右上角打开“显示隐藏的文件”。' : '这个文件夹是空的。';
@@ -208,9 +233,9 @@
     const parts = place.path ? place.path.split('/') : [], nav = $('crumbs');
     nav.hidden = !parts.length;
     if (!parts.length) { nav.replaceChildren(); return; }
-    nav.replaceChildren(el('button', { type: 'button', textContent: dir, onclick: () => go({ path: '', file: '' }) }));
+    nav.replaceChildren(el('button', { type: 'button', 'data-folder': '', textContent: dir, onclick: () => go({ path: '', file: '' }) }));
     parts.forEach((name, at) => nav.append(el('span', { html: ICON.chev }), el('button', { type: 'button', textContent: name, disabled: at === parts.length - 1,
-      onclick: () => go({ path: parts.slice(0, at + 1).join('/'), file: '' }) })));
+      'data-folder': parts.slice(0, at + 1).join('/'), onclick: () => go({ path: parts.slice(0, at + 1).join('/'), file: '' }) })));
     nav.scrollLeft = nav.scrollWidth;
   }
   async function showFolder(mine) {
@@ -219,11 +244,13 @@
     document.title = $('heading').textContent + ' · 文件';
     crumbs();
     const known = folders.get(place.path);
+    $('folder-tools').hidden = !known;
     if (known) drawFolder(known); else { $('entries').textContent = ''; $('folder-note').hidden = true; $('where').textContent = ''; $('search').hidden = true; $('loading').hidden = false; }
     try {
       const listing = await ask('file_list', place.path);
       if (mine !== run) return;
       folders.set(place.path, listing);
+      $('folder-tools').hidden = false;
       $('loading').hidden = true;
       drawFolder(listing);
     } catch (error) { if (mine === run && !known) problem('打不开这个文件夹', error.message, show); else if (mine === run) toast(error.message); }
@@ -421,6 +448,7 @@
       return true;
     }
     $('loading').hidden = true; $('file').hidden = true; $('folder').hidden = false; $('crumbs').hidden = true;
+    $('folder-tools').hidden = true;
     $('search').hidden = true; $('folder-note').hidden = !answer.more;
     $('folder-note').textContent = '同名文件较多，只列出离项目根目录最近的 ' + found.length + ' 个。';
     $('heading').textContent = place.file;
@@ -441,7 +469,7 @@
   // The file is fetched from the computer again, piece by piece, and kept on this device: inside the app in the
   // phone's Download folder, each piece handed on as it arrives; in a browser as an ordinary download.
   const SAVE_LIMIT = 300 * 1024 * 1024;
-  let saving = false, uploading = null, cancelled = false, pickedFolder = '';
+  let saving = false, cancelled = false, pickedFolder = '';
   function setBusy(busy) {
     $('upload').disabled = busy;
     const saveButton = document.querySelector('.unknown button');
@@ -457,6 +485,7 @@
     $('transfer-bar').hidden = false;
     $('transfer-bar').value = Math.round(100 * at / Math.max(1, size));
     $('transfer-cancel').hidden = false;
+    $('transfer-cancel').disabled = !!manager.transfer?.cancelled || (saving && cancelled);
     setBusy(true);
   }
   function transferDone(text, failed) {
@@ -475,7 +504,7 @@
   };
   $('transfer-cancel').onclick = () => {
     cancelled = true;
-    if (uploading) uploading.cancel();
+    manager.transfer?.cancel();
     $('transfer-cancel').disabled = true;
     $('transfer-text').textContent = '正在取消传输…';
   };
@@ -483,32 +512,17 @@
     if (native && !native.canUploadFiles) return toast('请先更新手机 App，再上传文件');
     pickedFolder = place.path; $('upload-input').value = ''; $('upload-input').click();
   };
-  $('upload-input').onchange = async () => {
-    const files = Array.from($('upload-input').files || []), folder = pickedFolder;
-    if (!files.length || saving || uploading) return;
+  $('upload-input').onchange = () => {
     cancelled = false; $('transfer-cancel').disabled = false;
-    let done = 0, failure = '';
-    uploading = new window.RemoteCliUpload(ask, newId, (at, size) => transfer('正在上传 ' + (done + 1) + '/' + files.length + '：' + files[done].name + ' · ' + K.size(at) + ' / ' + K.size(size), at, size));
-    try {
-      for (const file of files) {
-        await uploading.send(file, join(folder, file.name));
-        done++;
-      }
-    } catch (error) { failure = error.message; }
-    finally {
-      uploading = null;
-      folders.delete(folder);
-      if (!place.file && place.path === folder) show();
-      transferDone('已上传 ' + done + '/' + files.length + ' 个文件到 ' + join(dir, folder) + (failure ? '。' + failure : '。'), !!failure && !cancelled);
-    }
+    manager.upload(Array.from($('upload-input').files || []), pickedFolder);
   };
   window.addEventListener('beforeunload', event => {
-    if (saving || uploading) { event.preventDefault(); event.returnValue = ''; }
+    if (saving) { event.preventDefault(); event.returnValue = ''; }
   });
-  async function save() {
-    if (saving || uploading) return toast('请等待当前传输完成');
+  async function save(requested) {
+    if (saving || manager.transfer) return toast('请等待当前传输完成');
     if (native && !native.saveStart) return toast('请先更新手机 App，再保存文件');
-    const path = join(place.path, place.file), name = place.file, parts = [];
+    const name = typeof requested === 'string' ? requested : place.file, path = join(place.path, name), parts = [];
     saving = true; cancelled = false; $('transfer-cancel').disabled = false;
     transfer('正在准备下载 ' + name, 0, 1);
     let outcome = '', failed = false;
@@ -564,7 +578,7 @@
       if (place.file) {
         const actions = [];
         if (!current || !current.unpreviewable) {
-          actions.push(kit.row({ icon: 'download', tint: 'file', html: ICON.download, label: native ? '保存到手机' : '下载文件', id: 'menu-download', disabled: saving || !!uploading, act: () => {
+          actions.push(kit.row({ icon: 'download', tint: 'file', html: ICON.download, label: native ? '保存到手机' : '下载文件', id: 'menu-download', disabled: saving || !!manager.transfer, act: () => {
             p.sheet.close(null);
             save();
           } }));

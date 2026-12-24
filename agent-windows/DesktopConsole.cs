@@ -69,6 +69,7 @@ internal sealed class DesktopConsole : Form {
     readonly Action openSettings;
     readonly Action checkUpdate;
     readonly Action pickFolder;
+    internal Action<string, string> ProjectFiles;
     readonly Action openInstaller;
     readonly Action<string> onSkinChanged;
     readonly Action<Rectangle, FormWindowState> saveBounds;
@@ -528,6 +529,10 @@ internal sealed class DesktopConsole : Form {
                     else if (msg == "open-settings") BeginInvoke(new Action(openSettings));
                     else if (msg == "check-update") BeginInvoke(new Action(checkUpdate));
                     else if (msg == "pick-folder") BeginInvoke(new Action(pickFolder));
+                    else if (msg.StartsWith("project-files:", StringComparison.Ordinal) && ProjectFiles != null
+                            && IsConsoleUrl(args.Source, currentOrigin) && IsConsoleUrl(core.Source, currentOrigin)) {
+                        ProjectFiles(currentOrigin, msg.Substring("project-files:".Length));
+                    }
                     else if (msg == "open-installer") BeginInvoke(new Action(openInstaller));
                     else if (msg.StartsWith("skin:", StringComparison.Ordinal) && onSkinChanged != null) {
                         string skin = msg.Substring(5).Trim();

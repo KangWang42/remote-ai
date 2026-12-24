@@ -18,7 +18,7 @@
         for (let at = 0; at < file.size;) {
           const bytes = new Uint8Array(await file.slice(at, at + PIECE).arrayBuffer());
           this.check();
-          if (!bytes.length) throw new Error('无法读取手机文件，请重新选择');
+          if (!bytes.length) throw new Error('无法读取本地文件，请重新选择');
           let raw = '';
           for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
           const answer = await this.ask('file_upload_chunk', path, at, { upload, data: btoa(raw) });
@@ -39,4 +39,24 @@
     }
   }
   window.RemoteCliUpload = Upload;
+  // Read all top-level entries during the drop event, before the browser clears the data store.
+  window.RemoteFileDrop = transfer => Array.from(transfer.items || [])
+    .filter(item => item.kind === 'file')
+    .map(item => item.webkitGetAsEntry?.() || item.getAsFile()).filter(Boolean);
+
+  // Chromium returns large directories in batches. Keep empty directories and relative names.
+  window.RemoteUploadTree = async function uploadTree(entry, path, upload, mkdir) {
+    upload.check();
+    if (!entry.isDirectory) {
+      const file = entry.isFile ? await new Promise((ok, fail) => entry.file(ok, fail)) : entry;
+      return upload.send(file, path);
+    }
+    await mkdir(path);
+    const reader = entry.createReader();
+    for (;;) {
+      const items = await new Promise((ok, fail) => reader.readEntries(ok, fail));
+      if (!items.length) return;
+      for (const child of items) await uploadTree(child, path + '/' + child.name, upload, mkdir);
+    }
+  };
 })();

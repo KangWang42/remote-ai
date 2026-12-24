@@ -1883,6 +1883,18 @@ class TerminalRelayTests(unittest.TestCase):
             self.assertEqual(answer["got"], {"offset": 1})
             self.assertNotIn(sent["id"], self.relay._pending)
 
+    def test_project_file_changes_require_capability_and_relative_paths(self):
+        ask = dict(id="1" * 32, action="file_move", dir="demo", path="notes.md", to="文档/notes.md")
+        self.relay.agent({"info": dict(self.info, features=["files"])}, now=1001)
+        with self.assertRaisesRegex(RemoteError, "不支持文件管理"):
+            self.relay.files(ask, now=1001, wait=0)
+        self.relay.agent({"info": dict(self.info, features=["files", "file-manage"])}, now=1001)
+        for bad in (dict(ask, to="../other"), dict(ask, path=""), dict(ask, to=None),
+                    dict(ask, path="C:/x"), dict(ask, path="/etc"), dict(ask, to="a\\b"),
+                    dict(ask, action="file_recycle", confirmed=1), dict(ask, dir="other")):
+            with self.assertRaisesRegex(RemoteError, "项目|确认"):
+                self.relay.files(bad, now=1001, wait=0)
+
     def test_files_are_asked_of_the_computer_and_answered_once(self):
         import threading
         ask = {"id": "f" * 32, "action": "file_list", "dir": "demo", "path": "src"}

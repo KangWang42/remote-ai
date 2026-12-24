@@ -522,19 +522,108 @@ def main():
             assert value("Array.from(document.querySelectorAll('.file-row-wrap')).find(n => n.querySelector('.file-name')?.textContent === 'app.js')?.querySelector('.rec-tag')?.textContent") == "刚改"
             assert not value("Array.from(document.querySelectorAll('.file-row-wrap')).find(n => n.querySelector('.file-name')?.textContent === 'a-old.txt')?.querySelector('.rec-tag')")
             assert value("Array.from(document.querySelectorAll('.file-row-wrap')).filter(n => getComputedStyle(n, '::before').content !== 'none').length") == 0, "no left accent stripes on file rows"
+            assert value("document.querySelector('.fm-bar [data-cmd=explorer]').hidden"), "no shell in a regular browser"
+            value("""window.shellEvents = []; window.chrome.webview = { postMessage(msg) {
+              if (msg.startsWith('project-files:')) shellEvents.push(JSON.parse(msg.slice('project-files:'.length)));
+            } }""")
             value("document.querySelector('.files-sort-btn').click()")
             until("Array.from(document.querySelectorAll('.file-row-wrap .file-name')).map(n => n.textContent)[1] === 'app.js'", "sorted by recent modified")
             value("Array.from(document.querySelectorAll('.files-controls .filter-pill')).find(b => b.textContent.startsWith('今日')).click()")
             until("document.querySelectorAll('.file-row-wrap').length === 1", "today file filter")
             assert file_names() == ["app.js"], file_names()
+            assert on_top('.fm-bar [data-cmd=explorer]')
+            assert value("new Set(Array.from(document.querySelectorAll('.fm-bar button:not([hidden])'), b => b.offsetTop)).size") == 1
+            value("document.querySelector('.fm-bar [data-cmd=explorer]').click()")
+            assert value("shellEvents.pop()") == {"action": "open", "dir": "web-shop", "paths": [""]}
             browser.picture(out / "files.png")
             value("Array.from(document.querySelectorAll('.files-controls .filter-pill')).find(b => b.textContent.startsWith('全部')).click()")
             until("document.querySelectorAll('.file-row-wrap').length >= 3", "all files restored")
 
+            # Select, preview, copy across folders, rename and drag via the tree.
+            def file_event(name, event="click", modifiers=""):
+                value(f"""document.querySelector('[data-entry="{name}"] [data-open]').dispatchEvent(
+                  new MouseEvent('{event}', {{bubbles:true, cancelable:true, {modifiers}}}))""")
+
+            def file_key(key, modifiers=""):
+                value(f"""document.querySelector('.files-panel').dispatchEvent(
+                  new KeyboardEvent('keydown', {{key:'{key}', bubbles:true, cancelable:true, {modifiers}}}))""")
+
+            value("document.querySelector('.file-wide-btn').click()")
+            until("!!document.querySelector('.file-wide')", "expanded file manager")
+            file_event("docs", "contextmenu")
+            value("document.querySelector('.fm-menu[open] [data-cmd=explorer]').click()")
+            assert value("shellEvents.pop()") == {"action": "open", "dir": "web-shop", "paths": ["docs"]}
+            file_event("app.js", "contextmenu")
+            value("document.querySelector('.fm-menu[open] [data-cmd=reveal]').click()")
+            assert value("shellEvents.pop()") == {"action": "reveal", "dir": "web-shop", "paths": ["app.js"]}
+            file_event("app.js")
+            until("document.querySelector('.file-side-preview .fpreview-code')?.innerText.includes('b.count')", "preview beside list")
+            assert on_top('.fm-bar [data-cmd=copy]')
+            assert value("[innerWidth,document.documentElement.clientWidth,document.documentElement.scrollWidth,document.body.scrollWidth]") == [1440] * 4
+            assert value("Array.from(document.querySelectorAll('.file-scroll,.file-content,.fm-bar,.files-top-row')).every(n => n.scrollWidth <= n.clientWidth + 1)")
+            browser.picture(out / "explorer.png")
+            file_event("a-old.txt", modifiers="ctrlKey:true")
+            assert value("document.querySelectorAll('.fm-picked').length") == 2
+            file_key("c", "ctrlKey:true")
+            assert value("shellEvents.pop()") == {"action": "copy", "dir": "web-shop", "paths": ["app.js", "a-old.txt"]}
+            file_event("docs", "dblclick")
+            until("!!document.querySelector('[data-entry=\"notes.md\"]')", "entered destination")
+            value("document.querySelector('.fm-bar [data-cmd=explorer]').click()")
+            assert value("shellEvents.pop()") == {"action": "open", "dir": "web-shop", "paths": ["docs"]}
+            file_key("v", "ctrlKey:true")
+            until("document.querySelectorAll('.file-row-wrap').length === 3", "copied both items")
+            for f in ("a-old.txt", "app.js"):
+                assert (shop / "docs" / f).read_bytes() == (shop / f).read_bytes()
+            file_event("app.js", "contextmenu", "clientX:1438,clientY:898")
+            until("!!document.querySelector('.fm-menu[open]')", "context menu")
+            assert on_top('.fm-menu [data-cmd=rename]')
+            browser.picture(out / "file-menu.png")
+            value("document.querySelector('.fm-menu [data-cmd=rename]').click()")
+            until("!!document.querySelector('.fm-dialog[open] input')", "rename dialog")
+            value("document.querySelector('.fm-dialog input').value='副本.js'; document.querySelector('.fm-dialog button:last-child').click()")
+            until("!!document.querySelector('[data-entry=\"副本.js\"]')", "renamed")
+            assert (shop / "docs/副本.js").is_file() and not (shop / "docs/app.js").exists()
+            file_event("notes.md")
+            until("document.querySelector('.file-side-preview .fpreview-md')?.textContent.includes('结算说明')", "markdown pane")
+            browser.picture(out / "file-notes.png")
+            until("!!document.querySelector('.tree-item[data-folder=\"\"]')", "root drop target")
+            tree_menu = """document.querySelector('.tree-item[data-folder=""]').dispatchEvent(
+              new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:65, clientY:195}))"""
+            file_key("c", "ctrlKey:true")
+            value(tree_menu)
+            value("document.querySelector('.fm-menu[open] [data-cmd=explorer]').click()")
+            assert value("shellEvents.pop()") == {"action": "open", "dir": "web-shop", "paths": [""]}
+            value(tree_menu)
+            value("document.querySelector('.fm-menu[open] [data-cmd=paste]').click()")
+            until("document.querySelector('.fm-status').textContent.includes('已复制 1/1')", "paste into tree root")
+            assert (shop / "notes.md").read_bytes() == (shop / "docs/notes.md").read_bytes()
+            value("delete window.chrome.webview")
+            value("""(() => {
+              const source = document.querySelector('[data-entry="副本.js"] [data-open]');
+              const root = document.querySelector('.tree-item[data-folder=""]');
+              const dataTransfer = new DataTransfer();
+              const event = type => new DragEvent(type, {dataTransfer,bubbles:true,cancelable:true});
+              source.dispatchEvent(event('dragstart')); root.dispatchEvent(event('dragover')); root.dispatchEvent(event('drop'));
+              source.dispatchEvent(event('dragend'));
+            })()""")
+            until("document.querySelector('.fm-status').textContent.includes('已移动 1/1')", "moved to tree root")
+            assert (shop / "副本.js").read_bytes() == (shop / "app.js").read_bytes()
+            assert not (shop / "docs/副本.js").exists()
+            file_key("n", "ctrlKey:true,shiftKey:true")
+            until("!!document.querySelector('.fm-dialog[open] input')", "new folder")
+            value("document.querySelector('.fm-dialog input').value='资料'; document.querySelector('.fm-dialog button:last-child').click()")
+            until("!!document.querySelector('[data-entry=\"资料\"]')", "created folder")
+            assert (shop / "docs/资料").is_dir()
+            file_event("资料")
+            file_key("Delete")
+            until("!!document.querySelector('.fm-dialog .danger')", "delete confirmation")
+            assert value("document.activeElement.textContent") == "取消"
+            value("document.querySelector('.fm-dialog button').click()")
+            assert (shop / "docs/资料").is_dir()
+            value("document.querySelector('.file-wide-btn').click()")
             # Open docs/notes.md in the right pane, switch to another project's conversation and back: preview & folder must be remembered.
-            value("Array.from(document.querySelectorAll('.file-row-wrap .file-row')).find(b => b.querySelector('.file-name')?.textContent === 'docs').click()")
             until("Array.from(document.querySelectorAll('.file-row-wrap .file-name')).some(n => n.textContent === 'notes.md')", "entered docs folder")
-            value("Array.from(document.querySelectorAll('.file-row-wrap .file-row')).find(b => b.querySelector('.file-name')?.textContent === 'notes.md').click()")
+            file_event("notes.md", "dblclick")
             until("document.querySelector('.fpreview-name')?.textContent === 'notes.md' && document.querySelector('.fpreview-md')?.textContent.includes('结算说明')", "opened notes.md preview")
             value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes('整理周报')).click()")
             until("document.querySelector('.head-title')?.textContent === '整理周报' && !document.querySelector('.fpreview')", "switched to notes project thread")

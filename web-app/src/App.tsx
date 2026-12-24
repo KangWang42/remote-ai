@@ -809,6 +809,7 @@ export function App() {
     return registerSwapSafetyProbe(() => {
       const reasons: Array<'unsent_draft' | 'active_upload' | 'open_modal' | 'active_dictation'> = [];
       if (composerDirtyRef.current) reasons.push('unsent_draft');
+      if (document.querySelector('.files-panel[data-console-idle="busy"], .file-progress')) reasons.push('active_upload');
       if (modalOpen()) reasons.push('open_modal');
       return { safe: reasons.length === 0, reasons };
     });

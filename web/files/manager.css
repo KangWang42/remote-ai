@@ -1,0 +1,80 @@
+/* Shared project commands. Keep the file list aligned when selection changes. */
+.fm { position: relative; min-width: 0; container-type: inline-size; }
+.fm [hidden] { display: none !important; }
+.fm-bar, .fm-status, .fm-menu, .fm-dialog { font: 13px/1.45 "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--ink); }
+.fm-bar { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.fm-bar button, .fm-status button, .fm-menu button, .fm-dialog button, .fm [data-pick] {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 6px;
+  border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit;
+  min-width: 32px; min-height: 34px; padding: 0 7px; cursor: pointer; white-space: nowrap;
+}
+.fm-bar button:disabled { opacity: .4; cursor: default; }
+.fm-bar [data-cmd="more"] { margin-inline-start: auto; }
+.fm-bar [data-cmd="explorer"] { color: var(--accent-ink, var(--accent)); }
+.fm-bar [data-cmd="more"] span { display: none; }
+.fm-bar button:hover:enabled, .fm-menu button:hover, .fm-dialog button:hover, .fm-status button:hover { background: var(--raised); }
+.fm-bar [data-cmd="paste"]:enabled, .fm-menu [data-cmd="paste"] { color: var(--accent-ink, var(--accent)); background: var(--accent-soft); }
+.fm-menu [data-cmd="recycle"], .fm-error { color: var(--bad); }
+.fm-status { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 28px; overflow-wrap: anywhere; max-height: 96px; overflow: auto; font-size: 12px; }
+.fm-status button { min-height: 26px; }
+.fm [data-entry] { user-select: none; -webkit-user-select: none; }
+.fm [data-pick] { align-self: stretch; min-width: 28px; padding: 0 4px; }
+.fm [data-pick]::before {
+  content: ""; display: grid; place-items: center; width: 16px; height: 16px; box-sizing: border-box;
+  border-radius: 4px; border: 1px solid var(--muted); font: 600 13px/1 sans-serif;
+}
+.fm [data-pick][aria-pressed="true"]::before {
+  content: "✓"; background: var(--accent-ink, var(--accent)); border-color: transparent; color: var(--panel);
+}
+.fm [data-entry].fm-picked, .fm #entries .fm-picked { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.fm .fm-cut [data-open] { opacity: .58; }
+.fm .fm-over, .fm #entries .fm-over { outline: 2px dashed var(--accent); outline-offset: -3px; background: var(--accent-soft); }
+.fm[data-drop] { outline: 2px dashed var(--accent); outline-offset: -2px; }
+.fm[data-drop]::after {
+  content: attr(data-drop); position: fixed; inset: auto 10px 22px; width: fit-content; max-width: 90vw;
+  margin: auto; background: var(--ink); color: var(--panel); border-radius: 7px; padding: 9px 16px; z-index: 50;
+  pointer-events: none; font-size: 14px; overflow-wrap: anywhere;
+}
+.fm-dialog, .fm-menu {
+  position: fixed; border: 1px solid var(--card-border, var(--line)); border-radius: 12px;
+  background: var(--panel); box-shadow: 0 10px 36px #0002; width: min(380px, calc(100vw - 24px));
+  max-height: calc(100dvh - 16px); overflow: auto; padding: 20px; margin: auto;
+}
+.fm-dialog::backdrop { background: #10182855; }
+.fm-dialog strong { font-size: 16px; }
+.fm-dialog p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0 16px; }
+.fm-dialog input { width: 100%; min-height: 40px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--bg); padding: 6px 10px; font: inherit; font-size: 16px; }
+.fm-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.fm-dialog button { min-width: 76px; min-height: 40px; }
+.fm-dialog button:last-child { background: var(--ink); color: var(--panel); }
+.fm-dialog button.danger { background: var(--bad); color: white; }
+.fm-menu { margin: 0; padding: 5px; width: min(228px, calc(100vw - 16px)); }
+.fm-menu::backdrop { background: transparent; }
+.fm-menu button { width: 100%; justify-content: flex-start; padding: 0 10px; gap: 10px; }
+.fm-menu kbd { margin-left: auto; font: inherit; color: var(--muted); font-size: 11px; }
+.fm button:focus-visible, .fm-dialog :focus-visible, .fm-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@container (max-width: 740px) {
+  .fm-bar button span { display: none; }
+}
+@container (max-width: 308px) {
+  .fm-bar button { min-width: 29px; padding: 0 5px; }
+}
+.fm-phone { min-height: 55vh; }
+.fm-phone #folder-tools { position: sticky; z-index: 3; top: 66px; padding: 3px 0; background: var(--bg); margin-bottom: 8px; }
+.fm-phone .fm-bar { justify-content: space-between; }
+.fm-phone .fm-bar button, .fm-phone [data-pick] { min-width: 42px; min-height: 42px; }
+.fm-phone .fm-bar [data-cmd="more"] { margin: 0; }
+.fm-phone .fm-bar button:not([data-cmd="more"]) span { display: inline; }
+.fm-phone:not(.fm-selecting) :is([data-cmd="cut"],[data-cmd="copy"]),
+.fm-phone.fm-selecting [data-cmd="mkdir"], .fm-phone:not(.fm-has-clip) [data-cmd="paste"] { display: none; }
+.fm-phone [data-pick]::before { border-radius: 50%; width: 19px; height: 19px; }
+.fm-phone #entries .card > button.open { padding-right: 0; }
+.fm-phone #entries .card .chev { display: none; }
+.fm-phone .fm-status { font-size: 14px; }
+.fm-phone .fm-status button { min-height: 36px; }
+@container (max-width: 375px) {
+  .fm-phone.fm-selecting.fm-has-clip .fm-bar button span { display: none; }
+}
+@media (pointer: coarse), (max-width: 600px) {
+  .fm-menu button { min-height: 43px; font-size: 15px; }
+}

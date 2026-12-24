@@ -196,7 +196,7 @@ and `why` (see "The ways into a conversation, and stopping one"): by which way e
 computer's words for what cannot be done. `activity` is `active` for a conversation in a
 command-line window of its own or one with `reach`, `locked` for another that a program holds, `history` otherwise.
 
-Agents may advertise `info.features`: `codex-fork`, `codex-takeover`, `terminal-exit`, `files`, `file-upload`, `attachments`, `file-attachments`, `update`, `peek`, `organize`, `settings`, `work`, `chains`, `brief`, `schedule-days`, `chat`, `chat-agy`, `chat-params`, `teams`, `teams-v2`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort`, `teams-flex-rounds`, `teams-panel`, `teams-promote`, `chat-model`, `handover`, `reopen`, `<tool>-team` (one per tool that can join a collaboration task on this computer, such as `opencode-team`, `qoder-team`, `cline-team`, `pi-team`), and `<tool>-desktop-open` for desktop hand-off. Agents with `chat-params` also report `info.max_mode` (`full`, `edit`, or `read`) and each terminal's effective `model`, `effort`, and `mode`.
+Agents may advertise `info.features`: `codex-fork`, `codex-takeover`, `terminal-exit`, `files`, `file-upload`, `file-manage`, `attachments`, `file-attachments`, `update`, `peek`, `organize`, `settings`, `work`, `chains`, `brief`, `schedule-days`, `chat`, `chat-agy`, `chat-params`, `teams`, `teams-v2`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort`, `teams-flex-rounds`, `teams-panel`, `teams-promote`, `chat-model`, `handover`, `reopen`, `<tool>-team` (one per tool that can join a collaboration task on this computer, such as `opencode-team`, `qoder-team`, `cline-team`, `pi-team`), and `<tool>-desktop-open` for desktop hand-off. Agents with `chat-params` also report `info.max_mode` (`full`, `edit`, or `read`) and each terminal's effective `model`, `effort`, and `mode`.
 (the work capabilities are described in "The owner's work", below; `organize` is described in "Conversation organization"). These are forwarded
 under `device.features`. Sessions may include `can_takeover`, `ownership_known`, and `takeover_reason`.
 Every session and every terminal carries `team`: the id of the collaboration task it is or was a member of, `""` for
@@ -334,6 +334,30 @@ to the project folder, with `/`.
 
 A refusal is `400 {"error": "..."}`. The computer answers only for paths inside the project folder and refuses a
 path whose real location, after links and junctions, is outside it. The relay keeps nothing of an answer.
+
+Windows agents with `file-manage` include a `manage` boolean in `file_list` replies. When false or absent the
+client omits file management commands. A separate `upload: false` disables project uploads even with
+`file-upload`. Windows checks permission on each chunk and before publication. Changing to read-only
+discards the pending file on its next request. Validated chat attachments keep their existing separate rules.
+The relay requires both `files`
+and `file-manage`, a connected, enabled computer and a listed workspace. The agent rechecks the workspace
+and refuses changes under `RemoteMaxMode=read`. These actions use the same authenticated `POST /api/files`
+and request ID as `file_list`. They return `{"path": "<resulting relative path>"}` (original path for removal).
+
+- `file_mkdir` creates exactly one new directory at `path`. Its parent must exist.
+- `file_copy` and `file_move` take `path` and `to`, both nonempty, slash-separated paths within the same
+  workspace, including the final name. `file_move` also handles rename. Copies are staged alongside the target
+  and published only on completion, with a 20-second budget checked between chunks and entries.
+- `file_recycle` requires `confirmed: true` after user confirmation and asks Windows to recycle `path`.
+  Locations without Recycle Bin support may remove the item permanently.
+
+Existing names are never replaced. Absolute paths, empty components, traversal, alternate streams,
+reserved names, reparse points on the path or in a copy, and placing a folder inside itself are refused.
+The client submits one operation per selected item and reports partial results. The Windows shell's local
+`project-files:` message supports `copy` for up to 3000 validated project-relative `paths` in `dir`,
+`reveal` for one item and `open` for one directory. Only `open` accepts `[""]` for the project root.
+The host resolves the workspace locally and refuses missing paths, junctions or a file passed to `open`.
+Only the desktop console connected to its own loopback relay can invoke it. No remote clipboard API is exposed.
 
 Uploads use the same authenticated endpoint and require both `files` and `file-upload` capabilities (the
 Windows program and the Linux Python agent). Every request has a fresh operation `id`, the fixed workspace `dir`, destination `path` including the

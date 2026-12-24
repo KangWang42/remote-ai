@@ -2,7 +2,7 @@
 file comes back whole, and that nothing outside the project can be reached. With a browser it also takes a picture
 of the folder and of every kind of file. Build the agent first.
 
-    python tests/files_check.py [chrome.exe <folder for the pictures>]
+    python tests/files_check.py [chrome.exe <folder for the pictures> [<agent folder>]]
 
 The Word, Excel, PowerPoint and PDF samples are made with python-docx, openpyxl, python-pptx and reportlab when
 they are installed; without them those kinds are left out.
@@ -194,9 +194,9 @@ def main():
     hidden = {"creationflags": subprocess.CREATE_NO_WINDOW}
     relay = subprocess.Popen([sys.executable, str(ROOT / "relay" / "server.py"), "--port", str(PORT), "--data", str(Path(temp.name) / "relay")],
                              env=dict(os.environ, RCLI_PASSWORD=password, PYTHONUTF8="1"), stdout=subprocess.DEVNULL, **hidden)
-    agent_exe = ROOT / "agent-windows" / "bin" / "RemoteCliAgent.exe"
+    agent_exe = (Path(sys.argv[3]) if len(sys.argv) > 3 else ROOT / "agent-windows" / "bin") / "RemoteCliAgent.exe"
     subprocess.run([str(agent_exe), "--set-password", str(data)], input=password.encode(), check=True, **hidden)
-    agent = subprocess.Popen([str(agent_exe), "--data", str(data)], **hidden)
+    agent = subprocess.Popen([str(agent_exe), "--data", str(data)], env=dict(os.environ, REMOTECLI_REMOVED=str(data / "removed")), **hidden)
     try:
         cookie = {}
 
@@ -225,9 +225,47 @@ def main():
         features = call("/api/terminal")["device"]["features"]
         assert "files" in features
         assert "file-upload" in features
+        assert "file-manage" in features
+        timings = []
+        for _ in range(3):
+            started = time.monotonic()
+            assert files("file_list")["manage"]
+            timings.append(round((time.monotonic() - started) * 1000))
+        print("Local file_list (ms):", timings, flush=True)
+        def manage(action, path, expect=200, **extra):
+            return call("/api/files", dict(id=secrets.token_hex(16), action="file_" + action, dir="cohort-study", path=path, **extra), expect)
 
+        manage("mkdir", "操作")
+        manage("copy", "twins", to="操作/副本")
+        assert (project / "操作/副本/b/same.txt").read_text() == "twins/b"
+        manage("move", "操作/副本", to="操作/改名")
+        manage("move", "操作", to="操作/改名/递归", expect=400)
+        manage("copy", "twins", to="操作/改名", expect=400)
+        manage("recycle", "操作", expect=400)
+        if linked:
+            for src, dest in (("link", "操作/外部"), ("link/secret.txt", "操作/拒绝"), ("twins", "link/out")):
+                manage("copy", src, to=dest, expect=400)
+            assert not (outside / "out").exists()
+        manage("recycle", "操作", confirmed=True)
+        assert (data / "removed/操作/改名/a/same.txt").is_file() and not (project / "操作").exists()
         def upload(action, path, upload_id, expect=200, **extra):
             return call("/api/files", dict(id=secrets.token_hex(16), action="file_upload_" + action, dir="cohort-study", path=path, upload=upload_id, **extra), expect)
+
+        pending = secrets.token_hex(16)
+        upload("start", "未完成.txt", pending, size=0)
+        config_file = data / "config.json"
+        original = config_file.read_text(encoding="utf-8")
+        config_file.write_text(json.dumps(dict(json.loads(original), RemoteMaxMode="read")), encoding="utf-8")
+        try:
+            listing = files("file_list")
+            assert listing["manage"] is False and listing["upload"] is False
+            assert "只读" in manage("mkdir", "只读", expect=400)["error"]
+            assert "只读" in upload("finish", "未完成.txt", pending, expect=400)["error"]
+            assert "只读" in upload("start", "只读.txt", secrets.token_hex(16), expect=400, size=1)["error"]
+            assert not (project / "未完成.txt").exists() and not list(project.glob(".remoteai-upload-*"))
+            assert not (project / "只读").exists()
+        finally:
+            config_file.write_text(original, encoding="utf-8")
 
         contents = os.urandom(1600001)
         upload_id, target = secrets.token_hex(16), "data/手机上传.bin"
@@ -453,9 +491,16 @@ def main():
                 report["upload_viewports"] = geometry
                 report["uploaded_bytes"] = len(contents)
                 assert not said, said
-                # A duplicate selected through the UI must show a dismissible error banner and keep the existing bytes.
+                # The conflict dialog lets the user skip an item without replacing it.
                 ask("Runtime.evaluate", expression="document.getElementById('upload').click()")
                 ask("DOM.setFileInputFiles", nodeId=node["nodeId"], files=[str(local)])
+                for _ in range(80):
+                    if ask("Runtime.evaluate", expression="!!document.querySelector('.fm-dialog[open]')", returnByValue=True)["result"]["value"]:
+                        break
+                    time.sleep(.1)
+                else:
+                    raise AssertionError("Missing duplicate name prompt")
+                ask("Runtime.evaluate", expression="document.querySelector('.fm-dialog button').click()")
                 deadline = time.time() + 30
                 while time.time() < deadline:
                     status = ask("Runtime.evaluate", expression="document.getElementById('transfer-text').textContent", returnByValue=True).get("result", {}).get("value", "")
@@ -469,6 +514,58 @@ def main():
                 ask("Runtime.evaluate", expression="document.getElementById('transfer-close').click()")
                 assert ask("Runtime.evaluate", expression="document.getElementById('transfer').hidden", returnByValue=True)["result"]["value"] is True
                 ask("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+                def evaluate(script):
+                    response = ask("Runtime.evaluate", expression=script, returnByValue=True)
+                    assert "exceptionDetails" not in response, response.get("exceptionDetails")
+                    return response["result"].get("value")
+
+                def ready(script):
+                    for _ in range(150):
+                        if evaluate(script):
+                            return
+                        time.sleep(.1)
+                    raise AssertionError((script, evaluate("document.querySelector('.fm-status').textContent"), said))
+
+                ready("""!!document.querySelector('[data-entry="analysis.py"]')""")
+                evaluate("""document.querySelector('[data-entry="analysis.py"] [data-pick]').click()""")
+                evaluate("""document.querySelector('[data-entry="big.log"] [data-pick]').click()""")
+                assert evaluate("document.querySelectorAll('.fm-picked').length") == 2
+                (out / "mobile-select.png").write_bytes(base64.b64decode(ask("Page.captureScreenshot", format="png")["data"]))
+                evaluate("document.querySelector('.fm-bar [data-cmd=copy]').click()")
+                evaluate("""document.querySelector('[data-entry="data"] [data-open]').click()""")
+                ready("""!!document.querySelector('[data-entry="cohort.csv"]')""")
+                evaluate("document.querySelector('.fm-bar [data-cmd=paste]').click()")
+                ready("document.querySelectorAll('[data-entry]').length >= 3 && document.querySelector('.fm-status').textContent.includes('已复制 2/2')")
+                for name in ("analysis.py", "big.log"):
+                    assert (project / "data" / name).read_bytes() == (project / name).read_bytes()
+                evaluate("""document.querySelector('[data-entry="analysis.py"] [data-pick]').click()""")
+                evaluate("document.querySelector('.fm-bar [data-cmd=cut]').click()")
+                evaluate("document.querySelector('#crumbs button').click()")
+                ready("""!!document.querySelector('[data-entry="twins"]')""")
+                evaluate("document.querySelector('.fm-bar [data-cmd=paste]').click()")
+                ready("!!document.querySelector('.fm-dialog[open] input')")
+                evaluate("document.querySelector('.fm-dialog input').value='另存.py'; document.querySelector('.fm-dialog button:last-child').click()")
+                ready("""!!document.querySelector('[data-entry="另存.py"]')""")
+                assert not (project / "data/analysis.py").exists() and (project / "另存.py").read_bytes() == (project / "analysis.py").read_bytes()
+                evaluate("""(() => {
+                    const dt = new DataTransfer();
+                    dt.items.add(new File(['粘贴内容'], '粘贴.txt'));
+                    document.querySelector('#folder').dispatchEvent(new ClipboardEvent('paste', {clipboardData:dt, bubbles:true, cancelable:true}));
+                })()""")
+                ready("""!!document.querySelector('[data-entry="粘贴.txt"]')""")
+                assert (project / "粘贴.txt").read_text(encoding="utf-8") == "粘贴内容"
+                # Chrome delivers native file and directory handles, not a synthetic list of filenames.
+                drop = Path(temp.name) / "拖入"
+                (drop / "空目录").mkdir(parents=True)
+                (drop / "研究.txt").write_bytes(contents)
+                x, y = evaluate("""(() => { const e = document.querySelector('[data-entry="data"]'); e.scrollIntoView({block:'center'});
+                    const r = e.getBoundingClientRect(); return [r.x + r.width/2, r.y + r.height/2]; })()""")
+                for event in ("dragEnter", "dragOver", "drop"):
+                    ask("Input.dispatchDragEvent", type=event, x=x, y=y, data={"items": [], "files": [str(drop)], "dragOperationsMask": 1})
+                ready("document.querySelector('#transfer-text').textContent.includes('已上传 1/1 项到 cohort-study/data')")
+                assert (project / "data/拖入/空目录").is_dir()
+                assert (project / "data/拖入/研究.txt").read_bytes() == contents
+                assert not said, said
                 for kind, path in sorted(made.items()):
                     shot(view(path), kind + ".png", drawn[kind], seconds=60 if kind in ("word", "slides") else 20)
                 # The bar of views (预览 / 源码) stays above the file and takes presses: the dock of the app's own pages
