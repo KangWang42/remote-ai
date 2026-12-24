@@ -4,12 +4,14 @@ import { chatOutbox } from '../runtime/chatOutbox';
 import { getMarkdownCacheStats } from '../runtime/markdown';
 import { formatResetCountdown, quotaWindowName } from '../runtime/quota';
 import { getConsoleRpcHub } from '../runtime/rpcTransport';
+import { formatRelativeTime } from '../runtime/time';
 import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type RouteEntry } from '../runtime/types';
 import { Dialog } from './Dialog';
 
 interface Props {
   device: DeviceInfo | null;
   skin: string;
+  syncHealth?: { lastSyncAt: number; reconnectCount: number; lastError: string };
   onSkin: (skin: string) => void;
   onToast?: (text: string, bad?: boolean) => void;
   onClose: () => void;
@@ -29,7 +31,7 @@ const SKINS: Array<{ id: string; label: string; side: string; main: string; ink:
 
 const ROUTE: Record<string, string> = { lan: '局域网', tailscale: 'Tailscale', tunnel: '公网隧道', own: '自有中转', public: '公共中转' };
 
-export function SettingsDialog({ device, skin, onSkin, onToast, onClose }: Props) {
+export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onClose }: Props) {
   const [routes, setRoutes] = useState<RouteEntry[]>(device?.routes || []);
   const [loadingRoutes, setLoadingRoutes] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
@@ -232,18 +234,19 @@ export function SettingsDialog({ device, skin, onSkin, onToast, onClose }: Props
             <strong>{rpcDiag.mode === 'ws-rpc-v2' ? 'WS RPC v2' : 'HTTP 回退'}</strong>
           </div>
           <div class="diag-cell">
-            <span>通道回退</span>
-            <strong>{rpcDiag.fallbackCount} 次</strong>
+            <span>最近同步</span>
+            <strong>{syncHealth?.lastSyncAt ? formatRelativeTime(syncHealth.lastSyncAt) : '—'}</strong>
           </div>
           <div class="diag-cell">
-            <span>待发队列</span>
-            <strong>{outboxCount} 条</strong>
+            <span>重连 / 回退</span>
+            <strong>{(syncHealth?.reconnectCount || 0)} / {rpcDiag.fallbackCount} 次</strong>
           </div>
           <div class="diag-cell">
-            <span>渲染缓存</span>
-            <strong>{mdStats.size} 条 ({mdHitRate})</strong>
+            <span>待发 / 缓存</span>
+            <strong>{outboxCount} 条 · {mdHitRate}</strong>
           </div>
         </div>
+        {syncHealth?.lastError && <p class="muted small">最近连接提示：{syncHealth.lastError}</p>}
       </section>
     </Dialog>
   );

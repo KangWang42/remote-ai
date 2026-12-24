@@ -110,6 +110,11 @@ export function App() {
   const [skin, setSkin] = useState(initialSkin);
   const [changesRefreshNonce, setChangesRefreshNonce] = useState(0);
   const [dismissedTabs, setDismissedTabs] = useState<Record<string, boolean>>({});
+  const [syncHealth, setSyncHealth] = useState<{ lastSyncAt: number; reconnectCount: number; lastError: string }>({
+    lastSyncAt: 0,
+    reconnectCount: 0,
+    lastError: '',
+  });
   const composerDirtyRef = useRef(false);
 
   const rev = useRef(0);
@@ -148,23 +153,58 @@ export function App() {
     })();
   }, []);
 
-  // ---- the computer's list, long-polled by revision
+  // ---- the computer's list, long-polled by revision with exponential backoff & instant online/visibility wakeup
   useEffect(() => {
     if (!signedIn) return;
     let alive = true;
     let abort: AbortController | null = null;
-    wake.current = () => {
-      rev.current = 0;
+    let retryWake: (() => void) | null = null;
+    let consecutiveFailures = 0;
+    let wasDisconnected = false;
+
+    const triggerNow = (resetRev = true) => {
+      if (resetRev) rev.current = 0;
       abort?.abort();
+      if (retryWake) {
+        const fn = retryWake;
+        retryWake = null;
+        fn();
+      }
     };
+
+    wake.current = () => triggerNow(true);
     (window as any).RemoteAiConsoleRefresh = wake.current;
+
+    const onOnline = () => {
+      if (!alive) return;
+      consecutiveFailures = 0;
+      triggerNow(true);
+    };
+    const onVisible = () => {
+      if (!alive || document.hidden) return;
+      if (wasDisconnected || retryWake) {
+        consecutiveFailures = 0;
+        triggerNow(true);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+
     (async () => {
       while (alive) {
         abort = new AbortController();
         try {
           const snap = await fetchOverview(rev.current, rev.current > 0 ? 20 : 0, abort.signal);
           if (!alive) return;
+          const recovered = wasDisconnected;
+          wasDisconnected = false;
+          consecutiveFailures = 0;
           setConnected(true);
+          setSyncHealth((prev) => ({
+            lastSyncAt: Date.now(),
+            reconnectCount: recovered ? prev.reconnectCount + 1 : prev.reconnectCount,
+            lastError: '',
+          }));
           if (typeof snap.rev === 'number' && snap.rev > 0) rev.current = snap.rev;
           if (!snap.unchanged && snap.device) {
             setDevice(snap.device);
@@ -183,15 +223,38 @@ export function App() {
           if (!alive) return;
           if (err?.name === 'AbortError') continue;
           if (err?.status === 401) return setSignedIn(false);
+          wasDisconnected = true;
+          consecutiveFailures += 1;
           setConnected(false);
+          setSyncHealth((prev) => ({
+            ...prev,
+            lastError: String(err?.message || '网络连接中断'),
+          }));
           rev.current = 0;
-          await new Promise((r) => window.setTimeout(r, 2000));
+          const baseDelay = document.hidden
+            ? 8000
+            : Math.min(10000, 1000 * Math.pow(2, Math.min(3, consecutiveFailures - 1)));
+          const jitter = Math.round(baseDelay * (0.85 + Math.random() * 0.3));
+          await new Promise<void>((resolve) => {
+            const timer = window.setTimeout(() => {
+              if (retryWake === wakeNow) retryWake = null;
+              resolve();
+            }, jitter);
+            const wakeNow = () => {
+              window.clearTimeout(timer);
+              resolve();
+            };
+            retryWake = wakeNow;
+          });
         }
       }
     })();
     return () => {
       alive = false;
       abort?.abort();
+      retryWake?.();
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
       delete (window as any).RemoteAiConsoleRefresh;
     };
   }, [signedIn]);
@@ -834,56 +897,55 @@ export function App() {
     open(activePool[nextIdx]);
   };
 
-  useEffect(() => {
-    const cycleWorkspaceRegion = (reverse: boolean) => {
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    if (!signedIn || e.defaultPrevented || e.isComposing || menu || modalOpen()) return;
+    if (e.key === 'F6') {
+      e.preventDefault();
       const regions = Array.from(document.querySelectorAll<HTMLElement>('[data-focus-region]')).filter((el) => el.getClientRects().length);
       if (regions.length === 0) return;
       const active = document.activeElement as HTMLElement | null;
       const curIdx = active ? regions.findIndex((r) => r.contains(active)) : -1;
-      const nextIdx = curIdx < 0 ? 0 : (curIdx + (reverse ? -1 : 1) + regions.length) % regions.length;
+      const nextIdx = curIdx < 0 ? 0 : (curIdx + (e.shiftKey ? -1 : 1) + regions.length) % regions.length;
       const targetRegion = regions[nextIdx];
       const focusable = targetRegion.querySelector<HTMLElement>('[data-composer-input="1"]:enabled') ||
         Array.from(targetRegion.querySelectorAll<HTMLElement>('input:enabled, textarea:enabled, button:enabled'))
           .find((el) => el.getClientRects().length) || targetRegion;
       focusable.focus();
-    };
-
-    const onKey = (e: KeyboardEvent) => {
-      if (!signedIn || e.defaultPrevented || e.isComposing || menu || modalOpen()) return;
-      if (e.key === 'F6') {
+      return;
+    }
+    if (isEditing(e.target) && !((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) return;
+    if (e.key === 'Escape') {
+      if (sideSelect || Object.keys(picked).length > 0) {
         e.preventDefault();
-        cycleWorkspaceRegion(e.shiftKey);
+        setSideSelect(false);
+        setPicked({});
         return;
       }
-      if (isEditing(e.target) && !((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) return;
-      if (e.key === 'Escape') {
-        if (sideSelect || Object.keys(picked).length > 0) {
-          e.preventDefault();
-          setSideSelect(false);
-          setPicked({});
-          return;
-        }
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (e.key === '[') {
+        e.preventDefault();
+        stepActiveThread(-1);
+      } else if (e.key === ']') {
+        e.preventDefault();
+        stepActiveThread(1);
       }
-      if (e.altKey && !e.ctrlKey && !e.metaKey) {
-        if (e.key === '[') {
-          e.preventDefault();
-          stepActiveThread(-1);
-        } else if (e.key === ']') {
-          e.preventDefault();
-          stepActiveThread(1);
-        }
-        return;
-      }
-      if (!(e.ctrlKey || e.metaKey)) return;
-      const k = e.key.toLowerCase();
-      if (k === 'k') setPalette((v) => !v);
-      else if (k === 'n') newThread();
-      else if (k === 'j') setTermOpen((v) => !v);
-      else if (k === 'b') toggleInspector();
-      else if (k === '0') goHome();
-      else return;
-      e.preventDefault();
-    };
+      return;
+    }
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const k = e.key.toLowerCase();
+    if (k === 'k') setPalette((v) => !v);
+    else if (k === 'n') newThread();
+    else if (k === 'j') setTermOpen((v) => !v);
+    else if (k === 'b') toggleInspector();
+    else if (k === '0') goHome();
+    else return;
+    e.preventDefault();
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
 
     // A control that vanishes while it has the focus (an answered question, a closed panel) leaves it to the message
     // box. Leaving the box by a press on a message does not: taking the focus back would clear the selection just
@@ -906,18 +968,27 @@ export function App() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('focusout', onFocusOut);
     };
-  });
+  }, []);
 
   const dragWidth = (e: MouseEvent, side: 'left' | 'right') => {
     e.preventDefault();
     const x0 = e.clientX;
     const w0 = side === 'left' ? sideWidth : inspWidth;
     let w = w0;
-    const move = (ev: MouseEvent) => {
-      w = side === 'left' ? Math.max(220, Math.min(420, w0 + ev.clientX - x0)) : Math.max(300, Math.min(720, w0 + x0 - ev.clientX));
+    let rafId = 0;
+    const commit = () => {
+      rafId = 0;
       (side === 'left' ? setSideWidth : setInspWidth)(w);
     };
+    const move = (ev: MouseEvent) => {
+      w = side === 'left' ? Math.max(220, Math.min(420, w0 + ev.clientX - x0)) : Math.max(300, Math.min(720, w0 + x0 - ev.clientX));
+      if (!rafId) rafId = window.requestAnimationFrame(commit);
+    };
     const up = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        commit();
+      }
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
       try {
@@ -1385,7 +1456,7 @@ export function App() {
           }}
         />
       )}
-      {settings && <SettingsDialog device={device} skin={skin} onSkin={setSkin} onToast={say} onClose={() => setSettings(false)} />}
+      {settings && <SettingsDialog device={device} skin={skin} syncHealth={syncHealth} onSkin={setSkin} onToast={say} onClose={() => setSettings(false)} />}
       {palette && (
         <CommandPalette
           model={model}
