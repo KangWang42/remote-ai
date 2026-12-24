@@ -654,6 +654,9 @@ export function FileExplorer({ scopeKey, workspaces, activeProject, worktree = '
           <input
             type="search"
             class="search-input compact-search"
+            autoComplete="off"
+            autocapitalize="off"
+            spellcheck={false}
             aria-label="筛选当前目录文件"
             placeholder="筛选当前目录文件…"
             value={search}

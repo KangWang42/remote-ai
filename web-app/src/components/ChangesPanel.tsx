@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   gitCheckpoint,
   gitCheckpointRestore,
@@ -42,10 +42,12 @@ export function ChangesPanel({ project, worktree: given, openFile, refreshNonce 
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; bad?: boolean; fixKind?: 'commit' | 'push' } | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => setWorktree(given), [given, project]);
 
   const refresh = async () => {
+    const seq = ++reqSeqRef.current;
     if (!project) return;
     setLoading(true);
     try {
@@ -53,13 +55,15 @@ export function ChangesPanel({ project, worktree: given, openFile, refreshNonce 
         gitStatus(project, worktree),
         gitCheckpointsList(project, worktree).catch(() => ({ checkpoints: [] as GitCheckpointEntry[] })),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setStatus(res);
       setSnapshots(cps.checkpoints || []);
       setChosen(Object.fromEntries((res.files || []).map((f) => [f.path, true])));
     } catch (err: any) {
+      if (seq !== reqSeqRef.current) return;
       setNote({ text: err?.message || '读不到 Git 状态', bad: true });
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   };
 
@@ -67,6 +71,9 @@ export function ChangesPanel({ project, worktree: given, openFile, refreshNonce 
     setStatus(null);
     setNote(null);
     refresh();
+    return () => {
+      reqSeqRef.current += 1;
+    };
   }, [project, worktree]);
 
   // Automatically refresh working tree status after a conversation turn settles.

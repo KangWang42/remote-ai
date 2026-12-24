@@ -49,6 +49,7 @@ function saveStore<T>(key: string, map: Record<string, T>) {
 export class FileExplorerMemory {
   private scopes: Record<string, ExplorerMemoryState>;
   private previews: Record<string, PreviewMemoryState>;
+  private previewSaveTimer: number | null = null;
 
   constructor() {
     this.scopes = loadStore<ExplorerMemoryState>(EXPLORER_KEY);
@@ -125,8 +126,15 @@ export class FileExplorerMemory {
     const key = this.previewKey(target);
     const cur = this.getPreview(target);
     this.previews[key] = { ...cur, ...patch };
-    this.previews = trimMap(this.previews);
-    saveStore(PREVIEW_KEY, this.previews);
+    // Coalesce frequent scroll-position writes so scrolling never blocks the main thread on sessionStorage I/O.
+    if (this.previewSaveTimer !== null) {
+      window.clearTimeout(this.previewSaveTimer);
+    }
+    this.previewSaveTimer = window.setTimeout(() => {
+      this.previewSaveTimer = null;
+      this.previews = trimMap(this.previews);
+      saveStore(PREVIEW_KEY, this.previews);
+    }, 250);
   }
 }
 
