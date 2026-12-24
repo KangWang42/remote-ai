@@ -26,10 +26,19 @@ export interface QuotaWindow {
   group?: string;
 }
 
+export interface QuotaBilling {
+  type: 'api' | 'credits' | string;
+  balance?: string | number;
+  unit?: string;
+  unlimited?: boolean;
+}
+
 export interface QuotaEntry {
   tool: string;
   at: number;
   windows: QuotaWindow[];
+  why?: string;
+  billing?: QuotaBilling | null;
   note?: string;
   plan?: string;
 }

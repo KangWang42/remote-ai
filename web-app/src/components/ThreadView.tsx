@@ -622,6 +622,8 @@ export function ThreadView(p: Props) {
           <input
             ref={searchBox}
             type="search"
+            autoComplete="off"
+            spellcheck={false}
             placeholder="在这段对话里查找"
             value={query}
             aria-label="在这段对话里查找"

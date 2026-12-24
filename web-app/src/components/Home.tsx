@@ -222,18 +222,30 @@ export function Home({
       text: s.text,
       on: nextOn,
     };
+    let postponedOnce = false;
     if (s.kind === 'daily') {
       item.time = s.time || '09:30';
       if (s.days && s.days.length > 0 && s.days.length < 7) item.days = s.days;
     } else if (s.kind === 'every') {
       item.minutes = s.minutes || 60;
     } else if (s.kind === 'once') {
-      item.at = s.at && s.at > Date.now() ? s.at : Date.now() + 30 * 60 * 1000;
+      if (s.at && s.at > Date.now()) {
+        item.at = s.at;
+      } else {
+        item.at = Date.now() + 30 * 60 * 1000;
+        if (nextOn) postponedOnce = true;
+      }
     }
     try {
       await workAction('schedule_set', { item });
       await loadAutomations();
-      onToast?.(nextOn ? '已启用定时任务' : '已暂停定时任务');
+      onToast?.(
+        postponedOnce
+          ? '已重新启用定时任务（原时间已过，已顺延至 30 分钟后）'
+          : nextOn
+            ? '已启用定时任务'
+            : '已暂停定时任务',
+      );
     } catch (err: any) {
       onToast?.(err?.message || '更新定时任务失败', true);
     }
@@ -512,8 +524,9 @@ export function Home({
             {s.last ? (
               <>
                 <span class="hc-sep">·</span>
-                <span class={s.last.ok ? 'auto-ok' : 'auto-bad'}>
+                <span class={s.last.ok ? 'auto-ok' : 'auto-bad'} title={s.last.at ? formatExactTime(s.last.at) : undefined}>
                   {s.last.ok ? '上次成功' : s.last.note || '上次失败'}
+                  {s.last.at ? ` (${formatRelativeTime(s.last.at, now)})` : ''}
                 </span>
               </>
             ) : null}
@@ -572,8 +585,9 @@ export function Home({
             {c.last ? (
               <>
                 <span class="hc-sep">·</span>
-                <span class={c.last.ok ? 'auto-ok' : 'auto-bad'}>
+                <span class={c.last.ok ? 'auto-ok' : 'auto-bad'} title={c.last.at ? formatExactTime(c.last.at) : undefined}>
                   {c.last.ok ? '上次成功' : c.last.note || '上次失败'}
+                  {c.last.at ? ` (${formatRelativeTime(c.last.at, now)})` : ''}
                 </span>
               </>
             ) : null}
@@ -737,7 +751,15 @@ export function Home({
               <section class={`home-quota-strip${hotQuota ? ` is-${hotQuota.level}` : ''}`} aria-label="AI 额度与重置时间">
                 <div class="hq-items">
                   {quotaSummaries.map((q) => (
-                    <div key={q.tool} class={`hq-item is-${q.level}`} title={`${q.label}（${q.windowLabel}）：已用 ${q.used}%${q.resetText ? ` · ${q.resetText}` : ''}`}>
+                    <div
+                      key={q.tool}
+                      class={`hq-item is-${q.level}`}
+                      title={
+                        q.hasWindows
+                          ? `${q.label}（${q.windowLabel}）：已用 ${q.used}%${q.resetText ? ` · ${q.resetText}` : ''}${q.billingText ? ` · ${q.billingText}` : ''}`
+                          : `${q.label}：${q.billingText || q.why || '暂无额度窗口'}`
+                      }
+                    >
                       <span class="tool-mark tiny" style={toolBadgeStyle(q.tool)} aria-hidden="true">
                         {toolMeta(q.tool).mono}
                       </span>
@@ -745,13 +767,23 @@ export function Home({
                         <span class="hq-top">
                           <strong>{toolMeta(q.tool).short}</strong>
                           <span class="hq-pct">
-                            {q.level === 'exhausted' ? '已用完' : `剩 ${Math.round(q.remaining)}%`}
+                            {q.hasWindows
+                              ? q.level === 'exhausted'
+                                ? '已用完'
+                                : `剩 ${Math.round(q.remaining)}%`
+                              : q.billingText || '未读到'}
                           </span>
                         </span>
-                        <span class="hq-bar" aria-hidden="true">
-                          <span style={{ width: `${Math.min(100, q.used)}%` }} />
-                        </span>
-                        {q.shortReset && <span class="hq-reset">{q.shortReset}</span>}
+                        {q.hasWindows && (
+                          <span class="hq-bar" aria-hidden="true">
+                            <span style={{ width: `${Math.min(100, q.used)}%` }} />
+                          </span>
+                        )}
+                        {(q.shortReset || q.billingText || q.why) && (
+                          <span class="hq-reset">
+                            {q.hasWindows ? (q.shortReset || q.billingText) : (q.why || '')}
+                          </span>
+                        )}
                       </span>
                     </div>
                   ))}

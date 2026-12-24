@@ -1,5 +1,5 @@
 import { isChatTool } from './threads';
-import { toolLabel, type DeviceInfo, type QuotaEntry, type QuotaWindow } from './types';
+import { toolLabel, type DeviceInfo, type QuotaBilling, type QuotaEntry, type QuotaWindow } from './types';
 
 export type QuotaLevel = 'ok' | 'warn' | 'critical' | 'exhausted';
 
@@ -13,6 +13,9 @@ export interface ToolQuotaSummary {
   resetsMs: number;
   resetText: string;
   shortReset: string;
+  billingText?: string;
+  why?: string;
+  hasWindows: boolean;
   note?: string;
 }
 
@@ -31,6 +34,26 @@ export function quotaWindowName(name: string): string {
     return mins >= 1440 ? `${Math.round(mins / 1440)} 天` : `${Math.round(mins / 60)} 小时`;
   }
   return name;
+}
+
+export function formatQuotaBilling(billing?: QuotaBilling | null): string {
+  if (!billing || !billing.type) return '';
+  if (billing.type === 'api') {
+    if (billing.balance !== undefined && billing.balance !== null && String(billing.balance).trim() !== '') {
+      const unit = billing.unit ? ` ${billing.unit}` : '';
+      return `API 余额 ${billing.balance}${unit}`;
+    }
+    return 'API 按量计费';
+  }
+  if (billing.type === 'credits') {
+    if (billing.unlimited) return '额外额度无上限';
+    if (billing.balance !== undefined && billing.balance !== null && String(billing.balance).trim() !== '') {
+      const unit = billing.unit ? ` ${billing.unit}` : '';
+      return `额外额度 ${billing.balance}${unit}`;
+    }
+    return '含额外额度';
+  }
+  return '';
 }
 
 export function normalizeResetMs(raw?: number): number {
@@ -85,7 +108,26 @@ export function quotaLevelOf(used: number): QuotaLevel {
 
 export function summarizeToolQuota(entry: QuotaEntry, nowMs = Date.now()): ToolQuotaSummary | null {
   const pool = primaryQuotaWindows(entry);
-  if (pool.length === 0) return null;
+  const billingText = formatQuotaBilling(entry.billing);
+  const why = (entry.why || '').trim();
+  if (pool.length === 0) {
+    if (!billingText && !why) return null;
+    return {
+      tool: entry.tool,
+      label: toolLabel(entry.tool),
+      used: 0,
+      remaining: 100,
+      level: 'ok',
+      windowLabel: billingText ? 'API' : '状态',
+      resetsMs: 0,
+      resetText: '',
+      shortReset: '',
+      billingText: billingText || undefined,
+      why: why || undefined,
+      hasWindows: false,
+      note: entry.note,
+    };
+  }
   let tightest = pool[0];
   for (const w of pool) {
     if ((Number(w.used) || 0) > (Number(tightest.used) || 0)) tightest = w;
@@ -103,6 +145,9 @@ export function summarizeToolQuota(entry: QuotaEntry, nowMs = Date.now()): ToolQ
     resetsMs: reset.resetsMs,
     resetText: reset.full,
     shortReset: reset.short,
+    billingText: billingText || undefined,
+    why: why || undefined,
+    hasWindows: true,
     note: entry.note,
   };
 }
@@ -114,14 +159,14 @@ export function summarizeAllQuotas(device: DeviceInfo | null, nowMs = Date.now()
     const s = summarizeToolQuota(q, nowMs);
     if (s) out.push(s);
   }
-  return out.sort((a, b) => b.used - a.used);
+  return out.sort((a, b) => Number(b.hasWindows) - Number(a.hasWindows) || b.used - a.used);
 }
 
 export function pickHealthyPeerTool(
   currentTool: string,
   device: DeviceInfo | null,
   nowMs = Date.now(),
-): { tool: string; label: string; remaining: number | null } | null {
+): { tool: string; label: string; remaining: number | null; billingText?: string } | null {
   if (!device) return null;
   const features = device.features || [];
   const candidates = (device.tools || []).filter(
@@ -131,17 +176,18 @@ export function pickHealthyPeerTool(
   const byTool = new Map<string, ToolQuotaSummary>();
   for (const s of summarizeAllQuotas(device, nowMs)) byTool.set(s.tool, s);
 
-  let best: { tool: string; label: string; remaining: number | null; score: number } | null = null;
+  let best: { tool: string; label: string; remaining: number | null; billingText?: string; score: number } | null = null;
   for (const tool of candidates) {
     const q = byTool.get(tool);
-    const rem = q ? q.remaining : null;
+    if (q && !q.hasWindows && q.why && !q.billingText) continue;
+    const rem = q && q.hasWindows ? q.remaining : null;
     if (rem !== null && rem < 15) continue;
-    const score = rem ?? 70;
+    const score = q?.billingText ? 85 : rem ?? 70;
     if (!best || score > best.score) {
-      best = { tool, label: toolLabel(tool), remaining: rem, score };
+      best = { tool, label: toolLabel(tool), remaining: rem, billingText: q?.billingText, score };
     }
   }
-  return best ? { tool: best.tool, label: best.label, remaining: best.remaining } : null;
+  return best ? { tool: best.tool, label: best.label, remaining: best.remaining, billingText: best.billingText } : null;
 }
 
 export function isQuotaErrorText(text?: string, failureKind?: string): boolean {

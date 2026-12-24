@@ -71,6 +71,8 @@ export function CommandPalette({ model, commands, onOpen, onClose }: Props) {
         <input
           type="search"
           role="combobox"
+          autoComplete="off"
+          spellcheck={false}
           aria-label="搜索对话、项目或快捷命令"
           aria-expanded="true"
           aria-autocomplete="list"
@@ -93,6 +95,12 @@ export function CommandPalette({ model, commands, onOpen, onClose }: Props) {
             } else if (e.key === 'ArrowUp' || e.key === 'PageUp') {
               e.preventDefault();
               setAt(Math.max(0, chosen - (e.key === 'PageUp' ? 8 : 1)));
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              setAt(0);
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              setAt(Math.max(0, rows.length - 1));
             } else if (e.key === 'Enter') {
               e.preventDefault();
               go(chosen);

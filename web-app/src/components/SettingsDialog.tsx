@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { API_BASE, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
 import { chatOutbox } from '../runtime/chatOutbox';
 import { getMarkdownCacheStats } from '../runtime/markdown';
-import { formatResetCountdown, quotaWindowName } from '../runtime/quota';
+import { formatQuotaBilling, formatResetCountdown, quotaWindowName } from '../runtime/quota';
 import { getConsoleRpcHub } from '../runtime/rpcTransport';
 import { formatRelativeTime } from '../runtime/time';
 import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type RouteEntry } from '../runtime/types';
@@ -86,7 +86,7 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onCl
     }
   };
 
-  const quotas = (device?.quotas || []).filter((q) => q.windows?.length);
+  const quotas = (device?.quotas || []).filter((q) => q.windows?.length || q.billing || q.why);
 
   return (
     <Dialog title="设置" wide onClose={onClose}>
@@ -191,24 +191,38 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onCl
       {quotas.length > 0 && (
         <section class="set-sec">
           <h3>额度与重置</h3>
-          {quotas.map((q) =>
-            (q.windows.some((w) => !w.group) ? q.windows.filter((w) => !w.group) : q.windows).map((w) => {
-              const used = Math.min(100, Math.max(0, w.used));
-              const reset = formatResetCountdown(w.resets);
-              return (
-                <div key={`${q.tool}:${w.name}`} class="quota">
-                  <span class="quota-name">
-                    <span>{w.group || toolLabel(q.tool)} · {quotaWindowName(w.name)}</span>
-                    {reset.full && <span class="quota-reset">{reset.full}</span>}
-                  </span>
-                  <span class={`quota-bar${used >= 80 ? ' high' : used > 50 ? ' elevated' : ''}`}>
-                    <span style={{ width: `${used}%` }} />
-                  </span>
-                  <span class="quota-n">已用 {Number(used.toFixed(1))}%</span>
-                </div>
-              );
-            }),
-          )}
+          {quotas.map((q) => {
+            const windows = q.windows?.length
+              ? (q.windows.some((w) => !w.group) ? q.windows.filter((w) => !w.group) : q.windows)
+              : [];
+            const billingText = formatQuotaBilling(q.billing);
+            return (
+              <div key={q.tool} class="quota-group">
+                {windows.map((w) => {
+                  const used = Math.min(100, Math.max(0, w.used));
+                  const reset = formatResetCountdown(w.resets);
+                  return (
+                    <div key={`${q.tool}:${w.name}`} class="quota">
+                      <span class="quota-name">
+                        <span>{w.group || toolLabel(q.tool)} · {quotaWindowName(w.name)}</span>
+                        {reset.full && <span class="quota-reset">{reset.full}</span>}
+                      </span>
+                      <span class={`quota-bar${used >= 80 ? ' high' : used > 50 ? ' elevated' : ''}`}>
+                        <span style={{ width: `${used}%` }} />
+                      </span>
+                      <span class="quota-n">已用 {Number(used.toFixed(1))}%</span>
+                    </div>
+                  );
+                })}
+                {(billingText || (windows.length === 0 && q.why)) && (
+                  <div class="quota-extra">
+                    <span>{toolLabel(q.tool)}</span>
+                    <span class="muted small">{billingText || q.why}</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </section>
       )}
 

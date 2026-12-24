@@ -34,21 +34,21 @@ export function BoardView({ model, onOpen, onNew, onChanged, onToast }: Props) {
     [model.urgent, model.running, model.done, model.open],
   );
 
-  const visible = useMemo(() => {
-    const base =
-      scope === 'attention'
-        ? model.attention
-        : scope === 'running'
-          ? model.running
-          : scope === 'open'
-            ? model.open
-            : activeThreads;
-    const seen = new Set(base.map((t) => t.key));
-    const extras = pinnedKeys
+  const extraPinned = useMemo(() => {
+    const activeKeys = new Set(activeThreads.map((t) => t.key));
+    return pinnedKeys
       .map((k) => model.byKey.get(k))
-      .filter((t): t is Thread => Boolean(t && !seen.has(t.key)));
-    return [...base, ...extras];
-  }, [scope, activeThreads, model.attention, model.running, model.open, model.byKey, pinnedKeys]);
+      .filter((t): t is Thread => Boolean(t && !activeKeys.has(t.key)));
+  }, [activeThreads, pinnedKeys, model.byKey]);
+
+  const visible = useMemo(() => {
+    if (scope === 'attention') return model.attention;
+    if (scope === 'running') return model.running;
+    if (scope === 'open') return model.open;
+    return [...activeThreads, ...extraPinned];
+  }, [scope, activeThreads, extraPinned, model.attention, model.running, model.open]);
+
+  const totalBoardCount = activeThreads.length + extraPinned.length;
 
   const sections = useMemo(() => {
     if (scope !== 'active') return null;
@@ -131,7 +131,7 @@ export function BoardView({ model, onOpen, onNew, onChanged, onToast }: Props) {
               class={scope === 'active' ? 'on' : ''}
               onClick={() => setScope('active')}
             >
-              全部活跃 ({activeThreads.length})
+              全部活跃 ({totalBoardCount})
             </button>
             <button
               type="button"
@@ -368,13 +368,17 @@ function BoardTile({
     const termAsk = (t.terminal?.ask || '').trim() || (t.terminal?.asks || []).join('\n').trim();
     if (phase === 'confirm' && termAsk) {
       return {
-        id: t.terminal?.id || t.key,
+        id: '',
         title: '等待你的确认',
         text: termAsk,
-        options: [
-          { id: 'allow', label: '允许一次' },
-          { id: 'deny', label: '拒绝' },
-        ],
+        pendingDetail: t.runtime === 'chat',
+        options:
+          t.runtime === 'chat'
+            ? []
+            : [
+                { id: 'allow', label: '允许一次' },
+                { id: 'deny', label: '拒绝' },
+              ],
       };
     }
     return null;
@@ -549,17 +553,23 @@ function BoardTile({
             <div class="board-ask-title">{activeAsk.title || '需要你的确认'}</div>
             <pre class="board-ask-text">{activeAsk.text || t.preview}</pre>
             <div class="board-ask-acts">
-              {activeAsk.options.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  class={`btn ${opt.id === 'deny' ? 'quiet' : 'primary'} small`}
-                  disabled={answering}
-                  onClick={() => handleAnswer(opt.id)}
-                >
-                  {opt.label}
+              {activeAsk.options.length > 0 ? (
+                activeAsk.options.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    class={`btn ${opt.id === 'deny' ? 'quiet' : 'primary'} small`}
+                    disabled={answering}
+                    onClick={() => handleAnswer(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))
+              ) : (
+                <button type="button" class="btn primary small" onClick={onOpen}>
+                  前往对话页确认
                 </button>
-              ))}
+              )}
             </div>
           </div>
         ) : !shouldLoadStream ? (

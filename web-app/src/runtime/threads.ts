@@ -152,18 +152,30 @@ export function threadKey(tool: string, session: string, terminalId: string): st
 
 /** Each snapshot owns its index so a renamed conversation or a new preview is immediately searchable. */
 export function threadSearchIndex(threads: Thread[]) {
-  const text: string[] = [];
+  const titleLower: string[] = new Array(threads.length);
+  const text: string[] = new Array(threads.length);
   return (query: string, limit = Infinity) => {
-    const terms = query.trim().toLowerCase().split(/\s+/);
+    const trimmed = query.trim().toLowerCase();
+    if (!trimmed) return threads.slice(0, limit);
+    const terms = trimmed.split(/\s+/);
+    const single = terms.length === 1;
+    const first = terms[0];
     const found: Thread[] = [];
     for (let i = 0; i < threads.length && found.length < limit; i++) {
       const t = threads[i];
-      if (terms.length === 1 && t.title.includes(terms[0])) {
-        found.push(t);
-        continue;
+      if (single) {
+        const tl = titleLower[i] ?? (titleLower[i] = t.title.toLowerCase());
+        if (tl.includes(first)) {
+          found.push(t);
+          continue;
+        }
       }
-      const fields = text[i] ??= [t.title, t.project, t.folder, t.preview, t.tool, toolLabel(t.tool)].join('\n').toLowerCase();
-      if (terms.every((term) => fields.includes(term))) found.push(t);
+      const fields =
+        text[i] ??
+        (text[i] = [titleLower[i] ?? (titleLower[i] = t.title.toLowerCase()), t.project, t.folder, t.preview, t.tool, toolLabel(t.tool)]
+          .join('\n')
+          .toLowerCase());
+      if (single ? fields.includes(first) : terms.every((term) => fields.includes(term))) found.push(t);
     }
     return found;
   };

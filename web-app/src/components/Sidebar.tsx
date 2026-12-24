@@ -160,10 +160,17 @@ export function Sidebar(p: Props) {
     () => found ?? (filter === 'all' ? p.model.all : p.model.all.filter(matchesFilter)),
     [found, p.model.all, filter, today],
   );
-  const scopedEndable = useMemo(
-    () => scopedThreads === p.model.all || !allEndable.length ? allEndable : scopedThreads.filter((t) => canEnd(t).ok),
-    [scopedThreads, p.model.all, allEndable],
-  );
+  const scopedEndable = useMemo(() => {
+    if (!allEndable.length) return allEndable;
+    if (scopedThreads === p.model.all) return allEndable;
+    // Intersect via the small live-endable set instead of calling canEnd() on 5,000 history rows.
+    if (scopedThreads.length > allEndable.length * 4) {
+      const scopedKeys = new Set(scopedThreads.map((t) => t.key));
+      return allEndable.filter((t) => scopedKeys.has(t.key));
+    }
+    const endableKeys = new Set(allEndable.map((t) => t.key));
+    return scopedThreads.filter((t) => endableKeys.has(t.key));
+  }, [scopedThreads, p.model.all, allEndable]);
   const scopedIdleEndable = useMemo(() => scopedEndable.filter(isIdleEndable), [scopedEndable]);
   const scopedActiveEndable = useMemo(() => scopedEndable.filter((t) => !isIdleEndable(t)), [scopedEndable]);
 
@@ -585,9 +592,9 @@ export function Sidebar(p: Props) {
     );
   };
 
-  const allScopedPicked = scopedThreads.length > 0 && scopedThreads.every((t) => p.picked[t.key]);
-  const allIdlePicked = scopedIdleEndable.length > 0 && scopedIdleEndable.every((t) => p.picked[t.key]);
-  const allActivePicked = scopedActiveEndable.length > 0 && scopedActiveEndable.every((t) => p.picked[t.key]);
+  const allScopedPicked = pickingActive && scopedThreads.length > 0 && scopedThreads.every((t) => p.picked[t.key]);
+  const allIdlePicked = pickingActive && scopedIdleEndable.length > 0 && scopedIdleEndable.every((t) => p.picked[t.key]);
+  const allActivePicked = pickingActive && scopedActiveEndable.length > 0 && scopedActiveEndable.every((t) => p.picked[t.key]);
 
   const statusRunEndable = useMemo(() => statusBuckets.run.filter((t) => canEnd(t).ok), [statusBuckets.run]);
   const statusOpenEndable = useMemo(() => statusBuckets.opn.filter((t) => canEnd(t).ok), [statusBuckets.opn]);

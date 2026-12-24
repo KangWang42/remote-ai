@@ -77,13 +77,17 @@ export function TeamView({ id, features, onOpenMember, onGone, onChanged }: Prop
   const [team, setTeam] = useState<Team | null>(null);
   const [problem, setProblem] = useState('');
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const terminalState = team ? ['done', 'stopped', 'failed'].includes(team.state) : false;
 
   const load = async () => {
     try {
       const res = await workAction<{ teams?: Team[] }>('teams');
       const found = (res.teams || []).find((t) => t.id === id);
       if (!found) onGone();
-      else setTeam(found);
+      else {
+        setTeam(found);
+        setProblem('');
+      }
     } catch (err: any) {
       setProblem(err?.message || '读不到协作任务');
     }
@@ -91,10 +95,34 @@ export function TeamView({ id, features, onOpenMember, onGone, onChanged }: Prop
 
   useEffect(() => {
     setTeam(null);
-    load();
-    const timer = window.setInterval(load, 3000);
-    return () => window.clearInterval(timer);
   }, [id]);
+
+  useEffect(() => {
+    let alive = true;
+    let inFlight = false;
+    const poll = async (force = false) => {
+      if (!alive || inFlight) return;
+      if (!force && document.hidden) return;
+      inFlight = true;
+      try {
+        await load();
+      } finally {
+        inFlight = false;
+      }
+    };
+    poll(true);
+    const intervalMs = terminalState ? 15000 : 3000;
+    const timer = window.setInterval(() => poll(false), intervalMs);
+    const onVis = () => {
+      if (!document.hidden) poll(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [id, terminalState]);
 
   const doWork = async (action: string, more: Record<string, unknown> = {}) => {
     setProblem('');

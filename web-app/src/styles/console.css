@@ -51,6 +51,10 @@ html[data-skin="dawn"] {
   --cta-bg: #322d47;
   --cta-fg: #fcf8f2;
 }
+html[data-skin="dawn"] .hc-status.st-bad,
+html[data-skin="dawn"] .glance-pill.is-bad {
+  color: #9c3350;
+}
 html[data-theme="dark"] {
   --cta-bg: color-mix(in srgb, var(--ink) 92%, var(--panel));
   --cta-fg: var(--bg);
@@ -1380,6 +1384,8 @@ html[data-theme="dark"] .tool-mark { background: var(--tb-dbg); color: var(--tb-
 .route-copy { flex: none; font-size: 11.5px; }
 .row-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 .row-btns.center { justify-content: center; }
+.quota-group { display: flex; flex-direction: column; gap: 6px; }
+.quota-extra { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12px; padding: 2px 0; }
 .quota { display: grid; grid-template-columns: 1fr 120px 76px; gap: 10px; align-items: center; font-size: 12px; }
 .quota-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .quota-reset { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -1419,7 +1425,7 @@ html[data-theme="dark"] .quota-bar:not(.high):not(.elevated) span { background: 
 .hq-item.is-exhausted .hq-bar span { background: var(--bad); }
 .hq-reset { font-size: 10.8px; color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hq-alert {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   padding-top: 7px; border-top: 1px solid var(--divider);
   font-size: 12px; color: var(--bad); font-weight: 560;
 }
@@ -2194,6 +2200,26 @@ nav.home-task-bar {
 @media (max-width: 680px) {
   .board-head { padding: 14px; }
   .board-scroll { padding: 14px; }
+  .board-head-acts { width: 100%; }
+  .board-head-acts .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .board-head-acts .seg::-webkit-scrollbar { display: none; }
+}
+@media (max-width: 430px) {
+  .tl-float-nav { gap: 4px; bottom: 10px; }
+  .tl-turn-stepper { padding: 2px 4px; }
+  .tl-turn-pos { font-size: 11px; padding: 0 2px; }
+  .tl-float-nav .jump-bottom-pill { padding: 5px 11px; font-size: 11.5px; }
+  .quota-recovery-banner { margin: 0 12px 8px; padding: 8px 11px; }
+}
+
+/* Consistent accessible keyboard focus rings across light and dark skins */
+:is(
+  .nav-item, .filter-pill, .glance-pill, .cselect-trigger, .cselect-item,
+  .board-tile-title, .home-card, .home-list-row, .th-row, .tl-step-btn,
+  .msg-toc-toggle, .msg-toc-item, .sfb-reset, .btn, .icon-btn, .link-btn
+):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* ---- the selects and the file browser inside the new layout */

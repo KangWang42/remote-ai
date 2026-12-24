@@ -64,6 +64,15 @@ export function ScheduleDialog({ threads, features, editing, onSaved, onClose }:
     badge: toolMeta(t.tool).mono,
     badgeStyle: toolBadgeStyle(t.tool),
   }));
+  if (editing?.session && !options.some((o) => o.value === editing.session)) {
+    options.unshift({
+      value: editing.session,
+      label: editing.title || `${toolLabel(editing.tool)} 对话`,
+      sub: `${toolLabel(editing.tool)} · 历史会话`,
+      badge: toolMeta(editing.tool).mono,
+      badgeStyle: toolBadgeStyle(editing.tool),
+    });
+  }
 
   const toggleDay = (day: number) => {
     setDays((prev) => (prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort((a, b) => a - b)));
@@ -127,13 +136,13 @@ export function ScheduleDialog({ threads, features, editing, onSaved, onClose }:
           <button type="button" class="btn quiet" onClick={onClose}>
             取消
           </button>
-          <button type="button" class="btn primary" disabled={busy || candidates.length === 0} onClick={save}>
+          <button type="button" class="btn primary" disabled={busy || options.length === 0} onClick={save}>
             {busy ? '正在保存…' : '保存'}
           </button>
         </>
       }
     >
-      {candidates.length === 0 ? (
+      {options.length === 0 ? (
         <div class="banner">暂无可定时的 Claude Code 或 Codex 对话，请先发起一段对话后再创建定时任务。</div>
       ) : (
         <div class="auto-form">
@@ -255,6 +264,24 @@ export function ChainDialog({ threads, editing, onSaved, onClose }: ChainDialogP
     badge: toolMeta(t.tool).mono,
     badgeStyle: toolBadgeStyle(t.tool),
   }));
+  if (editing?.from && !options.some((o) => o.value === editing.from)) {
+    options.unshift({
+      value: editing.from,
+      label: editing.from_title || `${toolLabel(editing.from_tool)} 起点对话`,
+      sub: `${toolLabel(editing.from_tool)} · 历史会话`,
+      badge: toolMeta(editing.from_tool).mono,
+      badgeStyle: toolBadgeStyle(editing.from_tool),
+    });
+  }
+  if (editing?.to && !options.some((o) => o.value === editing.to)) {
+    options.unshift({
+      value: editing.to,
+      label: editing.to_title || `${toolLabel(editing.to_tool)} 接收对话`,
+      sub: `${toolLabel(editing.to_tool)} · 历史会话`,
+      badge: toolMeta(editing.to_tool).mono,
+      badgeStyle: toolBadgeStyle(editing.to_tool),
+    });
+  }
 
   const save = async () => {
     if (busy) return;
@@ -299,13 +326,13 @@ export function ChainDialog({ threads, editing, onSaved, onClose }: ChainDialogP
           <button type="button" class="btn quiet" onClick={onClose}>
             取消
           </button>
-          <button type="button" class="btn primary" disabled={busy || candidates.length < 2} onClick={save}>
+          <button type="button" class="btn primary" disabled={busy || options.length < 2} onClick={save}>
             {busy ? '正在保存…' : '保存'}
           </button>
         </>
       }
     >
-      {candidates.length < 2 ? (
+      {options.length < 2 ? (
         <div class="banner">至少需要两段 Claude Code 或 Codex 对话才能建立接力规则。</div>
       ) : (
         <div class="auto-form">

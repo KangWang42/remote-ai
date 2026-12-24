@@ -299,17 +299,18 @@ export function useConversation(t: Thread | null): Conversation {
           if (alive) setLoading(false);
         }
       };
+      const isLiveElsewhere = t?.runtime === 'elsewhere';
       read();
       document.addEventListener('visibilitychange', read);
-      const timer = window.setInterval(read, 4000);
+      const timer = isLiveElsewhere ? window.setInterval(read, 4000) : null;
       return () => {
         alive = false;
         stop.abort();
         document.removeEventListener('visibilitychange', read);
-        window.clearInterval(timer);
+        if (timer !== null) window.clearInterval(timer);
       };
     }
-  }, [source]);
+  }, [source, t?.runtime === 'elsewhere']);
 
   // Self-healing catch-up watchdog: if overview long-poll reports a newer `terminal.seq`
   // (or terminal closed/idle mismatch) than the live WS stream has delivered, catch up over HTTP.

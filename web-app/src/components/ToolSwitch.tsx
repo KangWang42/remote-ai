@@ -96,6 +96,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     if (!q) return '';
     const s = summarizeToolQuota(q);
     if (!s) return '';
+    if (!s.hasWindows) return s.billingText || s.why || '';
     const pct = s.level === 'exhausted' ? '额度已用完' : `剩余 ${Math.round(s.remaining)}%`;
     return s.shortReset ? `${pct} · ${s.shortReset}` : pct;
   };

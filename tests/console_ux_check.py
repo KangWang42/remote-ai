@@ -66,7 +66,8 @@ const chatChunks = [
 ];
 const quotas = [
   { tool: 'claude', at: now, windows: [{ name: 'five_hour', used: 95.0, resets: Math.floor((now + 35 * 60000) / 1000) }] },
-  { tool: 'codex', at: now, windows: [{ name: 'five_hour', used: 18.0, resets: Math.floor((now + 180 * 60000) / 1000) }] },
+  { tool: 'codex', at: now, windows: [], billing: { type: 'api', balance: '12.5', unit: 'USD' } },
+  { tool: 'agy', at: now, windows: [], why: '未登录账号' },
 ];
 
 const origFetch = window.fetch;
@@ -124,8 +125,10 @@ def main():
                 b.open(url, "!!document.querySelector('.home-quota-strip')", "home quota strip",
                        width=1440, height=900, deviceScaleFactor=1, mobile=False)
 
-                # 1. Quota strip with reset countdown + sidebar/home open count consistency
+                # 1. Quota strip with reset countdown, API billing & why + sidebar/home open count consistency
                 assert b.value("document.querySelector('.home-quota-strip').innerText.includes('重置')"), "missing quota reset"
+                assert b.value("document.querySelector('.home-quota-strip').innerText.includes('API 余额 12.5 USD')"), "missing API billing display"
+                assert b.value("document.querySelector('.home-quota-strip').innerText.includes('未登录账号')"), "missing quota why display"
                 assert b.value("document.querySelector('.home-quota-strip').innerText.includes('Codex')"), "missing peer suggestion"
                 assert b.value("""(() => {
                   const s = Array.from(document.querySelectorAll('.side-filters .filter-pill')).find(e => e.textContent.startsWith('已打开'))?.querySelector('.pill-n')?.textContent;
@@ -186,9 +189,9 @@ def main():
                 b.value("(() => { const tl = document.querySelector('.timeline'); tl.scrollTop = 10; tl.dispatchEvent(new Event('scroll')); })()")
                 b.until("!!document.querySelector('.tl-turn-stepper')", "turn stepper")
 
-                # 6. Settings diagnostics & quota reset
+                # 6. Settings diagnostics, quota reset & API billing
                 b.value("document.querySelector('.foot-btn').click()")
-                b.until("document.querySelectorAll('.diag-cell').length === 4 && document.querySelectorAll('.quota-reset').length >= 2", "settings diag & reset")
+                b.until("document.querySelectorAll('.diag-cell').length === 4 && document.querySelectorAll('.quota-reset').length >= 1 && document.querySelectorAll('.quota-extra').length >= 2", "settings diag, reset & billing")
 
                 # 7. Mobile 390px & 320px zero horizontal overflow
                 for w in (390, 320):
