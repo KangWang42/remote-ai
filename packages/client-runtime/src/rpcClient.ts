@@ -22,6 +22,8 @@ export interface RpcClientOptions {
   reconnectBaseMs?: number;
   /** Maximum backoff delay between reconnect attempts (ms). */
   reconnectMaxMs?: number;
+  /** Timeout for active ping liveness probe triggered by `kickReconnect()` on an open socket (ms). */
+  livenessProbeMs?: number;
 }
 
 export interface SubscribeOptions<T = unknown> {
@@ -59,6 +61,7 @@ export class RpcClientV2 {
   private readonly heartbeatIntervalMs: number;
   private readonly reconnectBaseMs: number;
   private readonly reconnectMaxMs: number;
+  private readonly livenessProbeMs: number;
   private ws: RpcWebSocketLike | null = null;
   private connectPromise: Promise<void> | null = null;
   private assembler = new WireFrameAssembler();
@@ -72,7 +75,9 @@ export class RpcClientV2 {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private livenessTimer: ReturnType<typeof setTimeout> | null = null;
   private lastActivityMs = 0;
+  private activitySeq = 0;
 
   constructor(
     wsUrl: string,
@@ -85,6 +90,7 @@ export class RpcClientV2 {
     this.heartbeatIntervalMs = Math.max(100, options?.heartbeatIntervalMs ?? 20_000);
     this.reconnectBaseMs = Math.max(20, options?.reconnectBaseMs ?? 500);
     this.reconnectMaxMs = Math.max(this.reconnectBaseMs, options?.reconnectMaxMs ?? 10_000);
+    this.livenessProbeMs = Math.max(20, options?.livenessProbeMs ?? 1500);
   }
 
   get isAvailable(): boolean {
@@ -109,11 +115,30 @@ export class RpcClientV2 {
     this.reconnectAttempt = 0;
   }
 
-  /** Prompts immediate reconnect if the socket is down and subscriptions are waiting. */
+  /** Prompts immediate reconnect if the socket is down, or probes an open socket to quickly evict half-open zombies. */
   kickReconnect(): void {
-    if (this.closed || this.isOpen || this.connectPromise) return;
+    if (this.closed) return;
     this.available = true;
     if (this.subs.size === 0) return;
+    if (this.isOpen) {
+      if (this.livenessTimer !== null) return;
+      const sock = this.ws;
+      const seqBefore = this.activitySeq;
+      try {
+        this.sendRaw({ t: 'ping', ts: Date.now() });
+      } catch {
+        try { sock?.close(4001, 'liveness_probe_send_failed'); } catch { /* ignore */ }
+        return;
+      }
+      this.livenessTimer = setTimeout(() => {
+        this.livenessTimer = null;
+        if (!this.closed && this.ws === sock && this.activitySeq === seqBefore) {
+          try { sock?.close(4001, 'liveness_probe_timeout'); } catch { /* ignore */ }
+        }
+      }, this.livenessProbeMs);
+      return;
+    }
+    if (this.connectPromise) return;
     this.clearReconnectTimer();
     this.reconnectAttempt = 0;
     this.ensureConnected().catch(() => {
@@ -141,6 +166,7 @@ export class RpcClientV2 {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
+        this.connectPromise = null;
         this.available = true;
         this.hasConnectedOnce = true;
         this.reconnectAttempt = 0;
@@ -166,6 +192,8 @@ export class RpcClientV2 {
       ws.onmessage = (ev) => {
         if (typeof ev.data !== 'string') return;
         this.lastActivityMs = Date.now();
+        this.activitySeq += 1;
+        this.clearLivenessTimer();
         try {
           const { complete, needVirtualPong } = this.assembler.feed(ev.data);
           if (needVirtualPong) {
@@ -210,6 +238,7 @@ export class RpcClientV2 {
         if (this.ws === ws) this.ws = null;
         this.connectPromise = null;
         this.stopHeartbeat();
+        this.clearLivenessTimer();
         for (const [id, waiter] of this.pending) {
           clearTimeout(waiter.timer);
           waiter.reject(new Error('WebSocket 连接已断开'));
@@ -306,6 +335,7 @@ export class RpcClientV2 {
   close(): void {
     this.closed = true;
     this.clearReconnectTimer();
+    this.clearLivenessTimer();
     this.stopHeartbeat();
     this.subs.clear();
     this.disconnectListeners.clear();
@@ -317,6 +347,13 @@ export class RpcClientV2 {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+  }
+
+  private clearLivenessTimer(): void {
+    if (this.livenessTimer !== null) {
+      clearTimeout(this.livenessTimer);
+      this.livenessTimer = null;
     }
   }
 

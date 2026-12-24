@@ -7,7 +7,9 @@ import type { Thread } from './threads';
 import type { ChatChunk, ChatMessageItem } from './types';
 import { consoleStreamStore } from './uiPrimitives';
 
-const cache = new ThreadCache(16);
+const cache = new ThreadCache(16, (evictedKey) => {
+  consoleStreamStore.clearThread(evictedKey);
+});
 
 interface ChatReply {
   chunks?: ChatChunk[];
@@ -101,6 +103,7 @@ export function useConversation(t: Thread | null): Conversation {
       let historyRequest = 0;
       let readingHistory = false;
       let unsubscribeRpc: (() => void) | null = null;
+      let wakeHttpRetry: (() => void) | null = null;
       const hub = getConsoleRpcHub(API_BASE);
 
       const flushPendingPaint = () => {
@@ -198,9 +201,15 @@ export function useConversation(t: Thread | null): Conversation {
         if (!alive) return;
         if (!document.hidden) {
           hub.kickReconnect();
+          if (wakeHttpRetry) {
+            const fn = wakeHttpRetry;
+            wakeHttpRetry = null;
+            fn();
+          }
           if (deferred) {
             const snap = deferred;
             deferred = null;
+            lastPaintedLen = snap.length;
             setPhase(reducer.phase);
             setMessages(snap);
             setLoading(false);
@@ -208,7 +217,13 @@ export function useConversation(t: Thread | null): Conversation {
         }
       };
       const onOnline = () => {
-        if (alive) hub.kickReconnect();
+        if (!alive) return;
+        hub.kickReconnect();
+        if (wakeHttpRetry) {
+          const fn = wakeHttpRetry;
+          wakeHttpRetry = null;
+          fn();
+        }
       };
       document.addEventListener('visibilitychange', flushVisible);
       window.addEventListener('focus', flushVisible);
@@ -237,23 +252,39 @@ export function useConversation(t: Thread | null): Conversation {
           return;
         }
 
-        // Fallback: HTTP long-poll compatible with v1 relays.
+        // Fallback: HTTP long-poll compatible with v1 relays, with exponential backoff and instant online wakeup.
+        let httpFailStep = 0;
         while (alive) {
           try {
             const reply = await fetchTerminalChunks(terminal, afterRef.current, afterRef.current === 0 ? 0 : 15, stop.signal);
             if (!alive) return;
+            httpFailStep = 0;
             const closed = applyReply(reply);
             if (closed) return;
           } catch (err: any) {
             if (!alive || err?.name === 'AbortError') return;
             setLoading(false);
-            await new Promise((r) => window.setTimeout(r, 1500));
+            const delay = Math.min(10000, 1500 * Math.pow(2, httpFailStep));
+            httpFailStep = Math.min(httpFailStep + 1, 3);
+            await new Promise<void>((resolve) => {
+              const tmr = window.setTimeout(() => {
+                if (wakeHttpRetry === wakeNow) wakeHttpRetry = null;
+                resolve();
+              }, delay);
+              const wakeNow = () => {
+                window.clearTimeout(tmr);
+                resolve();
+              };
+              wakeHttpRetry = wakeNow;
+            });
           }
         }
       })();
 
       return () => {
         alive = false;
+        wakeHttpRetry?.();
+        wakeHttpRetry = null;
         if (coalesceTimer !== null) {
           window.clearTimeout(coalesceTimer);
           coalesceTimer = null;

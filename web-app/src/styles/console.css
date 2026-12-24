@@ -2263,7 +2263,17 @@ html[data-skin="pond"] .pond-toggle {
 
 /* ---- narrow / phone windows: the list, or what was opened from it */
 @media (max-width: 720px) {
-  .shell { padding-top: env(safe-area-inset-top); }
+  .shell {
+    position: fixed;
+    inset: var(--vv-top, 0px) 0 auto 0;
+    height: var(--vv-h, 100dvh);
+    padding-top: env(safe-area-inset-top);
+  }
+  .col-insp.as-drawer {
+    top: var(--vv-top, 0px);
+    height: var(--vv-h, 100dvh);
+    bottom: auto;
+  }
   .col-grip { display: none; }
   .col-side { width: 100% !important; }
   .shell.show-list .col-main { display: none; }
@@ -2290,6 +2300,11 @@ html[data-skin="pond"] .pond-toggle {
   .proj-toggle, .th-more { min-height: 38px; }
   .dlg-back { padding: 10px; }
   .dlg-back.top { padding-top: max(10px, env(safe-area-inset-top)); }
+}
+@media (max-width: 720px) and (max-height: 540px) {
+  .thread-head { padding: 2px 10px 4px; }
+  .composer { padding: 4px 10px 6px; }
+  .composer-box textarea { max-height: 110px; }
 }
 
 @container conversation (max-width: 760px) {

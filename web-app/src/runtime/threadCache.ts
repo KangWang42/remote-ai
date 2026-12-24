@@ -17,10 +17,12 @@ export interface CachedThreadState {
  */
 export class ThreadCache {
   private readonly maxEntries: number;
+  private readonly onEvict?: (key: string) => void;
   private readonly store = new Map<string, CachedThreadState>();
 
-  constructor(maxEntries = 12) {
+  constructor(maxEntries = 12, onEvict?: (key: string) => void) {
     this.maxEntries = Math.max(2, maxEntries);
+    this.onEvict = onEvict;
   }
 
   get(key: string): CachedThreadState | undefined {
@@ -52,6 +54,7 @@ export class ThreadCache {
       const oldest = this.store.keys().next().value;
       if (oldest === undefined) break;
       this.store.delete(oldest);
+      this.onEvict?.(oldest);
     }
     return entry;
   }

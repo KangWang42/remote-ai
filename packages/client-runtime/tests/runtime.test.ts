@@ -539,3 +539,106 @@ test('RpcClientV2 resetAvailability recovers WS RPC after cold-start network fai
   assert.deepEqual(res, { pong: true });
   client.close();
 });
+
+test('ThreeTierStreamStore enforces bounded LRU eviction without dropping subscribed active items', () => {
+  const store = new ThreeTierStreamStore(8);
+  let activeUpdates = 0;
+  const unsub = store.subscribeItemText('th-active', 'm0', () => {
+    activeUpdates += 1;
+  });
+  store.setItemText('th-active', 'm0', 'keep-me');
+  assert.equal(activeUpdates, 1);
+
+  for (let i = 1; i <= 20; i++) {
+    store.setItemText(`th-${i}`, `m${i}`, `payload-${i}`);
+  }
+  assert.equal(store.itemCount, 8, 'unsubscribed historical streaming items must be evicted to stay bounded');
+  assert.equal(store.getItemText('th-active', 'm0'), 'keep-me', 'subscribed live item must not be evicted');
+  assert.equal(store.getItemText('th-1', 'm1'), '', 'oldest unsubscribed item must be evicted');
+  assert.equal(store.getItemText('th-20', 'm20'), 'payload-20', 'most recent item must be retained');
+  unsub();
+  store.clearThread('th-active');
+  assert.equal(store.getItemText('th-active', 'm0'), '');
+});
+
+test('RpcClientV2 kickReconnect probes and evicts half-open zombie socket to recover subscriptions', async () => {
+  let socketCount = 0;
+  let zombieClosedCode = 0;
+  const resubscribedSeqs: number[] = [];
+
+  const client = new RpcClientV2(
+    'ws://127.0.0.1/api/rpc/ws',
+    () => {
+      socketCount += 1;
+      const isZombie = socketCount === 1;
+      let dropped = false;
+      const sock: RpcWebSocketLike = {
+        readyState: 1,
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        send(raw: string) {
+          const f = JSON.parse(raw);
+          if (isZombie && f.t === 'ping') {
+            // Simulate half-open TCP zombie: ping disappears silently.
+            dropped = true;
+            return;
+          }
+          if (f.t === 'req' && f.method === 'thread.subscribe') {
+            queueMicrotask(() => {
+              sock.onmessage?.({
+                data: JSON.stringify({
+                  t: 'res',
+                  id: f.id,
+                  ok: true,
+                  result: {
+                    sub: f.params.sub,
+                    initial: { chunks: [{ seq: isZombie ? 1 : 2, data: '{"t":"more"}\n' }], after: isZombie ? 1 : 2 },
+                  },
+                }),
+              });
+            });
+          }
+        },
+        close(code?: number) {
+          if (isZombie) zombieClosedCode = code || 0;
+          (sock as any).readyState = 3;
+          sock.onclose?.({});
+        },
+      };
+      queueMicrotask(() => sock.onopen?.({}));
+      return sock;
+    },
+    { reconnectBaseMs: 20, reconnectMaxMs: 40, livenessProbeMs: 40 },
+  );
+
+  let cursor = 0;
+  const sub = await client.subscribe<{ sub: string; initial: any }>(
+    'th-z',
+    'thread.subscribe',
+    { terminal: 'term-z', after: 0 },
+    () => {},
+    {
+      getParams: () => ({ terminal: 'term-z', after: cursor }),
+      onResubscribed: (res) => {
+        for (const c of res?.initial?.chunks || []) {
+          resubscribedSeqs.push(c.seq);
+          cursor = Math.max(cursor, c.seq);
+        }
+      },
+    },
+  );
+  cursor = sub.initial.initial.after;
+  assert.equal(socketCount, 1);
+
+  // Trigger kickReconnect while socket #1 looks OPEN (half-open zombie) -> must probe, close with 4001, and catch up!
+  client.kickReconnect();
+  await new Promise((r) => setTimeout(r, 140));
+  assert.equal(zombieClosedCode, 4001, 'half-open zombie socket must be closed by liveness probe');
+  assert.equal(socketCount, 2, 'must open replacement socket after evicting zombie');
+  assert.deepEqual(resubscribedSeqs, [2], 'replacement socket must replay missed chunks');
+
+  sub.unsubscribe();
+  client.close();
+});

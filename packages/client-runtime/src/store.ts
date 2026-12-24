@@ -6,12 +6,21 @@
  */
 
 export class ThreeTierStreamStore {
+  private readonly maxItems: number;
   private shellVersion = 0;
   private shellListeners = new Set<() => void>();
   private structureVersions = new Map<string, number>();
   private structureListeners = new Map<string, Set<() => void>>();
   private itemTexts = new Map<string, string>();
   private itemListeners = new Map<string, Set<() => void>>();
+
+  constructor(maxItems = 64) {
+    this.maxItems = Math.max(8, maxItems);
+  }
+
+  get itemCount(): number {
+    return this.itemTexts.size;
+  }
 
   private itemKey(threadId: string, itemId: string): string {
     return `${threadId}\u0000${itemId}`;
@@ -74,7 +83,15 @@ export class ThreeTierStreamStore {
   setItemText(threadId: string, itemId: string, text: string): void {
     const key = this.itemKey(threadId, itemId);
     if (this.itemTexts.get(key) === text) return;
+    if (this.itemTexts.has(key)) this.itemTexts.delete(key);
     this.itemTexts.set(key, text);
+    if (this.itemTexts.size > this.maxItems) {
+      for (const candidate of this.itemTexts.keys()) {
+        if (this.itemTexts.size <= this.maxItems) break;
+        if (candidate === key || this.itemListeners.has(candidate)) continue;
+        this.itemTexts.delete(candidate);
+      }
+    }
     const set = this.itemListeners.get(key);
     if (set) for (const fn of set) fn();
   }
