@@ -701,7 +701,10 @@ export function Home({
 
             {!online ? (
               <div class="home-offline" role="status">
-                {connected ? '电脑已离线' : '正在重新连接电脑'}，连接恢复后将自动更新对话和任务。
+                <span>{connected ? '电脑已离线' : '正在重新连接电脑'}，连接恢复后将自动更新对话和任务。</span>
+                <button type="button" class="link-btn" onClick={onChanged}>
+                  立即重连
+                </button>
               </div>
             ) : errors.length > 0 && (
               <div class="home-error" role="alert">

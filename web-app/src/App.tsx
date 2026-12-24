@@ -120,6 +120,7 @@ export function App() {
   const rev = useRef(0);
   const wake = useRef<() => void>(() => {});
   const ackedRef = useRef<Map<string, number>>(new Map());
+  const earlyOverviewRef = useRef<Promise<any> | null>(null);
   const refresh = useCallback(() => wake.current(), []);
 
   // ---- appearance
@@ -140,14 +141,21 @@ export function App() {
   // ---- signing in (#t=<ticket> from the desktop window, #p=<password> from a scanned link)
   useEffect(() => {
     (async () => {
+      const hasHashAuth = /(?:^#|&)(?:p|t)=/.test(location.hash || '');
       try {
         await bootstrapAuthFromHash();
       } catch (e: any) {
         setLoginError(e?.message || '自动登录失败');
       }
+      // Overlap initial overview fetch with session check on normal reloads to eliminate a cold-start RTT.
+      const speculative = !hasHashAuth ? fetchOverview(0, 0).catch(() => null) : null;
+      if (speculative) earlyOverviewRef.current = speculative;
       try {
-        setSignedIn(!!(await checkSession()).signed_in);
+        const ok = !!(await checkSession()).signed_in;
+        if (!ok) earlyOverviewRef.current = null;
+        setSignedIn(ok);
       } catch {
+        earlyOverviewRef.current = null;
         setSignedIn(false);
       }
     })();
@@ -194,7 +202,9 @@ export function App() {
       while (alive) {
         abort = new AbortController();
         try {
-          const snap = await fetchOverview(rev.current, rev.current > 0 ? 20 : 0, abort.signal);
+          const early = earlyOverviewRef.current;
+          earlyOverviewRef.current = null;
+          const snap = (early && (await early)) || (await fetchOverview(rev.current, rev.current > 0 ? 20 : 0, abort.signal));
           if (!alive) return;
           const recovered = wasDisconnected;
           wasDisconnected = false;
@@ -206,7 +216,12 @@ export function App() {
             lastError: '',
           }));
           if (typeof snap.rev === 'number' && snap.rev > 0) rev.current = snap.rev;
-          if (!snap.unchanged && snap.device) {
+          if (snap.unchanged) {
+            if (typeof snap.online === 'boolean') {
+              const nextOnline = snap.online;
+              setDevice((prev) => (prev && prev.online !== nextOnline ? { ...prev, online: nextOnline } : prev));
+            }
+          } else if (snap.device) {
             setDevice(snap.device);
             setTerminals(snap.terminals || []);
             setRecords(snap.sessions || []);

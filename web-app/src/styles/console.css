@@ -1693,7 +1693,11 @@ nav.home-task-bar {
   padding: 10px 14px; background: var(--bad-soft); color: var(--bad); border-radius: 10px; font-size: 13px;
 }
 .home-error .link-btn { flex: none; }
-.home-offline { padding: 10px 14px; border-radius: 10px; color: var(--muted); background: var(--raised); font-size: 13px; }
+.home-offline {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; border-radius: 10px; color: color-mix(in srgb, var(--ink) 74%, var(--muted)); background: var(--raised); font-size: 13px;
+}
+.home-offline .link-btn { flex: none; }
 .browse-all {
   padding: 0; color: var(--accent-ink, var(--accent)); font: inherit; border: 0; background: none; cursor: pointer;
 }

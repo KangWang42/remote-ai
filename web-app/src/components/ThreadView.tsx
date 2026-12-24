@@ -82,13 +82,20 @@ export function ThreadView(p: Props) {
   const pending = usePending(t.terminal?.id || '', conv.messages);
   const queued = t.record?.queued || [];
   const livePhase = t.runtime === 'chat' ? conv.phase : null;
+  const hasPendingAsk =
+    t.needs === 'confirm' ||
+    Boolean(t.terminal?.ask?.trim()) ||
+    Boolean(t.record?.ask) ||
+    conv.messages.some((m) => m.role === 'ask' && m.status !== 'done');
   const phase =
     t.runtime === 'idle'
       ? t.needs === 'failed'
         ? 'failed'
         : 'ended'
-      : livePhase?.state ||
-        (t.needs === 'confirm' ? 'confirm' : t.terminal?.state === 'starting' ? 'starting' : t.busy ? 'busy' : 'idle');
+      : hasPendingAsk
+        ? 'confirm'
+        : livePhase?.state ||
+          (t.terminal?.state === 'starting' ? 'starting' : t.busy ? 'busy' : 'idle');
   const since = normalizeMs(t.runtime === 'elsewhere' ? conv.asked : livePhase?.at || t.terminal?.phase_at);
   const working = phase === 'busy';
 
@@ -623,6 +630,7 @@ export function ThreadView(p: Props) {
             ref={searchBox}
             type="search"
             autoComplete="off"
+            autocapitalize="off"
             spellcheck={false}
             placeholder="在这段对话里查找"
             value={query}
