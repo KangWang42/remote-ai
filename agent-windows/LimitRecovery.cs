@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace RemoteCli {
@@ -92,49 +93,80 @@ public sealed class LimitRecovery {
         return earliest;
     }
 
-    /// Picks the best available peer chat tool with healthy quota headroom (<80% primary pool used).
+    /// Picks the best available peer chat tool with healthy quota headroom (<90% primary pool used).
+    /// Ignores expired windows (`resets <= nowSeconds`) so already-reset limits never cause false blocks,
+    /// and prefers tools with verified healthy windows over tools reporting an error/unauthenticated `why`.
     public static FailoverCandidate PickFailoverTool(
         string currentTool,
         IEnumerable<string> availableChatTools,
-        IEnumerable<Dictionary<string, object>> quotaReadings) {
+        IEnumerable<Dictionary<string, object>> quotaReadings,
+        long? nowSeconds = null) {
+        long nowSec = nowSeconds ?? (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
         var usedByTool = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var unknownByTool = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (quotaReadings != null) {
             foreach (var entry in quotaReadings) {
                 if (entry == null) continue;
-                object tObj, wObj;
+                object tObj, wObj, whyObj;
                 if (!entry.TryGetValue("tool", out tObj) || !(tObj is string)) continue;
+                string toolName = (string)tObj;
+                string why = entry.TryGetValue("why", out whyObj) && whyObj != null ? Convert.ToString(whyObj).Trim() : "";
                 double maxPrimary = 0;
+                int activePrimary = 0;
                 if (entry.TryGetValue("windows", out wObj) && wObj is System.Collections.IEnumerable) {
                     foreach (object w in (System.Collections.IEnumerable)wObj) {
                         var wd = w as Dictionary<string, object>;
                         if (wd == null) continue;
-                        object gObj, uObj;
+                        object gObj, uObj, rObj;
                         string grp = wd.TryGetValue("group", out gObj) && gObj != null ? Convert.ToString(gObj) : "";
                         if (!String.IsNullOrEmpty(grp)) continue; // primary pool only
+                        long resets = 0;
+                        if (wd.TryGetValue("resets", out rObj) && rObj != null) {
+                            double rNum;
+                            if (Double.TryParse(Convert.ToString(rObj, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out rNum)) {
+                                resets = rNum > 100000000000 ? (long)(rNum / 1000) : (long)rNum;
+                            }
+                        }
+                        if (resets > 0 && resets <= nowSec) continue; // expired window has already reset
                         if (wd.TryGetValue("used", out uObj) && uObj != null) {
                             double u;
-                            if (Double.TryParse(Convert.ToString(uObj), out u) && u > maxPrimary) maxPrimary = u;
+                            if (Double.TryParse(Convert.ToString(uObj, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out u)) {
+                                activePrimary++;
+                                if (u > maxPrimary) maxPrimary = u;
+                            }
                         }
                     }
                 }
-                usedByTool[(string)tObj] = maxPrimary;
+                if (activePrimary == 0 && why.Length > 0) unknownByTool.Add(toolName);
+                else usedByTool[toolName] = maxPrimary;
             }
         }
 
-        FailoverCandidate best = null;
+        FailoverCandidate bestKnown = null;
+        FailoverCandidate bestUnknown = null;
         foreach (string candidate in (availableChatTools ?? new string[0])) {
             if (String.IsNullOrEmpty(candidate) || String.Equals(candidate, currentTool, StringComparison.OrdinalIgnoreCase)) continue;
+            if (unknownByTool.Contains(candidate)) {
+                if (bestUnknown == null) {
+                    bestUnknown = new FailoverCandidate {
+                        Tool = candidate,
+                        PrimaryUsedPercent = 0,
+                        Reason = "额度状态未知，作为备选"
+                    };
+                }
+                continue;
+            }
             double used = usedByTool.ContainsKey(candidate) ? usedByTool[candidate] : 0;
             if (used >= 90.0) continue;
-            if (best == null || used < best.PrimaryUsedPercent) {
-                best = new FailoverCandidate {
+            if (bestKnown == null || used < bestKnown.PrimaryUsedPercent) {
+                bestKnown = new FailoverCandidate {
                     Tool = candidate,
                     PrimaryUsedPercent = used,
                     Reason = used > 0 ? String.Format("主池已用 {0:0}%，余量充足", used) : "当前无明显限额占用"
                 };
             }
         }
-        return best;
+        return bestKnown ?? bestUnknown;
     }
 
     /// Builds a token-budgeted portable handoff prompt that preserves the original request,

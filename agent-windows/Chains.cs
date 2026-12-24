@@ -88,7 +88,13 @@ public sealed class Chains {
         lock (gate) {
             int known = items.FindIndex(one => one.Id == item.Id);
             if (known < 0 && items.Count >= Most) throw new InvalidOperationException("最多保存 " + Most + " 条接力");
-            if (known >= 0) items[known] = item; else items.Add(item);
+            if (known >= 0) {
+                item.Runs = items[known].Runs;
+                item.LastAt = items[known].LastAt;
+                item.LastOk = items[known].LastOk;
+                item.LastNote = items[known].LastNote;
+                items[known] = item;
+            } else items.Add(item);
             Save();
         }
         Tell();

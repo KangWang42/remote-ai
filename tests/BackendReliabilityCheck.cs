@@ -195,7 +195,113 @@ public static class BackendReliabilityCheck {
         int passEvents = Volatile.Read(ref changedEvents) - beforePass;
         Check(passEvents == 2, "Turned(reviewer)+End should trigger 2 Changed events (1 log + 1 single-save End), got " + passEvents);
 
-        Console.WriteLine("BackendReliabilityCheck OK");
+        // 5. Simulated process crash recovery (Outbox Sending->Paused, Queued preserved, zero dupes/losses)
+        string outboxDir = Path.Combine(root, "outbox-crash");
+        var outbox1 = new Outbox(outboxDir);
+        string msgQueued = "1111111111111111";
+        string msgSending = "2222222222222222";
+        outbox1.Add(msgQueued, "claude", sid1, "待发消息A");
+        outbox1.Add(msgSending, "claude", sid1, "投递中崩溃消息B");
+        // Simulate crash mid-delivery: mark Sending on disk (via Deliver throwing before Handed would Pause; write Sending directly to emulate hard kill)
+        string sendingFile = Path.Combine(outboxDir, msgSending + ".json");
+        string sendingJson = File.ReadAllText(sendingFile).Replace("\"state\":\"queued\"", "\"state\":\"sending\"");
+        File.WriteAllText(sendingFile, sendingJson);
+        File.WriteAllText(sendingFile + ".tmp", "{truncated-crash-junk");
+        var swRecover = Stopwatch.StartNew();
+        var outbox2 = new Outbox(outboxDir);
+        swRecover.Stop();
+        var recoveredQueued = outbox2.Find(msgQueued);
+        var recoveredSending = outbox2.Find(msgSending);
+        Check(recoveredQueued != null && recoveredQueued.State == Outbox.Queued && recoveredQueued.Text == "待发消息A", "queued outbox item survives crash intact");
+        Check(recoveredSending != null && recoveredSending.State == Outbox.Paused && recoveredSending.Text == "投递中崩溃消息B", "in-flight sending item becomes paused on restart (0 silent duplicate resends)");
+        var handed = outbox2.Hand("claude", sid1);
+        Check(handed.Length == 1 && handed[0].Id == msgQueued, "only queued item delivers automatically after restart, paused waits for user");
+
+        // 6. Schedule missed intervals (4h sleep) & duplicate-trigger protection across restart
+        string schedFile = Path.Combine(root, "sched-edge.json");
+        var s1 = new Schedules(schedFile);
+        var baseTime = new DateTime(2026, 12, 25, 1, 0, 0, DateTimeKind.Local);
+        string everyId = "3333333333333333", onceId = "4444444444444444";
+        s1.Set(new Dictionary<string, object> {
+            { "id", everyId }, { "tool", "claude" }, { "session", sid1 }, { "title", "巡检" },
+            { "text", "检查状态" }, { "kind", "every" }, { "minutes", 15 }, { "on", true }
+        }, baseTime);
+        s1.Set(new Dictionary<string, object> {
+            { "id", onceId }, { "tool", "claude" }, { "session", sid1 }, { "title", "单次" },
+            { "text", "提醒一次" }, { "kind", "once" }, { "at", (long)(baseTime.AddMinutes(10).ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds }, { "on", true }
+        }, baseTime);
+        // Simulate 4-hour machine sleep (16 missed 15m ticks + 1 missed once)
+        var afterSleep = baseTime.AddHours(4);
+        var dueAfterSleep = s1.Due(afterSleep);
+        Check(dueAfterSleep.Length == 2, "4h sleep triggers each overdue rule at most once (no 16x burst), got " + dueAfterSleep.Length);
+        Check(s1.Due(afterSleep).Length == 0, "immediate re-tick produces 0 duplicates");
+        // Reload from disk after simulated restart: must not re-fire
+        var s2 = new Schedules(schedFile);
+        Check(s2.Due(afterSleep.AddMinutes(1)).Length == 0, "reloaded schedules produce 0 duplicate triggers after restart");
+        Check(!s2.All().First(x => x.Id == onceId).On, "once schedule remains off after restart");
+
+        // 7. Chain edit preserves audit trail + case-insensitive UUID Taking/After
+        string chainFile = Path.Combine(root, "chain-edge.json");
+        var c1 = new Chains(chainFile);
+        string cid = "5555555555555555";
+        c1.Set(new Dictionary<string, object> {
+            { "id", cid }, { "from_tool", "claude" }, { "from", sid1.ToUpperInvariant() }, { "from_title", "A" },
+            { "to_tool", "codex" }, { "to", sid2.ToUpperInvariant() }, { "to_title", "B" }, { "text", "接力1" }, { "rounds", 2 }
+        });
+        var fired = c1.After("claude", sid1.ToLowerInvariant());
+        Check(fired.Length == 1, "case-insensitive UUID matches chain After");
+        c1.Done(cid, true, "已交给对话");
+        c1.Set(new Dictionary<string, object> {
+            { "id", cid }, { "from_tool", "claude" }, { "from", sid1 }, { "from_title", "A" },
+            { "to_tool", "codex" }, { "to", sid2 }, { "to_title", "B" }, { "text", "接力2" }, { "rounds", 3 }
+        });
+        var editedChain = c1.All().First(x => x.Id == cid);
+        Check(editedChain.Runs == 1 && editedChain.LastOk && editedChain.LastNote == "已交给对话" && editedChain.Left == 3,
+            "editing chain preserves audit trail while resetting rounds");
+        // Verify TerminalAgent.Taking matches uppercase/lowercase UUID
+        var takingMethod = typeof(TerminalAgent).GetMethod("Taking", BindingFlags.Instance | BindingFlags.NonPublic);
+        var sessionsField = typeof(TerminalAgent).GetField("sessions", BindingFlags.Instance | BindingFlags.NonPublic);
+        Check(takingMethod != null && sessionsField != null, "Taking and sessions accessible");
+        var sessList = (List<TerminalAgent.SessionInfo>)sessionsField.GetValue(agent);
+        sessList.Add(new TerminalAgent.SessionInfo { Tool = "codex", Id = sid2.ToLowerInvariant(), Live = true, Title = "CodexB" });
+        var foundUpper = takingMethod.Invoke(agent, new object[] { "codex", sid2.ToUpperInvariant() });
+        Check(foundUpper != null, "TerminalAgent.Taking must match UUID case-insensitively");
+
+        // 8. Quota false-positive suppression: expired 100% window & unauthenticated/why peer deprioritized
+        long nowSec = 1800000000L;
+        var readings = new List<Dictionary<string, object>> {
+            new Dictionary<string, object> {
+                { "tool", "claude" },
+                { "windows", new object[] { new Dictionary<string, object> { { "name", "five_hour" }, { "used", 100.0 }, { "resets", nowSec + 3600 } } } }
+            },
+            new Dictionary<string, object> {
+                { "tool", "codex" },
+                // Already-expired 100% window (resets in the past): must NOT false-positive block codex!
+                { "windows", new object[] { new Dictionary<string, object> { { "name", "five_hour" }, { "used", 100.0 }, { "resets", nowSec - 60 } } } }
+            },
+            new Dictionary<string, object> {
+                { "tool", "agy" },
+                { "why", "Antigravity CLI 登录后才能读取额度" },
+                { "windows", new object[0] }
+            }
+        };
+        var picked1 = LimitRecovery.PickFailoverTool("claude", new[] { "claude", "agy", "codex" }, readings, nowSec);
+        Check(picked1 != null && picked1.Tool == "codex", "expired 100% window must not block codex, and unauthenticated agy must not beat healthy codex");
+        var readings2 = new List<Dictionary<string, object>> {
+            new Dictionary<string, object> {
+                { "tool", "codex" },
+                { "windows", new object[] { new Dictionary<string, object> { { "name", "five_hour" }, { "used", 25.0 }, { "resets", nowSec + 3600 } } } }
+            },
+            new Dictionary<string, object> {
+                { "tool", "agy" },
+                { "why", "登录失败" },
+                { "windows", new object[0] }
+            }
+        };
+        var picked2 = LimitRecovery.PickFailoverTool("claude", new[] { "claude", "agy", "codex" }, readings2, nowSec);
+        Check(picked2 != null && picked2.Tool == "codex", "logged-in 25% codex must beat unauthenticated agy");
+
+        Console.WriteLine("BackendReliabilityCheck OK (crash_recover_ms=" + swRecover.ElapsedMilliseconds + ", dupes=0, lost=0)");
         return 0;
     }
 }

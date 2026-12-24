@@ -1129,7 +1129,7 @@ public sealed class TerminalAgent {
     void Pass(Chains.Item rule, Dictionary<string, object> prefs) {
         bool ok = false; string note;
         try {
-            var from = sessions.FirstOrDefault(s => s.Tool == rule.FromTool && s.Id == rule.From);
+            var from = sessions.FirstOrDefault(s => s.Tool == rule.FromTool && String.Equals(s.Id, rule.From, StringComparison.OrdinalIgnoreCase));
             var to = Taking(rule.ToTool, rule.To);
             if (from == null) note = "没有找到做完的那段对话";
             else if (to == null) note = "接手的对话没有在电脑上开着";
@@ -1158,7 +1158,7 @@ public sealed class TerminalAgent {
     /// A conversation that something can be said to: one this computer lists that a program has open, or that runs
     /// in one of the phone's own terminals. Null where there is none.
     SessionInfo Taking(string tool, string session) {
-        return sessions.FirstOrDefault(s => s.Tool == tool && s.Id == session && (s.Live || OwnTerminal(tool, session) != null));
+        return sessions.FirstOrDefault(s => s.Tool == tool && String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && (s.Live || OwnTerminal(tool, session) != null));
     }
     /// Says something to a conversation, as the phone would. One that runs in a terminal of the phone's is told
     /// there, the way its page sends a message: the words as pasted text, then Enter. One that a program on this
