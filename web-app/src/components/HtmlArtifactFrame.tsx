@@ -23,9 +23,10 @@ export function extractRenderableHtmlBlock(markdown: string): string | null {
   return code;
 }
 
-function wrapSandboxedHtml(rawHtml: string, token: string): string {
+export function wrapSandboxedHtml(rawHtml: string, token: string): string {
   const csp =
-    "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;";
+    "default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;";
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
   const resizeScript = `<script>
 (function(){
   var report = function(){
@@ -38,9 +39,12 @@ function wrapSandboxedHtml(rawHtml: string, token: string): string {
 })();
 </script>`;
   if (/<html[\s>]/i.test(rawHtml)) {
-    return rawHtml.replace(/<head[^>]*>/i, (m) => `${m}<meta http-equiv="Content-Security-Policy" content="${csp}">`) + resizeScript;
+    const withCsp = /<head[\s>]/i.test(rawHtml)
+      ? rawHtml.replace(/<head[^>]*>/i, (m) => `${m}${cspMeta}`)
+      : rawHtml.replace(/<html[^>]*>/i, (m) => `${m}<head>${cspMeta}</head>`);
+    return withCsp + resizeScript;
   }
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>body{margin:12px;font-family:system-ui,-apple-system,sans-serif;color:#1f2328;background:#fff;}</style></head><body>${rawHtml}${resizeScript}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8">${cspMeta}<style>body{margin:12px;font-family:system-ui,-apple-system,sans-serif;color:#1f2328;background:#fff;}</style></head><body>${rawHtml}${resizeScript}</body></html>`;
 }
 
 /**

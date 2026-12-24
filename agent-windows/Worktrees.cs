@@ -36,7 +36,7 @@ public sealed class Worktrees {
     static GitResult RunGit(string folder, string args, int timeoutMs = 20000, Dictionary<string, string> extraEnv = null, string stdinText = null, bool readOnly = false) {
         try {
             string prefix = readOnly ? ProcessText.HardenedReadOnlyGitPrefix : "";
-            var info = new ProcessStartInfo("git", prefix + "-C \"" + folder + "\" " + args) {
+            var info = new ProcessStartInfo("git", prefix + "-C " + GitReview.QuoteArg(folder) + " " + args) {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 RedirectStandardInput = stdinText != null
@@ -80,20 +80,21 @@ public sealed class Worktrees {
         if (safeKey.Length < 4 || safeKey.Length > 40) safeKey = Guid.NewGuid().ToString("N").Substring(0, 12);
         var top = RunGit(repoDir, "rev-parse --show-toplevel");
         if (top.Code != 0) throw new InvalidOperationException("该项目文件夹不是 Git 仓库，无法创建独立 Worktree");
-        string targetRef = String.IsNullOrWhiteSpace(baseBranch) ? "HEAD" : baseBranch.Trim();
-        var resolved = RunGit(repoDir, "rev-parse \"" + targetRef + "\"");
+        string targetRef = String.IsNullOrWhiteSpace(baseBranch) ? "HEAD" : GitReview.ValidateGitRef(baseBranch, "基线分支或提交名称无效");
+        var resolved = RunGit(repoDir, "rev-parse --verify " + GitReview.QuoteArg(targetRef + "^{commit}"));
         if (resolved.Code != 0 || String.IsNullOrWhiteSpace(resolved.Out)) throw new InvalidOperationException("找不到基线分支或提交：" + targetRef);
         string baseCommit = resolved.Out.Trim();
-        string wantedBranch = String.IsNullOrWhiteSpace(branchName) ? "remote/" + safeKey.Substring(0, Math.Min(12, safeKey.Length)) : branchName.Trim();
+        string wantedBranch = String.IsNullOrWhiteSpace(branchName) ? "remote/" + safeKey.Substring(0, Math.Min(12, safeKey.Length)) : GitReview.ValidateGitRef(branchName, "分支名称无效");
+        if (wantedBranch.IndexOfAny(new[] { '~', '^' }) >= 0) throw new ArgumentException("分支名称无效");
         string sessionsRoot = Path.Combine(rootDir, "sessions");
         Directory.CreateDirectory(sessionsRoot);
         string path = Path.Combine(sessionsRoot, safeKey);
         if (Directory.Exists(path)) SafeRemoveWorktree(repoDir, path);
 
         string branch = wantedBranch;
-        var exists = RunGit(repoDir, "show-ref --verify --quiet \"refs/heads/" + branch + "\"");
+        var exists = RunGit(repoDir, "show-ref --verify --quiet " + GitReview.QuoteArg("refs/heads/" + branch));
         if (exists.Code == 0) branch = wantedBranch + "-" + DateTime.UtcNow.ToString("HHmmss");
-        var added = RunGit(repoDir, "worktree add -b \"" + branch + "\" \"" + path + "\" " + baseCommit, 30000);
+        var added = RunGit(repoDir, "worktree add -b " + GitReview.QuoteArg(branch) + " " + GitReview.QuoteArg(path) + " " + GitReview.QuoteArg(baseCommit), 30000);
         if (added.Code != 0 || !Directory.Exists(path))
             throw new InvalidOperationException("未能创建独立 Worktree：" + (added.Err.Length > 0 ? added.Err : "git worktree add 失败"));
         return new Created { Id = safeKey, Path = path, BaseCommit = baseCommit, Branch = branch };
@@ -105,7 +106,26 @@ public sealed class Worktrees {
         if (!Regex.IsMatch(clean, @"\A[A-Za-z0-9_-]{4,40}\z")) throw new ArgumentException("Worktree 标识无效");
         string full = Path.Combine(rootDir, "sessions", clean);
         if (!Directory.Exists(full)) throw new InvalidOperationException("指定的 Worktree 不存在或已清理");
+        if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) throw new ArgumentException("Worktree 路径无效");
+        if (!String.IsNullOrWhiteSpace(repoDir) && Directory.Exists(repoDir)) {
+            string repoCommon = GitCommonDir(repoDir);
+            string wtCommon = GitCommonDir(full);
+            if (repoCommon.Length > 0 && (wtCommon.Length == 0 || !String.Equals(repoCommon, wtCommon, StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException("指定的 Worktree 不属于当前项目仓库");
+        }
         return full;
+    }
+
+    static string GitCommonDir(string folder) {
+        var res = RunGit(folder, "rev-parse --git-common-dir", 8000, readOnly: true);
+        if (res.Code != 0 || String.IsNullOrWhiteSpace(res.Out)) return "";
+        string raw = res.Out.Trim();
+        try {
+            string abs = Path.IsPathRooted(raw) ? Path.GetFullPath(raw) : Path.GetFullPath(Path.Combine(folder, raw));
+            return TerminalAgent.RealPath(abs);
+        } catch {
+            return Path.IsPathRooted(raw) ? Path.GetFullPath(raw).TrimEnd('\\') : Path.GetFullPath(Path.Combine(folder, raw)).TrimEnd('\\');
+        }
     }
 
     public List<Info> ListWorktrees(string repoDir) {
@@ -276,11 +296,14 @@ public sealed class Worktrees {
         string diffText = (diff.Out ?? "").TrimEnd();
         if (diffText.Length > 0) parts.Add(diffText);
         // Preview untracked text files so the user can compare newly added files too.
+        string realWtRoot = "";
+        try { realWtRoot = TerminalAgent.RealPath(Path.GetFullPath(worktreePath).TrimEnd('\\') + "\\"); } catch { }
         var untracked = RunGit(worktreePath, "ls-files --others --exclude-standard", readOnly: true);
         foreach (string rel in (untracked.Out ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Take(8)) {
             string full = Path.Combine(worktreePath, rel.Replace('/', Path.DirectorySeparatorChar));
             try {
-                if (!File.Exists(full)) continue;
+                if (!File.Exists(full) || (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) continue;
+                if (realWtRoot.Length > 0 && !TerminalAgent.RealPath(full).StartsWith(realWtRoot + "\\", StringComparison.OrdinalIgnoreCase)) continue;
                 byte[] bytes = File.ReadAllBytes(full);
                 if (bytes.Take(4096).Any(b => b == 0)) { parts.Add("+++ " + rel + "（二进制文件，" + bytes.Length + " 字节）"); continue; }
                 string text = ProcessText.DecodeProcessOutput(bytes);

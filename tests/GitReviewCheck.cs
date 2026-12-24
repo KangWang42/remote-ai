@@ -91,7 +91,32 @@ class GitReviewCheck {
         Require(true.Equals(restoreRes["ok"]), "checkpoint restored");
         Require(File.ReadAllText(Path.Combine(repo, "app.txt"), Encoding.UTF8).Contains("line2-edited"), "restored file matches checkpoint");
 
-        Console.WriteLine("GitReviewCheck: status, per-file diff, checkpoints+restore, branches, scripts, commit and worktree lifecycle passed");
+        // 7. Security hardening: reject git ref/flag injection and cross-repo worktree access
+        Action<Action, string> mustReject = (act, label) => {
+            bool threw = false;
+            try { act(); } catch (ArgumentException) { threw = true; }
+            Require(threw, label);
+        };
+        mustReject(() => GitReview.Handle(repo, new Dictionary<string, object> { { "action", "git_file_diff" }, { "path", "app.txt" }, { "scope", "base" }, { "base", "--output=pwned.txt" } }, wts), "reject flag injection in diff baseRef");
+        mustReject(() => GitReview.Handle(repo, new Dictionary<string, object> { { "action", "git_file_diff" }, { "path", "app.txt" }, { "scope", "base" }, { "base", "HEAD\" --ext-diff" } }, wts), "reject quote injection in diff baseRef");
+        mustReject(() => GitReview.Handle(repo, new Dictionary<string, object> { { "action", "git_checkout" }, { "branch", "-b evil" }, { "create", false } }, wts), "reject leading dash in checkout branch");
+        mustReject(() => GitReview.Handle(repo, new Dictionary<string, object> { { "action", "git_checkpoint_restore" }, { "ref", "refs/remote-ai/checkpoints/bad ref" } }, wts), "reject whitespace in checkpoint ref");
+        mustReject(() => wts.CreateSessionWorktree(repo, "sess9999", "--upload-pack=calc", "feat/ok"), "reject flag injection in baseBranch");
+        mustReject(() => wts.CreateSessionWorktree(repo, "sess9999", "HEAD", "feat/ok\" --detach"), "reject quote injection in branchName");
+
+        string repo2 = Path.Combine(root, "repo2");
+        Directory.CreateDirectory(repo2);
+        Git(repo2, "init");
+        Git(repo2, "config user.email test@example.com");
+        Git(repo2, "config user.name Test");
+        File.WriteAllText(Path.Combine(repo2, "b.txt"), "repo2\n", new UTF8Encoding(false));
+        Git(repo2, "add -A");
+        Git(repo2, "commit -m \"init2\"");
+        var wt2 = wts.CreateSessionWorktree(repo2, "repo2wt1", "", "feat/r2");
+        mustReject(() => wts.ResolveSessionWorktreePath(repo, wt2.Id), "reject cross-repo worktree access");
+        wts.SafeRemoveWorktree(repo2, wt2.Path);
+
+        Console.WriteLine("GitReviewCheck: status, per-file diff, checkpoints+restore, branches, scripts, commit, worktree lifecycle and security hardening passed");
         return 0;
     }
 }

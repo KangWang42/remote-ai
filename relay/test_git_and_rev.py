@@ -78,6 +78,22 @@ class RevAndGitRelayTests(unittest.TestCase):
         self.assertTrue(self.relay.overview(now=1024)["device"]["online"])
         self.assertFalse(self.relay.overview(now=1025)["device"]["online"])
 
+    def test_static_within_rejects_escape_and_backslash(self):
+        import os
+        import server
+        web_dir = os.path.join(self.temp.name, "web")
+        os.makedirs(web_dir, exist_ok=True)
+        inside = os.path.join(web_dir, "ok.js")
+        outside = os.path.join(self.temp.name, "secret.js")
+        with open(inside, "w", encoding="utf-8") as f:
+            f.write("console.log(1);")
+        with open(outside, "w", encoding="utf-8") as f:
+            f.write("SECRET")
+        self.assertTrue(server._within(web_dir, inside))
+        self.assertFalse(server._within(web_dir, outside))
+        self.assertFalse(server._within(web_dir, web_dir))
+        self.assertFalse(server._within(web_dir, os.path.join(web_dir, "..", "secret.js")))
+
 
 if __name__ == "__main__":
     unittest.main()

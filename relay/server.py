@@ -74,13 +74,25 @@ def _page(full):
 _LINK = re.compile(r'((?:src|href)="|url\(")([^"?#:]+\.(?:js|css|woff2|png|webp|svg|ico|webmanifest))(")')
 
 
+def _within(root, target):
+    """True when `target` resolves inside `root` after following symlinks and normalizing drive/case."""
+    try:
+        real_root = os.path.realpath(root)
+        real_target = os.path.realpath(target)
+        return os.path.commonpath([real_root, real_target]) == real_root and real_target != real_root
+    except ValueError:
+        return False
+
+
 def _marked(full, root):
     """An HTML page with the marks of its files: its tag, its content, and its content compressed."""
     folder = os.path.dirname(full)
 
     def mark(found):
+        if "\\" in found.group(2):
+            return found.group(0)
         target = os.path.normpath(os.path.join(folder, *found.group(2).split("/")))
-        if not target.startswith(root + os.sep) or not os.path.isfile(target):
+        if not _within(root, target) or not os.path.isfile(target):
             return found.group(0)
         return "%s%s?v=%s%s" % (found.group(1), found.group(2), _page(target)[1][:12], found.group(3))
 
@@ -409,12 +421,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _static(self, path, mark=""):
         root = self.server.web
+        if "\\" in path:
+            return self._json(404, {"error": "not found"})
         name = "index.html" if path in ("", "/") else path.lstrip("/")
         if name.endswith("/"):
             name += "index.html"
         full = os.path.normpath(os.path.join(root, *name.split("/")))
         kind = TYPES.get(os.path.splitext(full)[1].lower())
-        if not full.startswith(root + os.sep) or kind is None or not os.path.isfile(full):
+        if not _within(root, full) or kind is None or not os.path.isfile(full):
             return self._json(404, {"error": "not found"})
         _, tag, data, packed = _page(full)
         if full.lower().endswith(".html"):
@@ -697,7 +711,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "token": token}, {"Set-Cookie": cookie})
         if path == "/api/logout":
             space.sessions.remove(self._token())
-            return self._json(200, {"ok": True}, {"Set-Cookie": "rcli=; Path=%s; Max-Age=0; HttpOnly; SameSite=Strict" % (space.prefix or "/")})
+            return self._json(200, {"ok": True}, {"Set-Cookie": "rcli=; Path=%s; Max-Age=0; HttpOnly; SameSite=Strict%s" % (space.prefix or "/", "; Secure" if self._secure() else "")})
         if not self._authed():
             return self._json(401, {"error": "auth"})
         if path == "/api/ticket":

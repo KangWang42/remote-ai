@@ -37,7 +37,7 @@ public static class GitReview {
     static RunOut RunOnce(string folder, string args, int timeoutMs, string stdinText, bool readOnly) {
         try {
             string prefix = readOnly ? ProcessText.HardenedReadOnlyGitPrefix : "";
-            var info = new ProcessStartInfo("git", prefix + "-C \"" + folder + "\" " + args) {
+            var info = new ProcessStartInfo("git", prefix + "-C " + QuoteArg(folder) + " " + args) {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 RedirectStandardInput = stdinText != null
@@ -75,8 +75,51 @@ public static class GitReview {
         object v; return d != null && d.TryGetValue(key, out v) && v != null ? Convert.ToString(v) : "";
     }
 
-    static string QuoteArg(string value) {
-        return "\"" + (value ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+    static readonly Regex SafeGitRef = new Regex(@"\A[A-Za-z0-9][A-Za-z0-9._/@~^-]{0,199}\z", RegexOptions.Compiled);
+
+    internal static string ValidateGitRef(string value, string errorMessage) {
+        string clean = (value ?? "").Trim();
+        if (clean.Length == 0 || clean.StartsWith("-", StringComparison.Ordinal) || clean.Contains("..")
+            || clean.Contains("@{") || clean.EndsWith("/", StringComparison.Ordinal) || clean.EndsWith(".", StringComparison.Ordinal)
+            || clean.EndsWith(".lock", StringComparison.OrdinalIgnoreCase) || !SafeGitRef.IsMatch(clean))
+            throw new ArgumentException(errorMessage);
+        return clean;
+    }
+
+    static bool IsSafeRepoFile(string targetDir, string fullPath) {
+        try {
+            if (!File.Exists(fullPath)) return false;
+            if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0) return false;
+            string realRoot = TerminalAgent.RealPath(Path.GetFullPath(targetDir).TrimEnd('\\') + "\\");
+            string realFile = TerminalAgent.RealPath(fullPath);
+            return realFile.StartsWith(realRoot + "\\", StringComparison.OrdinalIgnoreCase);
+        } catch {
+            return false;
+        }
+    }
+
+    /// Quotes one argument for Windows CreateProcess / CommandLineToArgvW rules.
+    internal static string QuoteArg(string value) {
+        string s = value ?? "";
+        if (s.IndexOfAny(new[] { '\0', '\r', '\n' }) >= 0) throw new ArgumentException("参数包含非法控制字符");
+        var sb = new StringBuilder(s.Length + 4);
+        sb.Append('"');
+        int backslashes = 0;
+        foreach (char c in s) {
+            if (c == '\\') {
+                backslashes++;
+            } else if (c == '"') {
+                sb.Append('\\', backslashes * 2 + 1);
+                sb.Append('"');
+                backslashes = 0;
+            } else {
+                if (backslashes > 0) { sb.Append('\\', backslashes); backslashes = 0; }
+                sb.Append(c);
+            }
+        }
+        if (backslashes > 0) sb.Append('\\', backslashes * 2);
+        sb.Append('"');
+        return sb.ToString();
     }
 
     public static Dictionary<string, object> Handle(string repoDir, Dictionary<string, object> op, Worktrees worktrees, Func<string, bool, CheckpointSafety.Verdict> restoreGuard = null) {
@@ -193,13 +236,15 @@ public static class GitReview {
             } else if (untracked) {
                 string full = Path.Combine(targetDir, path.Replace('/', Path.DirectorySeparatorChar));
                 try {
-                    var fi = new FileInfo(full);
-                    if (fi.Exists && fi.Length <= MaxUntrackedBytes) {
-                        byte[] bytes = File.ReadAllBytes(full);
-                        binary = bytes.Take(4096).Any(b => b == 0);
-                        if (!binary) add = ProcessText.DecodeProcessOutput(bytes).Split('\n').Length;
-                    } else if (fi.Exists) {
-                        binary = true;
+                    if (IsSafeRepoFile(targetDir, full)) {
+                        var fi = new FileInfo(full);
+                        if (fi.Exists && fi.Length <= MaxUntrackedBytes) {
+                            byte[] bytes = File.ReadAllBytes(full);
+                            binary = bytes.Take(4096).Any(b => b == 0);
+                            if (!binary) add = ProcessText.DecodeProcessOutput(bytes).Split('\n').Length;
+                        } else if (fi.Exists) {
+                            binary = true;
+                        }
                     }
                 } catch { }
             }
@@ -238,7 +283,7 @@ public static class GitReview {
                 ? "diff --no-ext-diff --no-color " + QuoteArg(turnRef) + " -- " + QuoteArg(norm)
                 : "diff --no-ext-diff --no-color HEAD -- " + QuoteArg(norm);
         }
-        else if (scope == "base" && !String.IsNullOrWhiteSpace(baseRef)) diffCmd = "diff --no-ext-diff --no-color " + QuoteArg(baseRef.Trim()) + " -- " + QuoteArg(norm);
+        else if (scope == "base" && !String.IsNullOrWhiteSpace(baseRef)) diffCmd = "diff --no-ext-diff --no-color " + QuoteArg(ValidateGitRef(baseRef, "对比基线引用无效")) + " -- " + QuoteArg(norm);
         else diffCmd = "diff --no-ext-diff --no-color HEAD -- " + QuoteArg(norm);
 
         var res = Exec(targetDir, diffCmd, 15000, readOnly: true);
@@ -247,7 +292,7 @@ public static class GitReview {
         bool truncated = false;
 
         // Synthesize a standard unified diff for untracked files so the Diff viewer renders them uniformly.
-        if (text.Length == 0 && File.Exists(full)) {
+        if (text.Length == 0 && IsSafeRepoFile(targetDir, full)) {
             var tracked = Exec(targetDir, "ls-files --error-unmatch -- " + QuoteArg(norm), 8000, readOnly: true);
             if (tracked.Code != 0) {
                 var fi = new FileInfo(full);
@@ -369,13 +414,13 @@ public static class GitReview {
     }
 
     public static Dictionary<string, object> Checkout(string targetDir, string branch, bool create) {
-        if (String.IsNullOrWhiteSpace(branch) || branch.StartsWith("-", StringComparison.Ordinal) || branch.Contains(".."))
-            throw new ArgumentException("分支名称无效");
-        string args = create ? "checkout -b " + QuoteArg(branch.Trim()) : "checkout " + QuoteArg(branch.Trim());
+        string clean = ValidateGitRef(branch, "分支名称无效");
+        if (clean.IndexOfAny(new[] { '~', '^' }) >= 0) throw new ArgumentException("分支名称无效");
+        string args = create ? "checkout -b " + QuoteArg(clean) : "checkout " + QuoteArg(clean);
         var res = Exec(targetDir, args, 20000, retryLock: true);
         if (res.Code != 0) throw new InvalidOperationException("切换分支失败：" + (res.Err.Length > 0 ? res.Err : res.Out));
         var cur = Exec(targetDir, "rev-parse --abbrev-ref HEAD", 8000, readOnly: true);
-        return new Dictionary<string, object> { { "ok", true }, { "branch", cur.Code == 0 ? cur.Out.Trim() : branch.Trim() } };
+        return new Dictionary<string, object> { { "ok", true }, { "branch", cur.Code == 0 ? cur.Out.Trim() : clean } };
     }
 
     public static Dictionary<string, object> ListCheckpoints(string targetDir) {
@@ -397,11 +442,12 @@ public static class GitReview {
     }
 
     public static Dictionary<string, object> RestoreCheckpoint(string targetDir, string checkpointRef) {
-        if (String.IsNullOrWhiteSpace(checkpointRef) || !checkpointRef.StartsWith("refs/remote-ai/checkpoints/", StringComparison.Ordinal) || checkpointRef.Contains(".."))
+        string clean = ValidateGitRef(checkpointRef, "快照引用无效");
+        if (!clean.StartsWith("refs/remote-ai/checkpoints/", StringComparison.Ordinal))
             throw new ArgumentException("快照引用无效");
-        var res = Exec(targetDir, "checkout " + QuoteArg(checkpointRef) + " -- .", 20000, retryLock: true);
+        var res = Exec(targetDir, "checkout " + QuoteArg(clean) + " -- .", 20000, retryLock: true);
         if (res.Code != 0) throw new InvalidOperationException("恢复快照失败：" + (res.Err.Length > 0 ? res.Err : res.Out));
-        return new Dictionary<string, object> { { "ok", true }, { "ref", checkpointRef } };
+        return new Dictionary<string, object> { { "ok", true }, { "ref", clean } };
     }
 
     /// Reads runnable project scripts from package.json, Makefile, pyproject.toml or Cargo.toml (read-only).
