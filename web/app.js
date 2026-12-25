@@ -1224,22 +1224,47 @@
     });
     const out = [];
     const terminalIds = new Set((data.terminals || []).map(t => t.id));
-    (data.terminals || []).forEach(t => {
+    const seenLogical = new Set();
+    const logicalOf = (tool, session, threadId, fallbackId) => {
+      if (threadId) return String(threadId).toLowerCase();
+      if (session) return String(tool || '') + ':' + String(session).toLowerCase();
+      return fallbackId ? 't:' + fallbackId : '';
+    };
+    const orderedTerms = (data.terminals || []).slice().sort((a, b) => Number(running(b)) - Number(running(a)) || (b.created || 0) - (a.created || 0));
+    orderedTerms.forEach(t => {
       const s = t.session ? saved[t.tool + ':' + t.session] || null : null;
       const belongs = (t.team && teamIds.has(t.team)) || (s && s.team && teamIds.has(s.team));
       if (belongs) return;
       // a task another conversation gave out is found in that conversation's card, unless it waits for the user
       if (t.parent && terminalIds.has(t.parent) && phaseOf(t) !== 'confirm') return;
+      const threadId = t.thread_id || (s && s.thread_id) || '';
+      const lkey = logicalOf(t.tool, t.session, threadId, t.id);
+      const skey = t.session ? (t.tool + ':' + String(t.session).toLowerCase()) : '';
+      // Keep only the active/newest terminal for the same logical conversation (model switch / AI handover).
+      if ((lkey && seenLogical.has(lkey)) || (skey && seenLogical.has(skey))) return;
       const phase = phaseOf(t), live = running(t), tool = isAgyShell(t) ? 'agy' : t.tool;
+      const chain = (Array.isArray(t.chain) && t.chain.length ? t.chain : (s && Array.isArray(s.chain) ? s.chain : []));
+      const twice = !live && !!s;
+      if (!twice) {
+        if (lkey) seenLogical.add(lkey);
+        if (skey) seenLogical.add(skey);
+      }
       // an ended terminal whose conversation is listed is found there, to be gone on with: it is not listed twice
       out.push({ t, s, tool, title: t.title, place: t.dir || base(t.folder), project: t.dir, apart: !t.dir, live, phase, rank: PHASE[phase][1], at: t.phase_at || t.created,
-        source: t.form === 'chat' ? 'app' : 'term', pinned: !!(s && s.pinned), hidden: false, state: live ? 'active' : 'ended', twice: !live && !!s && !s.terminal });
+        source: t.form === 'chat' ? 'app' : 'term', pinned: !!(s && s.pinned), hidden: false, state: live ? 'active' : 'ended',
+        threadId, chain, twice });
     });
     sessions.filter(s => !s.terminal).forEach(s => {
       if (s.team && teamIds.has(s.team)) return;
+      const lkey = logicalOf(s.tool, s.id, s.thread_id, '');
+      const skey = s.tool + ':' + String(s.id || '').toLowerCase();
+      if ((lkey && seenLogical.has(lkey)) || seenLogical.has(skey)) return;
+      if (lkey) seenLogical.add(lkey);
+      seenLogical.add(skey);
       const phase = !s.live || s.now === false ? '' : reachPhase(s) || (sessionHost(s) === 'cli' ? (s.status === 'busy' ? 'busy' : s.status === 'confirm' ? 'confirm' : s.status === 'waiting' ? 'waiting' : 'idle') : '');
       out.push({ s, tool: s.tool, title: s.title, place: s.dir || base(s.folder), project: s.dir, apart: !s.dir, live: !!s.live, phase, rank: phase ? PHASE[phase][1] : 6, at: s.updated,
-        source: sourceOf(s), pinned: !!s.pinned, hidden: !!s.hidden && !s.live, state: sessionActivity(s) });
+        source: sourceOf(s), pinned: !!s.pinned, hidden: !!s.hidden && !s.live, state: sessionActivity(s),
+        threadId: s.thread_id || '', chain: Array.isArray(s.chain) ? s.chain : [] });
     });
     teamCards.forEach(c => {
       const rosterTools = Array.isArray(c.roster) ? c.roster.filter(r => r && r.tool).map(r => r.tool) : [];
@@ -1306,7 +1331,7 @@
   const passTasks = x => pass(x) && (!filter.follow || !!x.organize?.follow_up);
   const taskWords = () => $('query').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matchesTask = (x, asked) => asked.every(word => wordsOf(x).includes(word));
-  const listKey = x => x.team ? 'team:' + x.team.id : (x.s ? 'session:' + x.s.tool + ':' + x.s.id : 'terminal:' + x.t.id);
+  const listKey = x => x.team ? 'team:' + x.team.id : (x.threadId ? 'thread:' + x.threadId : (x.s ? 'session:' + x.s.tool + ':' + x.s.id : 'terminal:' + x.t.id));
   const storedPosition = key => 'rcli-list:' + location.pathname + ':' + key;
   function saveListPosition() {
     const key = history.state?.listKey || newId();
@@ -1494,8 +1519,23 @@
   function pill(kind, text) { return el('span', { className: 'pill ' + kind, textContent: text }); }
   const named = x => el('b', null, x.pinned ? el('i', { className: 'pin', html: ICON.pin }) : '', x.title);
   // where it is: its project, or the folder a conversation is open in when that is no project
+  const SHORT_AI = { claude: 'Claude', codex: 'Codex', agy: 'Agy', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro', copilot: 'Copilot', pi: 'Pi', omp: 'OMP' };
+  function chainLabel(chain) {
+    if (!Array.isArray(chain) || chain.length < 2) return '';
+    const steps = [];
+    for (const item of chain) {
+      if (!item || !item.tool) continue;
+      const base = SHORT_AI[item.tool] || item.tool;
+      const text = item.model ? base + '(' + item.model + ')' : base;
+      if (steps[steps.length - 1] !== text) steps.push(text);
+    }
+    if (steps.length < 2) return '';
+    return steps.length <= 3 ? steps.join(' → ') : steps[0] + ' → … → ' + steps[steps.length - 1];
+  }
   function placed(meta, x) {
     if (x.organize?.follow_up) meta.append(pill('waiting', '待跟进'));
+    const chainText = chainLabel(x.chain);
+    if (chainText) meta.append(el('span', { className: 'chip', textContent: chainText, title: '同对话切换链：' + chainText }));
     if (!x.place) return;
     meta.append(el('span', { className: 'chip' + (x.apart ? ' apart' : ''), textContent: x.place, title: x.place, ariaLabel: (x.apart ? '文件夹：' : '项目：') + x.place }));
     if (x.apart) meta.append(el('span', { textContent: '未加入项目' }));

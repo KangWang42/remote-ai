@@ -105,6 +105,26 @@ static class HandoversCheck {
         Require(!Handovers.IsHandoverMessage(standalone), "IsHandoverMessage false for standalone handoff");
         Require(Handovers.StripAsk(standalone) == standalone, "StripAsk keeps standalone handoff");
 
+        // Canonical ThreadId, per-turn model markers, SupersededKeys, and legacy transcript recovery
+        string mFile = Path.Combine(dir, "model-handovers.json");
+        var hm = new Handovers(mFile);
+        hm.Add("codex", "B1", "claude", "A1", "主任务", "gpt-5.4");
+        hm.Add("agy", "C1", "codex", "B1", "ignore", "gemini-4-neon");
+        Require(hm.ThreadId("claude", "A1") == "claude:a1", "root thread id");
+        Require(hm.ThreadId("codex", "B1") == "claude:a1", "codex inherits root thread id");
+        Require(hm.ThreadId("agy", "C1") == "claude:a1", "agy inherits root thread id");
+        var mTurns = hm.TurnsOf("agy", "C1");
+        Require(mTurns.Count == 3 && mTurns[1].Model == "gpt-5.4" && mTurns[2].Model == "gemini-4-neon", "model markers kept per turn");
+        var sup = hm.SupersededKeys();
+        Require(sup.Contains("claude:a1") && sup.Contains("codex:b1") && !sup.Contains("agy:c1"), "SupersededKeys lists only non-latest turns");
+        var hmReload = new Handovers(mFile);
+        Require(hmReload.ThreadId("agy", "c1") == "claude:a1" && hmReload.TurnsOf("agy", "c1")[1].Model == "gpt-5.4", "thread id & models survive reload");
+
+        string legacyBrief = "【对话交接】下面是我在另一段对话里的进展（Claude Code，“结算页修复”，项目 shop），请接着处理。\n原对话 ID：11111111-2222-3333-4444-555555555555\n\n我最初的要求：\n修金额\n\n【现在的要求】\n继续";
+        string pTool, pId, pTitle;
+        Require(Handovers.ParseHandoverSource(legacyBrief, out pTool, out pId, out pTitle), "ParseHandoverSource matches Brief format");
+        Require(pTool == "claude" && pId == "11111111-2222-3333-4444-555555555555" && pTitle == "结算页修复", "ParseHandoverSource extracts tool, id, title");
+
         // Cap at Handovers.Most
         for (int i = 0; i < Handovers.Most + 10; i++) h2.Add("codex", "s" + i, "claude", "f" + i, "t" + i);
         var h3 = new Handovers(file);

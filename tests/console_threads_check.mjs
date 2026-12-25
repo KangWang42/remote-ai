@@ -340,4 +340,42 @@ const device = {
   assert.equal(model.search('output').length, 1);
 }
 
-console.log('console_threads_check: all 9 suites passed');
+// Logical thread deduplication across AI/model switches & legacy split records:
+// closed Claude terminal + stale Claude session + active Codex terminal sharing thread_id merge into ONE thread.
+{
+  const sidA = '11111111-2222-4333-8444-aaaaaaaaaaaa';
+  const sidB = '22222222-3333-4444-8555-bbbbbbbbbbbb';
+  const tid = `claude:${sidA}`;
+  const chain = [{ tool: 'claude', model: 'opus' }, { tool: 'codex', model: 'gpt-5.4' }];
+  const oldClosed = {
+    id: 'a'.repeat(32), tool: 'claude', dir: 'alpha', folder: 'D:/alpha',
+    title: '优化 Remote AI', state: 'closed', phase: 'ended', form: 'chat',
+    session: sidA, thread_id: tid, created: NOW - 60000, phase_at: NOW - 30000, seq: 5,
+  };
+  const activeCodex = {
+    id: 'b'.repeat(32), tool: 'codex', dir: 'alpha', folder: 'D:/alpha',
+    title: '优化 Remote AI', state: 'running', phase: 'busy', status: 'busy', form: 'chat',
+    session: sidB, model: 'gpt-5.4', thread_id: tid, chain, created: NOW - 10000, phase_at: NOW, seq: 9,
+  };
+  const legacyClaudeRecord = {
+    id: sidA, tool: 'claude', dir: 'alpha', folder: 'D:/alpha',
+    title: '优化 Remote AI', updated: NOW - 30000, live: false, pinned: true, thread_id: tid,
+  };
+  const activeCodexRecord = {
+    id: sidB, tool: 'codex', dir: 'alpha', folder: 'D:/alpha',
+    title: '优化 Remote AI', updated: NOW, live: true, status: 'busy', thread_id: tid, chain,
+  };
+  const model = buildThreads(device, [oldClosed, activeCodex], [legacyClaudeRecord, activeCodexRecord], {}, {}, NOW);
+  assert.equal(model.all.length, 1, 'split segments must merge into exactly one logical thread');
+  const only = model.all[0];
+  assert.equal(only.key, tid);
+  assert.equal(only.tool, 'codex');
+  assert.equal(only.session, sidB);
+  assert.equal(only.busy, true);
+  assert.equal(only.pinned, true, 'root pin flag preserved across merge');
+  assert.equal(only.chain.length, 2);
+  assert.equal(model.byTerminal.get(oldClosed.id), only);
+  assert.equal(model.byTerminal.get(activeCodex.id), only);
+}
+
+console.log('console_threads_check: all 10 suites passed');

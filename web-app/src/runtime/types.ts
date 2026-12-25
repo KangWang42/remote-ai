@@ -139,6 +139,10 @@ export interface TerminalEntry {
   team?: string;
   worktree?: string;
   branch?: string;
+  /** Canonical logical conversation id shared across in-place AI/model switches. */
+  thread_id?: string;
+  /** Ordered AI/model transitions in this logical conversation when switched in-place. */
+  chain?: Array<{ tool: string; model?: string }>;
   /** A task another conversation gave out: that conversation's terminal, and the task's id. */
   parent?: string;
   task?: string;
@@ -174,6 +178,10 @@ export interface SessionEntry {
   ask?: SessionAsk | null;
   last?: string;
   team?: string;
+  /** Canonical logical conversation id shared across in-place AI/model switches. */
+  thread_id?: string;
+  /** Ordered AI/model transitions in this logical conversation when switched in-place. */
+  chain?: Array<{ tool: string; model?: string }>;
   transport?: string;
   turn?: string;
   ways?: Record<string, string> | null;

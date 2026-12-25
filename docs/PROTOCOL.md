@@ -948,11 +948,27 @@ handover timeline in chronological order separated by `{role: "switch", tool, te
 row for the new tool (`more: true` if the earliest visit was truncated), and sends a delta summary covering only
 the intermediate turns since `tool` paused (`ResumeBrief` / `resume_handover`) when resuming an earlier participant—or
 `Brief(source)` when joining fresh—followed by `"\n\n【现在的要求】\n" + text` (clients display only the owner's text after
-`【现在的要求】`). `<data>/handovers.json` stores `{threads: [{title, turns: [{tool, session}, ...]}]}` (up to 500
+`【现在的要求】`). `<data>/handovers.json` stores `{threads: [{title, turns: [{tool, session, model?}, ...]}]}` (up to 500
 threads and 50 turns per thread, automatically migrating v1 `links` entries on load). Reading or recalling a thread
 with repeated sessions splits transcripts at `【对话交接】...【现在的要求】\n` markers (`SplitVisits`) to preserve
-chronological order across all switches; session listings hide superseded turns (`GoneOn`, any turn before the active
-tail) and title the active session with the first turn's title.
+chronological order across all switches and includes optional `model` markers on `{role: "switch", tool, model?, text}` rows.
+Session listings hide superseded turns (`GoneOn`, any turn before the active tail, plus any active pending `HandedFrom`
+source before the new tool emits its session ID) and title the active session with the first turn's title.
+
+To keep one logical conversation represented as a single list item across model switches (`reopen`) and cross-AI switches
+(`handover`) in both the relay and all viewers:
+- Agents attach optional `thread_id` (canonical lowercase root `<tool>:<session>` of a handover chain) and `chain`
+  (ordered `[{tool, model?}]` transitions, up to 16 entries) to both `terminals[]` and `sessions[]`, and report
+  `info.superseded` (up to 400 lowercase `<tool>:<session>` keys of superseded/handing-over source turns).
+- When `start` with `reopen` is acknowledged without error, the relay immediately removes the superseded `reopen`
+  terminal from `threads` (whether empty or saved), and `_single()` deduplicates closed terminals by both
+  `(tool, session)` (case-insensitive) and `thread_id`. On `agent()` reports, the relay also prunes closed terminals
+  matching `info.superseded` so historical split entries self-heal cleanly.
+- On workspace scans, the Windows agent non-destructively recovers legacy unlinked split conversations whose transcript
+  opening user message contains `【对话交接】...原对话 ID：<id>`, merging them oldest-to-newest into `handovers.json`
+  without modifying or deleting any transcript files. Viewers (`web/app.js`, `web-app/src/runtime/threads.ts`) key and
+  deduplicate rows by canonical `thread_id` (falling back to `<tool>:<session>`), retaining the active/latest segment's
+  status and displaying compact AI/model transition markers.
 
 Client delivery presentation distinguishes queueing/retry, acceptance, rejection, and unknown outcome.
 An HTTP 5xx or a lost response may retry the existing operation ID and unchanged payload; it is not a

@@ -368,18 +368,77 @@ def _trim(term):
     return drop > 0
 
 
+_THREAD_ID_RE = re.compile(r"^[a-z0-9_-]{1,20}:[a-zA-Z0-9._:-]{4,128}$")
+
+
+def _thread_id(value):
+    if not isinstance(value, str):
+        return ""
+    clean = value.strip()
+    if len(clean) > 160 or not _THREAD_ID_RE.fullmatch(clean):
+        return ""
+    tool, _, sid = clean.partition(":")
+    return tool.lower() + ":" + sid.lower()
+
+
+def _chain(items):
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items[:16]:
+        if not isinstance(item, dict):
+            continue
+        tool = item.get("tool")
+        if not isinstance(tool, str) or tool not in LABELS:
+            continue
+        row = {"tool": tool}
+        model = item.get("model")
+        if isinstance(model, str) and model.strip() and _model.fullmatch(model.strip()):
+            row["model"] = model.strip()
+        out.append(row)
+    return out
+
+
+def _superseded_set(items):
+    out = set()
+    if not isinstance(items, list):
+        return out
+    for raw in items[:400]:
+        tid = _thread_id(raw)
+        if tid:
+            tool, _, sid = tid.partition(":")
+            out.add((tool, sid))
+    return out
+
+
 def _single(state):
     """A conversation is listed once among the terminals. A terminal that runs it replaces the ended ones that
-    showed it before; of several ended ones the last that printed anything stays. Returns whether any went."""
+    showed it before (both same-tool session and cross-AI handover `thread_id`); of several ended ones the last
+    that printed anything stays. Returns whether any went."""
     best = {}
     for term in state["threads"].values():
-        if term.get("session") and term["state"] != "starting":
-            rank = (term["state"] == "running", term.get("seq", 0) > 0, term["created"])
-            key = (term["tool"], term["session"])
+        if term["state"] == "starting":
+            continue
+        rank = (term["state"] == "running", term.get("seq", 0) > 0, term["created"])
+        keys = []
+        if term.get("session"):
+            keys.append(("s", term["tool"], term["session"].lower()))
+        if term.get("thread_id"):
+            keys.append(("t", term["thread_id"].lower()))
+        for key in keys:
             if key not in best or rank > best[key][0]:
                 best[key] = (rank, term["id"])
-    gone = [term["id"] for term in state["threads"].values()
-            if term.get("session") and term["state"] == "closed" and best[(term["tool"], term["session"])][1] != term["id"]]
+    gone = []
+    for term in state["threads"].values():
+        if term["state"] != "closed":
+            continue
+        keys = []
+        if term.get("session"):
+            keys.append(("s", term["tool"], term["session"].lower()))
+        if term.get("thread_id"):
+            keys.append(("t", term["thread_id"].lower()))
+        if any(key in best and best[key][1] != term["id"] for key in keys):
+            gone.append(term["id"])
     for key in gone:
         del state["threads"][key]
     return bool(gone)
@@ -1075,6 +1134,12 @@ class Relay:
         term = {"id": key, "tool": tool, "dir": folder, "folder": apart, "title": item["title"].strip() if named else self._device.get("shell") or LABELS[tool] if tool == "shell" else LABELS[tool],
                 "session": session, "status": "", "created": created, "state": item["state"], "error": "", "seq": 0, "output": [], "size": 0, "cols": 80, "rows": 24,
                 "instance": instance, "previous": "", "history": False, "touched": True}
+        tid_val = _thread_id(item.get("thread_id"))
+        if tid_val:
+            term["thread_id"] = tid_val
+        chain_val = _chain(item.get("chain"))
+        if chain_val:
+            term["chain"] = chain_val
         if named:
             term["renamed"] = True
         if item.get("form") == "chat":
@@ -1558,8 +1623,16 @@ class Relay:
                     term.update(title=source["title"], renamed=True)
                 elif handed_src and handed_src.get("renamed"):
                     term.update(title=handed_src["title"], renamed=True)
+                if source:
+                    if source.get("thread_id"):
+                        term["thread_id"] = source["thread_id"]
+                    if source.get("chain"):
+                        term["chain"] = copy.deepcopy(source["chain"])
                 if handed:
                     term["handed_from"] = [handed["tool"], handed["id"].lower()]
+                    term["thread_id"] = handed.get("thread_id") or f"{handed['tool']}:{handed['id'].lower()}"
+                    if handed.get("chain"):
+                        term["chain"] = copy.deepcopy(handed["chain"])
                 state["threads"][terminal] = term
                 _room(state)
             else:
@@ -2446,6 +2519,12 @@ class Relay:
                         "takeover_reason": str(s.get("takeover_reason") or "")[:200],
                         "team": _team(s.get("team")),
                     }
+                    tid_val = _thread_id(s.get("thread_id"))
+                    if tid_val:
+                        entry["thread_id"] = tid_val
+                    chain_val = _chain(s.get("chain"))
+                    if chain_val:
+                        entry["chain"] = chain_val
                     org = s.get("organize")
                     if isinstance(org, dict):
                         entry["organize"] = _organize(org)
@@ -2521,15 +2600,21 @@ class Relay:
                         term.update(state="closed", error=op["error"])
                         _trim(term)
                         dirty = True
-                    elif term and op["payload"]["action"] == "start" and "reopen" in op["payload"] and op.get("result", {}).get("replaced_empty") is True:
-                        state["threads"].pop(op["payload"]["reopen"], None)
-                        term["session"] = ""
-                        dirty = list_dirty = True
+                    elif term and op["payload"]["action"] == "start" and not op["error"] and "reopen" in op["payload"]:
+                        old_reopen = op["payload"]["reopen"]
+                        if old_reopen != op["terminal"] and state["threads"].pop(old_reopen, None) is not None:
+                            dirty = list_dirty = True
+                        if op.get("result", {}).get("replaced_empty") is True:
+                            term["session"] = ""
+                            dirty = list_dirty = True
                     elif term and op["payload"]["action"] == "start" and not op["error"] and "from" in op["payload"]:
                         from_tool, from_id = op["payload"].get("from_tool"), str(op["payload"].get("from") or "").lower()
+                        new_tid = term.get("thread_id") or ""
                         for old_id in [tid for tid, old in state["threads"].items()
-                                       if tid != op["terminal"] and old.get("tool") == from_tool
-                                       and (old.get("session") or "").lower() == from_id]:
+                                       if tid != op["terminal"] and (
+                                           (old.get("tool") == from_tool and (old.get("session") or "").lower() == from_id)
+                                           or (new_tid and old.get("thread_id") == new_tid)
+                                       )]:
                             state["threads"].pop(old_id, None)
                             dirty = True
                             list_dirty = True
@@ -2546,6 +2631,12 @@ class Relay:
             # Closed terminals awaiting their last output must not displace running ones in a report.
             superseded = {tuple(t["handed_from"]) for t in state["threads"].values()
                           if isinstance(t.get("handed_from"), list) and len(t["handed_from"]) == 2}
+            superseded |= _superseded_set(info.get("superseded"))
+            if superseded:
+                for old_id in [tid for tid, old in state["threads"].items()
+                               if old["state"] == "closed" and (old.get("tool"), (old.get("session") or "").lower()) in superseded]:
+                    state["threads"].pop(old_id, None)
+                    dirty = list_dirty = True
             listings = [item for item in (reported or [])[:200] if isinstance(item, dict)]
             listings.sort(key=lambda item: item.get("state") != "running")
             for item in listings[:MAX_TERMINALS + MAX_HISTORY]:
@@ -2595,6 +2686,19 @@ class Relay:
                     if team != term.get("team", ""):
                         term["team"] = team
                         dirty = True
+                    if "thread_id" in item:
+                        tid_val = _thread_id(item.get("thread_id"))
+                        if tid_val and tid_val != term.get("thread_id", ""):
+                            term["thread_id"] = tid_val
+                            dirty = list_dirty = True
+                    if "chain" in item:
+                        chain_val = _chain(item.get("chain"))
+                        if chain_val != term.get("chain", []):
+                            if chain_val:
+                                term["chain"] = chain_val
+                            else:
+                                term.pop("chain", None)
+                            dirty = list_dirty = True
                     for k, check in (("model", lambda v: isinstance(v, str) and (not v or bool(_model.fullmatch(v)))),
                                      ("effort", lambda v: isinstance(v, str) and (not v or bool(_effort.fullmatch(v.lower())))),
                                      ("mode", lambda v: v in ("", "full", "edit", "read")),

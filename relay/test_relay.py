@@ -352,6 +352,54 @@ class TerminalRelayTests(unittest.TestCase):
         self.assertNotIn(started, by_id)
         self.assertEqual((by_id[back_term]["tool"], by_id[back_term]["session"]), ("claude", sid))
 
+    def test_reopen_model_switch_and_superseded_deduplicate_to_one_terminal(self):
+        sid_claude = "11111111-2222-3333-4444-555555555555"
+        sid_codex = "66666666-7777-8888-9999-000000000000"
+        self.info["features"] = ["chat", "reopen", "chat-model", "handover"]
+        self.relay.agent({"info": self.info}, now=1001)
+        # 1. Start a non-empty saved Claude chat, then switch model via reopen -> old terminal must disappear (no orphan 'closed' row)
+        start = {"action": "start", "id": "a" * 32, "tool": "claude", "dir": "demo", "form": "chat", "text": "优化性能"}
+        t1 = self.relay.command(start, now=1002)["terminal"]
+        self.relay.agent({"info": self.info, "acks": [{"id": start["id"]}],
+                          "terminals": [{"id": t1, "state": "running", "form": "chat", "status": "idle", "session": sid_claude, "model": "sonnet"}]}, now=1003)
+        tune = {"action": "start", "id": "b" * 32, "tool": "claude", "dir": "demo", "form": "chat", "reopen": t1, "model": "opus", "effort": "high"}
+        t2 = self.relay.command(tune, now=1004)["terminal"]
+        self.relay.agent({"info": self.info, "acks": [{"id": tune["id"]}],
+                          "terminals": [{"id": t2, "state": "running", "form": "chat", "status": "idle", "session": sid_claude, "model": "opus", "effort": "high"}]}, now=1005)
+        terms = self.relay.overview(now=1005)["terminals"]
+        self.assertEqual([(t["id"], t["session"], t["model"]) for t in terms], [(t2, sid_claude, "opus")])
+
+        # 2. Cross-AI handover Claude -> Codex keeps canonical thread_id and prunes legacy closed Claude terminal via info.superseded + _single()
+        stale_closed = "e" * 32
+        self.relay.agent({"info": self.info, "terminals": [
+            {"id": t2, "state": "running", "form": "chat", "status": "idle", "session": sid_claude, "model": "opus"},
+            {"id": stale_closed, "state": "closed", "tool": "claude", "dir": "demo", "form": "chat", "created": 999000, "session": sid_claude, "title": "旧段"},
+        ], "sessions": [{"id": sid_claude, "tool": "claude", "dir": "demo", "title": "优化性能", "updated": 1005, "live": True}]}, now=1006)
+        hand = {"action": "start", "id": "c" * 32, "tool": "codex", "dir": "demo", "form": "chat",
+                "from_tool": "claude", "from": sid_claude, "text": "切到 Codex 接着查", "model": "gpt-5.4"}
+        t3 = self.relay.command(hand, now=1007)["terminal"]
+        # Even before agent ack, new terminal inherits canonical thread_id = claude:<sid_claude>
+        pre = {t["id"]: t for t in self.relay.overview(now=1007)["terminals"]}
+        self.assertEqual(pre[t3].get("thread_id"), f"claude:{sid_claude}")
+        self.relay.agent({
+            "info": dict(self.info, superseded=[f"claude:{sid_claude}"]),
+            "acks": [{"id": hand["id"]}],
+            "terminals": [{
+                "id": t3, "state": "running", "form": "chat", "status": "busy", "session": sid_codex,
+                "model": "gpt-5.4", "thread_id": f"claude:{sid_claude}",
+                "chain": [{"tool": "claude", "model": "opus"}, {"tool": "codex", "model": "gpt-5.4"}],
+            }],
+            "sessions": [{
+                "id": sid_codex, "tool": "codex", "dir": "demo", "title": "优化性能", "updated": 1008, "live": True,
+                "thread_id": f"claude:{sid_claude}",
+                "chain": [{"tool": "claude", "model": "opus"}, {"tool": "codex", "model": "gpt-5.4"}],
+            }],
+        }, now=1008)
+        ov = self.relay.overview(now=1008)
+        self.assertEqual([t["id"] for t in ov["terminals"]], [t3])
+        self.assertEqual(ov["terminals"][0]["thread_id"], f"claude:{sid_claude}")
+        self.assertEqual(len(ov["terminals"][0]["chain"]), 2)
+
     def test_an_agy_chat_needs_a_computer_that_runs_it(self):
         # Antigravity CLI runs as a conversation by its ACP server, on a computer that says so ("chat-agy")
         self.info["tools"] = ["claude", "codex", "agy", "shell"]

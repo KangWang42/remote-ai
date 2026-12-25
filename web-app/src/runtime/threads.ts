@@ -77,6 +77,10 @@ export function isOpenIdleThread(t: Thread): boolean {
 
 export interface Thread {
   key: string;
+  /** Canonical logical thread id when linked across AI/model switches (empty when standalone). */
+  threadId?: string;
+  /** Ordered AI/model transitions in this conversation when switched in-place. */
+  chain?: Array<{ tool: string; model?: string }>;
   tool: string;
   session: string;
   title: string;
@@ -146,8 +150,10 @@ function plain(text: string): string {
     .trim();
 }
 
-export function threadKey(tool: string, session: string, terminalId: string): string {
-  return session ? `${tool}:${session}` : `t:${terminalId}`;
+export function threadKey(tool: string, session: string, terminalId: string, threadId = ''): string {
+  const cleanTid = threadId ? threadId.trim().toLowerCase() : '';
+  if (cleanTid) return cleanTid;
+  return session ? `${tool}:${session.toLowerCase()}` : `t:${terminalId}`;
 }
 
 /** Each snapshot owns its index so a renamed conversation or a new preview is immediately searchable. */
@@ -190,8 +196,15 @@ export function buildThreads(
   now = Date.now(),
 ): ThreadModel {
   const byKey = new Map<string, Thread>();
+  const bySessionKey = new Map<string, Thread>();
   const byTerminal = new Map<string, Thread>();
   const shells: TerminalEntry[] = [];
+
+  // Map record metadata ahead of time so a terminal and its record always share the same canonical thread_id.
+  const recordBySession = new Map<string, SessionEntry>();
+  for (const s of records) {
+    if (s.id) recordBySession.set(`${s.tool}:${s.id.toLowerCase()}`, s);
+  }
 
   // Terminals first: a running one is how its conversation runs now; of ended ones the relay keeps the last.
   const ordered = [...terminals].sort((a, b) => Number(LIVE(b)) - Number(LIVE(a)) || b.created - a.created);
@@ -203,28 +216,53 @@ export function buildThreads(
       if (LIVE(t)) shells.push(t);
       continue;
     }
-    const key = threadKey(t.tool, t.session || '', t.id);
-    if (byKey.has(key)) continue;
-    const seenAt = Math.max(seen[key] || 0, seen[`t:${t.id}`] || 0, normalizeMs(t.seen_at));
+    const skey = t.session ? `${t.tool}:${t.session.toLowerCase()}` : '';
+    const rec = skey ? recordBySession.get(skey) : undefined;
+    const canonicalTid = (t.thread_id || rec?.thread_id || '').trim().toLowerCase();
+    const key = threadKey(t.tool, t.session || '', t.id, canonicalTid);
+    const existing = byKey.get(key) || (skey ? bySessionKey.get(skey) : undefined);
+    if (existing) {
+      byTerminal.set(t.id, existing);
+      continue;
+    }
+    const seenAt = Math.max(seen[key] || 0, skey ? seen[skey] || 0 : 0, seen[`t:${t.id}`] || 0, normalizeMs(t.seen_at));
     const thread = fromTerminal(key, t, seenAt, now);
+    if (canonicalTid) thread.threadId = canonicalTid;
+    if (t.chain?.length) thread.chain = t.chain;
+    else if (rec?.chain?.length) thread.chain = rec.chain;
     byKey.set(key, thread);
+    if (skey) bySessionKey.set(skey, thread);
     byTerminal.set(t.id, thread);
   }
 
   for (const s of records) {
     if (s.hidden) continue;
-    const key = threadKey(s.tool, s.id, '');
-    const known = byKey.get(key);
-    const seenAt = Math.max(seen[key] || 0, known?.terminal ? seen[`t:${known.terminal.id}`] || 0 : 0);
+    const skey = `${s.tool}:${s.id.toLowerCase()}`;
+    const canonicalTid = (s.thread_id || '').trim().toLowerCase();
+    const key = threadKey(s.tool, s.id, '', canonicalTid);
+    const known = byKey.get(key) || bySessionKey.get(skey);
+    const seenAt = Math.max(seen[key] || 0, seen[skey] || 0, known?.terminal ? seen[`t:${known.terminal.id}`] || 0 : 0);
     if (known) {
-      known.record = s;
-      if (!known.team && s.team) known.team = s.team;
-      known.pinned = Boolean(s.pinned);
-      if (known.runtime === 'idle' || (known.terminal && !LIVE(known.terminal))) applyRecord(known, s, seenAt, now);
-      if (!known.title || known.title === toolShort(known.tool)) known.title = s.title || known.title;
+      // Only attach/apply record if it belongs to the active segment (or the terminal is ended), so a superseded
+      // source record never overwrites an active handed-over terminal's status/tool.
+      const sameSegment = known.tool === s.tool && known.session.toLowerCase() === s.id.toLowerCase();
+      if (sameSegment) {
+        known.record = s;
+        if (!known.team && s.team) known.team = s.team;
+        if (s.pinned) known.pinned = true;
+        if (known.runtime === 'idle' || (known.terminal && !LIVE(known.terminal))) applyRecord(known, s, seenAt, now);
+        if (!known.title || known.title === toolShort(known.tool)) known.title = s.title || known.title;
+      } else {
+        if (!known.pinned && s.pinned) known.pinned = true;
+        if (!known.title || known.title === toolShort(known.tool)) known.title = s.title || known.title;
+      }
+      if (!known.chain?.length && s.chain?.length) known.chain = s.chain;
+      bySessionKey.set(skey, known);
       continue;
     }
     const thread = blank(key, s.tool, s.id);
+    if (canonicalTid) thread.threadId = canonicalTid;
+    if (s.chain?.length) thread.chain = s.chain;
     thread.record = s;
     thread.title = s.title || toolShort(s.tool);
     thread.project = s.dir || '';
@@ -233,6 +271,7 @@ export function buildThreads(
     thread.team = s.team || '';
     applyRecord(thread, s, seenAt, now);
     byKey.set(key, thread);
+    bySessionKey.set(skey, thread);
   }
 
   // (opened from the card; not listed)

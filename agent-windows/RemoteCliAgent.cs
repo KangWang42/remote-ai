@@ -531,7 +531,17 @@ public sealed class TerminalAgent {
         var slices = SliceTurns(root, turns, out more);
         var messages = new List<Dictionary<string, object>>();
         for (int n = 0; n < turns.Count; n++) {
-            if (n > 0) messages.Add(new Dictionary<string, object> { { "role", "switch" }, { "tool", turns[n].Tool }, { "text", Label(turns[n].Tool) } });
+            if (n > 0) {
+                string label = Label(turns[n].Tool);
+                string model = (turns[n].Model ?? "").Trim();
+                var row = new Dictionary<string, object> {
+                    { "role", "switch" },
+                    { "tool", turns[n].Tool },
+                    { "text", model.Length > 0 ? label + " · " + model : label }
+                };
+                if (model.Length > 0) row["model"] = model;
+                messages.Add(row);
+            }
             messages.AddRange(slices[n]);
         }
         if (!String.IsNullOrEmpty(nextTool))
@@ -706,6 +716,92 @@ public sealed class TerminalAgent {
     public readonly Marks Marks;
     /// Which conversation another AI continues from which (Handovers.cs): shown as one conversation.
     public readonly Handovers Handovers;
+    readonly HashSet<string> legacyHandoverProbed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    string ThreadIdOf(string tool, string session, SessionInfo handedFrom = null) {
+        string tid = !String.IsNullOrEmpty(session) ? Handovers.ThreadId(tool, session) : "";
+        if (tid.Length > 0) return tid;
+        if (handedFrom != null && !String.IsNullOrEmpty(handedFrom.Id)) {
+            string fromTid = Handovers.ThreadId(handedFrom.Tool, handedFrom.Id);
+            return fromTid.Length > 0 ? fromTid : handedFrom.Tool + ":" + handedFrom.Id.ToLowerInvariant();
+        }
+        return "";
+    }
+
+    object[] ChainOf(string tool, string session, SessionInfo handedFrom = null, string currentModel = "") {
+        var turns = !String.IsNullOrEmpty(session) ? Handovers.TurnsOf(tool, session) : new List<RemoteCli.Handovers.Turn>();
+        if (turns.Count == 0 && handedFrom != null && !String.IsNullOrEmpty(handedFrom.Id)) {
+            turns = Handovers.TurnsOf(handedFrom.Tool, handedFrom.Id);
+            if (turns.Count == 0) turns.Add(new RemoteCli.Handovers.Turn { Tool = handedFrom.Tool, Session = handedFrom.Id });
+            turns.Add(new RemoteCli.Handovers.Turn { Tool = tool, Session = session ?? "", Model = currentModel ?? "" });
+        }
+        if (turns.Count < 2) return new object[0];
+        var compact = new List<object>();
+        string lastTool = "", lastModel = "";
+        foreach (var turn in turns) {
+            string t = turn.Tool ?? "", m = (turn.Model ?? "").Trim();
+            if (t == lastTool && m == lastModel) continue;
+            lastTool = t; lastModel = m;
+            compact.Add(m.Length > 0 ? (object)new { tool = t, model = m } : new { tool = t });
+            if (compact.Count >= 16) break;
+        }
+        return compact.ToArray();
+    }
+
+    /// Non-destructively recovers legacy unlinked handover chains from transcripts whose opening user message
+    /// starts with `【对话交接】...原对话 ID：<id>`, linking oldest-to-newest into Handovers without altering transcripts.
+    internal void RecoverLegacyHandovers(Dictionary<string, string> dirs, List<SessionInfo> found) {
+        if (found == null || found.Count < 2) return;
+        var byId = new Dictionary<string, SessionInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in found) {
+            if (!String.IsNullOrEmpty(s.Id) && !byId.ContainsKey(s.Tool + ":" + s.Id))
+                byId[s.Tool + ":" + s.Id] = s;
+        }
+        if (legacyHandoverProbed.Count > 2000) legacyHandoverProbed.Clear();
+        foreach (var s in found.OrderBy(x => x.Updated)) {
+            if (String.IsNullOrEmpty(s.Id) || String.IsNullOrEmpty(s.Tool)) continue;
+            string key = s.Tool + ":" + s.Id;
+            if (!legacyHandoverProbed.Add(key)) continue;
+            if (Handovers.TurnsOf(s.Tool, s.Id).Count > 1) continue;
+            string root;
+            if (!dirs.TryGetValue(s.Dir ?? "", out root)) root = s.Folder ?? "";
+            if (String.IsNullOrEmpty(root)) continue;
+            string file = ConversationFile(s.Tool, s.Id, root);
+            if (file == null) continue;
+            string firstUser = ReadFirstUserMessage(file, s.Tool);
+            string fromTool, fromId, fromTitle;
+            if (!RemoteCli.Handovers.ParseHandoverSource(firstUser, out fromTool, out fromId, out fromTitle)) continue;
+            if (fromTool == s.Tool && String.Equals(fromId, s.Id, StringComparison.OrdinalIgnoreCase)) continue;
+            SessionInfo source;
+            if (byId.TryGetValue(fromTool + ":" + fromId, out source)) {
+                string title = !String.IsNullOrEmpty(source.Title) ? source.Title : fromTitle;
+                Handovers.Add(s.Tool, s.Id, fromTool, source.Id, title);
+            } else if (ConversationFile(fromTool, fromId, root) != null) {
+                Handovers.Add(s.Tool, s.Id, fromTool, fromId, fromTitle);
+            }
+        }
+    }
+
+    static string ReadFirstUserMessage(string file, string tool) {
+        try {
+            // Fast bounded check: only parse if the handover marker appears near the start of the transcript.
+            byte[] buf = new byte[24576];
+            int n;
+            using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                n = fs.Read(buf, 0, buf.Length);
+            if (n <= 0) return "";
+            string head = Encoding.UTF8.GetString(buf, 0, n);
+            if (head.IndexOf("对话交接", StringComparison.Ordinal) < 0 && head.IndexOf("\\u5bf9\\u8bdd\\u4ea4\\u63a5", StringComparison.OrdinalIgnoreCase) < 0)
+                return "";
+            var said = Said(file, tool);
+            var msgs = said["messages"] as IEnumerable<Dictionary<string, object>>;
+            if (msgs == null) return "";
+            var first = msgs.FirstOrDefault(m => Convert.ToString(m["role"]) == "user");
+            return first != null ? Convert.ToString(first["text"]) ?? "" : "";
+        } catch {
+            return "";
+        }
+    }
     readonly Organizer Organizer;
 
     Dictionary<string, object>[] OrganizeModels(string tool) {
@@ -755,7 +851,9 @@ public sealed class TerminalAgent {
             queued = Reach.Outbox.Of(s.Tool, s.Id).Select(item => new { id = item.Id, text = item.Text.Length > 200 ? item.Text.Substring(0, 199) + "…" : item.Text, state = item.State, at = Milliseconds(item.At) }).ToArray(),
             ask = agy != null ? AgyAsk(agy) : known != null && known.Status == "confirm" ? new { id = known.AskId, text = known.AskText, options = known.AskOptions } : null, last = known != null ? known.Last : "",
             // the collaboration task it is or was a member of, while the task is kept ("" for none)
-            team = Teams.TeamOf(s.Tool, s.Id) };
+            team = Teams.TeamOf(s.Tool, s.Id),
+            thread_id = ThreadIdOf(s.Tool, s.Id),
+            chain = ChainOf(s.Tool, s.Id) };
     }
     static bool AgyAppSession(SessionInfo s) { return s.Tool == "agy" && (s.Kind == Ways.AgyDesktop || s.Origin == Ways.AgyDesktop && s.Host == "shared"); }
     AntigravityDesktopClient.State AgyState(SessionInfo s) { return s.Live && AgyAppSession(s) ? AgyDesktop.Get(s.Id) : null; }
@@ -1596,9 +1694,19 @@ public sealed class TerminalAgent {
             .Select(member => member.Tool + ":" + member.Id), StringComparer.OrdinalIgnoreCase);
         var members = found.Where(s => memberSessions.Contains(s.Tool + ":" + s.Id))
             .GroupBy(s => s.Tool + ":" + s.Id, StringComparer.OrdinalIgnoreCase).Select(g => g.OrderByDescending(s => s.Updated).First());
+        // Recover any previously split handover conversations from transcripts non-destructively.
+        RecoverLegacyHandovers(dirs, found);
+        var pendingHanded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in running.Where(x => !x.Pty.Closed && x.HandedFrom != null && !String.IsNullOrEmpty(x.HandedFrom.Id))) {
+            pendingHanded.Add(t.HandedFrom.Tool + ":" + t.HandedFrom.Id);
+            foreach (var turn in Handovers.TurnsOf(t.HandedFrom.Tool, t.HandedFrom.Id))
+                pendingHanded.Add(turn.Tool + ":" + turn.Session);
+        }
         // A line of conversations handed from one AI to another is listed once: its latest, under its first name.
         foreach (var s in found) { string first = Handovers.Title(s.Tool, s.Id); if (first.Length > 0) s.Title = first; }
-        var others = Single(found.Where(s => !memberSessions.Contains(s.Tool + ":" + s.Id) && !Handovers.GoneOn(s.Tool, s.Id)))
+        var others = Single(found.Where(s => !memberSessions.Contains(s.Tool + ":" + s.Id)
+                && !Handovers.GoneOn(s.Tool, s.Id)
+                && !pendingHanded.Contains(s.Tool + ":" + s.Id)))
             .OrderByDescending(s => s.Live || Marks.Is("pinned", s.Tool, s.Id)).ThenByDescending(s => s.Updated);
         sessions = members.Concat(others).Take(200).ToList();
         foreach (var s in sessions) { string root; s.ControlFolder = dirs.TryGetValue(s.Dir, out root) ? root : s.Folder; }       // the folder it is in: its project's, or the one it was found open in
@@ -2950,11 +3058,16 @@ public sealed class TerminalAgent {
                     if (handed != null) {
                         Recall(live, place, handed.Tool, handed.Id, false);
                         if (live.Session.Length > 0) {
-                            Handovers.Add(live.Tool, live.Session, handed.Tool, handed.Id, handedTitle);
+                            Handovers.Add(live.Tool, live.Session, handed.Tool, handed.Id, handedTitle, live.Model);
                             sessions = sessions.Where(s => !Handovers.GoneOn(s.Tool, s.Id)).ToList();
                             sessionsDirty = true;
                             nextScan = DateTime.MinValue;
-                        } else live.HandedFrom = handed;
+                        } else {
+                            live.HandedFrom = handed;
+                            // Immediately hide the superseded source session while the new AI starts its first turn.
+                            sessions = sessions.Where(s => !(s.Tool == handed.Tool && String.Equals(s.Id, handed.Id, StringComparison.OrdinalIgnoreCase))).ToList();
+                            sessionsDirty = true;
+                        }
                     } else if (resume) {
                         Recall(live, place);
                     }
@@ -3231,7 +3344,7 @@ public sealed class TerminalAgent {
             // A conversation another AI continues in-place is linked once its tool assigns a session id.
             foreach (var t in terminals.Values.Where(t => t.HandedFrom != null && t.Session.Length > 0)) {
                 string firstTitle = t.Title.Length > 0 ? t.Title : (Handovers.Title(t.HandedFrom.Tool, t.HandedFrom.Id).Length > 0 ? Handovers.Title(t.HandedFrom.Tool, t.HandedFrom.Id) : t.HandedFrom.Title);
-                Handovers.Add(t.Tool, t.Session, t.HandedFrom.Tool, t.HandedFrom.Id, firstTitle);
+                Handovers.Add(t.Tool, t.Session, t.HandedFrom.Tool, t.HandedFrom.Id, firstTitle, t.Model);
                 t.HandedFrom = null;
                 sessions = sessions.Where(s => !Handovers.GoneOn(s.Tool, s.Id)).ToList();
                 sessionsDirty = true;
@@ -3260,7 +3373,11 @@ public sealed class TerminalAgent {
                     .Concat(own.Where(p => !settings.ContainsKey(p.Key)).Select(p => Project(p.Key, p.Value, false, allowed.ContainsKey(p.Key)))).ToArray(),
                 candidates = candidates.ToArray(), quotas = enabled ? Quotas.Report() : new object[0],
                 team_cards = teamCards,
-                routes = advertisedRoutes
+                routes = advertisedRoutes,
+                superseded = Handovers.SupersededKeys()
+                    .Concat(terminals.Values.Where(t => !t.Pty.Closed && t.HandedFrom != null && !String.IsNullOrEmpty(t.HandedFrom.Id))
+                        .Select(t => t.HandedFrom.Tool + ":" + t.HandedFrom.Id.ToLowerInvariant()))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Take(400).ToArray()
             };
             terminalList = terminals.Values.Concat(ended).Select(t => (object)new {
                 id = t.Id, state = t.Pty.Closed ? "closed" : "running", cols = t.Pty.Cols, rows = t.Pty.Rows, session = t.Session, status = t.Status, exit_code = t.Pty.ExitCode,
@@ -3274,6 +3391,8 @@ public sealed class TerminalAgent {
                 model = t.Model ?? "", effort = t.Effort ?? "", mode = t.Mode ?? "",
                 branch = t.Branch ?? "", worktree = t.WorktreeId ?? "",
                 team = t.Chat != null ? Teams.TeamOf(t.Id, t.Tool, t.Session) : "",
+                thread_id = ThreadIdOf(t.Tool, t.Session, t.HandedFrom),
+                chain = ChainOf(t.Tool, t.Session, t.HandedFrom, t.Model),
                 parent = TaskOf(t.Id, "parent"), task = TaskOf(t.Id, "id")
             }).ToArray();
             bool needCheck = CheckListed(sessionsDirty, terminalChanged, nowUtc - sessionsChecked, !watching && !hasRunningTerminal);

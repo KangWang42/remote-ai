@@ -14,12 +14,55 @@ namespace RemoteCli {
 public sealed class Handovers {
     public const int Most = 500;
     public const int MostTurns = 50;
-    public sealed class Turn { public string Tool, Session; }
+    public sealed class Turn { public string Tool, Session, Model = ""; }
     sealed class Thread {
         public string Title = "";
         public List<Turn> Turns = new List<Turn>();
     }
-    sealed class Link { public string Tool, Session, FromTool, From, Title; }
+    sealed class Link { public string Tool, Session, FromTool, From, Title, Model; }
+
+    static readonly System.Text.RegularExpressions.Regex LegacyHeaderRe = new System.Text.RegularExpressions.Regex(
+        @"^【对话交接】[^\r\n]*?（(?<label>[^，）]+)(?:，“(?<title>[^”]{0,120})”)?[^\r\n]*\r?\n原对话 ID：(?<id>[A-Za-z0-9._:-]{4,128})",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// Parses a legacy handover transcript opening (`【对话交接】...原对话 ID：<id>`) back to its source tool/session.
+    public static bool ParseHandoverSource(string text, out string fromTool, out string fromId, out string fromTitle) {
+        fromTool = ""; fromId = ""; fromTitle = "";
+        if (String.IsNullOrEmpty(text) || !text.StartsWith("【对话交接】", StringComparison.Ordinal)) return false;
+        var m = LegacyHeaderRe.Match(text);
+        if (!m.Success) return false;
+        string label = m.Groups["label"].Value.Trim();
+        string tool = ToolFromLabel(label);
+        if (tool.Length == 0) return false;
+        fromTool = tool;
+        fromId = m.Groups["id"].Value.Trim();
+        fromTitle = m.Groups["title"].Value.Trim();
+        return fromId.Length >= 4;
+    }
+
+    static string ToolFromLabel(string label) {
+        if (String.IsNullOrEmpty(label)) return "";
+        switch (label.ToLowerInvariant()) {
+            case "claude code":
+            case "claude": return "claude";
+            case "codex": return "codex";
+            case "antigravity cli":
+            case "antigravity":
+            case "agy": return "agy";
+            case "gemini cli":
+            case "gemini": return "gemini";
+            case "opencode": return "opencode";
+            case "cursor": return "cursor";
+            case "cline": return "cline";
+            case "kiro cli":
+            case "kiro": return "kiro";
+            case "github copilot":
+            case "copilot": return "copilot";
+            case "pi": return "pi";
+            case "omp": return "omp";
+            default: return "";
+        }
+    }
 
     readonly string file;
     readonly object gate = new object();
@@ -56,7 +99,7 @@ public sealed class Handovers {
                     object rawTurns;
                     if (one.TryGetValue("turns", out rawTurns) && !(rawTurns is string) && rawTurns is IEnumerable) {
                         foreach (var item in ((IEnumerable)rawTurns).OfType<Dictionary<string, object>>()) {
-                            var t = new Turn { Tool = Text(item, "tool"), Session = Text(item, "session") };
+                            var t = new Turn { Tool = Text(item, "tool"), Session = Text(item, "session"), Model = Text(item, "model") };
                             if (ValidEndpoint(t.Tool, t.Session)) turns.Add(t);
                         }
                     }
@@ -69,8 +112,8 @@ public sealed class Handovers {
             }
             if (read.TryGetValue("links", out list) && !(list is string) && list is IEnumerable) {
                 foreach (var one in ((IEnumerable)list).OfType<Dictionary<string, object>>()) {
-                    var link = new Link { Tool = Text(one, "tool"), Session = Text(one, "session"), FromTool = Text(one, "from_tool"), From = Text(one, "from"), Title = Text(one, "title") };
-                    Attach(link.Tool, link.Session, link.FromTool, link.From, link.Title);
+                    var link = new Link { Tool = Text(one, "tool"), Session = Text(one, "session"), FromTool = Text(one, "from_tool"), From = Text(one, "from"), Title = Text(one, "title"), Model = Text(one, "model") };
+                    Attach(link.Tool, link.Session, link.FromTool, link.From, link.Title, link.Model);
                 }
             }
         } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { } catch (InvalidOperationException) { }      // a file that cannot be read links nothing
@@ -96,23 +139,28 @@ public sealed class Handovers {
         return null;
     }
 
-    bool Attach(string tool, string session, string fromTool, string from, string title) {
+    bool Attach(string tool, string session, string fromTool, string from, string title, string model = "") {
         if (!ValidEndpoint(tool, session) || !ValidEndpoint(fromTool, from)) return false;
         if (tool == fromTool && Same(session, from)) return false;
+        string cleanModel = (model ?? "").Trim();
+        if (cleanModel.Length > 80) cleanModel = cleanModel.Substring(0, 80);
         var existing = FindThreadLocked(fromTool, from);
         var targetOwner = FindThreadLocked(tool, session);
         if (targetOwner != null && targetOwner != existing) return false;
         if (existing != null) {
             var last = existing.Turns[existing.Turns.Count - 1];
-            if (Match(last, tool, session)) return false;
-            existing.Turns.Add(new Turn { Tool = tool, Session = session });
+            if (Match(last, tool, session)) {
+                if (cleanModel.Length > 0 && last.Model != cleanModel) { last.Model = cleanModel; return true; }
+                return false;
+            }
+            existing.Turns.Add(new Turn { Tool = tool, Session = session, Model = cleanModel });
             if (existing.Turns.Count > MostTurns) existing.Turns.RemoveRange(0, existing.Turns.Count - MostTurns);
             threads.Remove(existing);
             threads.Add(existing);
         } else {
             threads.Add(new Thread {
                 Title = (title ?? "").Trim(),
-                Turns = new List<Turn> { new Turn { Tool = fromTool, Session = from }, new Turn { Tool = tool, Session = session } }
+                Turns = new List<Turn> { new Turn { Tool = fromTool, Session = from }, new Turn { Tool = tool, Session = session, Model = cleanModel } }
             });
         }
         if (threads.Count > Most) threads.RemoveRange(0, threads.Count - Most);
@@ -121,26 +169,70 @@ public sealed class Handovers {
 
     /// Says that `tool`/`session` continues the conversation from `fromTool`/`from`, which was called `title`.
     public void Add(string tool, string session, string fromTool, string from, string title) {
+        Add(tool, session, fromTool, from, title, "");
+    }
+
+    public void Add(string tool, string session, string fromTool, string from, string title, string model) {
         lock (gate) {
-            if (Attach(tool ?? "", session ?? "", fromTool ?? "", from ?? "", title)) Save();
+            if (Attach(tool ?? "", session ?? "", fromTool ?? "", from ?? "", title, model ?? "")) Save();
         }
     }
 
     void Save() {
         string temporary = file + ".tmp";
-        var rows = threads.Select(th => new Dictionary<string, object> {
-            { "title", th.Title },
-            { "turns", th.Turns.Select(t => new Dictionary<string, object> { { "tool", t.Tool }, { "session", t.Session } }).ToArray() }
-        }).ToArray();
-        File.WriteAllText(temporary, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "threads", rows } }), new UTF8Encoding(false));
-        if (File.Exists(file)) File.Replace(temporary, file, null); else File.Move(temporary, file);
+        try {
+            var rows = threads.Select(th => new Dictionary<string, object> {
+                { "title", th.Title },
+                { "turns", th.Turns.Select(t => {
+                    var row = new Dictionary<string, object> { { "tool", t.Tool }, { "session", t.Session } };
+                    if (!String.IsNullOrEmpty(t.Model)) row["model"] = t.Model;
+                    return row;
+                }).ToArray() }
+            }).ToArray();
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            File.WriteAllText(temporary, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "threads", rows } }), new UTF8Encoding(false));
+            if (File.Exists(file)) File.Replace(temporary, file, null); else File.Move(temporary, file);
+            temporary = null;
+        } finally {
+            if (temporary != null) try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+        }
     }
 
     /// Ordered turns (oldest first) of the handover thread containing `tool`/`session`, or empty when standalone.
     public List<Turn> TurnsOf(string tool, string session) {
         lock (gate) {
             var th = FindThreadLocked(tool, session);
-            return th == null ? new List<Turn>() : th.Turns.Select(t => new Turn { Tool = t.Tool, Session = t.Session }).ToList();
+            return th == null ? new List<Turn>() : th.Turns.Select(t => new Turn { Tool = t.Tool, Session = t.Session, Model = t.Model ?? "" }).ToList();
+        }
+    }
+
+    /// Canonical logical thread id (root turn's `tool:session` in lowercase), or "" when standalone.
+    public string ThreadId(string tool, string session) {
+        lock (gate) {
+            var th = FindThreadLocked(tool, session);
+            if (th == null || th.Turns.Count == 0) return "";
+            var root = th.Turns[0];
+            return root.Tool + ":" + root.Session.ToLowerInvariant();
+        }
+    }
+
+    /// All superseded `tool:session` keys (every non-latest turn across all handover threads, newest threads first).
+    public string[] SupersededKeys(int limit = 400) {
+        lock (gate) {
+            var keys = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = threads.Count - 1; i >= 0 && keys.Count < limit; i--) {
+                var th = threads[i];
+                if (th.Turns.Count < 2) continue;
+                var latest = th.Turns[th.Turns.Count - 1];
+                for (int j = th.Turns.Count - 2; j >= 0 && keys.Count < limit; j--) {
+                    var t = th.Turns[j];
+                    if (Match(latest, t.Tool, t.Session)) continue;
+                    string key = t.Tool + ":" + t.Session.ToLowerInvariant();
+                    if (seen.Add(key)) keys.Add(key);
+                }
+            }
+            return keys.ToArray();
         }
     }
 
