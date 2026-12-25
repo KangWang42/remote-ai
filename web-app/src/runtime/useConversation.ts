@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { API_BASE, fetchTerminalChunks, fetchThreadHistoryWindow, readConversation } from './api';
 import { ChatTimelineReducer, parseTranscriptMessages } from './chatParser';
+import { chatOutbox } from './chatOutbox';
 import { getConsoleRpcHub } from './rpcTransport';
 import { ThreadCache } from './threadCache';
 import type { Thread } from './threads';
@@ -138,6 +139,7 @@ export function useConversation(t: Thread | null): Conversation {
           afterRef.current = reply.after;
         }
         cache.upsert(source, { after: afterRef.current, reducer, messages: next });
+        if (reducer.phase) chatOutbox.observe(terminal, reducer.phase.state, afterRef.current);
         setHasOlderHistory(!!reducer.historyCursor);
         mirrorTailToLeafStore(source, next);
         const tail = next[next.length - 1];

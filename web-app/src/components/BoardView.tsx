@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
-import { chatOutbox, usePending } from '../runtime/chatOutbox';
+import { canSteer, chatOutbox, usePending } from '../runtime/chatOutbox';
 import { formatRelativeTime, normalizeMs } from '../runtime/time';
 import { canSay, canStop, runtimeLabel, type Thread, type ThreadModel } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
@@ -403,16 +403,18 @@ function BoardTile({
               ? { label: place ? `空闲 · ${place}` : '已打开', cls: 'st-open', tone: 'is-open', pulse: false }
               : { label: '已保存', cls: 'st-idle', tone: '', pulse: false };
 
-  const isQueueAction = t.runtime === 'chat' && Boolean(t.terminal) && working;
+  const canQueue = t.runtime === 'chat' && Boolean(t.terminal) && working;
+  const isQueueAction = canQueue && (phase === 'starting' || !canSteer(t));
+  const stopping = chatOutbox.isStopping(t.terminal?.id || '');
 
-  const submitQuick = async (e: Event) => {
+  const submitQuick = async (e: Event, queue = isQueueAction) => {
     e.preventDefault();
     const text = draft.trim();
-    if (!text || sending || !say.ok || phase === 'confirm') return;
+    if (!text || sending || stopping || !say.ok || phase === 'confirm') return;
     setSending(true);
     try {
-      if (isQueueAction && t.terminal) {
-        chatOutbox.enqueue(t.terminal.id, text, []);
+      if (queue && t.terminal) {
+        chatOutbox.enqueue(t, text, []);
         onToast?.(`已加入“${t.title}”的待发队列，本轮结束后发出`);
       } else if (t.runtime === 'chat' && t.terminal) {
         await chatOutbox.sendNow(t, text, []);
@@ -434,13 +436,7 @@ function BoardTile({
     if (!text || sending || !t.terminal || !stop.ok) return;
     setSending(true);
     try {
-      chatOutbox.pauseWaiting(t.terminal.id);
-      try {
-        await act.stop(t);
-      } catch {
-        // turn may have just settled
-      }
-      await chatOutbox.sendNow(t, text, []);
+      await chatOutbox.interrupt(t, { text, pictures: [] });
       setDraft('');
       onChanged();
     } catch (err: any) {
@@ -454,14 +450,9 @@ function BoardTile({
     if (!t.terminal || sending) return;
     setSending(true);
     try {
-      if (working && stop.ok) {
-        try {
-          await act.stop(t);
-        } catch {
-          // ignore if already idle
-        }
-      }
-      await chatOutbox.flush(t, waitingPending.length > 0 ? ['waiting'] : ['paused']);
+      const group = waitingPending.length > 0 ? 'waiting' : 'paused';
+      if (working) await chatOutbox.interrupt(t, 'batch', group);
+      else await chatOutbox.flush(t, [group]);
       onChanged();
     } catch (err: any) {
       onToast?.(err?.message || '发送待发队列失败', true);
@@ -472,8 +463,8 @@ function BoardTile({
 
   const handleStop = async () => {
     try {
-      if (t.terminal) chatOutbox.pauseWaiting(t.terminal.id);
-      await act.stop(t);
+      if (t.runtime === 'chat' && t.terminal) await chatOutbox.interrupt(t);
+      else await act.stop(t);
       onToast?.(`已请求停止“${t.title}”`);
       onChanged();
     } catch (err: any) {
@@ -525,7 +516,7 @@ function BoardTile({
         />
         <span class="board-tile-acts">
           {stop.ok && (
-            <button type="button" class="link-btn danger-link" onClick={handleStop}>
+            <button type="button" class="link-btn danger-link" disabled={sending || stopping} onClick={handleStop}>
               停止
             </button>
           )}
@@ -606,7 +597,7 @@ function BoardTile({
               : `已暂停待发 ${pausedPending.length} 条`}
           </span>
           <span class="bps-acts">
-            <button type="button" class="link-btn" disabled={sending} onClick={flushWaitingNow}>
+            <button type="button" class="link-btn" disabled={sending || stopping || !say.ok || t.runtime !== 'chat' || phase === 'confirm' || phase === 'starting'} onClick={flushWaitingNow}>
               {working ? '停并发' : '立即发'}
             </button>
             <button
@@ -639,11 +630,15 @@ function BoardTile({
             }
             onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
           />
-          {isQueueAction && stop.ok && draft.trim() && (
+          {canQueue && !isQueueAction && (
+            <button type="button" class="btn queue-btn small" disabled={!draft.trim() || sending || stopping || !say.ok}
+              title="本轮结束后合并发送" onClick={(e) => submitQuick(e, true)}>+ 待发</button>
+          )}
+          {canQueue && stop.ok && draft.trim() && (
             <button
               type="button"
               class="btn stop-send-mini small"
-              disabled={sending}
+              disabled={sending || stopping}
               title="停止当前这一轮并立即执行这条新指令"
               onClick={stopAndSendQuick}
             >
@@ -654,7 +649,7 @@ function BoardTile({
             type="submit"
             class={`btn ${isQueueAction ? 'queue-btn' : 'primary'} small`}
             title={isQueueAction ? '加入待发队列，等本轮结束后自动合并发送' : '立即发送给该对话'}
-            disabled={!draft.trim() || sending || !say.ok || phase === 'confirm'}
+            disabled={!draft.trim() || sending || stopping || !say.ok || phase === 'confirm'}
           >
             {isQueueAction ? '+ 待发' : '发送'}
           </button>

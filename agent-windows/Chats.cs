@@ -450,6 +450,13 @@ public abstract class Chat : IRunning {
     public void Before(List<Dictionary<string, object>> messages, bool more) {
         lock (gate) Event(new Dictionary<string, object> { { "t", "history" }, { "messages", messages }, { "more", more } });
     }
+    protected static Dictionary<string, object> Receipt(IEnumerable<string> ids) {
+        var ops = ids.Where(id => !String.IsNullOrEmpty(id)).ToArray();
+        if (ops.Length == 0) return null;
+        var extra = new Dictionary<string, object> { { "op", ops[0] } };
+        if (ops.Length > 1) extra["ops"] = ops;
+        return extra;
+    }
     protected void Item(string id, string kind, string text, Dictionary<string, object> more = null) {
         if (kind == "text") { wordsId = id; words.Clear().Append(text ?? ""); }
         else if (kind == "user") { wordsId = ""; words.Clear(); }
@@ -598,7 +605,7 @@ public sealed class ClaudeChat : Chat {
     readonly HashSet<string> streamed = new HashSet<string>();       // messages whose text came in pieces
     readonly Dictionary<int, string> blocks = new Dictionary<int, string>();     // block index -> item, in the message being written
     readonly Dictionary<string, string> steps = new Dictionary<string, string>();   // tool_use id -> item
-    readonly Queue<KeyValuePair<string, string>> said = new Queue<KeyValuePair<string, string>>();   // what the phone said, and its number, until it is given back
+    readonly List<KeyValuePair<string, string[]>> said = new List<KeyValuePair<string, string[]>>();
     sealed class Queued { public string Text, Id; public IList<Attachment> Attachments; }
     readonly Queue<Queued> afterStop = new Queue<Queued>();
     int requests;
@@ -630,19 +637,23 @@ public sealed class ClaudeChat : Chat {
                 if (Status != "confirm") State("busy");
                 return;
             }
-            said.Enqueue(new KeyValuePair<string, string>(shown, id ?? ""));
             if (Status != "confirm") State("busy");
+            SendUser(shown, attachments, new[] { id });
         }
-        SendUser(shown, attachments);
     }
-    void SendUser(string shown, IList<Attachment> attachments) {
+    void SendUser(string shown, IList<Attachment> attachments, string[] ids) {
         object content = attachments != null && attachments.Count > 0 ? (object)Attachments.ClaudeContent(shown, attachments) : shown;
         Send(new Dictionary<string, object> { { "type", "user" }, { "message", new Dictionary<string, object> { { "role", "user" }, { "content", content } } } });
+        said.Add(new KeyValuePair<string, string[]>(shown.Trim(), ids));
     }
     public override void Stop() {
-        lock (gate) { if (Status != "busy" && Status != "confirm") throw new InvalidOperationException("它现在没有在执行"); stopping = true; afterStop.Clear(); }
+        lock (gate) {
+            if (stopping) return;
+            if (Status != "busy" && Status != "confirm") throw new InvalidOperationException("它现在没有在执行");
+            Send(new Dictionary<string, object> { { "type", "control_request" }, { "request_id", "stop-" + (++requests) }, { "request", new Dictionary<string, object> { { "subtype", "interrupt" } } } });
+            stopping = true;
+        }
         CancelConfirmations();
-        Send(new Dictionary<string, object> { { "type", "control_request" }, { "request_id", "stop-" + (++requests) }, { "request", new Dictionary<string, object> { { "subtype", "interrupt" } } } });
     }
     protected override void Received(Dictionary<string, object> m) {
         string type = Text(m, "type");
@@ -696,18 +707,17 @@ public sealed class ClaudeChat : Chat {
                 blocks.Clear();
                 var texts = new List<string>();
                 var allAttachments = new List<Attachment>();
-                string firstId = "";
+                var ids = new List<string>();
                 while (afterStop.Count > 0) {
                     var next = afterStop.Dequeue();
                     string piece = Attachments.WithText(next.Text, next.Attachments);
                     if (piece.Length > 0) texts.Add(piece);
                     if (next.Attachments != null) allAttachments.AddRange(next.Attachments);
-                    if (firstId.Length == 0 && next.Id.Length > 0) firstId = next.Id;
+                    ids.Add(next.Id);
                 }
                 if (texts.Count > 0) {
                     string merged = String.Join("\n\n", texts.ToArray());
-                    said.Enqueue(new KeyValuePair<string, string>(merged, firstId));
-                    SendUser(merged, allAttachments.Count > 0 ? allAttachments : null);
+                    SendUser(merged, allAttachments.Count > 0 ? allAttachments : null, ids.ToArray());
                 }
                 State(asks.Count > 0 ? "confirm" : "busy");
                 return;
@@ -788,11 +798,10 @@ public sealed class ClaudeChat : Chat {
     }
     void Spoke(string text, Dictionary<string, object> m) {
         if (text.Trim().Length == 0 || true.Equals(At(m, "isSynthetic"))) return;
-        string from = "";
-        // the oldest message of the phone's that has not come back: it is this one, where the words are the same
-        if (said.Count > 0 && said.Peek().Key.Trim() == text.Trim()) from = said.Dequeue().Value;
-        var more = new Dictionary<string, object>();
-        if (from.Length > 0) more["op"] = from;
+        // An interrupted prompt can lack an echo. It must not block later receipts.
+        int match = said.FindIndex(p => p.Key == text.Trim());
+        var more = match < 0 ? null : Receipt(said[match].Value);
+        if (match >= 0) said.RemoveAt(match);
         string id = Text(m, "uuid");
         Item(id.Length > 0 ? "user-" + id : "user-" + Guid.NewGuid().ToString("N"), "user", text, more);
     }
@@ -970,8 +979,10 @@ public sealed class CodexChat : JsonRpcChat {
         public string Text, Id;
         public IList<Attachment> Attachments;
     }
-    readonly List<Early> early = new List<Early>();     // said before the conversation was there
-    readonly List<Early> afterStop = new List<Early>(); // said while the current turn is being interrupted
+    readonly List<Early> early = new List<Early>();     // waiting for a thread or a turn ID
+    readonly List<Early> afterStop = new List<Early>(); // input for the next turn
+    readonly Dictionary<string, string[]> batches = new Dictionary<string, string[]>();
+    string starting = "";
 
     static string TomlString(string value) {
         value = value ?? "";
@@ -1087,15 +1098,16 @@ public sealed class CodexChat : JsonRpcChat {
         if (batch.Length == 1) { Start(batch[0].Text, batch[0].Id, batch[0].Attachments); return; }
         var texts = new List<string>();
         var allAttachments = new List<Attachment>();
-        string firstId = "";
+        var ids = new List<string>();
         foreach (var one in batch) {
             string piece = (one.Text ?? "").Trim();
             if (piece.Length > 0) texts.Add(piece);
             if (one.Attachments != null) allAttachments.AddRange(one.Attachments);
-            if (firstId.Length == 0 && one.Id.Length > 0) firstId = one.Id;
+            if (one.Id.Length > 0) ids.Add(one.Id);
         }
-        if (texts.Count > 0 || allAttachments.Count > 0)
-            Start(String.Join("\n\n", texts.ToArray()), firstId, allAttachments.Count > 0 ? allAttachments : null);
+        if (texts.Count == 0 && allAttachments.Count == 0) return;
+        if (ids.Count > 1) batches[ids[0]] = ids.ToArray();
+        Start(String.Join("\n\n", texts.ToArray()), ids.FirstOrDefault(), allAttachments.Count > 0 ? allAttachments : null);
     }
     // The local Codex app-server probe could not complete a turn/start request on this machine.
     // Per the protocol contract, keep the absolute-path text and omit native image blocks until verified.
@@ -1106,12 +1118,16 @@ public sealed class CodexChat : JsonRpcChat {
     protected override void SayCore(string text, string id, IList<Attachment> attachments) {
         lock (gate) {
             if (Closed || Status == "ended") throw new InvalidOperationException("对话已结束");
-            if (Session.Length == 0) { early.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments }); State("busy"); return; }
+            if (stopping) { afterStop.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments }); State("busy"); return; }
+            if (Session.Length == 0 || starting.Length > 0) { early.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments }); State("busy"); return; }
             if (turn.Length > 0) {
-                if (stopping) { afterStop.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments }); State("busy"); return; }
                 // it is at work: the words join the turn, as its own window's box does
+                string expected = turn;
                 Call("turn/steer", new Dictionary<string, object> { { "threadId", Session }, { "expectedTurnId", turn }, { "input", Words(text, attachments) }, { "clientUserMessageId", Client(id) } }, answer => {
-                    if (At(answer, "error") != null) Start(text, id, attachments);       // the turn had just ended: a new one
+                    if (At(answer, "error") == null) return;
+                    // A closing turn can refuse steering before its completion event is read.
+                    if (turn == expected) afterStop.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments });
+                    else SayCore(text, id, attachments);
                 });
                 return;
             }
@@ -1121,37 +1137,70 @@ public sealed class CodexChat : JsonRpcChat {
     static string Client(string id) { return String.IsNullOrEmpty(id) ? Guid.NewGuid().ToString("N") : id; }
     void Start(string text, string id, IList<Attachment> attachments = null) {
         State("busy");
-        var turnParams = new Dictionary<string, object> { { "threadId", Session }, { "input", Words(text, attachments) }, { "clientUserMessageId", Client(id) } };
+        string client = Client(id);
+        var turnParams = new Dictionary<string, object> { { "threadId", Session }, { "input", Words(text, attachments) }, { "clientUserMessageId", client } };
         if (model.Length > 0) turnParams["model"] = model;
         if (effort.Length > 0) turnParams["effort"] = effort;
-        Call("turn/start", turnParams, answer => {
-            var error = At(answer, "error");
-            if (error != null) {
-                string msg = "Codex 没有收下这句话：" + Text(error, "message");
-                Note(msg);
-                if (turn.Length == 0) TurnEnded("failed", msg);
-                State(turn.Length > 0 ? "busy" : "idle");
-                return;
-            }
-            string started = Text(At(At(answer, "result"), "turn"), "id");
-            if (started.Length > 0 && turn.Length == 0) turn = started;
+        starting = client;
+        try { Call("turn/start", turnParams, answer => StartedReply(client, answer)); }
+        catch { starting = ""; batches.Remove(client); State("idle"); throw; }
+    }
+    void StartedReply(string client, object answer) {
+        if (starting != client) return; // an earlier turn/started already supplied its ID
+        var error = At(answer, "error");
+        if (error == null) {
+            StartedTurn(Text(At(At(answer, "result"), "turn"), "id"));
+            return;
+        }
+        starting = "";
+        batches.Remove(client);
+        string msg = "Codex 没有收下这句话：" + Text(error, "message");
+        Note(msg);
+        TurnEnded("failed", msg);
+        var batch = early.Concat(afterStop).ToArray();
+        early.Clear();
+        afterStop.Clear();
+        if (batch.Length > 0) StartBatch(batch);
+        else State("idle");
+    }
+    void StartedTurn(string id) {
+        if (id.Length == 0 || turn == id) return;
+        turn = id;
+        starting = "";
+        State(asks.Count > 0 ? "confirm" : "busy");
+        var waiting = early.ToArray();
+        early.Clear();
+        if (stopping) {
+            afterStop.InsertRange(0, waiting);
+            InterruptTurn(id);
+            return;
+        }
+        foreach (var entry in waiting) SayCore(entry.Text, entry.Id, entry.Attachments);
+    }
+    void InterruptTurn(string target) {
+        Call("turn/interrupt", new Dictionary<string, object> { { "threadId", Session }, { "turnId", target } }, answer => {
+            if (turn != target || At(answer, "error") == null) return;
+            stopping = false;
+            Note("Codex 未能停止当前轮：" + Text(At(answer, "error"), "message"));
         });
     }
     public override void Stop() {
         lock (gate) {
-            if (turn.Length == 0) throw new InvalidOperationException("它现在没有在执行");
+            if (stopping) return;
+            if (turn.Length > 0) InterruptTurn(turn);
+            else if (starting.Length == 0 && early.Count == 0) throw new InvalidOperationException("它现在没有在执行");
             stopping = true;
-            afterStop.Clear();
-            Call("turn/interrupt", new Dictionary<string, object> { { "threadId", Session }, { "turnId", turn } }, _ => { });
         }
         CancelConfirmations();
     }
     protected override void Notified(string method, object p) {
         switch (method) {
-            case "turn/started": turn = Text(At(p, "turn"), "id"); State(asks.Count > 0 ? "confirm" : "busy"); break;
+            case "turn/started": StartedTurn(Text(At(p, "turn"), "id")); break;
             case "turn/completed": {
                 var done = At(p, "turn"); string status = Text(done, "status");
-                if (Text(done, "id") == turn || turn.Length == 0) turn = "";
+                if (turn.Length == 0 || Text(done, "id") != turn) break;
+                turn = "";
+                batches.Clear();
                 var queuedNext = afterStop.Count > 0 ? afterStop.ToArray() : null;
                 afterStop.Clear();
                 if (queuedNext != null && status == "interrupted") {
@@ -1161,7 +1210,7 @@ public sealed class CodexChat : JsonRpcChat {
                 }
                 TurnEnded(status == "completed" ? "done" : status == "interrupted" ? "stopped" : "failed", status == "failed" ? Text(At(done, "error"), "message") : "");
                 if (queuedNext != null) StartBatch(queuedNext);
-                State(asks.Count > 0 ? "confirm" : turn.Length > 0 ? "busy" : "idle");
+                else State(asks.Count > 0 ? "confirm" : "idle");
                 break;
             }
             case "item/started": Started(At(p, "item")); break;
@@ -1195,8 +1244,10 @@ public sealed class CodexChat : JsonRpcChat {
         }
         else if (type == "userMessage") {
             string text = String.Join("\n", Many(item, "content").Where(one => Text(one, "type") == "text").Select(one => Text(one, "text")));
-            var more = new Dictionary<string, object>();
-            if (Text(item, "clientId").Length > 0) more["op"] = Text(item, "clientId");
+            string client = Text(item, "clientId");
+            string[] ids;
+            var more = Receipt(batches.TryGetValue(client, out ids) ? ids : new[] { client });
+            batches.Remove(client);
             if (text.Length > 0) Item(id, "user", text, more);
         }
         else if (type == "agentMessage") Item(id, "text", Text(item, "text"));

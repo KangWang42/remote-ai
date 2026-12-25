@@ -778,7 +778,10 @@ def main():
 
             # Convert a saved conversation with two real CLI protocol stand-ins. The original session edits.
             saved_row = "Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.querySelector('.th-title')?.textContent === '结算页金额多一位小数')"
-            browser.open(origin + "/console/", f"!!{saved_row}", "saved chat for promotion", **WIDE)
+            browser.open(origin + "/console/", "!!document.querySelector('.proj .th-row')", "projects for promotion", **WIDE)
+            # The empty-chat model switches above can push the saved chat below the visible history limit.
+            value("document.querySelectorAll('.proj .th-more').forEach(b => { if (b.textContent.includes('更早的')) b.click(); })")
+            until(f"!!{saved_row}", "saved chat for promotion")
             value(saved_row + ".click()")
             until("document.querySelector('.head-title')?.textContent === '结算页金额多一位小数' && !!document.querySelector('.head-actions .promote-btn')", "saved chat eligible")
             press(".head-actions .promote-btn", "转为协作")

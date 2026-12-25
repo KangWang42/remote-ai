@@ -153,13 +153,13 @@ def main():
                 assert b.value("document.querySelector('.board-tile.is-alert .hc-status')?.textContent.trim() === '等你确认'")
                 assert b.value("!!document.querySelector('.board-tile.is-alert .board-ask')"), "confirm card missing on board"
                 assert b.value("!document.querySelector('.board-tile.is-alert .board-reply')"), "confirm tile should hide disabled reply input"
-                assert b.value("document.querySelector('.board-tile.is-busy .board-reply button[type=submit]')?.textContent.trim() === '+ 待发'")
+                assert b.value("document.querySelector('.board-tile.is-busy .board-reply button[type=submit]')?.textContent.trim() === '发送'")
                 b.value("""(async () => {
                   const tile = document.querySelector('.board-tile.is-busy');
                   const inp = tile.querySelector('.board-reply input');
                   inp.focus(); inp.value = '补充一项验证'; inp.dispatchEvent(new Event('input', {bubbles:true}));
                   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-                  tile.querySelector('.board-reply button[type=submit]').click();
+                  tile.querySelector('.board-reply .queue-btn').click();
                 })()""")
                 b.until("document.querySelector('.board-pending-strip')?.innerText.includes('待发 1 条')", "board pending strip")
 

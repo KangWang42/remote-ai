@@ -311,6 +311,14 @@ public static class ReachCheck {
                 Answer(Run("claude", Event("UserPromptSubmit", held)), 3000, "at work again");
                 Require(Answer(Run("claude", Event("Stop", held)), 3000, "and is handed over at the next stop").Contains("做完后再加一节"), "handed over then");
 
+                Answer(Run("claude", Event("UserPromptSubmit", held)), 3000, "next turn");
+                reach.Stop("claude", held, session => 0);
+                string following = Guid.NewGuid().ToString("N");
+                reach.Say("claude", held, "停止后的新指令", following);
+                reach.Stop("claude", held, session => 0);
+                Require(Answer(Run("claude", Event("Stop", held)), 3000, "duplicate stop").Contains("停止后的新指令")
+                    && reach.Outbox.Find(following).State == Outbox.Handed, "a repeated stop cannot pause the new prompt");
+
                 // ---- a stop ends the command the step is running: the shells the conversation's process started since
                 // the step began, with what runs below them. What ran before, and what is no shell, is left alone.
                 string cutting = Guid.NewGuid().ToString();

@@ -227,10 +227,11 @@ public sealed class Reach : IDisposable {
         lock (gate) {
             Open o;
             if (!open.TryGetValue(Key(tool, session), out o) || !o.Stoppable) throw new InvalidOperationException("这段对话现在没有在执行，或它是在可以停止之前打开的（重新打开后才行）");
+            if (o.StopAsked) return 0;
             o.StopAsked = true;
             since = o.StepAt; command = Array.IndexOf(ShellTools, o.StepTool) >= 0 && !o.StepAside;
+            Outbox.Pause(tool, session);
         }
-        Outbox.Pause(tool, session);
         if (!command || tool != "claude") return 0;
         try { return Running.End((runner ?? ClaudeSessions.ProcessOf)(session), since); } catch (Exception) { return 0; }
     }
@@ -248,8 +249,9 @@ public sealed class Reach : IDisposable {
             if (!open.TryGetValue(Key(tool, session), out o)) throw new InvalidOperationException("电脑上的这段对话现在联系不上，请刷新后重试");
             now = o.Status == "waiting" && o.Held;
             if (!now && o.Status != "busy" && o.Status != "confirm") throw new InvalidOperationException("这段对话已经在电脑上停下，等着在电脑上输入。它下次工作时发的消息，会在它做完后收到");
+            // Stopped consumes the queue under this same lock. It must not pass between admission and Add.
+            Outbox.Add(id ?? Guid.NewGuid().ToString("N"), tool, session, text);
         }
-        Outbox.Add(id ?? Guid.NewGuid().ToString("N"), tool, session, text);
         return now;
     }
     /// Leaves a message for a conversation to take when its hooks next run, whatever it is doing now, also one that

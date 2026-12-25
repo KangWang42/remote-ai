@@ -42,6 +42,14 @@ export async function stop(t: Thread): Promise<void> {
   await conversationAction({ ...recordPayload(t, 'stop'), transport: way, ...(way === 'codex-desktop' && s?.turn ? { turn: s.turn } : {}) });
 }
 
+/** The computer owns these messages. The preview in the overview can be truncated. */
+export async function manageQueued(t: Thread, message?: string) {
+  await conversationAction({
+    ...recordPayload(t, message ? 'withdraw' : 'release'),
+    ...(message ? { message } : {}),
+  });
+}
+
 /** Answers what it asks: `allow`, `always`, `deny`, or `choice:<n>`. */
 export async function answer(t: Thread, ask: string, decision: string): Promise<void> {
   if (t.runtime === 'chat' && t.terminal) {

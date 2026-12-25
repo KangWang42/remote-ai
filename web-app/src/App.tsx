@@ -225,6 +225,7 @@ export function App() {
               setDevice((prev) => (prev && prev.online !== nextOnline ? { ...prev, online: nextOnline } : prev));
             }
           } else if (snap.device) {
+            chatOutbox.connect(snap.device.environment_id || '');
             setDevice(snap.device);
             setTerminals(snap.terminals || []);
             setRecords(snap.sessions || []);
@@ -309,23 +310,22 @@ export function App() {
 
   // Flush stacked pending messages as one merged prompt whenever any chat thread becomes idle (even in background).
   useEffect(() => {
+    if (!signedIn || !connected || !device?.online || !device.enabled) return;
+    chatOutbox.restore(model.all);
     const flushIdle = () => {
       for (const t of model.all) {
-        if (t.runtime !== 'chat' || !t.terminal || t.terminal.state !== 'running') continue;
-        if (t.busy || t.needs === 'confirm') continue;
-        if (t.terminal.phase && t.terminal.phase !== 'idle' && t.terminal.phase !== 'done') continue;
-        if (!chatOutbox.hasWaiting(t.terminal.id)) continue;
+        if (!t.terminal || !chatOutbox.hasWaiting(t.terminal.id) || !chatOutbox.idle(t)) continue;
         chatOutbox
-          .flush(t, ['waiting'])
+          .flush(t)
           .then((flushed) => {
             if (flushed) refresh();
           })
-          .catch(() => {});
+          .catch((err) => say(err?.message || '待发消息未能发出', true));
       }
     };
     flushIdle();
     return chatOutbox.subscribe(flushIdle);
-  }, [model.all, refresh]);
+  }, [model.all, refresh, signedIn, connected, device?.online, device?.enabled]);
 
   const project =
     browse ||

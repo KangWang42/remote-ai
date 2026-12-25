@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { terminalEmbedUrl } from '../runtime/api';
-import { chatOutbox, usePending } from '../runtime/chatOutbox';
+import { canSteer, chatOutbox, usePending } from '../runtime/chatOutbox';
 import { buildConversationOutline } from '../runtime/composerHelpers';
 import { isQuotaErrorText, pickHealthyPeerTool, summarizeToolQuota } from '../runtime/quota';
 import { normalizeMs } from '../runtime/time';
@@ -109,7 +109,7 @@ export function ThreadView(p: Props) {
   const [switching, setSwitching] = useState('');
   const [restarting, setRestarting] = useState(false);
   const [problem, setProblem] = useState('');
-  const [stoppingNow, setStoppingNow] = useState(false);
+  const stoppingNow = chatOutbox.isStopping(t.terminal?.id || '');
   const [flushingNow, setFlushingNow] = useState(false);
   const [recallInsert, setRecallInsert] = useState<{ nonce: number; text: string; mode?: 'cite' | 'return' } | null>(null);
   const [editingPending, setEditingPending] = useState<{ id: string; text: string; pictures: string[]; group: 'waiting' | 'paused' } | null>(null);
@@ -136,7 +136,6 @@ export function ThreadView(p: Props) {
     setActivityLevel('all');
     setQuery('');
     setProblem('');
-    setStoppingNow(false);
     setRecallInsert(null);
     setEditingPending(null);
     setPendingSwitch(null);
@@ -149,9 +148,6 @@ export function ThreadView(p: Props) {
     prevPhaseRef.current = phase;
     if ((prev === 'busy' || prev === 'starting') && (phase === 'idle' || phase === 'ended')) {
       p.onTurnSettled?.();
-    }
-    if (phase === 'idle' || phase === 'ended' || phase === 'failed') {
-      setStoppingNow(false);
     }
   }, [phase]);
 
@@ -168,18 +164,9 @@ export function ThreadView(p: Props) {
     }
   }, [pending, editingPending]);
 
-  // Automatically merge & send accumulated waiting messages in one turn as soon as the current turn ends.
-  useEffect(() => {
-    if (t.runtime !== 'chat' || !t.terminal || phase !== 'idle') return;
-    if (editingPending) return; // Don't steal a waiting entry while the user is actively editing it!
-    if (!chatOutbox.hasWaiting(t.terminal.id)) return;
-    chatOutbox
-      .flush(t, ['waiting'])
-      .then((flushed) => {
-        if (flushed) p.onChanged();
-      })
-      .catch((err: any) => setProblem(err?.message || '合并发送待发消息失败'));
-  }, [t.key, t.runtime, t.terminal?.id, phase, waitingPending.length, editingPending]);
+  useLayoutEffect(() => {
+    if (editingPending && t.terminal) return chatOutbox.edit(t.terminal.id);
+  }, [t.terminal?.id, editingPending?.id]);
 
   const quote = useStableCallback((text: string) =>
     setRecallInsert({ nonce: Date.now(), text: text.trim().replace(/^/gm, '> ') + '\n\n', mode: 'return' }),
@@ -353,25 +340,15 @@ export function ThreadView(p: Props) {
 
   const composerDisabled = !say.ok && !autoTakeOver ? say.why : '';
   const canStopChat = stop.ok || t.runtime === 'chat';
-  const queueMode = t.runtime === 'chat' && (working || phase === 'starting') && !stoppingNow;
-
-  const stopIgnoringIdle = async () => {
-    try {
-      await act.stop(t);
-    } catch (err: any) {
-      const msg = String(err?.message || '');
-      if (!msg.includes('没有在执行') && !msg.includes('已结束')) throw err;
-    }
-  };
+  const queueMode = t.runtime === 'chat' && (phase === 'starting' || (working && !canSteer(t)));
 
   const stopAndFlushWaiting = async () => {
     if (!t.terminal || flushingNow || waitingPending.length === 0) return;
     setFlushingNow(true);
     setProblem('');
-    setStoppingNow(true);
     try {
-      if (working) await stopIgnoringIdle();
-      await chatOutbox.flush(t, ['waiting']);
+      if (working) await chatOutbox.interrupt(t, 'batch');
+      else await chatOutbox.flush(t);
       p.onChanged();
     } catch (err: any) {
       setProblem(err?.message || '停止并发送失败');
@@ -394,6 +371,19 @@ export function ThreadView(p: Props) {
     }
   };
 
+  const manageQueued = async (message?: string) => {
+    setFlushingNow(true);
+    setProblem('');
+    try {
+      await act.manageQueued(t, message);
+      p.onChanged();
+    } catch (err: any) {
+      setProblem(err?.message || '未能更新电脑端的待发消息');
+    } finally {
+      setFlushingNow(false);
+    }
+  };
+
   const startEditPending = (id: string, text: string, pictures: string[], group: 'waiting' | 'paused') => {
     setEditingPending({ id, text, pictures, group });
   };
@@ -401,10 +391,9 @@ export function ThreadView(p: Props) {
   const commitEditPending = () => {
     if (!editingPending || !t.terminal) return;
     const nextText = editingPending.text.trim();
-    chatOutbox.remove(new Set([editingPending.id]));
     if (nextText || editingPending.pictures.length > 0) {
-      chatOutbox.enqueue(t.terminal.id, nextText, editingPending.pictures);
-    }
+      chatOutbox.update(editingPending.id, nextText);
+    } else chatOutbox.remove(new Set([editingPending.id]));
     setEditingPending(null);
   };
 
@@ -777,12 +766,12 @@ export function ThreadView(p: Props) {
                       </span>
                       <span class="pending-acts">
                         {working && canStopChat && (
-                          <button type="button" class="pending-act primary" disabled={flushingNow} onClick={stopAndFlushWaiting}>
+                          <button type="button" class="pending-act primary" disabled={flushingNow || stoppingNow || !!editingPending} onClick={stopAndFlushWaiting}>
                             {flushingNow ? '正在发送…' : waitingPending.length > 1 ? '停止并合并发送' : '停止并立即发送'}
                           </button>
                         )}
                         {!working && phase === 'idle' && (
-                          <button type="button" class="pending-act primary" disabled={flushingNow} onClick={stopAndFlushWaiting}>
+                          <button type="button" class="pending-act primary" disabled={flushingNow || stoppingNow || !!editingPending} onClick={stopAndFlushWaiting}>
                             {waitingPending.length > 1 ? '立即合并发送' : '立即发出'}
                           </button>
                         )}
@@ -854,7 +843,7 @@ export function ThreadView(p: Props) {
                         <button
                           type="button"
                           class="pending-act primary"
-                          disabled={flushingNow || working || phase === 'confirm'}
+                          disabled={flushingNow || stoppingNow || !!editingPending || t.runtime !== 'chat' || phase !== 'idle'}
                           onClick={flushPaused}
                         >
                           {pausedPending.length > 1 ? '合并发送' : '立即发送'}
@@ -920,10 +909,17 @@ export function ThreadView(p: Props) {
                   <ul class="pending-list">
                     {queued.map((m) => (
                       <li key={m.id}>
-                        <strong>{({ queued: '待发送', paused: '已暂停发送', sending: '发送中' })[m.state]}</strong>
+                        <strong>{m.state === 'queued' && !t.record?.live ? '等待原会话重新打开' :
+                          ({ queued: '等待原工具接收', paused: '已暂停发送', sending: '发送中' })[m.state]}</strong>
                         <span class="pending-text">{m.text}</span>
+                        {m.state !== 'sending' && p.features.includes('outbox') && (
+                          <button type="button" class="link-btn" disabled={flushingNow} onClick={() => manageQueued(m.id)}>撤回</button>
+                        )}
                       </li>
                     ))}
+                    {queued.some(m => m.state === 'paused') && t.record?.live && p.features.includes('outbox') && (
+                      <li><button type="button" class="link-btn" disabled={flushingNow} onClick={() => manageQueued()}>继续发送已暂停的消息</button></li>
+                    )}
                     {inflightPending.map((m) => {
                       const unknown = m.state === 'unknown' || t.runtime !== 'chat';
                       return (
@@ -992,9 +988,9 @@ export function ThreadView(p: Props) {
                   : t.runtime === 'idle'
                     ? `接着这段对话说点什么，${toolLabel(t.tool)} 会在这里继续`
                     : stoppingNow
-                      ? '输入新指令，发送后会立即执行'
+                      ? '正在停止当前轮…'
                       : working
-                        ? '补充要求（可多条累计，或点“停止并发送”立即执行）'
+                        ? queueMode ? '输入下一轮要求，本轮结束后合并发送' : '直接发送补充要求，或选择“加入待发”留到下一轮'
                         : '说点什么'
             }
             key={t.key}
@@ -1022,9 +1018,9 @@ export function ThreadView(p: Props) {
             canStop={canStopChat}
             queueMode={queueMode && !pendingSwitch}
             stopping={stoppingNow}
-            disabled={phase === 'confirm' ? '先回答它的确认请求' : composerDisabled}
+            disabled={stoppingNow ? '正在停止当前轮…' : phase === 'confirm' ? '先回答它的确认请求' : composerDisabled}
             insert={composerInsert}
-            onSend={async (text, pictures) => {
+            onSend={async (text, pictures, queue) => {
               if (pendingSwitch) {
                 if (pictures.length > 0) throw new Error('换 AI 的第一条消息暂不支持附件，请先发送文字');
                 if (working || phase === 'confirm' || phase === 'starting') throw new Error('请等这一轮结束后再切换 AI');
@@ -1040,8 +1036,8 @@ export function ThreadView(p: Props) {
                 return;
               }
               if (t.runtime === 'chat' && t.terminal) {
-                if ((working || phase === 'starting') && !stoppingNow) {
-                  chatOutbox.enqueue(t.terminal.id, text, pictures);
+                if (queue) {
+                  chatOutbox.enqueue(t, text, pictures);
                   return;
                 }
                 await chatOutbox.sendNow(t, text, pictures);
@@ -1051,21 +1047,14 @@ export function ThreadView(p: Props) {
               p.onChanged();
             }}
             onStop={async () => {
-              setStoppingNow(true);
-              if (t.terminal) {
-                chatOutbox.pauseWaiting(t.terminal.id);
-                chatOutbox.markInFlightUnknown(t.terminal.id);
-              }
-              await act.stop(t);
+              if (t.runtime === 'chat' && t.terminal) await chatOutbox.interrupt(t);
+              else await act.stop(t);
               p.onChanged();
             }}
             onStopAndSend={
               t.runtime === 'chat' && canStopChat
                 ? async (text, pictures) => {
-                    setStoppingNow(true);
-                    if (t.terminal) chatOutbox.pauseWaiting(t.terminal.id);
-                    await stopIgnoringIdle();
-                    await chatOutbox.sendNow(t, text, pictures);
+                    await chatOutbox.interrupt(t, { text, pictures });
                     p.onChanged();
                   }
                 : undefined

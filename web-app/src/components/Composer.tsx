@@ -74,7 +74,7 @@ interface Props {
   /** Text to put into the box, e.g. a cited file or recalled queued prompt (changes when `nonce` does). */
   insert?: { nonce: number; text: string; mode?: 'cite' | 'return' } | null;
   onDraftDirtyChange?: (dirty: boolean) => void;
-  onSend: (text: string, pictures: string[]) => Promise<void>;
+  onSend: (text: string, pictures: string[], queue: boolean) => Promise<void>;
   onStop: () => Promise<void>;
   onStopAndSend?: (text: string, pictures: string[]) => Promise<void>;
   /** What stands at the end of the box before the round button (the tool and its model). */
@@ -274,13 +274,13 @@ export function Composer(p: Props) {
     }
   };
 
-  const send = async () => {
+  const send = async (queue = !!p.queueMode) => {
     const words = text.trim();
     if ((!words && pictures.length === 0) || sending || uploading || p.disabled) return;
     setSending(true);
     setNote('');
     try {
-      await p.onSend(words, pictures);
+      await p.onSend(words, pictures, queue);
       if (box.current?.value === text) keep('');
       setPictures((current) => current.filter((path) => !pictures.includes(path)));
     } catch (err: any) {
@@ -321,9 +321,9 @@ export function Composer(p: Props) {
   const hintText = uploading
     ? '正在上传附件…'
     : p.stopping
-      ? '已请求停止 · 现在发送将立即执行新指令'
+      ? '正在停止当前轮…'
       : canSteerNow
-        ? 'Enter 加入待发 · Ctrl+Enter 停止并发送'
+        ? `${p.queueMode ? 'Enter 加入待发' : 'Enter 立即补充'} · Ctrl+Enter 停止并发送`
         : p.queueMode
           ? 'Enter 加入待发（本轮结束后合并一次发出）'
           : p.busy
@@ -532,6 +532,10 @@ export function Composer(p: Props) {
           </div>
           <div class="composer-right">
             {p.tail}
+            {canSteerNow && !p.queueMode && (
+              <button type="button" class="link-btn queue-next" title="本轮结束后合并发送"
+                disabled={sending || uploading || Boolean(p.disabled)} onClick={() => send(true)}>加入待发</button>
+            )}
             {p.busy && p.canStop && p.onStopAndSend && hasDraft && (
               <button
                 type="button"
@@ -544,7 +548,7 @@ export function Composer(p: Props) {
               </button>
             )}
             {p.busy && p.canStop && (
-              <button type="button" class="round-btn stop" title="停止" disabled={sending} onClick={stop}>
+              <button type="button" class="round-btn stop" title="停止" disabled={sending || p.stopping} onClick={stop}>
                 <span class="stop-mark" aria-hidden="true" />
                 <span class="vh">停止</span>
               </button>

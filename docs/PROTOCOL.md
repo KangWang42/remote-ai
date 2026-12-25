@@ -976,9 +976,21 @@ definitive rejection. A successful terminal-operation acknowledgment may only me
 operation, not that the computer or tool received it. The UI labels this as submitted, awaiting the
 conversation. The echoed user item reconciles by `op` (and `ops` when multiple queued operations were merged into one turn). When the
 retry deadline expires after an attempted send, the outcome is unknown. The UI must not invite an
-unqualified new send. Page recreation retains that uncertainty and never automatically replays stored
-messages. Acknowledgments clear only the matching draft, preserving edits made while delivery was pending.
+unqualified new send. Page recreation retains that uncertainty and never automatically replays attempted
+operations. Acknowledgments clear only the matching draft, preserving edits made while delivery was pending.
 These presentation rules do not change the wire format or the existing operation deduplication contract.
+
+The console sends `say` immediately for running Codex, Claude Code and Pi chats. Explicit next-turn
+drafts and prompts for sequential ACP drivers wait locally. Only never-submitted `waiting` drafts can
+auto-flush on idle. The live stream and overview share a single dispatcher keyed by terminal and ordered
+by sequence. A stop reserves that terminal before the request goes out. A plain stop pauses drafts,
+while stop-and-merge submits the selected batch once. Drafts are scoped to the connection and computer.
+Reopening the same tool session under a different terminal restores them paused. The computer-owned
+hook outbox uses `withdraw` and `release` separately. Its truncated preview is never used as a prompt.
+
+On Windows a duplicate interrupt during cancellation preserves input for the next turn. Codex buffers
+input while `turn/start` has no ID yet and ignores a completion for a different turn. A merged user
+echo carries the first operation ID in `op` and the complete ordered list in `ops`.
 
 A chat is a terminal whose program is not drawn on a screen: the computer runs Claude Code or Codex through the
 tool's own structured mode, and the terminal's output is the conversation's events, one JSON object a line. It is
@@ -1129,7 +1141,7 @@ The events (`t` names the kind; `at` is the computer's time in milliseconds):
 | `state` | `state`: `starting`, `busy`, `confirm`, `idle`, `ended`; `at`, optional `working_mode` | Busy sub-modes include `monitoring` for background tasks and `compacting` for Codex context compaction. A new state without a mode clears the previous mode. |
 | `session` | `session` | the conversation's id in its tool, once known |
 | `history` | `messages` (as `/api/conversation` gives them: `role` including `switch` with `tool` and label `text`, plus `detail`, `result`), `more` | what was said before, where a saved or handed-over conversation is gone on with; it comes before what follows |
-| `item` | `id`, `kind` (`user`, `text`, `thought`, `step`, `note`), `text`, `at`; a `user` item may have `op` (the phone's operation id it came of); a `step` has `name`, `detail` (the command, or the file), `state: "run"` | something said or done begins |
+| `item` | `id`, `kind` (`user`, `text`, `thought`, `step`, `note`), `text`, `at`; a `user` item may have `op` and `ops` (merged operation IDs); a `step` has `name`, `detail` (the command, or the file), `state: "run"` | something said or done begins |
 | `more` | `id`, `text` | more of a text or thought, as it is written |
 | `set` | `id`, `text` | the whole text, once its tool says it; replaces what came in pieces |
 | `out` | `id`, `text` | more of what a step prints; at most 60,000 characters a step |

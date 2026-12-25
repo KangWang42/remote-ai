@@ -215,12 +215,7 @@ public class AcpChat : JsonRpcChat {
             if (one.Id.Length > 0) ops.Add(one.Id);
         }
         string shown = String.Join("\n\n", texts.ToArray());
-        Dictionary<string, object> extra = null;
-        if (ops.Count > 0) {
-            extra = new Dictionary<string, object> { { "op", ops[0] } };
-            if (ops.Count > 1) extra["ops"] = ops.ToArray();
-        }
-        Item("u" + Guid.NewGuid().ToString("N").Substring(0, 12), "user", shown, extra);
+        Item("u" + Guid.NewGuid().ToString("N").Substring(0, 12), "user", shown, Receipt(ops));
         State("busy");
         object prompt = nativeImages && allAttachments.Count > 0
             ? (object)Attachments.AcpContent(shown, allAttachments)
@@ -247,6 +242,7 @@ public class AcpChat : JsonRpcChat {
     }
     public override void Stop() {
         lock (gate) {
+            if (stopping) return;
             if (!working) throw new InvalidOperationException("它现在没有在执行");
             stopping = true;
             queued.Clear();
