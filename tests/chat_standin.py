@@ -110,7 +110,23 @@ def claude(args):
 
     def peer_reply(text):
         peer_turns[0] += 1
-        if "要求改文件" in text:
+        asked = text.splitlines()[-1]
+        record_standin("STANDIN_PEER_LOG", {"event": "asked", "pid": os.getpid(), "question": asked})
+        deep = re.search(r"深读 (\d+) 秒", asked)
+        if deep:        # says something first, looks at a file, and answers after that long unless it is stopped
+            said("初步判断：锁的顺序可能有问题。")
+            use = "toolu_" + uuid.uuid4().hex[:10]
+            put({"type": "assistant", "message": {"id": "msg_" + uuid.uuid4().hex[:12], "content": [{"type": "tool_use", "id": use, "name": "Read", "input": {"file_path": "Peers.cs"}}]}})
+            if "中途退出" in asked:
+                time.sleep(0.5)
+                os._exit(3)
+            if stop.wait(int(deep[1])):
+                record_standin("STANDIN_PEER_LOG", {"event": "stopped", "pid": os.getpid(), "question": asked})
+                return interrupted(use, "interrupted")
+            put({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": use, "content": "ok", "is_error": False}]}})
+        if "长回答" in asked:
+            reply = "\n".join("第 %d 条：锁的边界说明🔒。" % n for n in range(1, 701))
+        elif "要求改文件" in text:
             use = "toolu_" + uuid.uuid4().hex[:10]
             put({"type": "assistant", "message": {"id": "msg_" + uuid.uuid4().hex[:12], "content": [{"type": "tool_use", "id": use, "name": "Edit", "input": {"file_path": "a.txt"}}]}})
             req = "req-" + uuid.uuid4().hex[:8]
@@ -517,13 +533,16 @@ def agy(args):
             return ended(number, "end_turn", None)
         if "调用请教" in text:
             call = "call_" + uuid.uuid4().hex[:10]
-            inp = {"tool": "codex", "question": "边界条件对吗？"}
-            update(sessionUpdate="tool_call", toolCallId=call, name="ask_ai", kind="other", status="pending", title="ask_ai", rawInput=inp, args=inp)
+            # as agy 1.6.4 does it: the file that describes the tool is read first, then the tool is called by way of another
+            described = {"Path": "mcp\\remote_ai\\ask_ai.json"}
+            update(sessionUpdate="tool_call", toolCallId=call + "-read", name="read_file", kind="read", status="completed", title="File mcp/remote_ai/ask_ai.json", rawInput=described, args=described)
+            inp = {"ServerName": "remote_ai", "ToolName": "ask_ai", "Arguments": {"tool": "codex", "question": "边界条件对吗？"}}
+            update(sessionUpdate="tool_call", toolCallId=call, name="call_mcp_tool", kind="execute", status="pending", title="MCP Tool ask_ai", rawInput=inp, args=inp)
             state["next"] += 1
             asked, ev = 9000 + state["next"], threading.Event()
             waiting[asked] = [ev, None]
             put({"jsonrpc": "2.0", "id": asked, "method": "session/request_permission", "params": {"sessionId": state["session"],
-                 "toolCall": {"toolCallId": call, "kind": "other", "name": "ask_ai", "title": "ask_ai", "rawInput": inp},
+                 "toolCall": {"toolCallId": call, "kind": "execute", "name": "call_mcp_tool", "title": "MCP Tool ask_ai", "rawInput": inp},
                  "options": [{"optionId": "proceed_once", "name": "Allow", "kind": "allow_once"}, {"optionId": "cancel", "name": "Reject", "kind": "reject_once"}]}})
             ev.wait(10)
             outcome = (waiting.pop(asked)[1] or {}).get("outcome") or {}

@@ -239,12 +239,12 @@ class TaskToolsTest(unittest.TestCase):
         giver = self.peers.offer("claude", self.folder.name, "a" * 32)
         child = self.peers.offer("codex", self.folder.name, "b" * 32, child=True)
         names = [t["name"] for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"]]
-        self.assertEqual(set(names), {"ask_ai", "delegate_task", "task_send", "task_status", "task_cancel", "task_answer"})
+        self.assertEqual(set(names), {"ask_ai", "ask_result", "delegate_task", "task_send", "task_status", "task_cancel", "task_answer"})
         about = next(t for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"] if t["name"] == "delegate_task")["description"]
         self.assertIn("不要查询或等待", about)
         self.assertIn("简单的活自己做", about)
         names = [t["name"] for t in self.peers.handle_request({"op": "list", "token": self.seat_token(child)})["tools"]]
-        self.assertEqual(names, ["ask_ai"])
+        self.assertEqual(names, ["ask_ai", "ask_result"])
         said = self.peers.handle_request({"op": "task", "token": self.seat_token(giver), "name": "delegate_task", "args": {"tool": "codex", "task": "实现导出", "title": "实现导出"}})
         self.assertTrue(said["ok"] and "已派出子任务" in said["text"] and "Codex · 实现导出" in said["text"], said)
         self.assertEqual(self.begun[0]["parent"], "a" * 32)

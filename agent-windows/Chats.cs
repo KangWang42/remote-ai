@@ -66,15 +66,17 @@ public abstract class Chat : IRunning {
     readonly ManualResetEvent offeredSeen = new ManualResetEvent(false);
 
     public sealed class McpServer : IDisposable {
-        readonly Action onDispose;
+        readonly Action onDispose, onStopped;
         int disposed;
         public string Name { get; private set; }
         public string Command { get; private set; }
         public string[] Args { get; private set; }
         public string ConfigFile { get; private set; }
-        public McpServer(string name, string command, string[] args, string configFile, Action onDispose = null) {
-            Name = name ?? ""; Command = command ?? ""; Args = args ?? new string[0]; ConfigFile = configFile ?? ""; this.onDispose = onDispose;
+        public McpServer(string name, string command, string[] args, string configFile, Action onDispose = null, Action onStopped = null) {
+            Name = name ?? ""; Command = command ?? ""; Args = args ?? new string[0]; ConfigFile = configFile ?? ""; this.onDispose = onDispose; this.onStopped = onStopped;
         }
+        /// The conversation was stopped by its person: what it had begun through this server ends too.
+        public void Stopped() { if (onStopped != null) try { onStopped(); } catch (Exception) { } }
         public void Dispose() {
             if (Interlocked.Exchange(ref disposed, 1) == 0 && onDispose != null) try { onDispose(); } catch (Exception) { }
         }
@@ -523,6 +525,8 @@ public abstract class Chat : IRunning {
     }
     protected void TurnEnded(string how, string error) {
         TurnEndedQuiet(how, error);
+        var server = mcp;
+        if (how == "stopped" && server != null) server.Stopped();
         var turned = Turned;
         if (turned != null) {
             string said = words.ToString();

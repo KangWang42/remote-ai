@@ -1044,8 +1044,8 @@ for that session without modifying global tool settings: Claude Code receives `-
 `MCP_TOOL_TIMEOUT=300000`), Codex receives `-c mcp_servers.remote_ai.{command,args,tool_timeout_sec,startup_timeout_sec}`
 on `codex app-server`, and Antigravity CLI receives `mcpServers` in ACP `session/new` / `session/load`. The stdio
 bridge accepts both newline-delimited JSON and `Content-Length` framed JSON-RPC messages. Because Antigravity CLI
-aborts MCP tool calls at 180 seconds and spills outputs above ~10 KB UTF-8 to disk, calls from `agy` enforce a 168-second
-budget on both `ask_ai` and `start_collaboration` confirmation waits, and head-tail fold replies above 8,600 UTF-8 bytes
+aborts MCP tool calls at 180 seconds and spills outputs above ~10 KB UTF-8 to disk, calls from `agy` wait
+at most 168 seconds (`ask_ai`, `ask_result`, and the `start_collaboration` confirmation), and one reply stays within 8,600 UTF-8 bytes
 so responses return inline cleanly. `tools/list`
 omits the caller itself in `ask_ai` and embeds each peer's current quota and tight (>=80%) warning from `Quotas.cs`.
 CLI-level tool permission prompts for `ask_ai` and `start_collaboration` are auto-approved (the latter uses Remote AI's
@@ -1054,6 +1054,18 @@ peer runs in `read` mode without MCP (preventing recursion), receives a compact 
 turn, automatically denies write/command permission prompts
 (allowing only read/search inspection on ACP), reuses its read-only session for the same tool, resolved model and effort unless `fresh: true`, and is
 disposed together with any temporary config file when the caller chat closes.
+
+A consultation is not bound to the call that began it (`agent-windows/Consultations.cs`). One call waits 168 seconds
+for `agy` and 240 seconds for other callers. When the peer has not finished by then, `ask_ai` returns a normal
+(non-error) result that says it is still at work and gives `ask_id`, the time spent, the latest step and the text
+written so far; the peer goes on. `ask_result(ask_id, offset?, stop?)` waits for the same question again, for as long
+as one call may, and returns the answer. An answer longer than one reply is given in pages: the result ends with the
+`offset` to continue from. The last 20 ended questions of a conversation can be fetched again. `stop: true` ends the
+question and returns what had been written. Questions to the same peer session are answered in the order asked.
+A question ends early when it is stopped this way, when the caller's turn is stopped, when the caller chat closes,
+when the first `ask_ai` call is cancelled before its `ask_id` was returned, or when the peer gives no event for 30
+minutes. Cancelling an `ask_result` call only ends the wait. A failure is returned with `isError: true`, its cause,
+and the text written before it.
 
 On Windows, `ask_ai` and `delegate_task` advertise cached default and representative models in `tools/list`.
 Both accept a model ID, display name or family alias. For example, `astra` selects the newest Astra version
@@ -1613,7 +1625,9 @@ no terminal input or output to any log. A relay for everyone keeps the same file
 
 ## ask_ai — a conversation consults another AI here (agent 0.7.1 on Linux)
 
-A conversation the agent runs in the chat mode is offered a local MCP server named `remote_ai` with one tool, `ask_ai` (`tool`, `question`, and an optional `fresh` that starts a new context instead of continuing the seat's cached peer chat). It asks another AI tool of this machine, in the same project folder, for a read-only opinion: the agent opens a peer conversation of that tool in read-only mode, with no MCP server of its own (a consultation never recurses) and its permission asks answered on the spot — reads and searches allowed, everything else denied. The answer is the peer's turn text; a follow-up question continues the same peer context, and every peer chat and temporary config file is disposed when the caller ends.
+A conversation the agent runs in the chat mode is offered a local MCP server named `remote_ai` with `ask_ai` (`tool`, `question`, and an optional `fresh` that starts a new context instead of continuing the seat's cached peer chat). It asks another AI tool of this machine, in the same project folder, for a read-only opinion: the agent opens a peer conversation of that tool in read-only mode, with no MCP server of its own (a consultation never recurses) and its permission asks answered on the spot — reads and searches allowed, everything else denied. The answer is the peer's turn text; a follow-up question continues the same peer context, and every peer chat and temporary config file is disposed when the caller ends.
+
+An answer that takes longer than one call waits (240 seconds) is fetched with `ask_result` (`ask_id`, `offset`, `stop`), as described for Windows above; the peer is not interrupted. The Linux bridge does not forward the cancelling of a single call; stopping the caller's turn or closing it ends its open questions.
 
 The tool is handed a config file that launches this same agent as `agent.py --mcp <socket> <token>` — a stdio MCP bridge that forwards `initialize`, `tools/list` and `tools/call` to the agent's Unix-domain socket (one length-prefixed frame per call, the same framing the Windows named pipe uses). The socket's file name is derived from the data folder's path, and the socket is owner-only. The tool list the caller sees names the machine's other chat-capable tools with the same quota hints the leader prompts use.
 

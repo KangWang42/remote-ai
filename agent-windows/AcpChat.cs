@@ -286,7 +286,7 @@ public class AcpChat : JsonRpcChat {
             var input = At(u, "rawInput") ?? At(u, "args");
             string own = OwnTool(rawName, title, input), detail = "";
             string name = own.Length > 0 ? "mcp" : kind == "execute" ? "shell" : kind == "edit" || kind == "delete" || kind == "move" ? "edit" : kind == "search" || kind == "fetch" ? "search" : kind == "read" ? "read" : "tool";
-            string shown = own.Length > 0 ? Peers.StepOf(own, input, out detail) : Titled(kind, title, rawName, detail = Command(u));
+            string shown = own.Length > 0 ? Peers.StepOf(own, At(input, "ToolName") != null ? At(input, "Arguments") : input, out detail) : Titled(kind, title, rawName, detail = Command(u));
             Item(id, "step", Cut(shown, 200), new Dictionary<string, object> { { "name", name }, { "detail", Cut(detail, 2000) }, { "state", "run" } });
         }
         string back = Given(u);
@@ -333,13 +333,19 @@ public class AcpChat : JsonRpcChat {
         return String.Join("\n", parts);
     }
     /// Which Remote AI tool (Peers.cs) a step calls: ACP carries its name in `name` or only in `title`, and some agents
-    /// give neither, so the arguments of `ask_ai`, `start_collaboration`, `delegate_task` and `task_send` tell them apart.
+    /// give neither, so the arguments of `ask_ai`, `ask_result`, `start_collaboration`, `delegate_task` and `task_send` tell them apart.
+    /// Antigravity CLI 1.6.4 calls `call_mcp_tool` with ServerName, ToolName and Arguments, and before it reads the
+    /// file that describes the tool, whose name is in the title of that step too.
     static string OwnTool(string name, string title, object input) {
+        string wrapped = Text(input, "ToolName");
+        if (wrapped.Length > 0) return Text(input, "ServerName") == Peers.ServerName ? Peers.OwnTool(wrapped) : "";
         string own = Peers.OwnTool(name);
         if (own.Length > 0) return own;
+        if (new[] { "CommandLine", "command", "Command", "cmd", "Path", "path" }.Any(key => Text(input, key).Length > 0)) return "";
         foreach (string one in Peers.ToolNames.OrderByDescending(n => n.Length))
             if (title == one || title.IndexOf(one, StringComparison.Ordinal) >= 0) return one;
         if (Text(input, "question").Length > 0 && RemoteCli.Tool.Of(Text(input, "tool")) != null) return Peers.ToolName;
+        if (Text(input, "ask_id").Length > 0) return Peers.ResultToolName;
         if (Text(input, "task").Length > 0 && (RemoteCli.Tool.Of(Text(input, "tool")) != null || Array.IndexOf(Crew.Kinds, Text(input, "kind")) >= 0)) return Peers.DelegateToolName;
         if (Text(input, "task_id").Length > 0 && Text(input, "message").Length > 0) return Peers.SendToolName;
         if (Text(input, "goal").Length > 0 && (Text(input, "mode") == "lead" || Text(input, "mode") == "review" || Text(input, "mode") == "panel")) return Peers.CollabToolName;

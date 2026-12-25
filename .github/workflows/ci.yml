@@ -27,6 +27,8 @@ jobs:
           python tests/session_copies_check.py
           python tests/delegations_check.py
           python tests/lead_check.py
+          python tests/peers_check.py
+          python tests/consultations_check.py
 
   tests:
     runs-on: ubuntu-22.04

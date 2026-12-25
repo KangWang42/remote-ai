@@ -3,6 +3,7 @@ by, the read-only peer chat its ask_ai opens, and the MCP config file a tool is 
 import io
 import json
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -20,15 +21,20 @@ class FakeChat:
     def __init__(self, tool):
         self.tool, self.closed, self.disposed = tool, False, False
         self.turned, self.auto_ask = None, False
-        self.turns = 0
+        self.turns, self.stops = 0, 0
+        self.turn_words, self.pending = "", []
 
     def say(self, text):
         self.turns += 1
         self.last_words = text
+        if "深读" in text:          # at work until the test lets it answer
+            self.turn_words = "初步判断：锁的顺序有问题"
+            return
         words = "已查看：" + text.split("\n")[-1][:40] if self.turns == 1 else "接着说"
         threading.Thread(target=lambda: self.turned("done", words), daemon=True).start()
 
     def stop_turn(self):
+        self.stops += 1
         self.turned("stopped", "")
 
     def dispose(self):
@@ -79,7 +85,7 @@ class PeersTest(unittest.TestCase):
         self.assertEqual(server["args"], mcp.args)
         reply = self._call({"op": "list", "token": token})
         self.assertTrue(reply["ok"])
-        self.assertEqual([one["name"] for one in reply["tools"]], ["ask_ai"])
+        self.assertEqual([one["name"] for one in reply["tools"]], ["ask_ai", "ask_result"])
         enum = reply["tools"][0]["inputSchema"]["properties"]["tool"]["enum"]
         self.assertEqual(enum, ["codex"])   # caller itself is excluded; only read-only chat peers are listed
         mcp.dispose()
@@ -107,6 +113,67 @@ class PeersTest(unittest.TestCase):
         self.assertEqual(len(self.opened), 2)
         self.assertTrue(self.opened[0].disposed)
         self.assertFalse(self.opened[1].disposed)
+
+    def _long(self, question="深读，锁的边界"):
+        """A question that outlasts one call: the seat's token, its number, and the chat at work on it."""
+        self.peers.timeout_seconds = 0.6
+        mcp = self.peers.offer("claude", "/home/doro/demo")
+        reply = self._call({"op": "call", "token": mcp.args[3], "tool": "codex", "question": question})
+        self.assertTrue(reply["ok"])
+        self.assertIn("仍在工作", reply["text"])
+        self.assertIn("初步判断", reply["text"])
+        number = re.search(r"ask_id：(codex-[0-9a-f]{8})", reply["text"]).group(1)
+        return mcp, number, self.opened[-1]
+
+    def _fetch(self, mcp, number, **more):
+        return self._call({"op": "result", "token": mcp.args[3], "args": dict(more, ask_id=number)})
+
+    def test_work_that_outlasts_a_call_is_not_stopped_and_its_answer_is_fetched(self):
+        mcp, number, chat = self._long()
+        self.assertIn("仍在工作", self._fetch(mcp, number)["text"])
+        self.assertEqual((chat.stops, chat.disposed), (0, False))
+        whole = "\n".join("第 %d 条：边界说明" % n for n in range(3000))
+        chat.turned("done", whole)
+        got, reply = "", self._fetch(mcp, number)
+        while True:
+            self.assertTrue(reply["ok"])
+            more = re.search(r"\n\n…（全文 .*offset 填 (\d+)）$", reply["text"])
+            got += reply["text"][:more.start()] + "\n" if more else reply["text"]
+            if not more:
+                break
+            reply = self._fetch(mcp, number, offset=int(more.group(1)))
+        self.assertEqual(got, whole)
+        self.assertIn("接着说", self._call({"op": "call", "token": mcp.args[3], "tool": "codex", "question": "再问"})["text"])
+        self.assertEqual(len(self.opened), 1)
+
+    def test_giving_up_stopping_and_closing_end_the_work(self):
+        mcp, number, chat = self._long()
+        reply = self._fetch(mcp, number, stop=True)
+        self.assertFalse(reply["ok"])
+        self.assertIn("请教已取消", reply["error"])
+        self.assertIn("初步判断", reply["error"])
+        self.assertEqual((chat.stops, chat.disposed), (1, False))
+        mcp, number, chat = self._long()
+        mcp.stopped()
+        self.assertFalse(self._fetch(mcp, number)["ok"])
+        self.assertEqual(chat.stops, 1)
+        mcp, number, chat = self._long()
+        mcp.dispose()
+        self.assertTrue(chat.disposed)
+        self.assertFalse(self._fetch(mcp, number)["ok"])
+
+    def test_a_failure_and_a_stuck_peer_are_told_as_ended(self):
+        mcp, number, chat = self._long()
+        chat.turned("failed", "额度已用完")
+        reply = self._fetch(mcp, number)
+        self.assertIn("未能完成回答：额度已用完", reply["error"])
+        self.assertNotIn("仍在工作", reply["error"])
+        self.peers.quiet_seconds = 1
+        mcp, number, chat = self._long()
+        self._fetch(mcp, number)
+        self.assertIn("没有任何动静", self._fetch(mcp, number)["error"])
+        self.assertTrue(chat.disposed)
+        self.assertFalse(self._fetch(mcp, "codex-00000000")["ok"])
 
     def test_the_caller_itself_and_unknown_tokens_are_refused(self):
         mcp = self.peers.offer("claude", "/home/doro/demo")
@@ -148,7 +215,7 @@ class PeersTest(unittest.TestCase):
         self.assertTrue(done_call.wait(5))
         by_id = {one["id"]: one for one in lines}
         self.assertEqual(by_id[1]["result"]["serverInfo"]["name"], "remote-ai")
-        self.assertEqual([t["name"] for t in by_id[2]["result"]["tools"]], ["ask_ai"])
+        self.assertEqual([t["name"] for t in by_id[2]["result"]["tools"]], ["ask_ai", "ask_result"])
         self.assertFalse(by_id[3]["result"]["isError"])
         self.assertIn("已查看", by_id[3]["result"]["content"][0]["text"])
         call_timeout = next(ms for op, ms in seen_timeouts if op == "call")
@@ -178,7 +245,7 @@ class PeersTest(unittest.TestCase):
             answer = rpc("initialize", {"protocolVersion": "2025-03-26"})
             self.assertEqual(answer["result"]["serverInfo"]["name"], "remote-ai")
             answer = rpc("tools/list")
-            self.assertEqual([one["name"] for one in answer["result"]["tools"]], ["ask_ai"])
+            self.assertEqual([one["name"] for one in answer["result"]["tools"]], ["ask_ai", "ask_result"])
         finally:
             to_server.close()
             from_bridge.close()

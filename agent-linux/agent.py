@@ -3505,6 +3505,8 @@ class Chat(Live):
             more["failure_kind"] = kind
         self.event(t="turn", end=how, at=int(time.time() * 1000), **more)
         self.halting = False
+        if how == "stopped" and self.mcp:
+            self.mcp.stopped()
         said = self.turn_words
         self.turn_words, self.turn_words_id = "", ""
         if how == "failed" and shown:

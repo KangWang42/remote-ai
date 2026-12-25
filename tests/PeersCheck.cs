@@ -103,8 +103,8 @@ public static class PeersCheck {
                     // tools/list: excludes caller ("claude"), includes codex & agy with quota hints & readOnlyHint
                     var list = Rpc(bridge, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 3 }, { "method", "tools/list" } });
                     var tools = (At(At(list, "result"), "tools") as IEnumerable).Cast<object>().ToList();
-                    Require(tools.Count == 2 && Text(tools[0], "name") == Peers.ToolName && Text(tools[1], "name") == Peers.ModelsToolName, "ask_ai and list_models listed");
-                    Require(true.Equals(At(At(tools[1], "annotations"), "idempotentHint")) && true.Equals(At(At(tools[1], "annotations"), "readOnlyHint")), "read-only catalogue");
+                    Require(tools.Select(t => Text(t, "name")).SequenceEqual(new[] { Peers.ToolName, Peers.ResultToolName, Peers.ModelsToolName }), "ask_ai, ask_result and list_models listed");
+                    Require(true.Equals(At(At(tools[2], "annotations"), "idempotentHint")) && true.Equals(At(At(tools[2], "annotations"), "readOnlyHint")), "read-only catalogue");
                     var catalogue = Json.DeserializeObject(Call(bridge, "list_models", new { tool = "codex" }));
                     var choices = ((IEnumerable)At(At(catalogue, "models"), "codex")).Cast<object>().ToArray();
                     Require(choices.Length == 2 && Text(choices[0], "id") == "gpt-6.1-sol" && true.Equals(At(choices[0], "is_default"))
@@ -173,6 +173,7 @@ public static class PeersCheck {
                 Require(!all.Contains("\"t\":\"ask\""), tool + ": ask_ai ran without prompting the phone: " + all);
                 Require(all.Contains("请教 "), tool + ": step formatted with 请教 title: " + all);
                 if (tool == "codex") Require(all.Contains("方案可行，建议拆出接口。"), "codex: MCP text content extracted cleanly: " + all);
+                if (tool == "agy") Require(all.Contains("请教 Codex：边界条件对吗？") && all.Contains("读取：ask_ai.json"), "agy: the wrapped call names who is asked, reading its description does not: " + all);
                 if (tool == "agy") Require(all.Contains("mcpCount=1"), "agy: ACP session/new received mcpServers: " + all);
             }
         }
@@ -289,7 +290,7 @@ public static class PeersCheck {
                     Require(given.Contains(Peers.DelegateToolName) && given.Contains(Peers.StatusToolName) && given.Contains(Peers.CancelToolName) && given.Contains(Peers.AnswerToolName) && given.Contains(Peers.ToolName),
                         "the giver is offered the task tools: " + String.Join(",", given));
                     var childTools = names(b2);
-                    Require(childTools.SequenceEqual(new[] { Peers.ToolName, Peers.ModelsToolName }), "child gets only consultation and catalogue: " + String.Join(",", childTools));
+                    Require(childTools.SequenceEqual(new[] { Peers.ToolName, Peers.ResultToolName, Peers.ModelsToolName }), "child gets only consultation and catalogue: " + String.Join(",", childTools));
                     var listed = (At(At(Rpc(b1, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 2 }, { "method", "tools/list" } }), "result"), "tools") as IEnumerable).Cast<object>()
                         .First(t => Text(t, "name") == Peers.DelegateToolName);
                     string about = Text(listed, "description");

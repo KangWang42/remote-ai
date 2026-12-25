@@ -17,11 +17,14 @@ namespace RemoteCli {
 /// cross-review (`ask_ai`), delivered as a local MCP server over a named pipe. Each caller conversation gets its own
 /// seat (token, project folder, and cached read-only peer chats for follow-ups); peer chats are opened without MCP so
 /// consultation never recurses, and all peer chats and temporary config files are disposed when the caller chat ends.
+/// A consultation goes on for as long as it needs (Consultations.cs); a call that cannot wait that long is given its
+/// number, and `ask_result` fetches the answer.
 /// A conversation the phone runs may also hand work to another AI (`delegate_task`, `task_send`, `task_status`,
 /// `task_cancel`, `task_answer`, kept by Delegations.cs); a conversation that is such a task is not offered them.
 public sealed class Peers : IDisposable {
     public const string ServerName = "remote_ai";
     public const string ToolName = "ask_ai";
+    public const string ResultToolName = "ask_result";
     public const string ModelsToolName = "list_models";
     const string ModelHelp = "完整模型 ID、显示名或明确简称（如 astra、opus）。省略时使用工具默认模型。可用 list_models 查看。";
     const string EffortHelp = "选填思考深度，如 low、medium、high、xhigh、max、ultra。支持的档位见 list_models。";
@@ -29,7 +32,7 @@ public sealed class Peers : IDisposable {
     public const string DelegateToolName = "delegate_task", StatusToolName = "task_status", CancelToolName = "task_cancel", AnswerToolName = "task_answer", SendToolName = "task_send";
     static readonly string[] TaskTools = { DelegateToolName, SendToolName, StatusToolName, CancelToolName, AnswerToolName };
     /// Every tool this server offers.
-    public static readonly string[] ToolNames = { ToolName, ModelsToolName, CollabToolName, DelegateToolName, SendToolName, StatusToolName, CancelToolName, AnswerToolName };
+    public static readonly string[] ToolNames = { ToolName, ResultToolName, ModelsToolName, CollabToolName, DelegateToolName, SendToolName, StatusToolName, CancelToolName, AnswerToolName };
     public const string Flag = "--mcp";
     public const int DefaultTimeoutSeconds = 240;
     /// Antigravity CLI hard-aborts MCP tool calls at 180s and spills outputs over ~10 KB UTF-8 to disk.
@@ -37,7 +40,7 @@ public sealed class Peers : IDisposable {
     public const int AgyMaxAnswerBytes = 8600;
     const int MaxFrameBytes = 16 * 1024 * 1024;
     const int MaxQuestionChars = 16000;
-    const int MaxAnswerChars = 24000;
+    const int MaxAnswerBytes = 72000;
 
     /// Host callbacks allowing an active standalone conversation to be promoted in-place into a collaboration task
     /// (`Teams.cs`) after explicit confirmation on the user's phone.
@@ -50,19 +53,12 @@ public sealed class Peers : IDisposable {
         public string TeamId = "", Prompt = "";
     }
 
-    sealed class Consultant {
-        public readonly object TurnGate = new object();
-        public Chat Chat;
-        public int Turns;
-    }
-
     sealed class Seat {
         public string Token = "", CallerTool = "", Folder = "", ConfigFile = "", TerminalId = "", ProjectDir = "";
         /// The conversation is itself a task another one gave out: it does the work, it gives none out.
         public bool Child;
-        public readonly object Gate = new object();
-        public readonly Dictionary<string, Consultant> Consultants = new Dictionary<string, Consultant>();
-        public bool Closed;
+        public Consultations Asked;
+        public volatile bool Closed;
     }
 
     /// Pipe name for one data folder, matching Reach's per-installation naming.
@@ -118,11 +114,12 @@ public sealed class Peers : IDisposable {
         string[] args = { Flag, pipe, token };
         string configFile = WriteClaudeConfig(token, program, args);
         var seat = new Seat { Token = token, CallerTool = callerTool ?? "", Folder = folder, ConfigFile = configFile, TerminalId = terminalId ?? "", ProjectDir = projectDir ?? "", Child = child };
+        seat.Asked = new Consultations(folder, seat.CallerTool, OpenReadOnly);
         lock (gate) {
             if (disposed) { DeleteQuietly(configFile); return null; }
             seats[token] = seat;
         }
-        return new Chat.McpServer(ServerName, program, args, configFile, () => Withdraw(token));
+        return new Chat.McpServer(ServerName, program, args, configFile, () => Withdraw(token), () => seat.Asked.StopAll("原对话被停止"));
     }
 
     string WriteClaudeConfig(string token, string cmd, string[] args) {
@@ -148,13 +145,8 @@ public sealed class Peers : IDisposable {
     }
 
     static void CloseSeat(Seat seat) {
-        Chat[] open;
-        lock (seat.Gate) {
-            seat.Closed = true;
-            open = seat.Consultants.Values.Select(c => c.Chat).Where(c => c != null).ToArray();
-            seat.Consultants.Clear();
-        }
-        foreach (Chat chat in open) { try { chat.Dispose(); } catch (Exception) { } }
+        seat.Closed = true;
+        seat.Asked.Dispose();
         DeleteQuietly(seat.ConfigFile);
     }
 
@@ -194,6 +186,7 @@ public sealed class Peers : IDisposable {
             var lines = ToolLines(peers);
             string description = "向同一项目中的另一位 AI 只读请教或请求交叉审查（例如架构权衡、疑难排查、方案复核或代码审查）。"
                 + "对方只读。同一段对话内使用相同工具、模型和思考深度会延续上下文，传入 fresh=true 可开启新上下文。\n"
+                + "对方需要较长时间时，会先返回“仍在工作”和 ask_id，对方不会被打断，再用 ask_result 取回完整回答。\n"
                 + "当前可请教的 AI：\n" + String.Join("\n", lines)
                 + "\n标记“紧张”的 AI 额度已用 80% 以上，尽量减少调用或保持问题简短。";
             var schema = new Dictionary<string, object> {
@@ -217,6 +210,16 @@ public sealed class Peers : IDisposable {
                 { "description", description },
                 { "inputSchema", schema },
                 { "annotations", annotations } });
+            defs.Add(new {
+                name = ResultToolName,
+                description = "取回 ask_ai 返回“仍在工作”的请教的完整回答。会等到对方答完再返回；仍未答完时会说明进展，再调用一次即可，对方一直不会被打断。回答较长时按返回的 offset 继续取后文。",
+                inputSchema = new { type = "object", required = new[] { "ask_id" }, additionalProperties = false, properties = new {
+                    ask_id = new { type = "string", description = "ask_ai 返回的 ask_id" },
+                    offset = new { type = "integer", minimum = 0, description = "选填：从第几个字开始取，按上次返回的提示填写" },
+                    stop = new { type = "boolean", description = "选填：为 true 时停止这次请教，返回已写出的部分。只在不再需要回答时使用" }
+                } },
+                annotations = new { title = "取回请教的回答", readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = false }
+            });
         }
         if (CanPromoteSeat(seat)) {
             string[] allTools = AvailableTools();
@@ -390,93 +393,42 @@ public sealed class Peers : IDisposable {
         string label, error;
         if (!models.Resolve(peerTool, model, out model, out label, out error) ||
             !models.ResolveEffort(peerTool, model, effort, out effort, out error)) return Fail(error);
-        string key = peerTool + "|" + model + "|" + effort;
-
-        Consultant consultant;
-        lock (seat.Gate) {
-            if (seat.Closed || disposed) return Fail("原对话已结束");
-            if (!seat.Consultants.TryGetValue(key, out consultant)) seat.Consultants[key] = consultant = new Consultant();
-        }
-
-        int effectiveTimeout = String.Equals(seat.CallerTool, "agy", StringComparison.OrdinalIgnoreCase)
-            ? Math.Min(timeoutSeconds, AgyTimeoutSeconds)
-            : timeoutSeconds;
-
-        lock (consultant.TurnGate) {
-            if (seat.Closed || disposed || cancel.IsCancellationRequested) return Fail("请教已取消");
-            if (fresh && consultant.Chat != null) {
-                try { consultant.Chat.Dispose(); } catch (Exception) { }
-                consultant.Chat = null; consultant.Turns = 0;
-            }
-            if (consultant.Chat == null || consultant.Chat.Closed) {
-                consultant.Turns = 0;
-                try { consultant.Chat = OpenReadOnly(peerTool, launcher, seat.Folder, model, effort); }
-                catch (Exception ex) { return Fail("未能启动 " + kind.Label + "：" + ex.Message); }
-            }
-            Chat chat = consultant.Chat;
-            string snapshot = consultant.Turns == 0 ? WorkspaceSnapshot.Build(seat.Folder) : "";
-            string snapshotBlock = snapshot.Length > 0 ? "\n\n【工作区快照（只读）】\n" + snapshot : "";
-            string prompt = consultant.Turns == 0
-                ? "【只读请教】同一项目里的另一位 AI（" + Tool.LabelOf(seat.CallerTool) + "）向你请教以下问题。请只读查看所需文件并直接给出简明、具体、可操作的意见；不要修改任何文件，不要执行会改动状态的命令，也不要等待额外确认。" + snapshotBlock + "\n\n" + question
-                : "【继续请教】\n" + question;
-            consultant.Turns++;
-
-            var done = new ManualResetEventSlim(false);
-            string endHow = "", endSaid = "";
-            Action<string, string> onTurned = (how, said) => { endHow = how; endSaid = said ?? ""; done.Set(); };
-            chat.Turned += onTurned;
-            try {
-                try { chat.Say(prompt, null); }
-                catch (Exception ex) {
-                    ResetConsultant(consultant);
-                    return Fail(kind.Label + " 没有收下问题：" + ex.Message);
-                }
-                DateTime deadline = DateTime.UtcNow.AddSeconds(effectiveTimeout);
-                while (!done.Wait(200)) {
-                    if (seat.Closed || disposed || cancel.IsCancellationRequested) {
-                        try { chat.Stop(); } catch (Exception) { }
-                        return Fail("请教已取消");
-                    }
-                    if (chat.Closed) {
-                        ResetConsultant(consultant);
-                        string why = !String.IsNullOrEmpty(chat.LastError) ? chat.LastError : "已提前退出";
-                        return Fail(kind.Label + " " + why);
-                    }
-                    if (DateTime.UtcNow >= deadline) {
-                        try { chat.Stop(); } catch (Exception) { }
-                        ResetConsultant(consultant);
-                        return Fail(kind.Label + " 回答超时（超过 " + effectiveTimeout + " 秒）");
-                    }
-                }
-            } finally {
-                chat.Turned -= onTurned;
-                done.Dispose();
-            }
-
-            if (endHow != "done") {
-                string err = !String.IsNullOrEmpty(chat.LastError) ? chat.LastError : endHow == "stopped" ? "被停止" : "执行出错";
-                if (chat.Closed) ResetConsultant(consultant);
-                return Fail(kind.Label + " 未能完成回答：" + err);
-            }
-            string answer = (endSaid ?? "").Trim();
-            if (answer.Length == 0) return Fail(kind.Label + " 没有给出文字回答");
-            if (String.Equals(seat.CallerTool, "agy", StringComparison.OrdinalIgnoreCase) && Encoding.UTF8.GetByteCount(answer) > AgyMaxAnswerBytes)
-                answer = ProcessText.FoldHeadTailUtf8(answer, AgyMaxAnswerBytes);
-            else if (answer.Length > MaxAnswerChars)
-                answer = ProcessText.FoldHeadTail(answer, MaxAnswerChars);
-            return new Dictionary<string, object> { { "ok", true }, { "text", answer } };
+        var asked = seat.Asked.Begin(peerTool, launcher, question, fresh, model, effort, WaitSeconds(seat));
+        if (asked == null) return Fail("原对话已结束");
+        try { return Answered(seat, asked, 0, cancel); }
+        catch (OperationCanceledException) {
+            // Its number has not reached the asker, so nobody could fetch the answer.
+            seat.Asked.Stop(asked, "提问方取消了这次调用");
+            return Fail("请教已取消");
         }
     }
 
-    static void ResetConsultant(Consultant consultant) {
-        if (consultant.Chat != null) { try { consultant.Chat.Dispose(); } catch (Exception) { } }
-        consultant.Chat = null; consultant.Turns = 0;
+    /// `ask_result`: the answer to an earlier question, waited for as long as one call may.
+    Dictionary<string, object> AskResult(Seat seat, object args, CancellationToken cancel) {
+        var asked = seat.Asked.Of(Text(args, "ask_id"));
+        if (asked == null) return Fail("没有找到这个 ask_id，请核对 ask_ai 返回的编号；较早的回答不再保留");
+        int offset = 0;
+        if (At(args, "offset") != null && (!Int32.TryParse(Convert.ToString(At(args, "offset"), CultureInfo.InvariantCulture), out offset) || offset < 0))
+            return Fail("offset 必须是非负整数");
+        if (true.Equals(At(args, "stop"))) seat.Asked.Stop(asked, "提问方不再需要回答");
+        try { return Answered(seat, asked, offset, cancel); }
+        catch (OperationCanceledException) { return Fail("已停止等待，对方仍在工作，可稍后再取"); }
     }
+
+    Dictionary<string, object> Answered(Seat seat, Consultations.Question asked, int offset, CancellationToken cancel) {
+        if (!Consultations.Wait(asked, cancel)) return new Dictionary<string, object> { { "ok", true }, { "text", Consultations.StillWorking(asked) } };
+        string text = Consultations.Page(asked, offset, IsAgy(seat) ? AgyMaxAnswerBytes : MaxAnswerBytes);
+        return asked.Ok ? new Dictionary<string, object> { { "ok", true }, { "text", text } } : Fail(text);
+    }
+
+    static bool IsAgy(Seat seat) { return String.Equals(seat.CallerTool, "agy", StringComparison.OrdinalIgnoreCase); }
+    /// How long one call of this seat's tool may wait before it has to be answered.
+    int WaitSeconds(Seat seat) { return IsAgy(seat) ? Math.Min(timeoutSeconds, AgyTimeoutSeconds) : timeoutSeconds; }
 
     /// Opens a strictly read-only peer chat with no MCP server (preventing recursion) and automatic permission
     /// answers (allowing only read/search inspection, denying all edits, commands, plans, and user prompts).
-    Chat OpenReadOnly(string peerTool, string launcher, string folder, string model, string effort) {
-        Chat chat = Chat.Open(peerTool, launcher, folder, "", false, "read", _ => { }, quotas, null, model, effort);
+    Chat OpenReadOnly(string peerTool, string launcher, string folder, string model, string effort, Action<string> heard) {
+        Chat chat = Chat.Open(peerTool, launcher, folder, "", false, "read", heard, quotas, null, model, effort);
         chat.AskedFor += (askId, kind, title, text) => {
             string decision = (title == "读取文件" || title == "搜索" || kind == "read" || kind == "search") ? "allow" : "deny";
             try { chat.Answer(askId, decision); } catch (Exception) { }
@@ -645,8 +597,8 @@ public sealed class Peers : IDisposable {
                     reply = TaskCall(seat, Text(req, "name"), At(req, "args") as Dictionary<string, object>);
                 } else if (op == "models") {
                     reply = ListModels(seat, At(req, "args"));
-                } else if (op == "call" || op == "collab") {
-                    // Watch for client disconnect (e.g. caller stopped/cancelled the MCP call) so the peer/confirmation stops too.
+                } else if (op == "call" || op == "result" || op == "collab") {
+                    // Watch for client disconnect (e.g. caller stopped/cancelled the MCP call) so the wait ends too.
                     using (var stopWatch = new CancellationTokenSource()) {
                         var probe = new byte[1];
                         var watching = stream.ReadAsync(probe, 0, 1, stopWatch.Token).ContinueWith(t => {
@@ -654,6 +606,7 @@ public sealed class Peers : IDisposable {
                         }, TaskContinuationOptions.ExecuteSynchronously);
                         reply = op == "call"
                             ? Ask(seat, Text(req, "tool"), Text(req, "question"), true.Equals(At(req, "fresh")), Text(req, "model"), Text(req, "effort"), cancel.Token)
+                            : op == "result" ? AskResult(seat, At(req, "args"), cancel.Token)
                             : StartCollaboration(seat, At(req, "args") as Dictionary<string, object>, cancel.Token);
                         stopWatch.Cancel();
                     }
@@ -699,7 +652,8 @@ public sealed class Peers : IDisposable {
         Func<string, Dictionary<string, object>, int, Dictionary<string, object>> pipeCall = (key, payload, timeoutMs) => {
             NamedPipeClientStream client = null;
             try {
-                client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut);
+                // Overlapped: closing it from another thread (a cancelled call) then ends the read at once.
+                client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
                 client.Connect(timeoutMs);
                 if (key != null) lock (inflightLock) inflight[key] = client;
                 WriteFrame(client, utf8.GetBytes(ser.Serialize(payload)));
@@ -708,7 +662,7 @@ public sealed class Peers : IDisposable {
                 return ser.Deserialize<Dictionary<string, object>>(utf8.GetString(back));
             } catch (TimeoutException) { return null; }
             catch (IOException) { return null; }
-            catch (ObjectDisposedException) { return null; }
+            catch (ObjectDisposedException) { return null; } catch (OperationCanceledException) { return null; }
             catch (ArgumentException) { return null; }
             catch (InvalidOperationException) { return null; }
             finally {
@@ -776,9 +730,9 @@ public sealed class Peers : IDisposable {
                                 { "model", Text(args, "model") }, { "effort", Text(args, "effort") },
                                 { "fresh", true.Equals(At(args, "fresh")) } }
                             : new Dictionary<string, object> {
-                                { "op", name == CollabToolName ? "collab" : name == ModelsToolName ? "models" : "task" }, { "token", token }, { "name", name },
+                                { "op", name == CollabToolName ? "collab" : name == ResultToolName ? "result" : name == ModelsToolName ? "models" : "task" }, { "token", token }, { "name", name },
                                 { "args", args as Dictionary<string, object> ?? new Dictionary<string, object>() } };
-                        string fallbackErr = name == ToolName ? "请教失败" : name == CollabToolName ? "开启协作失败" : "子任务操作失败";
+                        string fallbackErr = name == ToolName || name == ResultToolName ? "请教失败" : name == CollabToolName ? "开启协作失败" : "子任务操作失败";
                         Task.Run(() => {
                             var back = pipeCall(reqKey, reqPayload, 3000);
                             if (back == null) reply(id, ToolResult("电脑端协作服务暂时不可用或调用已取消", true), framed);
@@ -886,6 +840,7 @@ public sealed class Peers : IDisposable {
         string selection = model.Length == 0 ? "" : " · " + model;
         switch (tool) {
             case ToolName: detail = Text(input, "question"); return StepTitle(Text(input, "tool"), detail, selection);
+            case ResultToolName: detail = ""; return ResultStepTitle(Text(input, "ask_id"), true.Equals(At(input, "stop")));
             case ModelsToolName: detail = Text(input, "tool"); return "查看可用模型";
             case CollabToolName: detail = Text(input, "goal"); return CollabStepTitle(Text(input, "mode"), detail);
             case DelegateToolName: {
@@ -909,6 +864,12 @@ public sealed class Peers : IDisposable {
         string first = (question ?? "").Replace("\r\n", "\n").Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
         if (first.Length > 140) first = first.Substring(0, 140) + "…";
         return "请教 " + who + selection + (first.Length > 0 ? "：" + first : "");
+    }
+    /// Formats a step title for an `ask_result` call; a question's number begins with the tool that was asked.
+    static string ResultStepTitle(string id, bool stop) {
+        int dash = id.LastIndexOf('-');
+        string who = dash > 0 ? Tool.LabelOf(id.Substring(0, dash)) : "其他 AI";
+        return stop ? "停止请教 " + who : "等待 " + who + " 的回答";
     }
     /// Formats a step title for a `start_collaboration` tool call across chat drivers.
     public static string CollabStepTitle(string mode, string goal) {
