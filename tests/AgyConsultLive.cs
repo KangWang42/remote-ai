@@ -31,7 +31,7 @@ public static class AgyConsultLive {
                 else if (t == "item" && Word(e, "kind") == "step") { Console.WriteLine(at + "step: " + Word(e, "text").Split('\n')[0]); if (Word(e, "text").StartsWith("等待 Claude Code")) fetches++; }
                 else if (t == "done") {
                     string result = Word(e, "result");
-                    if (result.Contains("仍在工作")) pending++;
+                    if (result.StartsWith("【对方仍在工作")) pending++;
                     if (!true.Equals(e["ok"])) failed = true;
                     Console.WriteLine(at + "done ok=" + Word(e, "ok") + ": " + ProcessText.TruncateSafe(result.Replace('\n', ' '), 300));
                 } else if (t == "turn") { how = Word(e, "end"); Console.WriteLine(at + "turn " + line); over.Set(); }
