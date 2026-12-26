@@ -49,6 +49,8 @@ def main():
     environment = homes.environment(RCLI_PASSWORD=password, STANDIN_CLAUDE_LOG=str(claude_log))
     compact_gate = data / "finish-compaction"
     environment["STANDIN_COMPACT_GATE"] = str(compact_gate)
+    waiting = data / "waiting"
+    environment["STANDIN_WAITING"] = str(waiting)
     tools = homes.stand_ins(temp.name)
     for name in ("claude", "codex", "agy"):
         (tools / (name + ".cmd")).write_text('@if "%%1"=="--help" (echo stand-in) else ("%s" "%s" %s %%*)\r\n' % (sys.executable, ROOT / "tests" / "chat_standin.py", name), encoding="mbcs")
@@ -123,6 +125,32 @@ def main():
                 break
             time.sleep(0.25)
         assert "chat" in device["features"], device
+
+        if "slow" in sys.argv[2:]:
+            old, other = [op(action="start", tool=t, dir="web-shop", form="chat")["terminal"]
+                          for t in ("agy", "codex")]
+            for key in (old, other):
+                Read(key).until(lambda e: e.get("state") == "idle", "idle")
+            change = dict(id=secrets.token_hex(16), action="start", tool="codex", dir="web-shop",
+                          form="chat", reopen=old, model="test-slow", replace_empty=True)
+            call("/api/terminal", change)
+            deadline = time.monotonic() + 5
+            while not waiting.exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+            assert waiting.exists()
+            then = time.monotonic()
+            op(action="say", terminal=other, text="检查折扣")
+            say = time.monotonic() - then
+            op(action="stop", terminal=other)
+            elapsed = time.monotonic() - then
+            print("heartbeat with say ack %.3fs, stop ack %.3fs" % (say, elapsed))
+            assert elapsed < 1
+            op(action="say", terminal=old, text="只读请教 first request")
+            op(expect="变更", **change)
+            assert listed(old)["empty"] is False and listed(old)["state"] == "running"
+            assert len(call("/api/terminal")["terminals"]) == 2
+            print("late replacement rejected, original first turn retained")
+            return
 
         # An interrupted compaction may never produce an item/completed or a user echo.
         terminal = op(action="start", tool="codex", dir="web-shop", form="chat", text="检查折扣")["terminal"]

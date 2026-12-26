@@ -809,11 +809,44 @@
     if (!event.repeat) $('write').requestSubmit();
   });
   // The picture button, shown where the computer takes pictures with a message and the conversation is in a project.
-  let sendingPictures = false, pictureAsked = false;
-  const picker = new RemoteAttach.Picker({ form: $('write'), before: $('questions'), base: '../', dir: () => terminal ? terminal.dir : '', toast, changed: () => stands() });
+  let sendingPictures = false, pictureAsked = false, picturesRestored = false;
+  const attachmentDraft = id => new RemoteConversation.Draft(location.pathname + ':' + (id || draftScope) + ':attachments');
+  const picker = new RemoteAttach.Picker({ form: $('write'), before: $('questions'), base: '../', dir: () => terminal ? terminal.dir : '', toast, changed() {
+    const uploaded = picker.items.filter(item => item.sent).map(item => item.name);
+    if (terminal) attachmentDraft(terminal.id).set(uploaded.length ? JSON.stringify(uploaded) : '');
+    stands();
+  } });
+  async function prepareSwitch() {
+    if (picker.count) await picker.upload(() => {});
+  }
+  function followReplacement(id) {
+    new RemoteConversation.Draft(location.pathname + ':' + id).set(box.value);
+    const previous = attachmentDraft(draftScope);
+    if (picker.count || previous.get()) attachmentDraft(id).set(picker.count ? JSON.stringify(picker.names) : previous.get());
+    previous.set('');
+    draft.clear(box.value);
+    location.replace('?id=' + encodeURIComponent(id) + chatTail());
+    return true;
+  }
+  async function recoverReplacement(text) {
+    if (!standbyMode && !handingOver && !sendingPictures) {
+      try {
+        const data = await work.api('api/terminal');
+        const next = data.terminals.find(t => t.replaces === idParam && t.state !== 'closed');
+        if (next) return followReplacement(next.id);
+      } catch { /* The bridge will reconnect. */ }
+    }
+    toast(text);
+  }
   function canPicture() {
     if (pictureAsked || !terminal) return;
     pictureAsked = true;
+    if (!picturesRestored) {
+      picturesRestored = true;
+      const saved = attachmentDraft(terminal.id);
+      try { if (saved.get()) picker.restore(JSON.parse(saved.get())); }
+      catch { saved.set(''); }
+    }
     work.ensure().then(data => { knowRoot(data); picker.allowFiles = !!data?.device.features?.includes('file-attachments'); picker.enabled = !!(data && terminal.dir && (data.device.features || []).includes('attachments')); }, () => { pictureAsked = false; });
   }
   function chatTail() {
@@ -995,6 +1028,7 @@
     RemoteSheet.open(RemoteSwitch.page(work, of(), {
       reopen: choice => {
         if (canLazyResume()) {
+          if (choice.tool) return setPendingSwitch(choice);
           terminal.model = choice.model || '';
           terminal.effort = choice.effort || '';
           if (choice.mode !== undefined) terminal.mode = choice.mode || '';
@@ -1006,7 +1040,7 @@
       },
       stage: setPendingSwitch,
       pending: pendingSwitch,
-      busy: () => state === 'busy' || state === 'confirm' ? '这一轮结束后再切换' : ''
+      busy: () => state === 'busy' || state === 'confirm' || sendingPictures || handingOver || mine.size ? '这一轮结束后再切换' : ''
     }), '切换 AI 与模型');
   };
   if ($('team-bar')) $('team-bar').onclick = () => { if (terminal && terminal.team) openTeam(terminal.team); };
@@ -1015,18 +1049,35 @@
   // let it go. `form`: 'chat' to go on with it as a conversation (restarted: its tool started anew, `more` the model,
   // effort and permission mode it goes on with), '' in a terminal's screen.
   async function reopen(form, more = {}) {
+    if (handingOver || sendingPictures || startingChat) return;
+    handingOver = true; stands();
+    try { return await changeTerminal(form, more); }
+    finally { handingOver = false; stands(); }
+  }
+  async function changeTerminal(form, more) {
     const { tool, dir, session, id: was } = terminal;
     const tail = () => bridge().teamQuery ? bridge().teamQuery() : (new URLSearchParams(location.search).get('from') === 'bench' ? '&from=bench' : '');
+    if (form !== 'chat' && !['claude', 'codex'].includes(tool)) throw new Error('这个工具不支持切换到终端界面');
+    if (form === 'chat' && terminal.state !== 'closed' && 'model' in more && !more.restart) {
+      const id = await RemoteChatSwitch(terminal, { tool, ...more }, work.has('chat-empty'), {
+        send: op => work.terminal(op), overview: () => work.api('api/terminal'),
+        read: id => work.api('api/terminal?terminal=' + id + '&after=0'), prepare: prepareSwitch,
+        confirm: text => RemoteSheet.confirm({ title: '切换 AI', text, label: '切换', act: sheet => sheet.close(true) }).result
+      });
+      if (id) return followReplacement(id);
+      if (more.tool && more.tool !== tool) {
+        if (!work.has('handover') || !terminal.session) throw new Error('请更新电脑端和中转后再交接对话');
+        return setPendingSwitch(more);
+      }
+    }
     if (form === 'chat' && terminal.state !== 'closed' && 'model' in more && work.has('chat-model') && work.has('reopen')) {
       const { model, effort, mode } = more;
+      await prepareSwitch();
       const started = await work.terminal({
         action: 'start', tool, dir, form, reopen: was, model, effort: effort || '',
         ...(mode && mode !== terminal.mode ? { mode } : {})
       });
-      new RemoteConversation.Draft(location.pathname + ':' + started.terminal).set(box.value);
-      draft.clear(box.value);
-      location.replace('?id=' + encodeURIComponent(started.terminal) + tail());
-      return;
+      return followReplacement(started.terminal);
     }
     // shown the other way as it is: the computer ends this one and goes on with it in one step (`reopen`)
     if (!Object.keys(more).length && form !== 'chat' && session && terminal.state !== 'closed' && work.has('reopen') && (tool === 'claude' || tool === 'codex')) {
@@ -1070,7 +1121,7 @@
     readline: ['行距', [['tight', '紧凑'], ['normal', '标准'], ['loose', '宽松']], 'normal'],
     readfont: ['字体', [['sans', '默认'], ['serif', '衬线'], ['mono', '等宽']], 'sans'] };
   const STATE = { busy: ['正在执行', 'var(--busy)'], confirm: ['等你确认', 'var(--bad)'], starting: ['正在启动', 'var(--accent)'], idle: ['等你的消息', 'var(--good)'], ended: ['已结束', 'var(--muted)'] };
-  const of = () => ({ id: terminal.session || '', tool: terminal.tool, title: terminal.title || TOOLS[terminal.tool], dir: terminal.dir || '', terminal: terminal.id, model: terminal.model || '', effort: terminal.effort || '', mode: terminal.mode || '' });
+  const of = () => ({ id: terminal.session || '', empty: terminal.empty, tool: terminal.tool, title: terminal.title || TOOLS[terminal.tool], dir: terminal.dir || '', terminal: terminal.id, model: terminal.model || '', effort: terminal.effort || '', mode: terminal.mode || '' });
   function promoteWhy() {
     if (!terminal.dir) return '这段对话不在项目里';
     if (terminal.worktree) return '独立工作区与项目文件不同，请先回到主项目';
@@ -1130,7 +1181,7 @@
       }
       if (!standbyMode) rows.push(ui.row({ icon: 'pen', tint: 'muted', label: '重命名', value: terminal.title || '', go: () => p.sheet.push(renamePage()) }));
       if (terminal.session && !standbyMode) rows.push(ui.row({ icon: 'refresh', tint: 'muted', label: '重启对话', go: () => p.sheet.push(RemoteRestart.page(work, of(), choice => reopen('chat', choice))) }));
-      if (terminal.session && terminal.dir) rows.push(ui.row({ icon: 'term', tint: 'muted', label: '在终端界面中继续', go: () => p.sheet.push(ui.confirm({ title: '在终端界面中继续', text: '同一段对话改在 ' + (TOOLS[terminal.tool] || terminal.tool) + ' 自己的终端界面里继续，之后可以再换回对话。', label: '在终端界面中继续', busy: '正在转到终端…', act: async sheet => { sheet.close(null, true); await inTerminal(); } })) }));
+      if (terminal.session && terminal.dir && ['claude', 'codex'].includes(terminal.tool) && !terminal.empty && !terminal.team) rows.push(ui.row({ icon: 'term', tint: 'muted', label: '在终端界面中继续', go: () => p.sheet.push(ui.confirm({ title: '在终端界面中继续', text: '同一段对话改在 ' + (TOOLS[terminal.tool] || terminal.tool) + ' 自己的终端界面里继续，之后可以再换回对话。', label: '在终端界面中继续', busy: '正在转到终端…', act: async sheet => { sheet.close(null, true); await inTerminal(); } })) }));
       if (ended && terminal.session && !standbyMode) rows.push(ui.row({ icon: 'play', tint: 'good', label: '继续这段对话', act: () => { p.sheet.close(null, true); bridge().again(); } }));
       p.body.append(ui.section('对话', ui.group(...rows)));
       const chosenSkin = saved('skin', 'paper');
@@ -1173,7 +1224,7 @@
   // ---- what the bridge asks of this page
   window.TerminalUI = {
     receive,
-    error: text => toast(text),
+    error: recoverReplacement,
     connection(info) {
       const link = $('link');
       link.hidden = info.state === 'connected' || info.state === 'paused' || (info.state === 'connecting' && !info.reconnects);

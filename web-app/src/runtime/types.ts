@@ -110,6 +110,8 @@ export interface DeviceInfo {
 }
 
 export interface TerminalEntry {
+  empty?: boolean;
+  replaces?: string;
   id: string;
   tool: string;
   dir: string;

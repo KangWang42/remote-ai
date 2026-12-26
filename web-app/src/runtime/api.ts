@@ -134,18 +134,17 @@ export async function fetchTerminalChunks(
  */
 export async function terminalOp(payload: Record<string, unknown>): Promise<any> {
   const id = opId();
-  const rpcResult = await getConsoleRpcHub(API_BASE).tryCall<any>('terminal.op', { id, ...payload }, 30_000);
-  if (rpcResult !== null) {
-    if (rpcResult?.error) throw new ApiError(400, rpcResult.error);
-    if (rpcResult?.state === 'queued') throw new ApiError(504, '电脑没有响应，请确认电脑端程序在运行');
-    return rpcResult;
-  }
-  const body = JSON.stringify({ id, ...payload });
-  let result: any = await requestJson('/api/terminal', { method: 'POST', body });
-  for (let n = 0; n < 62 && result?.state === 'queued'; n++) {
-    await new Promise((r) => window.setTimeout(r, n < 3 ? 150 : 400));
+  let result = await getConsoleRpcHub(API_BASE).tryCall<any>('terminal.op', { id, ...payload }, 30_000);
+  if (result === null) {
+    const body = JSON.stringify({ id, ...payload });
     result = await requestJson('/api/terminal', { method: 'POST', body });
+    for (let n = 0; n < 62 && result?.state === 'queued'; n++) {
+      await new Promise((r) => window.setTimeout(r, n < 3 ? 150 : 400));
+      result = await requestJson('/api/terminal', { method: 'POST', body });
+    }
   }
+  if (payload.replace_empty && (result?.state === 'queued' || result?.result?.unconfirmed))
+    throw Object.assign(new ApiError(504, result.error || '切换结果尚未确认，请刷新查看'), { terminal: result.terminal });
   if (result?.error) throw new ApiError(400, result.error);
   if (result?.state === 'queued') throw new ApiError(504, '电脑没有响应，请确认电脑端程序在运行');
   return result;
@@ -594,7 +593,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 declare global {
   interface Window {
-    RemoteAttachmentNames: { storedName(file: File, allowFiles: boolean): string; label(name: string): string };
+    RemoteAttachmentNames: { name: RegExp; storedName(file: File, allowFiles: boolean): string; label(name: string): string };
   }
 }
 

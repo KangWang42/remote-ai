@@ -427,6 +427,12 @@ def codex(args):
             cfg = json.loads(Path(override).read_text(encoding="utf-8")) if override and Path(override).exists() else {}
             put({"id": number, "result": {"config": cfg}})
         elif method in ("thread/start", "thread/resume"):
+            if params.get("model") == "test-slow" and os.environ.get("STANDIN_WAITING"):
+                Path(os.environ["STANDIN_WAITING"]).touch()
+                time.sleep(10)
+            if params.get("model") and params["model"] == os.environ.get("STANDIN_REFUSE_MODEL"):
+                put({"id": number, "error": {"code": -32602, "message": "model refused"}})
+                continue
             state["sandbox"] = params.get("sandbox") or ""
             state["cwd"] = params.get("cwd") or os.getcwd()
             state["mode"] = method
@@ -601,6 +607,8 @@ def agy(args):
                 capabilities["promptCapabilities"] = {"image": True}
             put({"jsonrpc": "2.0", "id": number, "result": {"protocolVersion": 1, "agentCapabilities": capabilities}})
         elif method == "session/new":
+            if os.environ.get("STANDIN_DELAY_SESSION"):
+                time.sleep(5)
             state["mcp"] = params.get("mcpServers") or []
             state["session"] = str(uuid.uuid4())
             result = {"sessionId": state["session"]}

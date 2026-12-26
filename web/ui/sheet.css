@@ -99,7 +99,7 @@ button.rs-row:active, label.rs-row:active { background: var(--raised); }
 .rs-seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 28%, transparent); }
 
 /* horizontal AI selector bar at the top of the model/AI switcher sheet */
-.rs-agent-bar { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+.rs-agent-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 8px; }
 .rs-agent-tab { display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 62px; padding: 8px 6px; border-radius: 16px; background: var(--panel); border: 1.5px solid var(--card-border, var(--line)); color: var(--muted); transition: border-color .15s, background .15s, color .15s, transform .1s; }
 .rs-agent-tab:active { transform: scale(.97); }
 .rs-agent-tab .rs-agent-ico { display: grid; place-items: center; color: var(--tint, var(--accent)); }

@@ -1,4 +1,6 @@
-import { conversationAction, terminalOp, workAction } from './api';
+import '../../../web/ui/chat-switch.js';
+import { conversationAction, fetchOverview, fetchTerminalChunks, terminalOp, workAction } from './api';
+import type { TerminalEntry } from './types';
 import { isChatTool, type Thread } from './threads';
 
 /**
@@ -159,6 +161,22 @@ export async function restart(t: Thread, features: string[] = []): Promise<strin
     }
     throw err;
   }
+}
+
+declare global {
+  interface Window {
+    RemoteChatSwitch: (source: TerminalEntry, choice: { tool: string; model: string; effort: string }, modern: boolean,
+      api: { send: typeof terminalOp; overview: typeof fetchOverview; read: (id: string) => Promise<unknown>;
+        confirm: (text: string) => Promise<boolean> }) => Promise<string>;
+  }
+}
+
+export async function replaceDraft(t: Thread, tool: string, model: string, effort: string, modern: boolean,
+  confirm: (text: string) => Promise<boolean>) {
+  if (!t.terminal || t.runtime !== 'chat' || t.team) return '';
+  return window.RemoteChatSwitch(t.terminal, { tool, model, effort }, modern, {
+    send: terminalOp, overview: fetchOverview, read: id => fetchTerminalChunks(id, 0, 0), confirm,
+  });
 }
 
 export async function changeModel(t: Thread, model: string, effort: string): Promise<string | undefined> {

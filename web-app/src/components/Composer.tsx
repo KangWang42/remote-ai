@@ -78,14 +78,24 @@ interface Props {
   onStop: () => Promise<void>;
   onStopAndSend?: (text: string, pictures: string[]) => Promise<void>;
   /** What stands at the end of the box before the round button (the tool and its model). */
-  tail?: ComponentChildren;
+  tail?: (busy: boolean) => ComponentChildren;
 }
 
 /** The box a message is written in: the words take the whole width, what is done with them sits under them. */
 export function Composer(p: Props) {
   const [text, setText] = useState('');
   const [caret, setCaret] = useState(0);
-  const [pictures, setPictures] = useState<string[]>([]);
+  const [pictures, setPictures] = useState<string[]>(() => {
+    if (!p.terminalDraftKey) return [];
+    try {
+      const paths = JSON.parse(consoleDraftStore.get(`${p.terminalDraftKey}:attachments`) || '[]');
+      if (!Array.isArray(paths)) return [];
+      const folder = '.remote-ai/attachments/';
+      const valid = paths.filter((path): path is string => typeof path === 'string' && path.startsWith(folder)
+        && window.RemoteAttachmentNames.name.test(path.slice(folder.length)));
+      return [...new Set(valid)].slice(0, MAX_ATTACHMENTS);
+    } catch { return []; }
+  });
   const [stashed, setStashed] = useState('');
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
@@ -114,11 +124,17 @@ export function Composer(p: Props) {
       setCaret(0);
     }
     setStashed(loadPromptStash(p.draftKey));
-    setPictures([]);
     setNote('');
     setDismissedKey(null);
     setMenuIdx(0);
   }, [p.draftKey]);
+
+  useEffect(() => {
+    if (!p.terminalDraftKey) return;
+    const key = `${p.terminalDraftKey}:attachments`;
+    const value = pictures.length ? JSON.stringify(pictures) : '';
+    if (consoleDraftStore.get(key) !== value) consoleDraftStore.set(key, value);
+  }, [pictures]);
 
   const hasDraft = Boolean(text.trim() || pictures.length > 0);
   useEffect(() => {
@@ -531,7 +547,7 @@ export function Composer(p: Props) {
             </span>
           </div>
           <div class="composer-right">
-            {p.tail}
+            {p.tail?.(uploading || sending)}
             {canSteerNow && !p.queueMode && (
               <button type="button" class="link-btn queue-next" title="本轮结束后合并发送"
                 disabled={sending || uploading || Boolean(p.disabled)} onClick={() => send(true)}>加入待发</button>

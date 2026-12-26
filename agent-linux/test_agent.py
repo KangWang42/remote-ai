@@ -2295,7 +2295,8 @@ class ChatEventChecks(unittest.TestCase):
     def test_the_report_carries_outcome_and_working_mode_for_a_conversation_only(self):
         chat = self.claude()
         self.assertEqual(agent.chat_fields(chat),
-                         {"form": "chat", "said": "", "ask": "", "outcome": "", "working_mode": ""})
+                         {"form": "chat", "said": "", "ask": "", "outcome": "", "working_mode": "",
+                          "empty": True, "mode": "full", "model": "", "effort": ""})
         chat.ask("r", "command", "运行命令", "ls", False)
         chat.turn_ended("done")
         fields = agent.chat_fields(chat)
@@ -2517,6 +2518,158 @@ class TeamsQuiet(unittest.TestCase):
 class AgentTeamsAndChatIntegration(unittest.TestCase):
     """Integration checks for Agent.execute() team ops, lock re-entrancy, error propagation,
     Chat MCP/quota wiring, streamed turn_words collection, and read-only auto_ask."""
+
+    def test_slow_replace_does_not_block_report_or_lose_say(self):
+        began = threading.Event()
+        opened = []
+
+        class Local(agent.ClaudeChat):
+            def run(self, argv):
+                pass
+
+            def send(self, message):
+                if message.get("type") == "control_request" and self.model == "slow":
+                    opened.append(self)
+                    began.set()
+                    threading.Timer(10, self.ready).start()
+
+            def kill(self):
+                self.closed = True
+
+            def dispose(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(agent, "find_tool", return_value="stub"), \
+                mock.patch.object(agent, "ClaudeChat", Local):
+            bot = agent.Agent(root, "")
+            dirs, cfg = {"demo": root}, {"RemoteEnabled": True}
+            self.enterContext(mock.patch.object(agent, "read_config", return_value=cfg))
+            self.enterContext(mock.patch.object(bot.projects, "all", return_value=dirs))
+            old, other, new = (uuid.uuid4().hex for _ in range(3))
+            start = dict(tool="claude", dir="demo", form="chat", mode="read")
+            for key in (old, other):
+                bot.start_terminal(start, dirs, key)
+
+            def command(action, key, **kw):
+                return dict(action=action, id=uuid.uuid4().hex, terminal=key, at=time.time(), **kw)
+
+            def send(op):
+                with bot.work:
+                    bot.execute(op, cfg, dirs)
+                    return bot.completed.get(op["id"], {}).get("error")
+
+            op = command("start", new, **start, model="slow", replace_empty=True, reopen=old)
+            worker = threading.Thread(target=send, args=(op,))
+            worker.start()
+            self.assertTrue(began.wait(2))
+            then = time.monotonic()
+            bot.report()
+            beat = time.monotonic() - then
+            say = send(command("say", other, text="other"))
+            stop = send(command("stop", other))
+            elapsed = time.monotonic() - then
+            send(op)
+            conflict = send(dict(op, id=uuid.uuid4().hex, terminal=uuid.uuid4().hex))
+            first = send(command("say", old, text="first message"))
+            worker.join()
+            while op["id"] not in bot.completed and time.monotonic() - then < 16:
+                time.sleep(.02)
+            print("report %.3fs, say + stop by %.3fs" % (beat, elapsed))
+            self.assertLess(elapsed, 1)
+            self.assertEqual((say, stop, first), ("", "", ""))
+            self.assertTrue(conflict and bot.completed[op["id"]]["error"])
+            self.assertEqual(len(opened), 1)
+            self.assertTrue(opened[0].closed)
+            self.assertEqual(set(bot.terminals), {old, other})
+            self.assertEqual(bot.terminals[old].recent[0]["text"], "first message")
+
+    def test_replace_starting_chat_then_continue_before_scan(self):
+        class Local:
+            def run(self, argv):
+                self.argv = argv
+
+            def send(self, message):
+                if message.get("method") == "thread/start":
+                    self.params = message["params"]
+                    if self.model == "refused":
+                        self.state("ended")
+                    else:
+                        self.received({"id": message["id"], "result": {"thread": {"id": str(uuid.uuid4())}}})
+                if message.get("type") == "control_request":
+                    self.received({"type": "control_response", "response": {
+                        "request_id": message["request_id"], "subtype": "success"}})
+                if message.get("type") == "user":
+                    self.question = message["message"]["content"]
+
+            def kill(self):
+                self.closed = True
+
+            def dispose(self):
+                pass
+
+        class Claude(Local, agent.ClaudeChat):
+            pass
+
+        class Codex(Local, agent.CodexChat):
+            pass
+
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(agent, "find_tool", return_value="stub"), \
+                mock.patch.object(agent, "ClaudeChat", Claude), mock.patch.object(agent, "CodexChat", Codex):
+            bot = agent.Agent(root, "")
+            dirs = {"demo": root}
+            cfg = {"RemoteEnabled": True}
+            self.enterContext(mock.patch.object(agent, "read_config", return_value=cfg))
+            self.enterContext(mock.patch.object(bot.projects, "all", return_value=dirs))
+
+            def replace(request, terminal):
+                op = dict(request, id=uuid.uuid4().hex, terminal=terminal, action="start", at=time.time())
+                with bot.work:
+                    bot.execute(op, cfg, dirs)
+                until = time.monotonic() + 3
+                while op["id"] not in bot.completed and time.monotonic() < until:
+                    time.sleep(.01)
+                receipt = bot.completed[op["id"]]
+                if receipt["error"]:
+                    raise agent.OpError(receipt["error"])
+                return receipt["result"]
+
+            old, new, last = (uuid.uuid4().hex for _ in range(3))
+            bot.start_terminal(dict(tool="claude", dir="demo", form="chat", mode="read"), dirs, old)
+            source = bot.terminals[old]
+            self.assertTrue(source.session and source.empty)
+            switch = dict(tool="codex", dir="demo", form="chat", reopen=old, replace_empty=True,
+                          model="gpt-6.2-astra", effort="high")
+            for bad in (dict(restart=True), dict(session=source.session), dict(worktree=True), dict(model="refused"),
+                        dict(model="invalid ?"), dict(mode="bad"), dict(effort="!")):
+                with self.assertRaises(agent.OpError):
+                    replace(dict(switch, **bad), new)
+                self.assertFalse(source.closed)
+            source.session, source.status = "", "starting"
+            self.assertEqual(replace(switch, new), {"replaced_empty": True})
+            self.assertEqual(list(bot.terminals), [new])
+            chat = bot.terminals[new]
+            self.assertTrue(source.closed and chat.empty)
+            self.assertEqual(chat.params, {"cwd": root, "sandbox": "read-only", "model": "gpt-6.2-astra",
+                                           "config": {"model_reasoning_effort": "high"}})
+            previous = chat
+            replace(dict(switch, reopen=new, effort="medium"), old)
+            self.assertTrue(agent.Marks(root).has("replaced", "codex", previous.session))
+            chat = bot.terminals[old]
+            self.assertEqual(chat.effort, "medium")
+            self.assertFalse(os.path.exists(os.path.join(root, "handovers.json")))
+            chat.say("first request")
+            chat.item("a", "text", "first answer")
+            chat.turn_ended("done")
+            chat.state("idle")
+            self.assertFalse(agent.chat_fields(chat)["empty"])
+            with self.assertRaises(agent.OpError):
+                replace(dict(switch, reopen=old), last)
+            bot.start_terminal(dict(tool="claude", dir="demo", form="chat", from_tool="codex",
+                                    text="continue", **{"from": chat.session}), dirs, last)
+            prompt = bot.terminals[last].question
+            for part in ("【对话交接】", "first request", "first answer", "continue"):
+                self.assertIn(part, prompt)
+            self.assertEqual(list(bot.terminals), [last])
 
     def test_work_team_actions_route_without_deadlock_and_preserve_errors(self):
         tmp = tempfile.TemporaryDirectory()

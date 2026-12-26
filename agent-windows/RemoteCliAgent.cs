@@ -299,6 +299,7 @@ public sealed class TerminalAgent {
         Reach.Finished += (tool, session) => { lock (rested) rested.Enqueue(new[] { tool, session }); Wake(); };
         Marks = new Marks(Path.Combine(dataDir, "conversation-marks.json"));
         Handovers = new Handovers(Path.Combine(dataDir, "handovers.json"));
+        AppDomain.CurrentDomain.ProcessExit += (_, __) => DisposeReplacementCandidates();
         string organizing = Path.Combine(dataDir, "organize");
         Organizer = new Organizer(Path.Combine(dataDir, "conversation-organize.json"),
             since => OrganizeHistory.List(AllDirs(Preferences()), sessions, since, organizing), OrganizeReadable, OrganizeBusy,
@@ -355,15 +356,37 @@ public sealed class TerminalAgent {
     public bool Quiet(int seconds) {
         lock (work) {
             var since = DateTime.UtcNow.AddSeconds(-seconds);
-            return lastInput < since && terminals.Values.Where(t => !t.Pty.Closed).All(t => t.Status != "busy" && t.Printed < since);
+            return replacingDrafts.Count == 0 && lastInput < since && terminals.Values.Where(t => !t.Pty.Closed).All(t => t.Status != "busy" && t.Printed < since);
+        }
+    }
+    void DisposeReplacementCandidates() {
+        LiveTerminal[] candidates;
+        lock (work) {
+            candidates = replacementCandidates.ToArray();
+            replacementCandidates.Clear();
+        }
+        foreach (var candidate in candidates) {
+            try { if (candidate.Pty != null) candidate.Pty.Dispose(); } catch { }
         }
     }
     /// Before a restart for an update: writes down which terminals are open and what each of them runs.
     public void KeepForRestart() {
+        LiveTerminal[] candidates;
         lock (work) lock (gate) {
+            restarting = true;
             foreach (var t in terminals.Values) Seal(t);
-            var open = terminals.Values.Where(t => !t.Pty.Closed).Select(t => new Dictionary<string, object> { { "id", t.Id }, { "tool", t.Tool }, { "dir", t.Dir }, { "folder", t.Folder }, { "session", t.Chat != null ? t.Chat.Session : t.Session }, { "seq", t.Seq }, { "cols", t.Pty.Cols }, { "rows", t.Pty.Rows }, { "form", t.Chat != null ? "chat" : "" }, { "model", t.Model }, { "effort", t.Effort } }).ToArray();
+            var open = terminals.Values.Where(t => !t.Pty.Closed).Select(t => new {
+                id = t.Id, tool = t.Tool, dir = t.Dir, folder = t.Folder, session = t.Chat != null ? t.Chat.Session : t.Session,
+                seq = t.Seq, cols = t.Pty.Cols, rows = t.Pty.Rows, form = t.Chat != null ? "chat" : "",
+                model = t.Model, effort = t.Effort, mode = t.Mode, worktree = t.WorktreeId, branch = t.Branch,
+                empty = t.Chat != null && t.Chat.IsEmpty, replaces = t.Replaces, replacementOp = t.ReplacementOp
+            }).ToArray();
             try { File.WriteAllText(RestartFile, json.Serialize(new Dictionary<string, object> { { "instance", instance }, { "at", DateTime.UtcNow.ToString("o") }, { "terminals", open } }), new UTF8Encoding(false)); } catch { }
+            candidates = replacementCandidates.ToArray();
+            replacementCandidates.Clear();
+        }
+        foreach (var candidate in candidates) {
+            try { if (candidate.Pty != null) candidate.Pty.Dispose(); } catch { }
         }
     }
     // A terminal that was open before the restart: Claude Code and Codex go on with the conversation they had, a shell
@@ -372,24 +395,38 @@ public sealed class TerminalAgent {
         string id = Get(kept, "id"), tool = Get(kept, "tool"), dir = Get(kept, "dir"), session = Get(kept, "session");
         var dirs = AllDirs(prefs);
         Tool kind = Tool.Of(tool);
-        if (kind == null || (!kind.ReturnsUnnamed && session.Length == 0)) return; // an unnamed one cannot be found again
+        bool draft = Get(kept, "form") == "chat" && Get(kept, "empty") == "True";
+        if (kind == null || (!draft && !kind.ReturnsUnnamed && session.Length == 0)) return;
         string launcher = FindTool(tool);
         long baseSeq = Convert.ToInt64(kept["seq"]);
         var live = new LiveTerminal { Id = id, Tool = tool, Dir = dir, Folder = dir.Length == 0 ? Get(kept, "folder") : "", Session = session, Seq = baseSeq, BaseSeq = baseSeq };
+        live.WorktreeId = Get(kept, "worktree");
+        live.Branch = Get(kept, "branch");
+        if (live.WorktreeId.Length > 0) {
+            string project;
+            if (!dirs.TryGetValue(dir, out project)) return;
+            live.WorktreePath = Worktrees.ResolveSessionWorktreePath(project, live.WorktreeId);
+        }
         string where = Place(live, dirs);
         if (!Regex.IsMatch(id, @"\A[a-f0-9]{32}\z") || terminals.ContainsKey(id) || launcher == null || where == null || !Directory.Exists(where) || !HasTerminalSlot()) return;
         if (Get(kept, "form") == "chat") {
-            // a conversation goes on where it was; one whose tool had not named it yet cannot be found again
-            if (session.Length == 0 || !kind.Chats) return;
+            if ((!draft && session.Length == 0) || !kind.Chats) return;
+            if (draft) {
+                if (session.Length > 0) Marks.Set("replaced", tool, session, true);
+                live.Session = session = kind.NamedAtStart ? Guid.NewGuid().ToString() : "";
+            }
+            live.Mode = ClampMode(Get(kept, "mode"), Get(prefs, "RemoteMaxMode"));
+            live.Replaces = Get(kept, "replaces");
+            live.ReplacementOp = Get(kept, "replacementOp");
             string model = Get(kept, "model");
             live.Model = Models.Valid(model) ? model : "";
             live.Effort = Models.CleanEffort(Get(kept, "effort"));
-            live.Pty = Chat.Open(tool, launcher, where, session, true, Get(prefs, "RemoteMaxMode"), Emitted(live), Quotas, Peers.Offer(tool, where, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
+            live.Pty = Chat.Open(tool, launcher, where, session, !draft, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, where, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
             live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             // Recall saved transcript messages before the update note so returned chats keep full history
             // (and automatically heal chats whose relay buffer was wiped by an earlier update).
-            bool recalled = Recall(live, where);
+            bool recalled = !draft && Recall(live, where);
             lock (gate) {
                 live.Pending.Append(json.Serialize(new Dictionary<string, object> { { "t", "note" }, { "text", "Remote AI 已更新，对话已接回" }, { "at", Milliseconds(DateTime.UtcNow) } }) + "\n");
                 if (recalled) {
@@ -584,6 +621,9 @@ public sealed class TerminalAgent {
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
     string instance = Guid.NewGuid().ToString("N");       // the same again after a restart for an update
     readonly Dictionary<string, LiveTerminal> terminals = new Dictionary<string, LiveTerminal>();
+    readonly HashSet<string> replacingDrafts = new HashSet<string>();
+    readonly HashSet<LiveTerminal> replacementCandidates = new HashSet<LiveTerminal>();
+    bool restarting;
     readonly Dictionary<string, Dictionary<string, object>> completed = new Dictionary<string, Dictionary<string, object>>();
     readonly HashSet<string> reported = new HashSet<string>();
     readonly Dictionary<string, string> opSource = new Dictionary<string, string>();
@@ -597,6 +637,7 @@ public sealed class TerminalAgent {
     readonly HashSet<string> relaying = new HashSet<string>();       // messages on their way into an idle conversation (ClaudeRelay)
     readonly object gate = new object();
     public sealed class LiveTerminal {
+        public string Replaces = "", ReplacementOp = "";
         internal string ListedSession, ListedStatus;
         internal bool ListedClosed, ListedStale;
         public string Id, Tool, Dir, Session = "", Status = "", Title = ""; public IRunning Pty; public long Seq, BaseSeq;
@@ -643,25 +684,40 @@ public sealed class TerminalAgent {
     }
     /// The line that sets the owner's message apart from the hand-over summary before it; the UI shows what follows it.
     internal const string HandoverAsk = Handovers.AskMarker;
-    /// Locate the source conversation for an in-place AI switch (`from`, `from_tool`): listed, in the same project,
-    /// and not a member of a collaboration task. The new chat begins with the owner's next message (`text`).
-    SessionInfo Handed(Dictionary<string, object> op, string tool, string dir, string session) {
+    /// A running chat may have received its first turn before the session scan catches up.
+    SessionInfo Handed(Dictionary<string, object> op, string dir, string session, out LiveTerminal running) {
         if (Get(op, "form") != "chat" || session.Length > 0 || op.ContainsKey("reopen") || dir.Length == 0) throw new ArgumentException("换 AI 的选项无效");
         if (Get(op, "text").Trim().Length == 0) throw new ArgumentException("请写下要交给它的话");
         string fromTool = Get(op, "from_tool"), fromId = Get(op, "from");
+        if (Tool.Of(fromTool) == null || !Tool.Of(fromTool).ValidSession(fromId)) throw new ArgumentException("换 AI 的选项无效");
+        running = terminals.Values.FirstOrDefault(t => !t.Pty.Closed && t.Dir == dir && t.Tool == fromTool
+            && String.Equals(t.Chat != null ? t.Chat.Session : t.Session, fromId, StringComparison.OrdinalIgnoreCase));
         var from = sessions.FirstOrDefault(s => s.Tool == fromTool && String.Equals(s.Id, fromId, StringComparison.OrdinalIgnoreCase));
+        if (from == null && running != null && running.Chat != null && !running.Chat.IsEmpty)
+            from = new SessionInfo { Tool = fromTool, Id = fromId, Dir = dir, Title = running.Title };
         if (from == null) throw new ArgumentException("电脑上没有找到原来的对话，请刷新后重试");
         if (from.Dir != dir) throw new ArgumentException("只能在同一个项目里换 AI");
-        if (Teams.TeamOf("", from.Tool, from.Id).Length > 0) throw new InvalidOperationException("协作任务中的对话请在协作里换 AI");
+        if (Teams.TeamOf(running == null ? "" : running.Id, from.Tool, from.Id).Length > 0) throw new InvalidOperationException("协作任务中的对话请在协作里换 AI");
+        if (running != null) {
+            string status = running.Chat != null ? running.Chat.Status : running.Status;
+            if (status == "busy" || status == "confirm") throw new InvalidOperationException("对话正在执行或等待确认，请等这一轮结束或先停止");
+        }
         return from;
     }
+    static readonly string[] EmptyOptions = { "id", "terminal", "at", "action", "tool", "dir", "form", "reopen", "replace_empty", "model", "effort", "mode" };
     /// Locate the idle conversation whose view, model, or process (cold restart) is changing, before ending its process.
     LiveTerminal Reopening(Dictionary<string, object> op, string tool, string dir) {
         LiveTerminal left;
         if (!terminals.TryGetValue(Get(op, "reopen"), out left) || left.Pty.Closed) throw new InvalidOperationException("原对话已结束，请刷新后重试");
         bool restart = Get(op, "restart") == "True";
         bool tune = op.ContainsKey("model");
-        if (left.Tool != tool || left.Dir != dir) throw new ArgumentException("原对话的工具或目录已变更");
+        bool replacing = op.ContainsKey("replace_empty");
+        if (replacing && (!true.Equals(op["replace_empty"]) || !tune || dir.Length == 0 || op.Keys.Except(EmptyOptions).Any()
+            || left.Chat == null || !left.Chat.IsEmpty || TaskOf(left.Id, "parent").Length > 0 || TaskOf(left.Id, "id").Length > 0
+            || !(op["model"] is string) || (op.ContainsKey("effort") && !(op["effort"] is string))
+            || (op.ContainsKey("mode") && !new[] { "", "read", "edit", "full" }.Contains(op["mode"]))))
+            throw new ArgumentException("原对话已变更，请刷新后重试");
+        if ((!replacing && left.Tool != tool) || left.Dir != dir) throw new ArgumentException("原对话的工具或目录已变更");
         if (restart) {
             if ((left.Chat != null) != (Get(op, "form") == "chat")) throw new ArgumentException("重启对话需保持原有显示方式");
             if (tune) {
@@ -669,8 +725,8 @@ public sealed class TerminalAgent {
                 if ((model.Length > 0 && !Models.Valid(model)) || (effort.Length > 0 && !Models.ValidEffort(effort))) throw new ArgumentException("模型或思考深度无效");
             }
         } else if (tune) {
-            if (left.Chat == null || Get(op, "form") != "chat" || left.Chat.Status != "idle") throw new ArgumentException("请等对话空闲后再切换模型");
-            string model = Get(op, "model"), effort = Get(op, "effort");
+            if (left.Chat == null || Get(op, "form") != "chat" || (left.Chat.Status != "idle" && !(left.Chat.IsEmpty && left.Chat.Status == "starting"))) throw new ArgumentException("请等对话空闲后再切换模型");
+            string model = Get(op, "model").Trim(), effort = Get(op, "effort").Trim().ToLowerInvariant();
             if ((model.Length > 0 && !Models.Valid(model)) || (effort.Length > 0 && !Models.ValidEffort(effort))) throw new ArgumentException("模型或思考深度无效");
         } else {
             if (tool != "claude" && tool != "codex") throw new ArgumentException("切换视图的选项无效");
@@ -1733,7 +1789,9 @@ public sealed class TerminalAgent {
         }
         // A line of conversations handed from one AI to another is listed once: its latest, under its first name.
         foreach (var s in found) { string first = Handovers.Title(s.Tool, s.Id); if (first.Length > 0) s.Title = first; }
+        var replaced = new HashSet<string>(Marks.Replaced(), StringComparer.OrdinalIgnoreCase);
         var others = Single(found.Where(s => !memberSessions.Contains(s.Tool + ":" + s.Id)
+                && !replaced.Contains(s.Tool + ":" + s.Id)
                 && !Handovers.GoneOn(s.Tool, s.Id)
                 && !pendingHanded.Contains(s.Tool + ":" + s.Id)))
             .OrderByDescending(s => s.Live || Marks.Is("pinned", s.Tool, s.Id)).ThenByDescending(s => s.Updated);
@@ -2953,10 +3011,18 @@ public sealed class TerminalAgent {
                 if (action == "file_list") result["upload"] = result["manage"] = manage;
             }
             else if (action == "start") {
-                if (terminals.ContainsKey(terminal)) return;
+                LiveTerminal existing;
+                if (terminals.TryGetValue(terminal, out existing)) {
+                    if (existing.ReplacementOp != id || existing.Replaces != Get(op, "reopen"))
+                        throw new ArgumentException("终端编号已被使用");
+                    completed[id] = new Dictionary<string, object> { { "id", id }, { "error", "" }, { "result", ReplacedEmpty() } };
+                    return;
+                }
+                if (op.ContainsKey("replace_empty") && !op.ContainsKey("reopen")) throw new ArgumentException("换 AI 的选项无效");
                 string tool = Get(op, "tool"), dir = Get(op, "dir"), previous = Get(op, "previous"), session = Get(op, "session");
                 // The same conversation shown the other way: what it goes on with is what the terminal it leaves had.
                 LiveTerminal left = op.ContainsKey("reopen") ? Reopening(op, tool, dir) : null;
+                if (left != null && replacingDrafts.Contains(left.Id)) throw new InvalidOperationException("正在切换，请稍后重试");
                 bool tune = left != null && op.ContainsKey("model");
                 if (left != null) {
                     session = left.Chat != null ? left.Chat.Session : left.Session;
@@ -2964,13 +3030,8 @@ public sealed class TerminalAgent {
                     if (!tune || !op.ContainsKey("mode") || Get(op, "mode").Length == 0) op["mode"] = left.Mode;
                 }
                 // Another AI goes on with a conversation in-place: its source, and the phone's terminal running it if any.
-                SessionInfo handed = (op.ContainsKey("from") || op.ContainsKey("from_tool")) ? Handed(op, tool, dir, session) : null;
-                LiveTerminal handedRuns = handed == null ? null : terminals.Values.FirstOrDefault(t => !t.Pty.Closed && t.Tool == handed.Tool
-                    && String.Equals(t.Chat != null ? t.Chat.Session : t.Session, handed.Id, StringComparison.OrdinalIgnoreCase));
-                if (handedRuns != null) {
-                    string was = handedRuns.Chat != null ? handedRuns.Chat.Status : handedRuns.Status;
-                    if (was == "busy" || was == "confirm") throw new InvalidOperationException("对话正在执行或等待确认，请等这一轮结束或先停止");
-                }
+                LiveTerminal handedRuns = null;
+                SessionInfo handed = (op.ContainsKey("from") || op.ContainsKey("from_tool")) ? Handed(op, dir, session, out handedRuns) : null;
                 if (left == null && handedRuns == null) RequireTerminalSlot();
                 Tool kind = Tool.Named(tool);
                 if (Get(op, "history") == "True" && session.Length == 0 && previous.Length == 0) throw new ArgumentException("请选择具体历史对话，或重新新建对话");
@@ -2984,8 +3045,8 @@ public sealed class TerminalAgent {
                 string launcher = FindTool(tool);
                 if (launcher == null) throw new ArgumentException("电脑未安装这个工具");
                 bool coldRestart = left != null && Get(op, "restart") == "True";
-                bool hasSavedRecord = left != null && session.Length > 0 && ConversationFile(tool, session, Place(left, dirs)) != null;
-                bool replaceEmpty = tune && !coldRestart && left.Chat.IsEmpty && !hasSavedRecord;
+                bool replaceEmpty = tune && !coldRestart && left.Chat.IsEmpty;
+                bool hasSavedRecord = left != null && !replaceEmpty && session.Length > 0 && ConversationFile(tool, session, Place(left, dirs)) != null;
                 if (left != null) {
                     if (coldRestart) {
                         // Retire warm shared server pool entries for this tool so MCP/skills/rules/env reload fresh from disk.
@@ -3037,6 +3098,7 @@ public sealed class TerminalAgent {
                     live.Branch = createdWt.Branch;
                 }
                 string requestedMode = Get(op, "mode").Trim().ToLowerInvariant();
+                if (requestedMode.Length == 0 && handedRuns != null) requestedMode = handedRuns.Mode;
                 string maxMode = Get(prefs, "RemoteMaxMode");
                 if (Get(op, "form") == "chat") {
                     // A conversation run through its tool's structured mode: what it says and does is given as events, and
@@ -3054,6 +3116,7 @@ public sealed class TerminalAgent {
                     live.Mode = requestedMode.Length > 0 ? ClampMode(requestedMode, maxMode) : (before != null && before.Mode == "read" ? "read" : ClampMode("", maxMode));
                     string first = Get(op, "text").Trim();
                     string handedTitle = "";
+                    List<Dictionary<string, object>> memory = null;
                     if (handed != null) {
                         handedTitle = Handovers.Title(handed.Tool, handed.Id);
                         if (handedTitle.Length == 0) handedTitle = handed.Title;
@@ -3061,10 +3124,13 @@ public sealed class TerminalAgent {
                         if (handedRuns != null) {
                             live.WorktreeId = handedRuns.WorktreeId; live.WorktreePath = handedRuns.WorktreePath; live.Branch = handedRuns.Branch;
                             place = Place(live, dirs);
+                            if (handedRuns.Chat != null && !sessions.Contains(handed)) memory = handedRuns.Chat.RecentMessages();
                         }
                         List<string> betweenTools = null;
                         var delta = resume ? DeltaMessages(place, handed.Tool, handed.Id, tool, session, out betweenTools) : null;
-                        if (delta != null && delta.Count > 0) {
+                        if (memory != null && memory.Count > 0) {
+                            first = Brief(handed, new Dictionary<string, object> { { "messages", memory } }, "") + "\n\n" + HandoverAsk + "\n" + first;
+                        } else if (delta != null && delta.Count > 0) {
                             first = ResumeBrief(handed, String.Join("、", betweenTools.Select(Label)), delta) + "\n\n" + HandoverAsk + "\n" + first;
                         } else {
                             // Read the source conversation before disposing its terminal or opening the new AI.
@@ -3072,14 +3138,19 @@ public sealed class TerminalAgent {
                             first = Brief(handed, read, "") + "\n\n" + HandoverAsk + "\n" + first;
                         }
                     }
-                    live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
-                    live.Chat.ModelsObserved = Models.RecordLive;
-                    Heard(live);
+                    Action open = () => {
+                        live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
+                        live.Chat.ModelsObserved = Models.RecordLive;
+                        Heard(live);
+                    };
                     if (replaceEmpty) {
-                        left.Pty.Dispose();
-                        terminals.Remove(left.Id);
-                        result = new Dictionary<string, object> { { "replaced_empty", true } };
+                        replacingDrafts.Add(left.Id);
+                        RunAsync(id, () => ReplaceDraft(op, left, live, place, open),
+                            ex => ex is InvalidOperationException || ex is ArgumentException ? ex.Message : "新 AI 启动失败，请重试",
+                            rescan: true, rescanDelay: TimeSpan.FromSeconds(1.5), markActivity: true, limited: false);
+                        return;
                     }
+                    open();
                     if (handedRuns != null) { handedRuns.Pty.Dispose(); terminals.Remove(handedRuns.Id); }
                     if (handed != null) {
                         foreach (string stale in terminals.Where(kv => kv.Key != terminal && kv.Value.Pty.Closed && kv.Value.Tool == handed.Tool && String.Equals(kv.Value.Session, handed.Id, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToArray()) {
@@ -3097,7 +3168,10 @@ public sealed class TerminalAgent {
                     }
                     terminals[terminal] = live;
                     if (handed != null) {
-                        Recall(live, place, handed.Tool, handed.Id, false);
+                        if (memory != null && memory.Count > 0) {
+                            memory.Add(new Dictionary<string, object> { { "role", "switch" }, { "tool", tool }, { "text", Label(tool) } });
+                            live.Chat.Before(memory, false);
+                        } else Recall(live, place, handed.Tool, handed.Id, false);
                         if (live.Session.Length > 0) {
                             Handovers.Add(live.Tool, live.Session, handed.Tool, handed.Id, handedTitle, live.Model);
                             sessions = sessions.Where(s => !Handovers.GoneOn(s.Tool, s.Id)).ToList();
@@ -3136,6 +3210,7 @@ public sealed class TerminalAgent {
             } else {
                 LiveTerminal live;
                 if (!terminals.TryGetValue(terminal, out live) || live.Pty.Closed) throw new ArgumentException("终端已结束");
+                if (op.ContainsKey("if_empty") && (action != "close" || live.Chat == null)) throw new ArgumentException("对话选项无效");
                 if (Place(live, AllDirs(prefs)) == null) throw new ArgumentException("目录不再获允许");
                 if (live.Chat != null) {
                     // a conversation: told something, stopped, answered, or ended; it has no screen to type into
@@ -3156,6 +3231,13 @@ public sealed class TerminalAgent {
                     }
                     else if (action == "stop") live.Chat.Stop();
                     else if (action == "answer") live.Chat.Answer(Get(op, "ask"), Get(op, "decision"));
+                    else if (action == "close" && op.ContainsKey("if_empty")) {
+                        if (!true.Equals(op["if_empty"]) || !live.Chat.IsEmpty || live.Chat.Status != "idle"
+                            || Teams.TeamOf(live.Id, live.Tool, live.Chat.Session).Length > 0 || TaskOf(live.Id, "id").Length > 0)
+                            throw new ArgumentException("原对话已变更，请刷新后重试");
+                        RetireDraft(live);
+                        Task.Run(() => live.Pty.Dispose());
+                    }
                     else if (action == "close") { live.Pty.Dispose(); Teams.Closed(live.Id); }
                     else throw new ArgumentException("对话不接受这个操作");
                 }
@@ -3171,6 +3253,54 @@ public sealed class TerminalAgent {
         foreach (var link in ActiveLinks()) link.ClearReported(id);
         lastActivity = DateTime.UtcNow; soon = true; if (action == "start" || action == "close") nextScan = DateTime.UtcNow.AddSeconds(1.5);
         if (action.StartsWith("project_", StringComparison.Ordinal)) nextScan = DateTime.MinValue;
+    }
+    static Dictionary<string, object> ReplacedEmpty() {
+        return new Dictionary<string, object> { { "replaced_empty", true } };
+    }
+    // The old terminal owns the slot and workspace until the driver is ready. Never wait for
+    // a driver (including shutdown) on the report or operation delivery thread.
+    Dictionary<string, object> ReplaceDraft(Dictionary<string, object> op, LiveTerminal left, LiveTerminal live, string place, Action open) {
+        LiveTerminal discard = live;
+        try {
+            open();
+            lock (work) replacementCandidates.Add(live);
+            if (!live.Chat.ReadyForReplacement()) throw new InvalidOperationException("新 AI 启动失败，原对话已保留，请重试");
+            lock (work) {
+                var prefs = Preferences();
+                var dirs = AllDirs(prefs);
+                if (restarting || Get(prefs, "RemoteEnabled") != "True" || (live.Dir.Length > 0 && !dirs.ContainsKey(live.Dir))
+                    || !SamePath(Place(left, dirs), place) || ClampMode(live.Mode, Get(prefs, "RemoteMaxMode")) != live.Mode
+                    || terminals.ContainsKey(live.Id) || live.Pty.Closed || live.Chat.Status != "idle"
+                    || left.Chat.Closing || !left.Chat.IsEmpty || Reopening(op, live.Tool, live.Dir) != left)
+                    throw new InvalidOperationException("原对话已变更，请刷新后重试");
+                live.Session = live.Chat.Session;
+                live.Replaces = left.Id;
+                live.ReplacementOp = Get(op, "id");
+                RetireDraft(left);
+                terminals[live.Id] = live;
+                discard = left;
+            }
+            return ReplacedEmpty();
+        } finally {
+            try { if (discard.Pty != null) discard.Pty.Dispose(); }
+            finally {
+                lock (work) {
+                    replacementCandidates.Remove(live);
+                    replacingDrafts.Remove(left.Id);
+                }
+            }
+        }
+    }
+    void RetireDraft(LiveTerminal left) {
+        terminals.Remove(left.Id);
+        string session = left.Chat.Session;
+        if (session.Length == 0) return;
+        // A failed preferences write must not roll back a successful driver switch.
+        try { Marks.Set("replaced", left.Tool, session, true); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        sessions = sessions.Where(s => s.Tool != left.Tool || s.Id != session).ToList();
+        sessionsDirty = true;
     }
     sealed class LinkSnapshot {
         public Dictionary<string, object> Prefs;
@@ -3237,6 +3367,8 @@ public sealed class TerminalAgent {
                             string opId = Convert.ToString(a["id"]);
                             link.MarkReported(opId);
                             reported.Add(opId);
+                            object answerData;
+                            if (a.TryGetValue("result", out answerData) && Get(answerData as IDictionary<string, object>, "replaced_empty") == "True") continue;
                             if (a.Remove("result") && Convert.ToString(a["error"]).Length == 0) a["error"] = "电脑的回答没有送到，请重试";
                         }
                         if (listing) link.MarkSessionsSent(snap.ListedText, DateTime.UtcNow);
@@ -3404,7 +3536,7 @@ public sealed class TerminalAgent {
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
                     .Concat(Tool.All.Where(t => t.Chats && t.Name != "claude" && t.Name != "codex").Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])
@@ -3416,6 +3548,7 @@ public sealed class TerminalAgent {
                 team_cards = teamCards,
                 routes = advertisedRoutes,
                 superseded = Handovers.SupersededKeys()
+                    .Concat(Marks.Replaced().Reverse().Take(MaxTerminals))
                     .Concat(terminals.Values.Where(t => !t.Pty.Closed && t.HandedFrom != null && !String.IsNullOrEmpty(t.HandedFrom.Id))
                         .Select(t => t.HandedFrom.Tool + ":" + t.HandedFrom.Id.ToLowerInvariant()))
                     .Distinct(StringComparer.OrdinalIgnoreCase).Take(400).ToArray()
@@ -3425,6 +3558,7 @@ public sealed class TerminalAgent {
                 error = t.Pty.ExitCode.HasValue && t.Pty.ExitCode.Value != 0 ? "程序退出（代码 " + t.Pty.ExitCode.Value + "），请检查终端画面中的原因" : "",
                 tool = t.Tool, dir = t.Dir, folder = t.Folder, created = Milliseconds(t.Started), title = t.Title, completion = CompletionOf(t.Tool, t.Session, t.Status),
                 form = t.Chat != null ? "chat" : "", said = t.Chat != null ? t.Chat.Said : "", ask = t.Chat != null ? t.Chat.Asking : (t.StatusScanner != null ? t.StatusScanner.Ask : ""),
+                empty = t.Chat != null && t.Chat.IsEmpty, replaces = t.Replaces,
                 approval = t.Chat != null ? t.Chat.QuickApproval : null,
                 outcome = t.Chat != null ? t.Chat.LastOutcome : "",
                 working_mode = t.Chat != null ? t.Chat.WorkingMode : "",

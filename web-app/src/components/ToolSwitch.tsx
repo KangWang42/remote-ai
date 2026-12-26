@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { createPortal } from 'preact/compat';
+import { Dialog } from './Dialog';
 import * as act from '../runtime/actions';
 import { fetchTeamModels } from '../runtime/api';
 import { summarizeToolQuota } from '../runtime/quota';
@@ -49,13 +51,19 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
   const [viewTool, setViewTool] = useState(pending?.tool || thread.tool);
   const [going, setGoing] = useState('');
   const [problem, setProblem] = useState('');
+  const [question, setQuestion] = useState<{ text: string; answer: (ok: boolean) => void } | null>(null);
+  const confirm = (text: string) => new Promise<boolean>(resolve => {
+    setQuestion({ text, answer: ok => { setQuestion(null); resolve(ok); } });
+  });
   const host = useRef<HTMLDivElement | null>(null);
+  const modelInput = useRef<HTMLInputElement | null>(null);
+  const effortInput = useRef<HTMLInputElement | null>(null);
   const features = device?.features || [];
   const current = thread.terminal?.model || '';
 
   const wanted = open || ((!!current || !!pending?.model) && features.includes('teams-models'));
   useEffect(() => {
-    if (!wanted) return;
+    if (!wanted || !features.includes('teams-models')) return;
     if (!open && allModels) return;
     let active = true;
     loadCatalog(open && !!lastCatalog)
@@ -65,7 +73,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
   }, [wanted, open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || question) return;
     const outside = (e: MouseEvent) => host.current && !host.current.contains(e.target as Node) && setOpen(false);
     const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
     window.addEventListener('mousedown', outside);
@@ -74,21 +82,23 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
       window.removeEventListener('mousedown', outside);
       window.removeEventListener('keydown', key);
     };
-  }, [open]);
+  }, [open, question]);
 
   if (!isChatTool(thread.tool, features)) return null;
   const canModel = ['chat', 'idle'].includes(thread.runtime);
-  const supported = features.includes('teams-models') && (thread.runtime === 'idle' || !!thread.team || features.includes('chat-model'));
+  const modern = features.includes('chat-empty');
+  const empty = thread.runtime === 'chat' && thread.terminal?.empty === true && !thread.team;
+  const supported = (modern && empty) || (features.includes('teams-models') && (thread.runtime === 'idle' || !!thread.team || features.includes('chat-model')));
   const modelReason = !canModel ? '请在运行这段对话的窗口切换模型' : !supported ? '请更新电脑端和中转后再选择模型' :
     blocked ? '这一轮结束、待发送消息处理完后再切换' : '';
 
-  const canSwitchAi = Boolean(thread.project && features.includes('chat') && (features.includes('handover') || thread.team));
+  const canSwitchAi = Boolean(thread.project && features.includes('chat') && (thread.runtime === 'chat' || features.includes('handover') || thread.team));
   const availableTools = canSwitchAi
     ? (device?.tools || []).filter((tool) => tool === thread.tool || isChatTool(tool, features))
     : [thread.tool];
   const activeTool = availableTools.includes(viewTool) ? viewTool : thread.tool;
   const isCurrentTool = activeTool === thread.tool;
-  const list = allModels ? (allModels[activeTool] || []) : null;
+  const list = !features.includes('teams-models') ? [] : allModels ? (allModels[activeTool] || []) : null;
 
   const labelOf = (tool: string, id: string) => (id ? allModels?.[tool]?.find((m) => m.id === id)?.label || id : '工具默认');
   const left = (tool: string) => {
@@ -115,8 +125,8 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     }
   };
 
-  const pickSameTool = (id: string) => {
-    if (id === current) {
+  const pickSameTool = (id: string, level?: string) => {
+    if (id === current && (level === undefined || level === (thread.terminal?.effort || ''))) {
       if (pending) onStageSwitch(null);
       return setOpen(false);
     }
@@ -124,22 +134,25 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     const effort = thread.terminal?.effort || '';
     run(`m:${id}`, async () => {
       if (pending) onStageSwitch(null);
-      const replacement = await act.changeModel(thread, id, list?.find((m) => m.id === id)?.efforts?.includes(effort) ? effort : '');
+      const target = level ?? (list?.find((m) => m.id === id)?.efforts?.includes(effort) ? effort : '');
+      const replacement = await act.replaceDraft(thread, thread.tool, id, target, modern, confirm) || await act.changeModel(thread, id, target);
       onChanged(replacement);
     });
   };
 
-  const pickOtherTool = (id: string) => {
+  const pickOtherTool = (id: string, effort = '') => {
     if (thread.team) {
       setOpen(false);
       onHandOff();
       return;
     }
-    if (!thread.session) return setProblem('发出第一条消息后才能换 AI');
     if (blocked) return setProblem('这一轮结束、待发送消息处理完后再换 AI');
-    if (!features.includes('handover')) return setProblem('请更新电脑端后再切换 AI');
-    onStageSwitch({ tool: activeTool, model: id, effort: '' });
-    setOpen(false);
+    run(`m:${id}`, async () => {
+      const replacement = await act.replaceDraft(thread, activeTool, id, effort, modern, confirm);
+      if (replacement) return onChanged(replacement);
+      if (!features.includes('handover') || !thread.session) throw new Error('请更新电脑端和中转后再交接对话');
+      onStageSwitch({ tool: activeTool, model: id, effort });
+    });
   };
 
   const models = [{ id: '', label: '工具默认' } as ToolModelOption, ...(list || []).filter((m) => m.id)];
@@ -157,6 +170,11 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
 
   return (
     <div class={`tool-switch${open ? ' is-open' : ''}`} ref={host}>
+      {question && createPortal(
+        <Dialog title="切换 AI" onClose={() => question.answer(false)} foot={<>
+          <button type="button" class="btn quiet" onClick={() => question.answer(false)}>取消</button>
+          <button type="button" class="btn primary switch-confirm" onClick={() => question.answer(true)}>切换</button>
+        </>}>{question.text}</Dialog>, document.body)}
       <button
         type="button"
         class={`tool-switch-btn${pending ? ' is-staged' : ''}`}
@@ -239,10 +257,31 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
             })
           )}
           {isCurrentTool && modelReason && list !== null && <div class="tsp-note">{modelReason}</div>}
+          {modern && empty && !features.includes('teams-models') && (
+            <div key={activeTool} onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}>
+              <label class="tsp-head">模型<input ref={modelInput} maxLength={80} defaultValue={isCurrentTool ? current : ''} placeholder="工具默认" /></label>
+              <label class="tsp-head">思考深度<input ref={effortInput} maxLength={32} defaultValue={isCurrentTool ? thread.terminal?.effort : ''} placeholder="工具默认" /></label>
+              <button type="button" class="tsp-row" disabled={!!going || blocked} onClick={() => {
+                const model = modelInput.current!.value.trim();
+                const effort = effortInput.current!.value.trim();
+                if (isCurrentTool) pickSameTool(model, effort);
+                else pickOtherTool(model, effort);
+              }}>应用参数</button>
+            </div>
+          )}
+          {isCurrentTool && empty && !!list?.find(m => m.id === current)?.efforts?.length && (
+            <label class="tsp-head">思考深度
+              <select disabled={!!going || !!modelReason} value={thread.terminal?.effort || ''}
+                onChange={e => pickSameTool(current, e.currentTarget.value)}>
+                <option value="">工具默认</option>
+                {list.find(m => m.id === current)?.efforts?.map(level => <option key={level} value={level}>{level}</option>)}
+              </select>
+            </label>
+          )}
           {!isCurrentTool && !thread.team && list !== null && (
             <div class="tsp-note">
-              {!thread.session
-                ? '发出第一条消息后才能换 AI'
+              {empty
+                ? '切换后会保留草稿和附件'
                 : blocked
                   ? '这一轮结束、待发送消息处理完后再换 AI'
                   : features.includes('handover')

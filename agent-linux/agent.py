@@ -195,10 +195,7 @@ FILE_PIECE = 737280     # bytes of a file in one answer, as the Windows agent cu
 FILE_ENTRIES = 3000     # entries of a folder in one answer
 TOOL_LABELS = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "qoder": "Qoder", "cline": "Cline", "pi": "Pi"}
 FEATURES = ["terminal-exit", "files", "file-upload", "file-find", "tasks", "attachments", "file-attachments", "peek", "marks", "delete", "end", "work", "chat", "osc-7501", "chains", "brief", "schedule-days", "handover", "reopen", "teams", "teams-v2", "teams-grouped",
-            "teams-roster"]
-# A roster picks which tools fill the roles here. Model and thinking-effort
-# choices are not wired into these tools' command lines, so those flags stay
-# unadvertised: the phone must not offer controls whose picks do nothing.
+            "teams-roster", "chat-empty"]
 CLAUDE_READ_ONLY_TOOLS = frozenset(("Read", "Glob", "Grep", "LS", "NotebookRead"))
 ATTACHMENT_LIMIT = 20 * 1024 * 1024
 ATTACHMENT_PATH = re.compile(r'^\.remote-ai/attachments/[0-9]{8}-[0-9]{6}-[0-9a-f]{6}(?:\.(?:png|jpg|jpeg|webp|gif)|-[^<>:"/\\|?*\x00-\x1f\x7f-\x9f\u2028\u2029]{1,60}(?<![. ]))$')
@@ -1290,14 +1287,14 @@ class Marks:
 
     def __init__(self, data):
         self.file = os.path.join(data, "conversation-marks.json")
-        self.kept = {kind: [] for kind in MARKS}
+        self.kept = {kind: [] for kind in (*MARKS, "replaced")}
         try:
             with open(self.file, encoding="utf-8") as stream:
                 read = json.load(stream)
-            for kind in MARKS:
+            for kind in self.kept:
                 items = read.get(kind) if isinstance(read, dict) else None
                 for key in items if isinstance(items, list) else []:
-                    if isinstance(key, str) and 0 < len(key) <= 80 and key not in self.kept[kind]:
+                    if isinstance(key, str) and 0 < len(key) <= 149 and key not in self.kept[kind]:
                         self.kept[kind].append(key)
                 del self.kept[kind][MAX_MARKS:]
         except (OSError, ValueError):
@@ -1308,7 +1305,7 @@ class Marks:
 
     def set(self, kind, tool, session, on):
         """Says that a conversation is of a kind, or no longer is; whether that changed anything."""
-        if kind not in MARKS:
+        if kind not in self.kept:
             raise OpError("没有这种标记")
         keys, key = self.kept[kind], "%s:%s" % (tool, session)
         if (key in keys) == on:
@@ -1905,6 +1902,8 @@ class Sessions:
                 if first_title:
                     entry["title"] = first_title
             found = [entry for entry in found if not self.handovers.gone_on(entry["tool"], entry["id"])]
+        if self.marks:
+            found = [s for s in found if not self.marks.has("replaced", s["tool"], s["id"])]
         for entry in found:
             for kind in MARKS:
                 entry[kind] = bool(self.marks and self.marks.has(kind, entry["tool"], entry["id"]))
@@ -3269,6 +3268,21 @@ def output_batch(lives):
 CHAT_TOOLS = ("claude", "codex")
 CHAT_DECISIONS = ("allow", "always", "deny")
 CHAT_OUTPUT_MOST = 60000        # of one step's output, what is passed on
+EMPTY_OPTIONS = {"id", "terminal", "at", "action", "tool", "dir", "form", "reopen", "replace_empty", "model", "effort", "mode"}
+
+
+def chat_options(op, source, maximum):
+    model, effort = op.get("model", ""), op.get("effort", "")
+    if not isinstance(model, str) or (model.strip() and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/\[\]-]{0,79}", model.strip())):
+        raise OpError("模型名称无效")
+    if not isinstance(effort, str) or (effort.strip() and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", effort.strip().lower())):
+        raise OpError("思考深度无效")
+    modes = ("full", "edit", "read")
+    if op.get("mode", "") not in ("", *modes):
+        raise OpError("权限模式无效")
+    limit = maximum if maximum in modes else "full"
+    mode = op.get("mode") or getattr(source, "mode", "") or limit
+    return model.strip(), effort.strip().lower(), max(mode, limit, key=modes.index)
 
 
 def chat_brief(name, given):
@@ -3301,7 +3315,7 @@ class Chat(Live):
     mcp = None
     auto_ask = False
 
-    def __init__(self, terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp=None):
+    def __init__(self, terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp=None, model="", effort=""):
         # (a terminal's fields, without a screen: Live.__init__ is not run, it would start a pty)
         self.id, self.project, self.dir, self.tool, self.session, self.status = terminal_id, project, cwd, tool, session, "starting"
         self.created = int(time.time() * 1000)
@@ -3323,7 +3337,21 @@ class Chat(Live):
         self.on_close = None
         self.on_ask = None          # who hears what it asks: (ask, kind, title, text, choices)
         self.mcp, self.auto_ask = mcp, False
+        self.model, self.effort, self.mode = model, effort, mode
+        self.empty, self.recent, self.opened = not resume, [], threading.Event()
+        self.replaces = self.replacement_op = ""
         self.start(launcher, session, resume, mode)
+
+    def say(self, text, op_id="", attachments=None):
+        with self.gate:
+            self.send_turn(text, op_id, attachments)
+            self.empty = False
+            self.remember("user", strip_handover_ask(attachment_text(text, attachments or [])))
+
+    def remember(self, role, text):
+        if text:
+            self.recent.append({"role": role, "text": text[:8000]})
+            del self.recent[:-32]
 
     def run(self, argv):
         env = dict(os.environ)
@@ -3457,7 +3485,14 @@ class Chat(Live):
             return
         self.status, self.working_mode = now, working
         more = {"working_mode": working} if working else {}
-        self.event(t="state", state=now, at=int(time.time() * 1000), **more)
+        self.event(t="state", state=now, empty=self.empty and now == "idle", at=int(time.time() * 1000), **more)
+        if now == "ended":
+            self.opened.set()
+
+    def ready(self):
+        if self.empty:
+            self.event(t="ready")
+        self.opened.set()
 
     def known(self, session):
         if session and session != self.session:
@@ -3508,6 +3543,7 @@ class Chat(Live):
         if how == "stopped" and self.mcp:
             self.mcp.stopped()
         said = self.turn_words
+        self.remember("assistant", said)
         self.turn_words, self.turn_words_id = "", ""
         if how == "failed" and shown:
             if not said.strip():
@@ -3628,6 +3664,10 @@ class ClaudeChat(Chat):
         argv = [launcher, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                 "--replay-user-messages", "--permission-prompt-tool", "stdio", "--resume" if resume else "--session-id", session]
         argv += ["--permission-mode", "plan"] if mode == "read" else ["--permission-mode", "acceptEdits"] if mode == "edit" else []
+        if self.model:
+            argv += ["--model", self.model]
+        if self.effort:
+            argv += ["--effort", self.effort]
         if self.mcp and self.mcp.config_file:
             argv += ["--mcp-config", self.mcp.config_file, "--strict-mcp-config"]
         self.run(argv)
@@ -3636,7 +3676,7 @@ class ClaudeChat(Chat):
         with self.gate:
             self.state("idle")
 
-    def say(self, text, op_id="", attachments=None):
+    def send_turn(self, text, op_id, attachments):
         attachments = attachments or []
         shown = attachment_text(text, attachments)
         with self.gate:
@@ -3657,7 +3697,12 @@ class ClaudeChat(Chat):
 
     def received(self, m):
         kind = m.get("type")
-        if kind == "system":
+        if kind == "control_response" and str((m.get("response") or {}).get("request_id", "")).startswith("init-"):
+            if m["response"].get("subtype") != "success":
+                self.state("ended")
+            else:
+                self.ready()
+        elif kind == "system":
             if m.get("subtype") == "init":
                 self.known(m.get("session_id") or "")
             elif m.get("subtype") == "status" and m.get("status") == "requesting" and self.status == "idle":
@@ -3827,6 +3872,10 @@ class CodexChat(Chat):
         self.call("initialize", {"clientInfo": {"name": "remote-ai", "title": "Remote AI", "version": "1"}}, lambda _: None)
         self.send({"method": "initialized", "params": {}})
         given = {"cwd": self.dir}
+        if self.model:
+            given["model"] = self.model
+        if self.effort:
+            given["config"] = {"model_reasoning_effort": self.effort}
         if mode in ("read", "edit"):
             given["sandbox"] = "read-only" if mode == "read" else "workspace-write"
         if resume:
@@ -3839,6 +3888,7 @@ class CodexChat(Chat):
                 return self.state("ended")
             self.known(thread)
             self.state("busy" if self.status == "busy" else "idle")
+            self.ready()
             for text, op_id, attachments in self.early:
                 self.begin_turn(text, op_id, attachments)
             self.early = []
@@ -3855,7 +3905,7 @@ class CodexChat(Chat):
     def words(text, attachments=None):
         return [{"type": "text", "text": text, "text_elements": []}]
 
-    def say(self, text, op_id="", attachments=None):
+    def send_turn(self, text, op_id, attachments):
         attachments = attachments or []
         shown = attachment_text(text, attachments)
         with self.gate:
@@ -3891,7 +3941,12 @@ class CodexChat(Chat):
             begun = ((answer.get("result") or {}).get("turn") or {}).get("id") or ""
             if begun and not self.turn:
                 self.turn = begun
-        self.call("turn/start", {"threadId": self.session, "input": self.words(shown), "clientUserMessageId": op_id or secrets.token_hex(16)}, started)
+        params = {"threadId": self.session, "input": self.words(shown), "clientUserMessageId": op_id or secrets.token_hex(16)}
+        if self.model:
+            params["model"] = self.model
+        if self.effort:
+            params["effort"] = self.effort
+        self.call("turn/start", params, started)
 
     def stop_turn(self):
         with self.gate:
@@ -4058,12 +4113,12 @@ class CodexChat(Chat):
         self.send({"id": request["id"], "result": result})
 
 
-def open_chat(terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp=None):
+def open_chat(terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp=None, model="", effort=""):
     """A conversation of `tool`, new or (`resume`) the saved one `session` gone on with."""
     kind = ClaudeChat if tool == "claude" else CodexChat if tool == "codex" else None
     if kind is None:
         raise OpError("这个工具不支持对话")
-    return kind(terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp)
+    return kind(terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp, model, effort)
 
 
 def chat_fields(live):
@@ -4074,6 +4129,8 @@ def chat_fields(live):
     if not isinstance(live, Chat):
         return {}
     return {"form": "chat", "said": live.said_last, "ask": live.asking,
+            "empty": live.empty, **({"replaces": live.replaces} if live.replaces else {}),
+            "model": live.model, "effort": live.effort, "mode": live.mode,
             "outcome": live.outcome, "working_mode": live.working_mode}
 
 
@@ -4782,6 +4839,7 @@ class Agent:
         self.tools = (["shell"], 0.0)
         self.terminals = {}
         self.completed = {}
+        self.replacing = {}
         self.reported = set()
         self.work = threading.RLock()
         self.wakeup = threading.Event()
@@ -4938,6 +4996,7 @@ class Agent:
             payload = {
                 "info": {"instance": self.instance, "enabled": enabled, "tools": self.tools[0],
                          "features": FEATURES + team_features,
+                         "superseded": self.marks.kept["replaced"][-MAX_TERMINALS:],
                          "quotas": self.quotas.report() if enabled else [],
                          "team_cards": self.teams.cards(self.terminal_is_asking) if enabled else [],
                          "version": VERSION, "newer": "",
@@ -4998,7 +5057,8 @@ class Agent:
                     self.terminals[key].told_closed = True
             for ack in acks:
                 self.reported.add(ack["id"])
-                ack.pop("result", None)         # handed over once: nothing of a file is kept
+                if not ack.get("result", {}).get("replaced_empty"):
+                    ack.pop("result", None)     # handed over once: nothing of a file is kept
             ops = result.get("operations")
             if isinstance(ops, list):
                 for op in ops:
@@ -5090,11 +5150,17 @@ class Agent:
             elif action in WORK_ACTIONS:
                 result = self.owner_work(action, op, dirs)
             elif action == "start":
-                self.start_terminal(op, dirs, terminal, op_id)
+                if op_id in self.replacing.values():
+                    return
+                result = self.start_terminal(op, dirs, terminal, op_id)
+                if op_id in self.replacing.values():
+                    return
             else:
                 live = self.terminals.get(terminal)
                 if live is None or live.closed:
                     raise OpError("终端已结束")
+                if "if_empty" in op and (action != "close" or not isinstance(live, Chat)):
+                    raise OpError("对话选项无效")
                 # a terminal can always be ended; typing into it needs its folder (or compare worktree) still allowed
                 if action != "close" and live.dir not in dirs.values() \
                         and not (live.project in dirs and self.worktrees.contains(live.dir)):
@@ -5112,6 +5178,12 @@ class Agent:
                         live.stop_turn()
                     elif action == "answer":
                         live.answer(str(op.get("ask") or ""), str(op.get("decision") or ""))
+                    elif action == "close" and "if_empty" in op:
+                        if (op["if_empty"] is not True or not live.empty or live.status != "idle"
+                                or self.teams.team_of(live.id, live.tool, live.session) or self.task_of(live.id, "id")):
+                            raise OpError("原对话已变更，请刷新后重试")
+                        self.retire_draft(live)
+                        threading.Thread(target=self.dispose_draft, args=(live,), daemon=True).start()
                     elif action == "close":
                         live.begin_close()
                         self.teams.closed(live.id)
@@ -5616,12 +5688,17 @@ class Agent:
         if source is None or source.closed or source.closing_at is not None:
             raise OpError("原对话已结束，请刷新后重试")
         restart = op.get("restart") is True
-        if source.tool != tool or source.project != name:
+        replacing = "replace_empty" in op
+        if replacing and (op["replace_empty"] is not True or "model" not in op or set(op) - EMPTY_OPTIONS
+                          or not name or tool not in CHAT_TOOLS or op.get("form") != "chat" or not isinstance(source, Chat)
+                          or not source.empty or source.status not in ("idle", "starting") or self.task_of(source.id, "id")):
+            raise OpError("原对话已变更，请刷新后重试")
+        if (not replacing and source.tool != tool) or source.project != name:
             raise OpError("重启对话的选项无效" if restart else "切换视图的选项无效")
         if restart:
             if isinstance(source, Chat) != (op.get("form") == "chat"):
                 raise OpError("重启对话需保持原有显示方式")
-        else:
+        elif not replacing:
             if tool not in ("claude", "codex"):
                 raise OpError("切换视图的选项无效")
             if isinstance(source, Chat) == (op.get("form") == "chat"):
@@ -5641,23 +5718,84 @@ class Agent:
         if not str(op.get("text") or "").strip():
             raise OpError("请写下要交给它的话")
         from_tool, from_id = str(op.get("from_tool") or ""), str(op.get("from") or "")
+        if not session_id_ok(from_tool, from_id):
+            raise OpError("换 AI 的选项无效")
         saved = next((s for s in self.sessions.found
                       if s["tool"] == from_tool and s["id"].lower() == from_id.lower()), None)
+        running = next((t for t in self.terminals.values()
+                        if not t.closed and t.closing_at is None and t.tool == from_tool and t.project == name
+                        and from_id and (t.session or "").lower() == from_id.lower()), None)
+        if saved is None and isinstance(running, Chat) and not running.empty and running.recent:
+            saved = dict(id=from_id, tool=from_tool, dir=name, title=running.recent[0]["text"][:60])
         if saved is None:
             raise OpError("电脑上没有找到原来的对话，请刷新后重试")
         if saved["dir"] != name:
             raise OpError("只能在同一个项目里换 AI")
-        if self.teams.team_of_session(saved["tool"], saved["id"]):
+        if self.teams.team_of(running.id if running else "", saved["tool"], saved["id"]):
             raise OpError("协作任务中的对话请在协作里换 AI")
-        running = next((t for t in self.terminals.values()
-                        if not t.closed and t.closing_at is None and t.tool == saved["tool"]
-                        and (t.session or "").lower() == saved["id"].lower()), None)
         if running is not None and running.status in ("busy", "confirm"):
             raise OpError("对话正在执行或等待确认，请等这一轮结束或先停止")
         return saved, running
 
+    @staticmethod
+    def dispose_draft(source):
+        source.kill()
+        source.dispose()
+
+    def retire_draft(self, source):
+        self.terminals.pop(source.id)
+        if source.session:
+            try:
+                self.marks.set("replaced", source.tool, source.session, True)
+            except OSError:
+                pass  # The in-memory exclusion still applies if the marks file is read-only.
+            self.sessions.found = [s for s in self.sessions.found if (s["tool"], s["id"]) != (source.tool, source.session)]
+            self.sessions.version += 1
+            self.scan_wake.set()
+
+    def replace_draft(self, op, source, root, launch):
+        """Keep the source in the registry while the new driver starts. Commit only under the report lock."""
+        receipt = {"id": op["id"], "error": ""}
+        discard = None
+        try:
+            chat = discard = launch()
+            if not chat.opened.wait(15) or chat.closed or chat.status != "idle":
+                raise OpError("新 AI 启动失败，原对话已保留，请重试")
+            with self.work:
+                cfg = read_config(self.data)
+                if (self.stop.is_set() or cfg.get("RemoteEnabled") is not True
+                        or self.projects.all(cfg).get(chat.project) != root or not os.path.isdir(chat.dir)
+                        or chat_options(op, source, cfg.get("RemoteMaxMode"))[2] != chat.mode
+                        or chat.closed or chat.status != "idle" or chat.id in self.terminals
+                        or self.reopening(op, chat.tool, chat.project) is not source):
+                    raise OpError("原对话已变更，请刷新后重试")
+                chat.replaces, chat.replacement_op = source.id, op["id"]
+                self.retire_draft(source)
+                self.terminals[chat.id] = chat
+                discard = source
+                receipt["result"] = {"replaced_empty": True}
+        except OpError as exc:
+            receipt["error"] = str(exc)
+        except Exception as exc:
+            receipt["error"] = "终端操作失败：" + type(exc).__name__
+        finally:
+            try:
+                if discard is not None:
+                    self.dispose_draft(discard)
+            finally:
+                with self.work:
+                    self.replacing.pop(source.id)
+                    self.completed[op["id"]] = receipt
+                    self.reported.discard(op["id"])
+                    self.last_activity, self.soon = time.time(), True
+                self.wake()
+
     def start_terminal(self, op, dirs, terminal, op_id=""):
         if terminal in self.terminals:
+            if "replace_empty" in op:
+                if op_id and getattr(self.terminals[terminal], "replacement_op", "") == op_id:
+                    return {"replaced_empty": True}
+                raise OpError("终端编号已被使用")
             return                              # already started; the operation is a repeat
         tool = str(op.get("tool") or "")
         if tool not in ("claude", "codex", "opencode", "qoder", "cline", "pi", "shell"):
@@ -5670,6 +5808,11 @@ class Agent:
             raise OpError("电脑上没有这个文件夹")
         # the same conversation shown the other way: the terminal it leaves is ended below, once all else is certain
         source = self.reopening(op, tool, name) if "reopen" in op else None
+        if source and source.id in self.replacing:
+            raise OpError("正在切换，请稍后重试")
+        replacing = "replace_empty" in op
+        if replacing and source is None:
+            raise OpError("换 AI 的选项无效")
         handed, handed_runs = self.handed(op, tool, name) if ("from" in op or "from_tool" in op) else (None, None)
         if sum(1 for live in self.terminals.values() if not live.closed) - (1 if (source or handed_runs) else 0) >= MAX_TERMINALS:
             raise OpError("最多同时运行 %d 个终端，请先结束一个" % MAX_TERMINALS)
@@ -5687,7 +5830,9 @@ class Agent:
             if launcher is None:
                 raise OpError("电脑没有这个工具")
             session, history = (source.session, False) if source else (str(op.get("session") or ""), op.get("history") is True)
-            if source:
+            if replacing:
+                cwd, session = source.dir, ""
+            elif source:
                 cold_restart = op.get("restart") is True
                 has_saved = bool(session) and self.known_now(session, tool, name) is not None
                 if not has_saved:
@@ -5729,6 +5874,7 @@ class Agent:
                 # a conversation run through its tool's structured mode; the first thing to say is said at once
                 if tool not in CHAT_TOOLS or history:
                     raise OpError("对话选项无效")
+                model, effort, mode = chat_options(op, source or handed_runs, cfg.get("RemoteMaxMode"))
                 resume = not fresh and bool(session)     # (a new one of Claude Code's is named above, as for a terminal)
                 first_text = str(op.get("text") or "").strip()
                 handed_title, handed_msgs, handed_more = "", [], False
@@ -5736,16 +5882,31 @@ class Agent:
                     handed_title = self.handovers.title(handed["tool"], handed["id"]) or handed["title"]
                     handed_msgs, handed_more = self.sessions.line_messages(handed["id"], handed["tool"], name, dirs, next_tool=tool)
                     delta, between = self.sessions.delta_messages(handed["id"], handed["tool"], tool, session, name, dirs) if resume else ([], [])
-                    if delta:
+                    if isinstance(handed_runs, Chat) and handed not in self.sessions.found and handed_runs.recent:
+                        last_switch = max((i for i, row in enumerate(handed_msgs[:-1]) if row["role"] == "switch"), default=-1)
+                        handed_msgs[last_switch + 1:-1] = handed_runs.recent
+                        first_text = handover(handed, handed_runs.recent, "") + "\n\n" + HANDOVER_ASK + "\n" + first_text
+                    elif delta:
                         first_text = resume_handover(handed, between, delta) + "\n\n" + HANDOVER_ASK + "\n" + first_text
                     else:
                         read = self.sessions.read(handed["id"], handed["tool"], handed["dir"], dirs)
                         first_text = handover(handed, read.get("messages", []), "") + "\n\n" + HANDOVER_ASK + "\n" + first_text
-                chat = open_chat(terminal, name, cwd, tool, launcher, self.wake, session, resume,
-                                 str(cfg.get("RemoteMaxMode") or ""),
-                                 mcp=self.peers.offer(tool, cwd, terminal))
-                chat.quotas_note = self.quotas.note
-                self.hear(chat)
+                def launch():
+                    chat = open_chat(terminal, name, cwd, tool, launcher, self.wake, session, resume, mode,
+                                     mcp=None if mode == "read" else self.peers.offer(tool, cwd, terminal), model=model, effort=effort)
+                    chat.quotas_note = self.quotas.note
+                    self.hear(chat)
+                    return chat
+
+                if replacing:
+                    self.replacing[source.id] = op_id
+                    try:
+                        threading.Thread(target=self.replace_draft, args=(op, source, dirs[name], launch), daemon=False).start()
+                    except Exception:
+                        self.replacing.pop(source.id)
+                        raise
+                    return
+                chat = launch()
                 if handed_runs is not None:
                     handed_runs.kill()
                     self.terminals.pop(handed_runs.id, None)

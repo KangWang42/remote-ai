@@ -129,12 +129,14 @@ public sealed class PiChat : Chat {
             else NotifyModelsObserved(choices);
             return;
         }
-        if (cmd == "get_state" && ok && data != null) {
+        if (cmd == "get_state" && (!ok || data == null)) { Opened(false); return; }
+        if (cmd == "get_state") {
             string sid = Text(data, "sessionId");
             if (sid.Length > 0) Known(sid);
             bool busy = true.Equals(At(data, "isStreaming"));
             streaming = busy;
             State(busy ? "busy" : "idle");
+            Opened(!busy);
             return;
         }
         if ((cmd == "prompt" || cmd == "steer") && !ok) {

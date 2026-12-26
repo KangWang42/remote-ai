@@ -34,6 +34,113 @@ def free_port():
         return s.getsockname()[1]
 
 
+def empty_switch(browser, origin, out, data, prompt_log, phone, legacy):
+    """Switch an unindexed ACP conversation after a page reload, then send the draft with a file."""
+    value, until = browser.value, browser.until
+    query = "fetch('/api/terminal').then(r=>r.json()).then(j=>j.terminals.filter(t=>t.state==='running'))"
+    workspace = "" if legacy else ",worktree:true,branch:'draft-test'"
+    value("""fetch('/api/terminal',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({id:crypto.randomUUID().replaceAll('-',''),action:'start',tool:'agy',
+          form:'chat',dir:'web-shop',mode:'edit'%s})}).then(r=>r.ok)""" % workspace)
+    until(query + ".then(ts=>ts.length===1 && ts[0].status==='idle' && ts[0].session)", "ACP ready")
+    old, = value(query)
+    if legacy:
+        assert "empty" not in old
+    else:
+        assert old["worktree"] and old["branch"] == "draft-test" and old["empty"]
+    if phone:
+        browser.open(origin + "/chat/?id=" + old["id"], "document.querySelector('#standing')?.textContent==='等你的消息'",
+                     "phone ready", width=390, height=844, mobile=True, deviceScaleFactor=1)
+        value("document.querySelector('#menu').click()")
+        until("!!document.querySelector('dialog.rs[open] .rs-row')", "chat options")
+        assert not value("document.querySelector('dialog.rs[open]').innerText.includes('在终端界面中继续')")
+        value("history.back()")
+        until("!document.querySelector('dialog.rs[open]')", "back to chat")
+        button, tab, field, chip, submit = "#params-btn", ".rs-agent-tab", "#box", ".attach-chip", "#send"
+        model = "Array.from(document.querySelectorAll('dialog.rs[open] .rs-row')).find(b=>b.textContent.includes('Astra'))"
+    else:
+        if sys.argv[4] == "restore":
+            good = [".remote-ai/attachments/20261227-123456-abcdef-%d.txt" % n for n in range(5)]
+            paths = ["../bad.txt", ".remote-ai/attachments/../bad.txt", 42, good[0], *good]
+            value("localStorage.setItem('rcli-drafts-v2', JSON.stringify(%s))" %
+                  json.dumps({"rcli-draft:t:%s:attachments" % old["id"]: json.dumps(paths)}))
+        browser.open(origin + "/console/", "!!document.querySelector('.proj .th-row')", "reloaded", **WIDE)
+        value("document.querySelector('.proj .th-row').click()")
+        button, tab, field, chip, submit = ".tool-switch-btn", ".tsp-tool-tab", ".composer textarea", ".pic-chip", ".composer button[type=submit]"
+        model = """document.querySelector('.tsp-row[data-model="gpt-6.2-astra"]')"""
+    until(f"!!document.querySelector('{button}') && !!document.querySelector('input[type=file]')", "composer")
+    if sys.argv[4] == "restore":
+        labels = value("Array.from(document.querySelectorAll('.pic-chip'), n=>n.textContent.trim())")
+        assert len(labels) == 4 and all(s.startswith("%d.txt" % i) for i, s in enumerate(labels)), labels
+        browser.picture(out / "restore.png")
+        print("restored four unique validated paths")
+        return
+    value(f"""(b=>{{b.value='只读请教 首条草稿'; b.dispatchEvent(new Event('input',{{bubbles:true}}))}})(document.querySelector('{field}'))""")
+    value("""(input=>{const d=new DataTransfer();d.items.add(new File(['test'],'draft.txt',{type:'text/plain'}));
+        input.files=d.files; input.dispatchEvent(new Event('change',{bubbles:true}))})(document.querySelector('#write input[type=file], .composer input[type=file]'))""")
+    until(f"!!document.querySelector('{chip}')", "attachment ready")
+    if legacy:
+        value("window.confirm = () => false")
+    value(f"document.querySelector('{button}').click()")
+    until(f"""!!document.querySelector('{tab}[data-tool="codex"]')""", "Codex tab")
+    value(f"""document.querySelector('{tab}[data-tool="codex"]').click()""")
+    until("!!" + model, "Astra")
+    assert value(f"Array.from(document.querySelectorAll('{tab}')).every(b=>b.scrollWidth<=b.clientWidth+1)"), "overlapping AI labels"
+    browser.picture(out / "select.png")
+    if not legacy:
+        value(model.replace("Astra", "GPT-5.4").replace("gpt-6.2-astra", "gpt-5.4") + ".click()")
+        until("document.querySelector('dialog.rs[open],.tool-switch-pop')?.innerText.includes('新 AI 启动失败')", "rejected model")
+        assert value(query + ".then(ts=>ts.length===1 && ts[0].id==='%s')" % old["id"])
+        assert value(f"document.querySelector('{field}').value==='只读请教 首条草稿' && !!document.querySelector('{chip}')")
+        browser.picture(out / "retry.png")
+    value(model + ".click()")
+    if legacy and not value("fetch('/api/terminal?terminal=%s&after=0').then(r=>r.json()).then(j=>j.chunks.some(c=>c.data.includes('\"empty\"')))" % old["id"]):
+        confirm = "#rs-confirm" if phone else ".dlg .switch-confirm"
+        until(f"!!document.querySelector('{confirm}')", "in-app confirmation with native dialogs disabled")
+        until(f"""(b=>{{const r=b.getBoundingClientRect(); return r.bottom<=innerHeight &&
+            b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}})(document.querySelector('{confirm}'))""",
+              "confirmation is on screen")
+        time.sleep(.3)
+        browser.picture(out / "confirm.png")
+        value(f"document.querySelector('{confirm}').click()")
+    until(query + ".then(ts=>ts.length===1 && ts[0].model==='gpt-6.2-astra' && ts[0].status==='idle')", "switched")
+    new, = value(query)
+    assert all(new.get(k) == old.get(k) for k in ("dir", "mode", "branch", "worktree")) and new["tool"] == "codex"
+    if not legacy:
+        entries = value("fetch('/api/terminal').then(r=>r.json()).then(j=>j.terminals.map(t=>[t.tool,t.state,t.empty]))")
+        assert entries == [["codex", "running", True]], entries
+        if not phone:
+            until("!Array.from(document.querySelectorAll('.proj .th-row')).some(row=>row.textContent.includes('Antigravity'))", "old row removed")
+    kept = f"document.querySelector('{field}')?.value==='只读请教 首条草稿' && /astra/i.test(document.querySelector('{button}')?.textContent) && !!document.querySelector('{chip}')"
+    until(kept, "draft and attachment preserved")
+    assert not value("!!document.querySelector('.tool-switch-btn.is-staged,#switch-bar:not([hidden])')"), "staged empty chat"
+    browser.picture(out / "switched.png")
+    if not legacy:
+        value(f"document.querySelector('{button}').click()")
+        if phone:
+            params = "Array.from(document.querySelectorAll('dialog.rs[open] .rs-row')).find(b=>b.textContent.includes('思考深度与权限'))"
+            until("!!" + params, "parameters")
+            value(params + ".click()")
+            until("""!!document.querySelector('button[data-value="high"]')""", "thinking effort")
+            value("""document.querySelector('button[data-value="high"]').click();document.querySelector('#params-apply').click()""")
+        else:
+            until("!!document.querySelector('.tsp-head select option[value=high]')", "thinking effort")
+            value("((s)=>{s.value='high';s.dispatchEvent(new Event('change',{bubbles:true}))})(document.querySelector('.tsp-head select'))")
+        until(query + ".then(ts=>ts.length===1 && ts[0].effort==='high' && ts[0].empty)", "changed thinking effort")
+        final, = value(query)
+        assert final["id"] != new["id"] and final["worktree"] == old["worktree"] and final["mode"] == old["mode"]
+        until(kept + (" && location.search.includes('%s')" % final["id"] if phone else " && !document.querySelector('.tool-switch-pop')"), "draft after effort change")
+    assert not (data / "handovers.json").exists()
+    assert value("document.documentElement.scrollWidth <= innerWidth && !window.__errors.length")
+    value(f"document.querySelector('{submit}').click()")
+    until(f"document.querySelector('{field}')?.value==='' && !document.querySelector('{chip}')", "sent")
+    until(query + ".then(ts=>ts.length===1 && !!ts[0].outcome)", "reply")
+    prompt = json.loads(prompt_log.read_text(encoding="utf-8").splitlines()[-1])["text"]
+    assert "只读请教 首条草稿" in prompt and "draft.txt" in prompt and "【对话交接】" not in prompt
+    browser.picture(out / "sent.png")
+    print("empty chat: Agy to Codex Astra, permissions, draft and attachment OK", "legacy fallback" if legacy else "retry, worktree and effort OK")
+
+
 def main():
     chrome, out = sys.argv[1], Path(sys.argv[2])
     program = Path(sys.argv[3] if len(sys.argv) > 3 else ROOT / "agent-windows" / "bin") / "RemoteCliAgent.exe"
@@ -70,20 +177,23 @@ def main():
         environment = homes.environment(RCLI_PASSWORD=PASSWORD, STANDIN_MODEL_LOG=str(model_log),
                                         STANDIN_COMPACT_GATE=str(compact_gate),
                                         STANDIN_SAVE_TRANSCRIPT="1", STANDIN_TEAM_AUTO="1", STANDIN_PROMPT_LOG=str(prompt_log))
+        if len(sys.argv) > 4:
+            environment["STANDIN_REFUSE_MODEL"] = "gpt-5.4"
         (data / "quotas").mkdir()
         (data / "quotas" / "claude.json").write_text(json.dumps({
             "tool": "claude", "why": "", "at": int(time.time() * 1000),
             "windows": [dict(name=str(i), used=n, resets=0) for i, n in enumerate((50, 50.1, 79.9, 80))],
         }), encoding="utf-8")
         tools = homes.stand_ins(temporary)
-        for name in ("claude", "codex"):
+        for name in (("claude", "codex", "agy") if len(sys.argv) > 4 else ("claude", "codex")):
             (tools / (name + ".cmd")).write_text('@if "%%1"=="--help" (echo stand-in) else ("%s" "%s" %s %%*)\r\n'
                                                  % (sys.executable, ROOT / "tests" / "chat_standin.py", name), encoding="mbcs")
         environment["PATH"] = str(tools) + ";" + environment["PATH"]
         port = free_port()
         (data / "config.json").write_text(json.dumps({"Server": "http://127.0.0.1:%d" % port, "RemoteEnabled": True, "RemoteMaxMode": "full",
                                                       "RemoteDirs": ["web-shop=" + str(shop), "notes=" + str(notes)]}), encoding="utf-8")
-        relay = subprocess.Popen([sys.executable, str(ROOT / "relay" / "server.py"), "--host", "127.0.0.1", "--port", str(port), "--data", str(base / "relay"),
+        server = Path(sys.argv[5]) if len(sys.argv) > 5 else ROOT / "relay" / "server.py"
+        relay = subprocess.Popen([sys.executable, str(server), "--host", "127.0.0.1", "--port", str(port), "--data", str(base / "relay"),
                                   "--web", str(ROOT / "web")], env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run([str(program), "--set-password", str(data)], input=PASSWORD.encode(), check=True)
         agent = subprocess.Popen([str(program), "--data", str(data)], env=environment)
@@ -105,6 +215,9 @@ def main():
 
             # ---- the list: conversations by project, each once; today badges and sidebar filters
             browser.open(origin + "/console/#p=" + PASSWORD, "!!document.querySelector('.proj')", "the console's projects", **WIDE)
+            if len(sys.argv) > 4:
+                compact_gate.touch()
+                return empty_switch(browser, origin, out, data, prompt_log, sys.argv[4] == "phone", len(sys.argv) > 5)
             # The first scan of the fixture histories can finish after the first 20-second overview poll.
             deadline = time.monotonic() + 40
             while value("document.querySelectorAll('.proj .th-row').length") != 3:

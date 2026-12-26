@@ -8,7 +8,7 @@ import { normalizeMs } from '../runtime/time';
 import { canAutoTakeOver, canReopen, canRestart, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
 import { modalOpen } from '../runtime/useModal';
-import { consoleDraftStore, useStableCallback } from '../runtime/uiPrimitives';
+import { useStableCallback } from '../runtime/uiPrimitives';
 import { toolBadgeStyle, toolLabel, toolMeta, type ChatMessageItem, type DeviceInfo } from '../runtime/types';
 import { BranchMenu } from './BranchMenu';
 import { Composer } from './Composer';
@@ -745,7 +745,7 @@ export function ThreadView(p: Props) {
                     : ''}
                 </span>
               </span>
-              {quotaHit.peer && t.session && p.features.includes('handover') && !working && (
+              {quotaHit.peer && t.session && !t.terminal?.empty && p.features.includes('handover') && !working && (
                 <button
                   type="button"
                   class="btn primary small"
@@ -1003,23 +1003,17 @@ export function ThreadView(p: Props) {
             allowFiles={p.features.includes('file-attachments')}
             attachmentDir={p.features.includes('attachments') && t.runtime === 'chat' && t.project && !pendingSwitch ? t.project : ''}
             onDraftDirtyChange={p.onDraftDirtyChange}
-            tail={
+            tail={(sending) => (
               <ToolSwitch
                 thread={t}
                 device={p.device}
-                blocked={working || phase === 'confirm' || phase === 'starting' || pending.length > 0 || queued.length > 0}
+                blocked={sending || working || phase === 'confirm' || (phase === 'starting' && t.terminal?.empty === false) || pending.length > 0 || queued.length > 0}
                 pending={pendingSwitch}
                 onStageSwitch={setPendingSwitch}
-                onChanged={(replacement) => {
-                  if (!replacement) return p.onChanged();
-                  const key = `rcli-draft:${t.key}`;
-                  const draft = consoleDraftStore.get(key);
-                  if (draft) consoleDraftStore.set(`rcli-draft:t:${replacement}`, draft);
-                  p.onModelReplacement(replacement);
-                }}
+                onChanged={replacement => replacement ? p.onModelReplacement(replacement) : p.onChanged()}
                 onHandOff={p.onHandOff}
               />
-            }
+            )}
             busy={working}
             canStop={canStopChat}
             queueMode={queueMode && !pendingSwitch}

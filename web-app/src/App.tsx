@@ -41,7 +41,7 @@ import { SharedTooltipHost } from './components/SharedTooltip';
 import { TeamView } from './components/TeamView';
 import { TerminalPanel } from './components/TerminalPanel';
 import { ThreadView } from './components/ThreadView';
-import { notifyShellPagePainted, registerSwapSafetyProbe } from './runtime/uiPrimitives';
+import { consoleDraftStore, notifyShellPagePainted, registerSwapSafetyProbe } from './runtime/uiPrimitives';
 
 /** What the middle of the window shows. */
 type Center =
@@ -302,6 +302,31 @@ export function App() {
     model.byKey.get(key) || model.byTerminal.get(terminal) || null;
   const current = center.kind === 'thread' ? findThread(sel.key, sel.terminal) : null;
   const splitThread = split && current ? findThread(split, split.startsWith('t:') ? split.slice(2) : '') : null;
+
+  const followReplacement = (key: string, old: string, terminal: string, isSplit: boolean) => {
+    const next = `rcli-draft:t:${terminal}`;
+    const draft = consoleDraftStore.get(`rcli-draft:${key}`);
+    if (draft) consoleDraftStore.set(next, draft);
+    const files = `rcli-draft:t:${old}:attachments`;
+    if (consoleDraftStore.get(files)) {
+      consoleDraftStore.set(`${next}:attachments`, consoleDraftStore.get(files));
+      consoleDraftStore.set(files, '');
+    }
+    if (isSplit) setSplit(`t:${terminal}`);
+    else setSel({ key: `t:${terminal}`, terminal });
+  };
+  // A successful replacement can arrive in an overview after the originating request timed out.
+  const lastSplit = useRef({ key: '', terminal: '' });
+  useEffect(() => {
+    if (center.kind !== 'thread') return;
+    if (splitThread) lastSplit.current = { key: split, terminal: splitThread.terminal?.id || '' };
+    for (const target of terminals) {
+      if (!target.replaces || target.state === 'closed') continue;
+      if (target.replaces === sel.terminal) followReplacement(sel.key, sel.terminal, target.id, false);
+      if (split && lastSplit.current.key === split && target.replaces === lastSplit.current.terminal)
+        followReplacement(split, target.replaces, target.id, true);
+    }
+  }, [terminals, sel.terminal, split, center.kind]);
 
   // a conversation that got its name (or moved to another terminal) is followed under its new key
   useEffect(() => {
@@ -1094,8 +1119,7 @@ export function App() {
         onCloseSplit={() => setSplit('')}
         onChanged={refresh}
         onModelReplacement={(terminal) => {
-          if (isSplit) setSplit(`t:${terminal}`);
-          else setSel({ key: `t:${terminal}`, terminal });
+          followReplacement(t.key, t.terminal?.id || '', terminal, isSplit);
           refresh();
         }}
       />

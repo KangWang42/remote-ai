@@ -87,6 +87,25 @@ public abstract class Chat : IRunning {
     /// The conversation's id in its tool, once it is known.
     public string Session { get; protected set; }
     public bool IsEmpty { get; private set; }
+    internal bool Closing { get { lock (gate) return disposed || Closed || Status == "ended"; } }
+    // Starting a process is not enough to release an empty chat. Wait for the driver's handshake.
+    readonly TaskCompletionSource<bool> opened = new TaskCompletionSource<bool>();
+    protected void Opened(bool ok) {
+        if (opened.TrySetResult(ok) && ok && IsEmpty)
+            Event(new Dictionary<string, object> { { "t", "ready" } });
+    }
+    internal bool ReadyForReplacement() {
+        return opened.Task.Wait(15000) && opened.Task.Result && !Closed && Status == "idle";
+    }
+    readonly List<Dictionary<string, object>> recent = new List<Dictionary<string, object>>();
+    void Remember(string role, string text) {
+        if (String.IsNullOrWhiteSpace(text)) return;
+        recent.Add(new Dictionary<string, object> { { "role", role }, { "text", ProcessText.FoldHeadTail(text, 8000) } });
+        if (recent.Count > 32) recent.RemoveAt(0);
+    }
+    internal List<Dictionary<string, object>> RecentMessages() {
+        lock (gate) return recent.ToList();
+    }
     /// starting, busy (at work), idle, confirm (it asks), ended.
     public string Status { get; private set; }
     /// Sub-mode while busy: "monitoring" for background tasks, "compacting" for context compression.
@@ -226,10 +245,14 @@ public abstract class Chat : IRunning {
     /// Hands what was written on the phone to the conversation: at once when it waits, else as soon as the tool takes
     /// it while it works. `id` is the phone's number for it, given back with the message once the tool has it.
     public void Say(string text, string id, IList<Attachment> attachments = null) {
-        IsEmpty = false;
-        SayCore(text, id, attachments);
-        string files = attachments == null ? "" : String.Join("\n", attachments.Select(a => a.RelativePath));
-        LastRequest = ProcessText.FoldHeadTail((files + "\n" + text).Trim(), 1400);
+        lock (gate) {
+            SayCore(text, id, attachments);
+            IsEmpty = false;
+            string files = attachments == null ? "" : String.Join("\n", attachments.Select(a => a.RelativePath));
+            string request = (files + "\n" + text).Trim();
+            LastRequest = ProcessText.FoldHeadTail(request, 1400);
+            Remember("user", Handovers.StripAsk(request));
+        }
     }
     protected abstract void SayCore(string text, string id, IList<Attachment> attachments);
     /// Stops what it is at now. The conversation stays, and is told the next thing as before.
@@ -437,8 +460,9 @@ public abstract class Chat : IRunning {
         string nextMode = now == "busy" ? (workingMode ?? "") : "";
         if (Status == now && WorkingMode == nextMode) return;
         Status = now;
+        if (now == "ended") Opened(false);
         WorkingMode = nextMode;
-        var ev = new Dictionary<string, object> { { "t", "state" }, { "state", now }, { "at", Now() } };
+        var ev = new Dictionary<string, object> { { "t", "state" }, { "state", now }, { "at", Now() }, { "empty", IsEmpty && now == "idle" } };
         if (nextMode.Length > 0) ev["working_mode"] = nextMode;
         Event(ev);
     }
@@ -524,6 +548,7 @@ public abstract class Chat : IRunning {
         stopping = false;
     }
     protected void TurnEnded(string how, string error) {
+        Remember("assistant", words.ToString());
         TurnEndedQuiet(how, error);
         var server = mcp;
         if (how == "stopped" && server != null) server.Stopped();
@@ -687,6 +712,8 @@ public sealed class ClaudeChat : Chat {
         // the answer to `initialize` names the models it offers (`models`: value, displayName, supportedEffortLevels), as its SDK reads them
         if (type == "control_response") {
             var response = At(m, "response");
+            if (Text(response, "request_id").StartsWith("init-", StringComparison.Ordinal))
+                Opened(Text(response, "subtype") == "success");
             if (Text(response, "request_id").StartsWith("init-", StringComparison.Ordinal) && At(At(response, "response"), "models") != null) {
                 var rawModels = Many(At(response, "response"), "models").ToList();
                 var defaultEntry = rawModels.FirstOrDefault(one => Text(one, "value") == "default");
@@ -1040,6 +1067,7 @@ public sealed class CodexChat : JsonRpcChat {
                 Known(thread);
                 BindSharedSession(thread);
                 State(Status == "busy" ? "busy" : "idle");
+                Opened(true);
                 if (early.Count > 0) {
                     var batch = early.ToArray();
                     early.Clear();

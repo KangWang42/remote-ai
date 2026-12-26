@@ -196,7 +196,7 @@ and `why` (see "The ways into a conversation, and stopping one"): by which way e
 computer's words for what cannot be done. `activity` is `active` for a conversation in a
 command-line window of its own or one with `reach`, `locked` for another that a program holds, `history` otherwise.
 
-Agents may advertise `info.features`: `codex-fork`, `codex-takeover`, `terminal-exit`, `files`, `file-upload`, `file-manage`, `attachments`, `file-attachments`, `update`, `peek`, `organize`, `settings`, `work`, `chains`, `brief`, `schedule-days`, `chat`, `chat-agy`, `chat-params`, `teams`, `teams-v2`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort`, `teams-flex-rounds`, `teams-panel`, `teams-promote`, `chat-model`, `handover`, `reopen`, `<tool>-team` (one per tool that can join a collaboration task on this computer, such as `opencode-team`, `qoder-team`, `cline-team`, `pi-team`), and `<tool>-desktop-open` for desktop hand-off. Agents with `chat-params` also report `info.max_mode` (`full`, `edit`, or `read`) and each terminal's effective `model`, `effort`, and `mode`.
+Agents may advertise `info.features`: `codex-fork`, `codex-takeover`, `terminal-exit`, `files`, `file-upload`, `file-manage`, `attachments`, `file-attachments`, `update`, `peek`, `organize`, `settings`, `work`, `chains`, `brief`, `schedule-days`, `chat`, `chat-agy`, `chat-params`, `teams`, `teams-v2`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort`, `teams-flex-rounds`, `teams-panel`, `teams-promote`, `chat-model`, `chat-empty`, `handover`, `reopen`, `<tool>-team` (one per tool that can join a collaboration task on this computer, such as `opencode-team`, `qoder-team`, `cline-team`, `pi-team`), and `<tool>-desktop-open` for desktop hand-off. Agents with `chat-params` also report `info.max_mode` (`full`, `edit`, or `read`) and each terminal's effective `model`, `effort`, and `mode`.
 (the work capabilities are described in "The owner's work", below; `organize` is described in "Conversation organization"). These are forwarded
 under `device.features`. Sessions may include `can_takeover`, `ownership_known`, and `takeover_reason`.
 Every session and every terminal carries `team`: the id of the collaboration task it is or was a member of, `""` for
@@ -922,11 +922,60 @@ lead task in rounds of `ASSIGN` lines (3, as none are sent); the viewer then sho
 
 ## Chats
 
+With `chat-empty`, the computer reports a boolean `empty` on each live chat. A fresh chat is empty until
+the driver accepts a message (including a queued message or an attachment). Resumed chats report false.
+A tool may allocate an ID or create a file before the first turn. Neither is evidence of a message.
+The relay exposes the flag only for capable agents. An absent flag means unknown. A viewer waiting for
+the first report refreshes the terminal list before choosing how to switch.
+
+With `chat-empty` and `reopen`, switch an empty chat immediately using
+`{id, action:"start", form:"chat", reopen:<terminal id>, replace_empty:true, dir, tool, model, effort?, mode?}`.
+`model` may be empty for the tool default. Both relay and computer check that the source is a running
+standalone project chat in the same directory, empty, starting or idle, outside a team or delegated task.
+The target must support structured chat. Extra options including `session`, `from`, `text`, `restart`,
+`worktree` and `branch` are invalid. The computer rechecks emptiness when executing the request. It uses
+the same terminal slot, workspace, branch and effective permissions (unless an allowed mode was requested).
+The old terminal keeps its slot while a worker starts the driver and waits up to 15 seconds for its
+handshake. Other operations and reports continue. A second switch on the same source is rejected.
+Delivery of the same operation ID joins the existing operation or returns its retained receipt.
+Before publishing the new terminal the computer rechecks source identity, project, permissions,
+team/task membership, state and emptiness under the operation lock. A message accepted by the old
+chat cancels replacement. The losing driver is shut down outside the lock.
+On failure the old chat remains available. Success returns the new `terminal` and `result.replaced_empty:true`.
+After success the new terminal also reports `replaces:<old terminal id>`. Windows keeps this relationship,
+the operation ID, draft state, mode and workspace over a managed restart. A draft starts a fresh driver
+instead of resuming an unpersisted session. A pending switch at shutdown leaves the source in the restart list.
+When a replacement times out, the relay removes the provisional terminal, marks the error with
+`result.unconfirmed:true` and keeps the request ID for reconciliation. A late success receipt or a
+matching terminal report can still complete it. Viewers follow the confirmed `replaces` relationship
+even when their own wait ended earlier.
+There is no handover prompt or entry in `handovers.json`. Viewers carry the draft and uploaded attachment
+references to the new terminal. Linux supports this for Claude Code and Codex, with manual model and effort
+entry when there is no model catalog.
+
+An older relay may strip the capability and terminal flag. Viewers can still read `empty` on the driver's
+idle `state` event. With a complete event stream and no evidence of a turn, viewers ask for confirmation
+if the computer predates the flag. A truncated or malformed event stream cannot establish emptiness.
+They open a new chat first and require idle plus a driver handshake before checking the old chat again.
+The driver emits `{t:"ready"}` after successful initialization of a fresh chat. For Codex an idle
+thread with an ID returned by `thread/start` also suffices. An early idle from Claude or Pi does not.
+If readiness cannot be confirmed, the old chat stays open. If the driver identified the original as
+empty, the viewer sends `close` with `if_empty:true`.
+The relay and computer reject a guarded close if the chat has received a turn, is no longer idle, or belongs to a
+team or delegated task. The fallback requires a spare slot. A legacy cross-tool start cannot transfer an isolated worktree.
+Viewers ask before using the main project folder and leave the existing branch and files intact.
+The agents exclude replaced session IDs from later scans using a private `replaced` list in
+`conversation-marks.json` (up to 300 entries). Recent IDs also travel in `info.superseded` for other relays.
+The tools' own history files are left untouched.
+
+For a normal `from` handover, an omitted or empty `mode` inherits the live source's effective mode,
+subject to the current computer permission limit.
+
 With the `chat-model` and `reopen` capabilities, a viewer may also send `start` with `reopen`, the original
 `dir` and `tool`, `form: "chat"`, `model` (empty for the tool default), optional `effort` and optional `mode`.
 This reopens an idle standalone chat in its original workspace and continues its saved session. The permission
 mode carries over unless the viewer specifies another mode within the computer's permission limit. If the chat
-has never received a message and has no saved session, the computer opens a fresh chat with the requested
+has never received a message, the computer opens a fresh chat with the requested
 parameters. Its acknowledgment includes `result.replaced_empty: true` so the viewer can follow the returned
 terminal ID even when the tool assigns a new session ID. Passing `restart: true` with `reopen` (keeping the same `form` on any idle standalone session tool,
 even before a brand-new chat has received a saved session ID) cold-restarts the underlying CLI process in place, retires
@@ -937,8 +986,10 @@ rules, environment variables, credentials), preserves `model`, `effort`, `mode` 
 With the `handover` capability, a viewer may switch a standalone project conversation to another chat AI in place by
 sending `start` with `form: "chat"`, the target `tool`, the same `dir`, `from_tool`, `from` (source session id),
 required `text` (the owner's next message), and optional `model`/`effort`/`mode` (without `session`, `reopen`,
-`history`, `fork`, `takeover`, or `worktree`). The relay checks the source in its listed sessions (same tool and
-project, not a collaboration member) and, if a phone terminal is running it, refuses while `busy` or `confirm` and
+`history`, `fork`, `takeover`, or `worktree`). The relay and computer accept a listed source or a live chat
+with `empty:false` matching the source tool, session ID and project. Until the first scan lists the conversation,
+the computer uses recent user and assistant messages held by the driver for the summary and displayed history.
+Both reject team members. If a phone terminal is running the source, the relay refuses while `busy` or `confirm` and
 counts that terminal's slot as freed for `MAX_TERMINALS`. The computer looks up `<data>/handovers.json`: if `tool`
 already participated earlier in the same handover thread and its most recent session still exists in the workspace,
 is not running in another terminal, and is not held externally, the computer resumes that prior session instead of

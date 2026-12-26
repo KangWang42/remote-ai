@@ -13,6 +13,8 @@ namespace RemoteCli {
 /// its tool and its own id; nothing else of it is kept here.
 public sealed class Marks {
     public static readonly string[] Kinds = { "pinned", "hidden" };
+    // Internal exclusions for tools which write session metadata even for an abandoned draft.
+    static readonly string[] StoredKinds = Kinds.Concat(new[] { "replaced" }).ToArray();
     public const int Most = 300;        // of each kind; with more, the ones marked longest ago give way
     readonly string file;
     readonly object gate = new object();
@@ -20,22 +22,23 @@ public sealed class Marks {
 
     public Marks(string file) {
         this.file = file;
-        foreach (string kind in Kinds) kept[kind] = new List<string>();
+        foreach (string kind in StoredKinds) kept[kind] = new List<string>();
         try {
             if (!File.Exists(file)) return;
             var read = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(file, Encoding.UTF8));
-            foreach (string kind in Kinds) {
+            foreach (string kind in StoredKinds) {
                 object list;
                 if (read == null || !read.TryGetValue(kind, out list) || list is string || !(list is IEnumerable)) continue;
-                foreach (string key in ((IEnumerable)list).OfType<string>().Where(key => key.Length > 0 && key.Length <= 80).Distinct().Take(Most)) kept[kind].Add(key);
+                foreach (string key in ((IEnumerable)list).OfType<string>().Where(key => key.Length > 0 && key.Length <= 149).Distinct().Take(Most)) kept[kind].Add(key);
             }
         } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { } catch (InvalidOperationException) { }      // a file that cannot be read marks nothing
     }
     static string Key(string tool, string session) { return tool + ":" + session; }
     public bool Is(string kind, string tool, string session) { lock (gate) return kept[kind].Contains(Key(tool, session)); }
+    internal string[] Replaced() { lock (gate) return kept["replaced"].ToArray(); }
     /// Says that a conversation is of a kind, or no longer is. Returns whether that changed anything.
     public bool Set(string kind, string tool, string session, bool on) {
-        if (Array.IndexOf(Kinds, kind) < 0) throw new ArgumentException("没有这种标记");
+        if (Array.IndexOf(StoredKinds, kind) < 0) throw new ArgumentException("没有这种标记");
         lock (gate) {
             List<string> list = kept[kind]; string key = Key(tool, session);
             if (list.Contains(key) == on) return false;

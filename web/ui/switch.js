@@ -1,6 +1,6 @@
 /* The switcher behind the tool button at the end of a conversation's box: a row of available AIs across the top,
-   and ONLY the selected AI's models listed below. Picking a model of the current AI switches in place (`reopen` /
-   `team_swap`); picking another AI's model stages an in-place handover for the next message.
+   and the selected AI's models listed below. Empty chats switch immediately. A chat with turns stages a
+   handover for the next message when the AI changes.
 
    RemoteSwitch.page(work, conv, { reopen, stage, pending, busy })
      work     a RemoteWork (ui/work.js)
@@ -22,6 +22,7 @@
       asked: false,
       member: undefined,
       going: '',
+      problem: '',
       catalog: null,
       viewTool: (pending && pending.tool) || conv.tool
     };
@@ -44,12 +45,14 @@
         const list = (catalog && catalog[activeTool]) || [];
         const left = tool => { const n = work.quotaLeft(tool); return n === null ? '' : '剩 ' + n + '%'; };
         const whyBusy = busy();
-        const whyModel = whyBusy || (work.has('teams-models') || work.has('chat-params') ? '' : '电脑端更新后才能在这里选择模型');
+        const manual = conv.empty && !state.member && work.has('chat-empty') && !work.has('teams-models');
+        const whyModel = whyBusy || (manual || work.has('teams-models') || work.has('chat-params') ? '' : '电脑端更新后才能在这里选择模型');
         const go = async (key, run) => {
           if (state.going) return;
-          state.going = key; p.refresh();
-          try { await run(); } catch (error) { state.going = ''; p.refresh(); work.toast(error.message || '没有完成'); }
+          state.going = key; state.problem = ''; p.refresh();
+          try { await run(); } catch (error) { state.going = ''; state.problem = error.message || '没有完成'; p.refresh(); }
         };
+        if (state.problem) p.foot.append(ui.note(state.problem, 'bad'));
 
         // Top row: horizontal AI tabs so switching agents needs zero scrolling past long model lists.
         if (tools.length > 1) {
@@ -64,7 +67,7 @@
                 ariaSelected: String(selected),
                 dataTool: tool,
                 disabled: !!state.going,
-                onclick: () => { state.viewTool = tool; p.refresh(); }
+                onclick: () => { state.viewTool = tool; state.problem = ''; p.refresh(); }
               },
               el('span', { className: 'rs-agent-ico', html: ui.icon(iconOf(tool), 18) }),
               el('span', { className: 'rs-agent-name', textContent: SHORT[tool] || tool }),
@@ -75,6 +78,18 @@
 
         const going = key => state.going === key ? '正在切换…' : '';
         const models = [{ id: '', label: '工具默认' }].concat(list.filter(item => item.id));
+
+        if (manual) {
+          const model = ui.input({ label: '模型', placeholder: '模型，留空使用工具默认值', value: isCurrent ? conv.model : '' });
+          const effort = ui.input({ label: '思考深度', placeholder: '思考深度，留空使用工具默认值', max: 32, value: isCurrent ? conv.effort : '' });
+          p.body.append(ui.section(TOOLS[activeTool], ui.group(model, effort, ui.row({
+            label: '应用参数', disabled: !!state.going || !!whyBusy, act: () => go('params', async () => {
+              await reopen({ tool: activeTool, model: model.value.trim(), effort: effort.value.trim() });
+              p.sheet.close(null, true);
+            })
+          })), whyBusy));
+          return;
+        }
 
         if (isCurrent) {
           const currentModel = conv.model || '';
@@ -126,14 +141,14 @@
           return;
         }
 
-        const noSession = conv.id ? '' : '发出第一条消息后才能换 AI';
-        const inPlace = work.has('handover') && typeof stage === 'function';
-        const whySwitch = noSession || whyBusy || (inPlace ? '' : '电脑端版本较旧，请更新后再切换 AI');
-        const note = whySwitch || '选择模型后，下一条消息将由 ' + (TOOLS[activeTool] || activeTool) + ' 在当前对话里继续';
+        const whySwitch = whyBusy || (!conv.terminal && !work.has('handover') ? '电脑端版本较旧，请更新后再切换 AI' : '');
+        const note = whySwitch || (conv.empty ? '切换后会保留草稿和附件' : '下一条消息将由 ' + (TOOLS[activeTool] || activeTool) + ' 在当前对话里继续');
         const pickOther = model => {
           if (whySwitch) return work.toast(whySwitch);
-          stage({ tool: activeTool, model, effort: '' });
-          p.sheet.close({ tool: activeTool, model });
+          go('to:' + activeTool, async () => {
+            const leaving = await reopen({ tool: activeTool, model, effort: '' });
+            p.sheet.close({ tool: activeTool, model }, leaving);
+          });
         };
         const stagedHere = id => !!(pending && pending.tool === activeTool && (pending.model || '') === id);
         p.body.append(ui.section((TOOLS[activeTool] || activeTool) + (left(activeTool) ? ' · ' + left(activeTool) : ''), ui.group(

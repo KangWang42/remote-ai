@@ -169,7 +169,8 @@
     clear() { this.items = []; this.draw(); }
     /* A message that did not go, put back to be edited: its pictures are on the computer already and go with it again. */
     restore(names) {
-      names.slice(0, MOST - this.items.length).forEach(name => {
+      const unique = [...new Set(names.filter(name => typeof name === 'string' && NAME.test(name) && !this.names.includes(name)))];
+      unique.slice(0, MOST - this.items.length).forEach(name => {
         const item = { file: null, name, url: '', sent: true };
         this.items.push(item);
         if (!label(name)) picture(this.base, this.dir(), name).then(url => { item.url = url; this.draw(); }, () => {});

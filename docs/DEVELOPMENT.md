@@ -116,6 +116,12 @@ python tests\reach_check.py                               # 电脑上开着的�
 python tests\reach_e2e_check.py [chrome.exe [输出文件夹]]  # 同一件事经真实的中转、电脑端和钩子程序走一遍：列表、确认、发消息，以及列表页上的卡片（虚构的 Codex 目录和事件）；对话的置顶和隐藏由电脑端记住；未加入项目的对话被列出、查看、发消息，文件夹加为项目后归入该项目
 python tests\session_copies_check.py                      # 同一段对话只列一次，用虚构的对话文件
 python tests\said_check.py                                # 手机上看到的对话内容：问了什么、答了什么、做了什么，用虚构的对话文件
+python tests\empty_switch_check.py                         # 假工具验证未编号、启动失败重试、思考深度、扫描前交接权限、并发替换、重启与回执重投
+python tests\chat_check.py <电脑端程序所在文件夹> slow       # 新工具握手延迟 10 秒，检查另一终端的消息与停止回执，以及原对话收到消息后拒绝替换
+node --test tests\chat_switch_check.js                     # 旧中转握手、确认面板、超时恢复、截断事件、手机附件去重和发送互斥
+python tests\console_ui_check.py <chrome.exe> <输出目录> <电脑端程序所在文件夹> restore   # 过滤非法或重复附件路径，最多恢复四项
+python tests\console_ui_check.py <chrome.exe> <输出目录> <电脑端程序所在文件夹> phone     # 手机上从 Agy 切换到 Codex Astra，再调整思考深度并发送带附件的草稿
+python tests\console_ui_check.py <chrome.exe> <输出目录> <电脑端程序所在文件夹> console   # 总控台同一流程。两种页面均可在末尾追加旧版中转 server.py 路径，检查先开后关的兼容流程
 python tests\chat_check.py [电脑端程序所在文件夹]            # 手机上的对话（Chats.cs）：经真实的中转和电脑端，两个工具各一遍：带第一句话新建、手机编号随原话返回、回答分段到达、执行前的确认和回答、执行中停止、拒绝、结束；带历史继续保存过的对话。工具是按两者协议说话的替身（tests\chat_standin.py），对话目录是编造的
 python tests\consultations_check.py [full]                   # 请教其他 AI 超过一次调用的等待上限：对方不被打断，回答可续取、可分页；放弃、取消、停止、关闭和失败时的清理。full 用正式的 168 秒上限，约 200 秒
 python tests\agy_consult_live.py [real]                    # 真实 Antigravity CLI 发起超过 180 秒的请教并取回回答；real 时由真实 Claude Code 作答，会消耗账号额度，不在 CI 中运行

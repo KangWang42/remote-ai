@@ -94,7 +94,8 @@ public class AcpChat : JsonRpcChat {
                 if (openedModels.Count > 0) NotifyModelsObserved(openedModels);
                 Known(id);
                 Configure(At(answer, "result"), refused => {
-                    if (refused == null) { Ready(); return; }
+                    if (refused == null) { Ready(); Opened(true); return; }
+                    Opened(false);
                     // not begun with another model than the one asked for: what waits for it fails, and so does what follows
                     this.refused = refused;
                     Note(refused);

@@ -643,7 +643,7 @@ ALLOWED_FEATURES = frozenset(
         "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control",
         "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped",
         "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote",
-        "chat-model", "handover", "reopen", "file-find", "tasks",
+        "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks",
     )
     + tuple(CHAT_FEATURES.values())
     + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS)
@@ -1203,8 +1203,11 @@ class Relay:
         if "reopen" not in self._device.get("features", []):
             raise RemoteError("电脑端版本不支持切换视图，请更新电脑端")
         restart = payload.get("restart") is True
-        tune = "model" in payload and "chat-model" in self._device.get("features", [])
+        replacing = payload.get("replace_empty") is True and "chat-empty" in self._device.get("features", [])
+        tune = "model" in payload and (replacing or "chat-model" in self._device.get("features", []))
         allowed = {"id", "action", "tool", "dir", "form", "reopen"}
+        if replacing and tune and not restart and folder:
+            allowed.add("replace_empty")
         if restart:
             allowed.add("restart")
         if tune:
@@ -1213,8 +1216,13 @@ class Relay:
         if set(payload) - allowed or tool not in valid_tools:
             raise RemoteError("重启对话的选项无效" if restart else "切换视图的选项无效")
         source = state["threads"].get(payload["reopen"]) if isinstance(payload["reopen"], str) else None
-        if not source or source["state"] not in ("starting", "running") or source["tool"] != tool or source["dir"] != folder:
+        if not source or source["state"] not in ("starting", "running") or (not replacing and source["tool"] != tool) or source["dir"] != folder:
             raise RemoteError("原对话已结束，请刷新后重试")
+        if replacing and (source.get("empty") is not True or source.get("parent") or source.get("task")):
+            raise RemoteError("原对话已变更，请刷新后重试")
+        if any(one["payload"].get("replace_empty") and one["payload"].get("reopen") == source["id"]
+               for one in self._pending.queued.values()):
+            raise RemoteError("正在切换，请稍后重试")
         if restart:
             if (source.get("form") == "chat") != chat:
                 raise RemoteError("重启对话需保持原有显示方式")
@@ -1223,8 +1231,8 @@ class Relay:
             if source.get("team"):
                 raise RemoteError("协作任务中的对话请在协作页重启成员")
             return source
-        if tune and (not chat or source.get("form") != "chat" or source.get("phase") in ("busy", "confirm", "starting")
-                     or source.get("status") in ("busy", "confirm", "starting")):
+        blocked = ("busy", "confirm") if replacing else ("busy", "confirm", "starting")
+        if tune and (not chat or source.get("form") != "chat" or source.get("phase") in blocked or source.get("status") in blocked):
             raise RemoteError("请等对话空闲后再切换模型")
         if not tune and (source.get("form") == "chat") == chat:
             raise RemoteError("这段对话已经是这种视图")
@@ -1247,13 +1255,15 @@ class Relay:
         if not isinstance(from_tool, str) or not isinstance(from_id, str) or not session_id_ok(from_tool, from_id):
             raise RemoteError("换 AI 的选项无效")
         saved = next((s for s in self._sessions if s["id"].lower() == from_id.lower() and s["tool"] == from_tool and s["dir"] == folder), None)
+        running = next((t for t in state["threads"].values()
+                        if t["state"] in ("starting", "running") and t["tool"] == from_tool
+                        and t["dir"] == folder and (t.get("session") or "").lower() == from_id.lower()), None)
+        if not saved and running and running.get("form") == "chat" and running.get("empty") is False:
+            saved = dict(running, id=from_id)
         if not saved:
             raise RemoteError("电脑上没有找到原来的对话，请刷新后重试")
         if saved.get("team"):
             raise RemoteError("协作任务中的对话请在协作里换 AI")
-        running = next((t for t in state["threads"].values()
-                        if t["state"] in ("starting", "running") and t["tool"] == from_tool
-                        and (t.get("session") or "").lower() == from_id.lower()), None)
         if running:
             if running.get("team"):
                 raise RemoteError("协作任务中的对话请在协作里换 AI")
@@ -1278,6 +1288,15 @@ class Relay:
             op.update(state="error", error="桌面操作结果未知，请先检查电脑上的应用" if op["payload"]["action"] in DESKTOP_ACTIONS else "电脑未及时接收，操作没有执行，请重试")
             del self._pending.queued[op["id"]]
             term = self._kept["threads"].get(op["terminal"]) if self._kept else None
+            if term and op["payload"].get("replace_empty"):
+                op["error"] = "切换结果尚未确认，请刷新查看"
+                op["result"] = {"unconfirmed": True}
+                # Keep only the starting record for a late ack, outside the visible list and slot count.
+                op["expired_target"] = self._kept["threads"].pop(op["terminal"])
+                self._save(self._kept)
+                self._wake()
+                self._wake_ops()
+                continue
             if term:
                 term["error"] = op["error"]
                 if op["payload"]["action"] == "start":
@@ -1568,7 +1587,10 @@ class Relay:
                 # Reuse the source session and workspace on both view switches and chat model changes.
                 source = self._reopened(state, payload, tool, folder, chat) if "reopen" in payload else None
                 handed, handed_src = self._handed(state, payload, tool, folder, chat) if ("from" in payload or "from_tool" in payload) else (None, None)
-                session = source["session"] if source else payload.get("session", "")
+                replacing = "replace_empty" in payload
+                if replacing and not source:
+                    raise RemoteError("换 AI 的选项无效")
+                session = source["session"] if source and not replacing else payload.get("session", "")
                 if tool == "agy" and (payload.get("history") or (payload.get("takeover") and not session)):
                     raise RemoteError("请在项目中选择具体的 Antigravity 对话，或新建终端")
                 if payload.get("history") and not session and not previous:
@@ -1578,7 +1600,7 @@ class Relay:
                 if fork and (tool != "codex" or not session or payload.get("takeover") or "codex-fork" not in self._device.get("features", [])):
                     raise RemoteError("电脑端不支持这个副本选项，请更新电脑后台")
                 if source:
-                    where, called = source.get("folder", ""), self._public(source)["title"]
+                    where, called = source.get("folder", ""), "" if replacing else self._public(source)["title"]
                 elif handed:
                     where, called = handed.get("folder", ""), self._public(handed_src)["title"] if handed_src else handed["title"]
                 elif session:
@@ -1623,7 +1645,7 @@ class Relay:
                     term.update(title=source["title"], renamed=True)
                 elif handed_src and handed_src.get("renamed"):
                     term.update(title=handed_src["title"], renamed=True)
-                if source:
+                if source and not replacing:
                     if source.get("thread_id"):
                         term["thread_id"] = source["thread_id"]
                     if source.get("chain"):
@@ -1649,6 +1671,10 @@ class Relay:
                     return {"id": op_id, "terminal": terminal, "state": "done", "error": ""}
                 if term["state"] != "running":
                     raise RemoteError("终端已结束或尚未启动")
+                if "if_empty" in payload and (action != "close" or payload["if_empty"] is not True
+                        or term.get("form") != "chat" or term.get("empty") is not True or term.get("status") != "idle"
+                        or term.get("team") or term.get("parent") or term.get("task")):
+                    raise RemoteError("原对话已变更，请刷新后重试")
                 if term.get("form") == "chat":
                     if action not in CHAT_ACTIONS:
                         raise RemoteError("这段对话不支持此操作")
@@ -2575,10 +2601,25 @@ class Relay:
                     _track(term, now)       # or it would keep the phase it had, and be listed as still working
                     _trim(term)
                     dirty = True
+            reported = payload.get("terminals") if isinstance(payload.get("terminals"), list) else None
+            reported_ids = {item.get("id") for item in reported[:200]
+                            if isinstance(item, dict) and isinstance(item.get("id"), str)} if reported is not None else set()
+            replaced = set()
             for ack in payload.get("acks", [])[:200]:
                 if not isinstance(ack, dict):
                     continue
                 op = self._pending.get(ack.get("id"))
+                if op and "expired_target" in op:
+                    target = op.pop("expired_target")
+                    can_restore = (not ack.get("error") and ack.get("result") == {"replaced_empty": True}
+                                   and target.get("instance") == instance
+                                   and op["terminal"] in reported_ids)
+                    if can_restore:
+                        op.pop("result", None)
+                        state["threads"].setdefault(op["terminal"], target)
+                        op["state"] = "queued"
+                    elif ack.get("error"):
+                        op["error"] = str(ack["error"])[:300]
                 if op and op["state"] == "queued":
                     answer = ack.get("result")
                     if op["payload"]["action"] in ANSWERED or (op["payload"]["action"] == "start" and isinstance(answer, dict)):
@@ -2596,16 +2637,26 @@ class Relay:
                             if record["dir"] == op["payload"]["name"]:
                                 record["dir"] = op["payload"]["to"].strip()
                                 dirty = True
-                    if term and op["payload"]["action"] == "start" and op["error"]:
+                    if term and op["payload"].get("if_empty") and op["payload"]["action"] == "close" and not op["error"]:
+                        replaced.add(op["terminal"])
+                        state["threads"].pop(op["terminal"])
+                        dirty = list_dirty = True
+                    elif term and op["payload"]["action"] == "start" and op["error"]:
                         term.update(state="closed", error=op["error"])
                         _trim(term)
                         dirty = True
+                        if op["payload"].get("replace_empty"):
+                            state["threads"].pop(op["terminal"])
+                            list_dirty = True
                     elif term and op["payload"]["action"] == "start" and not op["error"] and "reopen" in op["payload"]:
                         old_reopen = op["payload"]["reopen"]
                         if old_reopen != op["terminal"] and state["threads"].pop(old_reopen, None) is not None:
                             dirty = list_dirty = True
                         if op.get("result", {}).get("replaced_empty") is True:
-                            term["session"] = ""
+                            replaced.add(old_reopen)
+                            term["replaces"] = old_reopen
+                            if term["state"] == "starting":
+                                term["session"] = ""
                             dirty = list_dirty = True
                     elif term and op["payload"]["action"] == "start" and not op["error"] and "from" in op["payload"]:
                         from_tool, from_id = op["payload"].get("from_tool"), str(op["payload"].get("from") or "").lower()
@@ -2618,7 +2669,6 @@ class Relay:
                             state["threads"].pop(old_id, None)
                             dirty = True
                             list_dirty = True
-            reported = payload.get("terminals") if isinstance(payload.get("terminals"), list) else None
             if reported is not None:
                 # The computer names every terminal it has. One that is listed here as running and is no longer among
                 # them ended while the computer was using another relay, or without this relay being told.
@@ -2640,6 +2690,9 @@ class Relay:
             listings = [item for item in (reported or [])[:200] if isinstance(item, dict)]
             listings.sort(key=lambda item: item.get("state") != "running")
             for item in listings[:MAX_TERMINALS + MAX_HISTORY]:
+                # A start ack may travel with the previous heartbeat's terminal list.
+                if isinstance(item.get("id"), str) and item["id"] in replaced:
+                    continue
                 term = state["threads"].get(item.get("id")) if isinstance(item.get("id"), str) else None
                 if term is None and isinstance(item.get("id"), str):
                     if (item.get("tool"), str(item.get("session") or "").lower()) in superseded:
@@ -2713,6 +2766,32 @@ class Relay:
                                 term[k] = val
                                 dirty = True
                     if term.get("form") == "chat":
+                        old = item.get("replaces")
+                        if ("chat-empty" in self._device["features"] and isinstance(old, str)
+                                and _terminal.fullmatch(old) and old != term["id"] and term.get("replaces") != old):
+                            source = state["threads"].get(old)
+                            if not source or (source.get("instance") == instance and source["dir"] == term["dir"]
+                                              and source.get("form") == "chat" and source.get("empty") is True):
+                                replaced.add(old)
+                                state["threads"].pop(old, None)
+                                term["replaces"] = old
+                                dirty = list_dirty = True
+                                # A restart may preserve the new terminal but lose its pending acknowledgment.
+                                for switch in reversed(self._pending.values()):
+                                    if (switch["terminal"] == term["id"] and switch["payload"].get("replace_empty")
+                                            and switch["payload"].get("reopen") == old):
+                                        switch.pop("expired_target", None)
+                                        self._pending.queued.pop(switch["id"], None)
+                                        switch.update(state="done", error="", result={"replaced_empty": True})
+                                        answered = True
+                                        break
+                        empty = item.get("empty") if "chat-empty" in self._device["features"] else None
+                        if type(empty) is bool and term.get("empty") is not empty:
+                            term["empty"] = empty
+                            dirty = list_dirty = True
+                        elif type(empty) is not bool and "empty" in term:
+                            del term["empty"]
+                            dirty = list_dirty = True
                         # what it said last and what it asks, in the computer's words
                         said, asking = str(item.get("said") or "")[:200], str(item.get("ask") or "")[:2000]
                         approval = item.get("approval")
