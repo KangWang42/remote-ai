@@ -71,7 +71,7 @@ public static class BackendReliabilityCheck {
         Check(Quotas.RetryDelay(false, 2, 5) == TimeSpan.FromMinutes(5), "claude failure caps at 5m");
 
         string qDir = Path.Combine(root, "quotas-test");
-        var quotas = new Quotas(qDir);
+        var quotas = new Quotas(qDir, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake"));
         quotas.Note("claude", new List<Quotas.Window> {
             new Quotas.Window { Name = "five_hour", Used = 40.5, Resets = (long)(DateTime.UtcNow.AddHours(3) - new DateTime(1970, 1, 1)).TotalSeconds }
         });
@@ -162,7 +162,7 @@ public static class BackendReliabilityCheck {
         string teamsFile = Path.Combine(root, "teams.dpapi");
         int changedEvents = 0;
         int seq = 0;
-        var teams = new Teams(teamsFile, new Teams.Hands {
+        var teams = new Teams(teamsFile, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
             Begin = opening => "t" + Interlocked.Increment(ref seq),
             Say = (t, w) => { },
             Stop = t => { },
@@ -267,7 +267,7 @@ public static class BackendReliabilityCheck {
         var foundUpper = takingMethod.Invoke(agent, new object[] { "codex", sid2.ToUpperInvariant() });
         Check(foundUpper != null, "TerminalAgent.Taking must match UUID case-insensitively");
 
-        // 8. Quota false-positive suppression: expired 100% window & unauthenticated/why peer deprioritized
+        // 8. Expired windows are unknown. Only an explicit login failure excludes a tool.
         long nowSec = 1800000000L;
         var readings = new List<Dictionary<string, object>> {
             new Dictionary<string, object> {
@@ -285,7 +285,9 @@ public static class BackendReliabilityCheck {
                 { "windows", new object[0] }
             }
         };
-        var picked1 = LimitRecovery.PickFailoverTool("claude", new[] { "claude", "agy", "codex" }, readings, nowSec);
+        var policy = new ToolPolicy(Path.GetDirectoryName(teamsFile), t => "fake");
+        policy.Observe("agy", "failed", "login required");
+        var picked1 = LimitRecovery.PickFailoverTool("claude", new[] { "claude", "agy", "codex" }, readings, policy, nowSec);
         Check(picked1 != null && picked1.Tool == "codex", "expired 100% window must not block codex, and unauthenticated agy must not beat healthy codex");
         var readings2 = new List<Dictionary<string, object>> {
             new Dictionary<string, object> {
@@ -298,8 +300,9 @@ public static class BackendReliabilityCheck {
                 { "windows", new object[0] }
             }
         };
-        var picked2 = LimitRecovery.PickFailoverTool("claude", new[] { "claude", "agy", "codex" }, readings2, nowSec);
-        Check(picked2 != null && picked2.Tool == "codex", "logged-in 25% codex must beat unauthenticated agy");
+        policy.Observe("agy", "done", "");
+        var picked2 = LimitRecovery.PickFailoverTool("claude", new[] { "claude", "agy", "codex" }, readings2, policy, nowSec);
+        Check(picked2 != null && picked2.Tool == "codex", "known 25% before unknown quota");
 
         Console.WriteLine("BackendReliabilityCheck OK (crash_recover_ms=" + swRecover.ElapsedMilliseconds + ", dupes=0, lost=0)");
         return 0;

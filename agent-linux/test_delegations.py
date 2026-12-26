@@ -4,6 +4,8 @@ import os
 import sys
 import tempfile
 import unittest
+
+import tool_policy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -14,7 +16,7 @@ import peers  # noqa: E402
 class Stand:
     def __init__(self):
         self.states, self.said, self.stopped, self.closed, self.answered, self.cards, self.last = {}, [], [], [], [], [], None
-        self.next, self.children, self.installed, self.used = 0, [], ["claude", "codex", "agy", "nope"], {}
+        self.next, self.children, self.installed, self.used = 0, [], ["claude", "codex", "cline", "nope"], {}
 
     def hands(self):
         def begin(one):
@@ -40,7 +42,8 @@ class Stand:
             self.answered.append("%s %s %s" % (terminal, ask, decision))
             return self.states.get(terminal) == "confirm"
 
-        return delegations.Hands(begin=begin, state_of=lambda t: self.states.get(t, ""), say=say, stop=self.stopped.append, close=close,
+        return delegations.Hands(policy=tool_policy.Policy(os.path.join(tempfile.gettempdir(), "absent-policy"), lambda tool: sys.executable),
+                                 begin=begin, state_of=lambda t: self.states.get(t, ""), say=say, stop=self.stopped.append, close=close,
                                  answer=answer, card=lambda t, c: self.cards.append(c), label=peers.peers_label,
                                  session_of=lambda t: "s-" + t, available=lambda parent: self.installed,
                                  limits=lambda tool: [{"name": "five_hour", "used": self.used.get(tool, 0)}])
@@ -63,7 +66,7 @@ class DelegationsTest(unittest.TestCase):
     def test_refused(self):
         self.assertFalse(self.tasks.start("parent", "codex", {"tool": "claude"})["ok"])
         self.assertIn("isolation", self.tasks.start("parent", "codex", {"tool": "claude", "task": "x", "isolation": "copy"})["error"])
-        self.assertIn("没有安装", self.tasks.start("parent", "codex", {"tool": "nope", "task": "x"})["error"])
+        self.assertIn("未安装", self.tasks.start("parent", "codex", {"tool": "nope", "task": "x"})["error"])
         self.assertEqual(self.stand.next, 0)
 
     def test_results_told_after_a_busy_turn_together(self):
@@ -72,7 +75,7 @@ class DelegationsTest(unittest.TestCase):
         self.assertTrue(self.stand.last["words"].startswith("【子任务】Codex") and "不要再派出子任务" in self.stand.last["words"])
         self.assertIn("不要查询或等待", self.tasks.said(delegations.DELEGATE, back))
         self.assertEqual((self.stand.cards[-1]["state"], self.stand.cards[-1]["id"]), ("running", "task-" + a))
-        b = self.start(tool="agy", task="复核界面文字", isolation="worktree")
+        b = self.start(tool="cline", task="复核界面文字", isolation="worktree")
         self.assertTrue(self.stand.last["worktree"])
         self.assertEqual(self.tasks.of(self.stand.children[1])["id"], b)
         self.tasks.turned(self.stand.children[0], "done", "结论：条文一致。")
@@ -146,15 +149,15 @@ class DelegationsTest(unittest.TestCase):
         def tool(**args):
             self.start(task="x", **args)
             return self.stand.last["tool"]
-        self.stand.installed = ["claude", "codex", "agy", "opencode"]
+        self.stand.installed = ["claude", "codex", "cline", "opencode"]
         self.assertEqual(tool(kind="ui"), "claude")
         self.assertEqual(tool(kind="build"), "codex")
         self.assertEqual(tool(kind="review"), "claude")         # another than the giver looks first
         self.assertTrue(self.stand.last["read"])
-        self.stand.used.update(claude=100, agy=85)
+        self.stand.used.update(claude=100, cline=85)
         self.assertEqual(tool(kind="write"), "codex")          # one is out, one nearly
         self.assertIn("kind", self.tasks.start("parent", "codex", {"task": "x", "kind": "magic"})["error"])
-        self.assertIn("可派", self.tasks.start("parent", "codex", {"task": "x", "tool": "pi"})["error"])
+        self.assertIn("仅限手动", self.tasks.start("parent", "codex", {"task": "x", "tool": "pi"})["error"])
         self.stand.used = {one: 100 for one in self.stand.installed}
         self.assertIn("自己完成", self.tasks.start("parent", "codex", {"task": "x"})["error"])
 
@@ -174,7 +177,7 @@ class DelegationsTest(unittest.TestCase):
         a = self.start(tool="codex", task="写接口", title="接口", files=["src/api/"])
         b = self.start(tool="claude", task="改接口文案", title="文案", files="./src/api/text.py")
         c = self.start(tool="claude", task="写页面", title="页面", after=[a])
-        d = self.start(tool="agy", task="看一眼", files=["src/api"], read_only=True)
+        d = self.start(tool="cline", task="看一眼", files=["src/api"], read_only=True)
         state = lambda one: next(t for t in self.tasks.given("parent") if t["id"] == one)
         self.assertEqual([state(k)["state"] for k in (a, b, c, d)], ["running", "queued", "queued", "running"])
         self.assertIn("同样的文件", state(b)["note"])
@@ -223,9 +226,10 @@ class TaskToolsTest(unittest.TestCase):
             self.begun.append(one)
             return {"terminal": "child-%d" % len(self.begun)}
 
-        hands = delegations.Hands(begin=begin, state_of=lambda t: "busy", say=lambda t, w: None, stop=lambda t: None, close=lambda t: None,
+        hands = delegations.Hands(policy=tool_policy.Policy(os.path.join(tempfile.gettempdir(), "absent-policy"), lambda tool: sys.executable),
+                                 begin=begin, state_of=lambda t: "busy", say=lambda t, w: None, stop=lambda t: None, close=lambda t: None,
                                   answer=lambda t, a, d: False, card=lambda t, c: None, label=peers.peers_label)
-        self.peers = peers.Peers("", lambda tool: "/usr/bin/" + tool, config_dir=self.folder.name, chat_tools=("claude", "codex"),
+        self.peers = peers.Peers("", hands.policy, config_dir=self.folder.name, chat_tools=("claude", "codex"),
                                  bridge_script="/opt/remote-ai/agent.py", delegations=delegations.Delegations(hands))
 
     def tearDown(self):

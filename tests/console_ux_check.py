@@ -128,7 +128,8 @@ def main():
                 # 1. Quota strip with reset countdown, API billing & why + sidebar/home open count consistency
                 assert b.value("document.querySelector('.home-quota-strip').innerText.includes('重置')"), "missing quota reset"
                 assert b.value("document.querySelector('.home-quota-strip').innerText.includes('API 余额 12.5 USD')"), "missing API billing display"
-                assert b.value("document.querySelector('.home-quota-strip').innerText.includes('未登录账号')"), "missing quota why display"
+                assert b.value("document.querySelector('.home-quota-strip').innerText.includes('额度未知')"), "failed quota reading must be unknown"
+                assert not b.value("document.querySelector('.home-quota-strip').innerText.includes('未登录账号')")
                 assert b.value("document.querySelector('.home-quota-strip').innerText.includes('Codex')"), "missing peer suggestion"
                 assert b.value("""(() => {
                   const s = Array.from(document.querySelectorAll('.side-filters .filter-pill')).find(e => e.textContent.startsWith('已打开'))?.querySelector('.pill-n')?.textContent;

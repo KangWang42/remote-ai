@@ -51,14 +51,14 @@ with tempfile.TemporaryDirectory(prefix='release-167-ui-', ignore_cleanup_errors
             browser.picture(out / ('dialog-%d.png' % width))
             browser.open(played.origin + '/?project=web-shop', "document.querySelectorAll('#launch button').length>0", 'project tools', **screen)
             browser.until("document.querySelectorAll('#launch button').length===9", 'nine tool buttons')
-            assert browser.value("Array.from(document.querySelectorAll('#launch button')).map(b=>b.textContent)") == ['Codex 桌面版', 'Claude 桌面版', 'Claude Code', 'Codex', 'agy', 'OpenCode', 'Qoder', 'Cline', 'PowerShell']
+            assert browser.value("Array.from(document.querySelectorAll('#launch button')).map(b=>b.textContent)") == ['Codex 桌面版', 'Claude 桌面版', 'Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'Qoder', 'Cline', 'PowerShell']
             if width < 500:
                 assert browser.value("new Set(Array.from(document.querySelectorAll('#launch button'),b=>b.offsetTop)).size >= 2")
             geometry = browser.value("({inner:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,body:document.body.scrollWidth,errors:__errors})")
             assert geometry['inner'] == width and max(geometry['scroll'], geometry['body']) <= width and not geometry['errors'], geometry
             browser.picture(out / ('tools-%d.png' % width))
             tool, name = ('opencode', 'OpenCode') if width == 430 else ('agy', 'Antigravity CLI')
-            label = 'agy' if tool == 'agy' else name
+            label = 'Antigravity' if tool == 'agy' else name
             browser.value(f"Array.from(document.querySelectorAll('#launch button')).find(b=>b.textContent==={json.dumps(label)}).click()")
             browser.until("location.pathname.endsWith('/terminal/')", name + ' terminal')
             terminal = next(op['terminal'] for op in reversed(played.asked) if op['action'] == 'start')
@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='release-167-ui-', ignore_cleanup_errors
         played.info['tools'].remove('agy')
         played.relay.agent({'info': played.info, 'sessions': played.sessions})
         browser.open(played.origin + '/?tab=tasks&new=1', "!!document.querySelector('#sheet-form .tools')", 'old relay new task', **screen)
-        browser.value("Array.from(document.querySelectorAll('#sheet-form .tools button')).find(b=>b.textContent==='agy').click()")
+        browser.value("Array.from(document.querySelectorAll('#sheet-form .tools button')).find(b=>b.textContent==='Antigravity').click()")
         browser.value("Array.from(document.querySelectorAll('#sheet-form .folders button')).find(b=>b.textContent==='thesis').click()")
         browser.until("location.pathname.endsWith('/terminal/')", 'legacy PowerShell terminal')
         op = next(op for op in reversed(played.asked) if op['action'] == 'start')

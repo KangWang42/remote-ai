@@ -19,7 +19,7 @@ public static class DelegationsCheck {
         public Delegations.Opening Last;
         int next;
         public Delegations.Hands Hands() {
-            return new Delegations.Hands {
+            return new Delegations.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
                 Begin = one => {
                     if (one.Tool == "nope") throw new ArgumentException("电脑上没有安装 nope");
                     Last = one;
@@ -44,7 +44,7 @@ public static class DelegationsCheck {
     static string Id(Dictionary<string, object> back) { Require(true.Equals(back["ok"]), "ok: " + (back.ContainsKey("error") ? back["error"] : "")); return (string)back["task_id"]; }
 
     static void ModelSelection() {
-        var models = new Models(t => null, null);
+        var models = new Models(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => null), null);
         models.RecordLive("codex", new[] {
             new Models.Choice { Id = "gpt-6.1-sol", IsDefault = true, Efforts = new[] { "medium" } },
             new Models.Choice { Id = "gpt-6-astra" },
@@ -141,9 +141,11 @@ public static class DelegationsCheck {
         Require(pick(fresh(), "review") == "claude" && stand.Last.Read, "a review by another than the giver, reading only");
         var busy = fresh(); var three = new[] { pick(busy, "build"), pick(busy, "build"), pick(busy, "build") };
         Require(three.Distinct().Count() >= 2, "work given out together is spread: " + String.Join(",", three));
-        used["codex"] = 90; Require(pick(fresh(), "build") == "claude", "an account nearly used up gives way");
+        used["codex"] = 90;
+        Require(pick(fresh(), "build") == "codex", "known headroom before unknown");
+        used["claude"] = 10; Require(pick(fresh(), "build") == "claude", "an account nearly used up gives way");
         used["claude"] = 100; used["agy"] = 100; Require(pick(fresh(), "ui") == "codex", "one used up is not chosen");
-        used["codex"] = 100; Require(((string)fresh().Start("parent", "codex", Args("task", "做"))["error"]).Contains("额度已用尽"), "none left: said");
+        used["codex"] = 100; Require(((string)fresh().Start("parent", "codex", Args("task", "做"))["error"]).Contains("当前 AI"), "none left: stay with current AI");
         used.Clear();
         Require(((string)fresh().Start("parent", "codex", Args("task", "做", "kind", "魔法"))["error"]).Contains("kind"), "kinds are checked");
         // it runs out in the middle: the next one takes over, with what was asked and a word to look at what is there
@@ -219,7 +221,7 @@ public static class DelegationsCheck {
             // refused: no task, bad isolation, a tool not there; nothing begun
             Require(!true.Equals(tasks.Start("parent", "codex", Args("tool", "claude"))["ok"]), "a task without words is refused");
             Require(((string)tasks.Start("parent", "codex", Args("tool", "claude", "task", "x", "isolation", "copy"))["error"]).Contains("isolation"), "isolation checked");
-            Require(((string)tasks.Start("parent", "codex", Args("tool", "nope", "task", "x"))["error"]).Contains("没有安装"), "the agent's refusal is passed on");
+            Require(((string)tasks.Start("parent", "codex", Args("tool", "nope", "task", "x"))["error"]).Contains("未安装"), "unknown tool refused before launch");
             Require(stand.Opened.Count == 0, "nothing begun for refused tasks");
 
             // a task: its first words say whose it is and how to report; the answer tells not to wait

@@ -963,6 +963,13 @@ class TerminalRelayTests(unittest.TestCase):
         self.assertEqual((asked, got), ({"id": "3" * 32, "action": "work_team_models"}, listed))
         asked_ref, got_ref = self._carried({"id": "9" * 32, "action": "team_models", "refresh": True}, listed)
         self.assertEqual((asked_ref, got_ref), ({"id": "9" * 32, "action": "work_team_models", "refresh": True}, listed))
+        request = {"id": "b" * 32, "action": "team_models", "tool": "codex", "refresh": True}
+        asked, got = self._carried(request, listed)
+        self.assertEqual(asked, dict(request, action="work_team_models"))
+        self.assertEqual(got, listed)
+        for bad in ("shell", "unknown", None, [], "opencode"):
+            with self.assertRaisesRegex(RemoteError, "工具"):
+                self.relay.work(dict(request, tool=bad), now=1004, wait=0)
         for wrong in ({"agy": "gemini-3-pro"}, {"claude": "a b"}, {"claude": "x;rm -rf"}, {"claude": 5}, ["sonnet"], {"claude": "-x"}, {"claude": "a" * 81}):
             with self.assertRaisesRegex(RemoteError, "模型选择无效"):
                 self.relay.work({"id": "4" * 32, "action": "team_start", "item": dict(item, models=wrong)}, now=1004, wait=0)
@@ -2015,6 +2022,24 @@ class TerminalRelayTests(unittest.TestCase):
         with self.assertRaisesRegex(RemoteError, "等待确认"):
             self.relay.command(dict(say, id="4" * 32), now=1009)
         self.assertEqual(pulled(), [])
+
+    def test_tool_policy_settings(self):
+        from unittest.mock import patch
+        valid = {"mode": "manual", "state": "signed_out"}
+        info = dict(self.info, features=["tool-policy"], tool_policy={"opencode": valid, "pi": [], "other": valid})
+        self.relay.agent({"info": info}, now=1001)
+        self.assertEqual(self.relay.overview(now=1001)["device"]["tool_policy"], {"opencode": valid})
+        info["tool_policy"]["opencode"] = dict(valid, mode="off")
+        self.relay.agent({"info": info}, now=1002)
+        with self.assertRaisesRegex(RemoteError, "先在设置中启用"):
+            self.relay.command(dict(action="start", id="b" * 32, tool="opencode", dir="demo"), now=1002)
+        change = {"id": "a" * 32, "action": "settings_change", "name": "tool_opencode", "value": "manual"}
+        with patch.object(self.relay, "_held", side_effect=lambda op, now, wait: op):
+            self.assertEqual(self.relay.computer(change, now=1002), change)
+            for bad in (dict(change, name="tool_other"), dict(change, value=True), dict(change, value="bad"),
+                        dict(change, name="autostart", value=True), dict(change, action="line_take")):
+                with self.assertRaises(RemoteError):
+                    self.relay.computer(bad, now=1002)
 
     def test_the_program_on_the_computer_is_asked_about_itself(self):
         import threading

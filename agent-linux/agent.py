@@ -61,6 +61,7 @@ import ownership
 import peers as peers_mod
 import quotas as quotas_store
 import teams
+import tool_policy
 import worktrees
 
 VERSION = "0.8.0"
@@ -193,7 +194,7 @@ UPLOAD_ACTIONS = ("file_upload_start", "file_upload_chunk", "file_upload_finish"
 FILE_ACTIONS = ("file_list", "file_read", "file_find") + UPLOAD_ACTIONS
 FILE_PIECE = 737280     # bytes of a file in one answer, as the Windows agent cuts them
 FILE_ENTRIES = 3000     # entries of a folder in one answer
-TOOL_LABELS = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "qoder": "Qoder", "cline": "Cline", "pi": "Pi"}
+TOOL_LABELS = tool_policy.LABELS
 FEATURES = ["terminal-exit", "files", "file-upload", "file-find", "tasks", "attachments", "file-attachments", "peek", "marks", "delete", "end", "work", "chat", "osc-7501", "chains", "brief", "schedule-days", "handover", "reopen", "teams", "teams-v2", "teams-grouped",
             "teams-roster", "chat-empty"]
 CLAUDE_READ_ONLY_TOOLS = frozenset(("Read", "Glob", "Grep", "LS", "NotebookRead"))
@@ -206,7 +207,7 @@ WORK_ACTIONS = ("work_stats", "work_schedules", "work_schedule_set", "work_sched
                 "work_chains", "work_chain_set", "work_chain_remove",
                 "work_teams", "work_team_start", "work_team_stop", "work_team_resume",
                 "work_team_remove", "work_team_say", "work_team_pick", "work_team_swap")
-CHAIN_TOOLS = ("claude", "codex", "opencode", "qoder", "cline", "pi")   # the conversations the phone can pass between
+CHAIN_TOOLS = tuple(TOOL_LABELS)   # the conversations the phone can pass between
 TEAM_FEATURES = tuple(tool + "-team" for tool in CHAIN_TOOLS)
 # A turn is over once the source's record has been quiet this long after growing. Measured
 # against 32 real opencode working turns (1121 in-turn record writes, 2026-11): 11% of the
@@ -3315,7 +3316,7 @@ class Chat(Live):
     mcp = None
     auto_ask = False
 
-    def __init__(self, terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp=None, model="", effort=""):
+    def __init__(self, terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, policy, mcp=None, model="", effort=""):
         # (a terminal's fields, without a screen: Live.__init__ is not run, it would start a pty)
         self.id, self.project, self.dir, self.tool, self.session, self.status = terminal_id, project, cwd, tool, session, "starting"
         self.created = int(time.time() * 1000)
@@ -3336,6 +3337,7 @@ class Chat(Live):
         self.on_session = None
         self.on_close = None
         self.on_ask = None          # who hears what it asks: (ask, kind, title, text, choices)
+        self.policy = policy
         self.mcp, self.auto_ask = mcp, False
         self.model, self.effort, self.mode = model, effort, mode
         self.empty, self.recent, self.opened = not resume, [], threading.Event()
@@ -3530,6 +3532,7 @@ class Chat(Live):
         """The turn is over, as `how`: what the phone keeps as its outcome, an error stripped of
         escapes and credentials, and of a failed turn why it failed (failure_kind, when known)."""
         self.outcome = how
+        self.policy.observe(self.tool, how, error)
         kind, shown = "", error
         crashed = isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0
         if how == "failed" and (error or crashed):
@@ -4113,12 +4116,12 @@ class CodexChat(Chat):
         self.send({"id": request["id"], "result": result})
 
 
-def open_chat(terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp=None, model="", effort=""):
+def open_chat(terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, policy, mcp=None, model="", effort=""):
     """A conversation of `tool`, new or (`resume`) the saved one `session` gone on with."""
     kind = ClaudeChat if tool == "claude" else CodexChat if tool == "codex" else None
     if kind is None:
         raise OpError("这个工具不支持对话")
-    return kind(terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp, model, effort)
+    return kind(terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, policy, mcp, model, effort)
 
 
 def chat_fields(live):
@@ -4808,14 +4811,15 @@ class Agent:
         self.stats = Stats(self.sessions.claude_home, lambda: os.environ.get("CODEX_HOME") or os.path.join(self.sessions.home, ".codex"))
         self.schedules = Schedules(os.path.join(data, "schedules.json"))
         self.chains = Chains(os.path.join(data, "chains.json"))
+        self.policy = tool_policy.Policy(data, find_tool)
         self.quotas = quotas_store.Quotas(data)
         self.next_codex_ask = self.next_agy_ask = 0.0
         # what a conversation the phone runs hands to another AI by itself (delegations.py)
         self.delegations = delegations_mod.Delegations(delegations_mod.Hands(
             begin=self.begin_task, state_of=self.state_of, say=self.say_to_giver, stop=self.stop_member, close=self.close_member,
             answer=self.answer_in, card=self.card_in, label=peers_mod.peers_label, session_of=self.session_of,
-            available=self.crew_of, limits=self.quotas.of), changed=lambda: self.wake())
-        self.peers = peers_mod.Peers(peers_mod.socket_path(data), find_tool, quota_of=self.quotas.of,
+            available=self.crew_of, limits=self.quotas.of, policy=self.policy), changed=lambda: self.wake())
+        self.peers = peers_mod.Peers(peers_mod.socket_path(data), self.policy, quota_of=self.quotas.of,
                                      config_dir=data, chat_tools=CHAT_TOOLS,
                                      open_read_only=self.open_peer_chat,
                                      bridge_script=os.path.abspath(__file__), delegations=self.delegations)
@@ -4824,7 +4828,7 @@ class Agent:
             begin_in=self.begin_member_in, say=self.say_to_member,
             say_with_attachments=self.say_to_member_with_attachments,
             stop=self.stop_member, close=self.close_member,
-            changes=self.changes_of, available=self.chat_tools_available, limits=self.quotas.of,
+            changes=self.changes_of, available=self.chat_tools_available, limits=self.quotas.of, policy=self.policy,
             make_worktree=self.make_team_worktree, worktree_diff=self.worktrees.diff,
             worktree_stat=self.worktrees.stat, apply_worktree=self.apply_team_worktree,
             clean_worktrees=self.clean_team_worktrees, tasks=self.delegations, leads=CHAT_TOOLS),
@@ -4836,6 +4840,7 @@ class Agent:
         self.team_seen_lock = threading.Lock()
         self.next_asking = 0.0
         self.sessions_sent = ((0, 0), 0.0)   # ((sessions.version, teams_version), when)
+        self.installed_tools = []
         self.tools = (["shell"], 0.0)
         self.terminals = {}
         self.completed = {}
@@ -4958,7 +4963,8 @@ class Agent:
                     break
             now = time.time()
             if now - self.tools[1] > 30:
-                self.tools = ([t for t in ("claude", "codex", "opencode", "qoder", "cline", "pi") if find_tool(t)] + ["shell"], now)
+                self.installed_tools = self.policy.installed_tools()
+                self.tools = ([t for t in self.installed_tools if self.policy.mode(t) != "off"] + ["shell"], now)
             self.uploads.expire()               # uploads nothing has arrived for lose their temp files
             # what the conversation lookup works on: its own thread takes it from here
             self.scan_want = (dirs, list(self.terminals.values()))
@@ -4974,7 +4980,7 @@ class Agent:
                     except (OpError, OSError, ValueError) as failed:
                         self.chains.done(due["id"], False, str(failed), now)
                 codex_chats = [one for one in self.terminals.values() if isinstance(one, CodexChat) and not one.closed]
-                if codex_chats and now >= self.next_codex_ask:
+                if codex_chats and now >= self.next_codex_ask and self.policy.allows("codex", True):
                     self.next_codex_ask = now + 600
                     for one in codex_chats:
                         one.ask_rate_limits()
@@ -4995,7 +5001,8 @@ class Agent:
             team_features = [one for one in TEAM_FEATURES if one[:-5] in self.tools[0]]
             payload = {
                 "info": {"instance": self.instance, "enabled": enabled, "tools": self.tools[0],
-                         "features": FEATURES + team_features,
+                         "features": FEATURES + team_features + ["tool-policy"],
+                         "tool_policy": self.policy.report(self.installed_tools),
                          "superseded": self.marks.kept["replaced"][-MAX_TERMINALS:],
                          "quotas": self.quotas.report() if enabled else [],
                          "team_cards": self.teams.cards(self.terminal_is_asking) if enabled else [],
@@ -5092,8 +5099,9 @@ class Agent:
         """Carries out one operation. Called with self.work held, from the report loop or
         the held pull; the same id is never carried out twice."""
         try:
-            op_id, terminal = check_op(op, need_terminal=op.get("action") not in
-                                       PROJECT_ACTIONS + FILE_ACTIONS + WORK_ACTIONS + ("session_read", "session_mark", "session_delete", "session_end"))
+            without_terminal = PROJECT_ACTIONS + FILE_ACTIONS + WORK_ACTIONS + (
+                "settings_read", "settings_change", "session_read", "session_mark", "session_delete", "session_end")
+            op_id, terminal = check_op(op, need_terminal=op.get("action") not in without_terminal)
         except OpError as error:
             say("拒绝操作：%s" % error)
             return
@@ -5105,7 +5113,16 @@ class Agent:
             if cfg.get("RemoteEnabled") is not True:
                 raise OpError("电脑远控已关闭")
             action = str(op.get("action") or "")
-            if action in PROJECT_ACTIONS:
+            if action == "settings_change" and str(op.get("name") or "").startswith("tool_"):
+                try:
+                    self.policy.change(op["name"][5:], op.get("value"))
+                except OSError as exc:
+                    raise OpError("设置未保存，请检查电脑端的数据目录") from exc
+                self.tools = ([], 0.0)
+                result = {"tool_policy": self.policy.report()}
+            elif action == "settings_read":
+                result = {"tool_policy": self.policy.report()}
+            elif action in PROJECT_ACTIONS:
                 self.projects.change(op, action, cfg, self.terminals)
             elif action in FILE_ACTIONS:
                 root = dirs.get(str(op.get("dir") or ""))
@@ -5206,7 +5223,7 @@ class Agent:
                     self.teams.closed(live.id)
                 else:
                     raise OpError("操作无效")
-        except (OpError, teams.OpError, worktrees.OpError) as exc:
+        except (OpError, teams.OpError, worktrees.OpError, tool_policy.Refused) as exc:
             error = str(exc)
         except Exception as exc:                # never leak a path or a stack to the phone
             error = "终端操作失败：" + type(exc).__name__
@@ -5356,7 +5373,7 @@ class Agent:
                         os.path.basename(folder.rstrip("/")))
         session = str(uuid.uuid4()) if peer_tool == "claude" else ""
         terminal = uuid.uuid4().hex
-        chat = open_chat(terminal, dir_name, folder, peer_tool, launcher, self.wake, session, False, "read")
+        chat = open_chat(terminal, dir_name, folder, peer_tool, launcher, self.wake, session, False, "read", self.policy)
         chat.auto_ask = True
         chat.quotas_note = self.quotas.note
         return chat
@@ -5386,16 +5403,14 @@ class Agent:
     def crew_of(self, terminal):
         """The tools a conversation may give work to: its team's where it leads one, else those run as conversations."""
         crew = self.teams.crew_of(terminal)
-        return [one for one in CHAT_TOOLS if find_tool(one)] if crew is None else crew
+        return self.policy.chats(True) if crew is None else [one for one in crew if self.policy.allows(one)]
 
     def begin_task(self, one):
         """Begins a task's conversation beside the one that gives it out, or goes on with it: in the giver's folder,
         never working more widely than the computer allows, or in a worktree of the project where that is asked (a new
         one, or the one the task has already)."""
         tool = one["tool"]
-        launcher = find_tool(tool) if tool in CHAIN_TOOLS else None
-        if launcher is None:
-            raise delegations_mod.Refused("电脑上没有安装 " + peers_mod.peers_label(tool))
+        launcher = self.policy.require(tool)
         cfg = read_config(self.data)
         with self.work:
             parent = self.terminals.get(one["parent"])
@@ -5429,7 +5444,7 @@ class Agent:
             # named by us, so the terminal knows its conversation at once (as start_terminal does)
             session = "ses_" + secrets.token_hex(13) if tool == "opencode" else str(uuid.uuid4())
         if tool in CHAT_TOOLS:
-            live = open_chat(terminal, project, cwd, tool, launcher, self.wake, session, resume, mode, mcp=mcp)
+            live = open_chat(terminal, project, cwd, tool, launcher, self.wake, session, resume, mode, self.policy, mcp=mcp)
             live.quotas_note = self.quotas.note
             live.on_session = lambda sid: self.teams.learn(terminal, tool, sid)
             self.hear(live)
@@ -5530,9 +5545,7 @@ class Agent:
             raise OpError("目录未获允许")
         if tool not in CHAIN_TOOLS:
             raise OpError("电脑没有这个工具")
-        launcher = find_tool(tool)
-        if launcher is None:
-            raise OpError("电脑没有这个工具")
+        launcher = self.policy.require(tool)
         if folder_override:
             if not os.path.isdir(folder_override) or not self.worktrees.contains(folder_override):
                 raise OpError("独立工作区无效")
@@ -5592,7 +5605,7 @@ class Agent:
         return worktrees.changes_in(folder) if folder else ""
 
     def chat_tools_available(self):
-        return [one for one in CHAIN_TOOLS if find_tool(one)]
+        return self.policy.chats()
 
     def make_team_worktree(self, dir_name, team_id, tool):
         cfg = read_config(self.data)
@@ -5826,9 +5839,7 @@ class Agent:
             takeover = op.get("takeover") is True
             if op.get("fork") is True:
                 raise OpError("这台电脑不支持副本，请先在电脑上结束原来的程序")
-            launcher = find_tool(tool)
-            if launcher is None:
-                raise OpError("电脑没有这个工具")
+            launcher = self.policy.require(tool)
             session, history = (source.session, False) if source else (str(op.get("session") or ""), op.get("history") is True)
             if replacing:
                 cwd, session = source.dir, ""
@@ -5892,7 +5903,7 @@ class Agent:
                         read = self.sessions.read(handed["id"], handed["tool"], handed["dir"], dirs)
                         first_text = handover(handed, read.get("messages", []), "") + "\n\n" + HANDOVER_ASK + "\n" + first_text
                 def launch():
-                    chat = open_chat(terminal, name, cwd, tool, launcher, self.wake, session, resume, mode,
+                    chat = open_chat(terminal, name, cwd, tool, launcher, self.wake, session, resume, mode, self.policy,
                                      mcp=None if mode == "read" else self.peers.offer(tool, cwd, terminal), model=model, effort=effort)
                     chat.quotas_note = self.quotas.note
                     self.hear(chat)

@@ -9,6 +9,8 @@ import type {
   GitFileDiffResponse,
   GitStatusResponse,
   OverviewSnapshot,
+  ToolMode,
+  ToolPolicy,
   ProjectScriptEntry,
   ToolModelOption,
 } from './types';
@@ -214,13 +216,23 @@ export async function fetchRoutesInfo(): Promise<{ environment_id: string; route
   });
 }
 
-export async function fetchTeamModels(refresh = false): Promise<Record<string, ToolModelOption[]>> {
+export async function setToolMode(tool: string, value: ToolMode) {
+  const result = await requestJson<{ tool_policy?: ToolPolicy }>('/api/computer', {
+    method: 'POST',
+    body: JSON.stringify({ id: opId(), action: 'settings_change', name: `tool_${tool}`, value }),
+  });
+  if (result.tool_policy?.[tool]?.mode !== value) throw new Error('设置未保存，请更新电脑端和中转');
+}
+
+export async function fetchTeamModels(refresh = false, tool = ''): Promise<Record<string, ToolModelOption[]>> {
   const raw = await requestJson<any>('/api/work', {
     method: 'POST',
-    body: JSON.stringify({ id: opId(), action: 'team_models', ...(refresh ? { refresh: true } : {}) }),
+    body: JSON.stringify({ id: opId(), action: 'team_models', ...(tool ? { tool } : {}), ...(refresh ? { refresh: true } : {}) }),
   });
   const out: Record<string, ToolModelOption[]> = {};
   const map = raw?.tools || raw?.models || raw || {};
+  if (tool && !Array.isArray(map[tool])) throw new Error('请更新电脑端和中转后再读取模型');
+  if (tool) out[tool] = [];
   for (const key of Object.keys(map)) {
     const val = map[key];
     const items = Array.isArray(val) ? val : Array.isArray(val?.models) ? val.models : [];

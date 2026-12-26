@@ -269,19 +269,20 @@ public sealed class TerminalAgent {
         OpenDesktopConversation = desktopConversation ?? (() => CodexDesktopControl.Connect());
         NativeDesktop = new CodexDesktopSessions(OpenDesktopConversation);
         NativeDesktop.Changed += () => { sessionsDirty = true; Wake(); };
-        Quotas = new Quotas(dataDir);
-        Models = new Models(FindTool, (tool, launcher, ms) => {
+        Policy = new ToolPolicy(dataDir, FindTool);
+        Quotas = new Quotas(dataDir, Policy);
+        Models = new Models(Policy, (tool, launcher, ms) => {
             string scratch = Path.Combine(dataDir, "models");
             Directory.CreateDirectory(scratch);
             return Chat.ListModels(tool, launcher, scratch, ms);
         }, Models.DefaultFingerprint);
-        Delegations = new Delegations(new Delegations.Hands {
+        Delegations = new Delegations(new Delegations.Hands(Policy) {
             Models = Models, Begin = BeginTask, StateOf = StateOf, Stop = StopMember, Close = CloseMember, SessionOf = SessionOf, Answer = AnswerIn,
             Say = (terminal, words) => { SayToMember(terminal, words); Teams.Told(terminal); },
             Card = (terminal, card) => { CardIn(terminal, card); Teams.Board(terminal, card); },
-            CrewOf = terminal => Teams.CrewOf(terminal), Available = AvailableChatTools, Limits = Quotas.Of });
+            CrewOf = terminal => Teams.CrewOf(terminal), Available = AutomaticChatTools, Limits = Quotas.Of });
         Delegations.Changed += () => { soon = true; Wake(); };
-        Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), FindTool, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
+        Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), Policy, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
             ConsultationCard = CardIn, CanPromote = CanPromoteTerminal,
             Confirm = ConfirmInTerminal,
             Promote = PromoteFromMcp
@@ -291,9 +292,9 @@ public sealed class TerminalAgent {
         Schedules = new Schedules(Path.Combine(dataDir, "schedules.json"));
         Chains = new Chains(Path.Combine(dataDir, "chains.json"));
         Worktrees = new Worktrees(Path.Combine(dataDir, "worktrees"));
-        Teams = new Teams(Path.Combine(dataDir, "teams.dat"), new Teams.Hands {
+        Teams = new Teams(Path.Combine(dataDir, "teams.dat"), new Teams.Hands(Policy) {
             Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, Tasks = Delegations,
-            Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, Available = AvailableChatTools,
+            Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, Available = () => Policy.Chats(false),
             MakeWorktree = MakeTeamWorktree, WorktreeDiff = Worktrees.Diff, WorktreeStat = Worktrees.Stat, ApplyWorktree = ApplyTeamWorktree, CleanWorktrees = CleanTeamWorktrees });
         Teams.Changed += Wake;
         Reach.Finished += (tool, session) => { lock (rested) rested.Enqueue(new[] { tool, session }); Wake(); };
@@ -303,7 +304,7 @@ public sealed class TerminalAgent {
         string organizing = Path.Combine(dataDir, "organize");
         Organizer = new Organizer(Path.Combine(dataDir, "conversation-organize.json"),
             since => OrganizeHistory.List(AllDirs(Preferences()), sessions, since, organizing), OrganizeReadable, OrganizeBusy,
-            AvailableChatTools, choice => OrganizeSources.Open(choice, FindTool, OrganizeModels, organizing));
+            AutomaticChatTools, choice => OrganizeSources.Open(choice, Policy.Automatic, OrganizeModels, organizing));
         Organizer.Changed += () => { sessionsDirty = true; Wake(); };
         // A program built without a target framework starts with TLS 1.0 only, which a relay of one's own behind
         // https refuses. TLS 1.3 is asked for where this Windows has it.
@@ -770,6 +771,7 @@ public sealed class TerminalAgent {
     /// the tools' settings; whether or not it has, this listens for them.
     public readonly Reach Reach;
     /// How much of each tool's usage limits the owner's account has used (Quotas.cs).
+    public readonly ToolPolicy Policy;
     public readonly Quotas Quotas;
     public string DataFolder { get { return dataDir; } }
     /// What the owner said of single conversations from the phone: pinned, hidden (Marks.cs).
@@ -865,7 +867,7 @@ public sealed class TerminalAgent {
     readonly Organizer Organizer;
 
     Dictionary<string, object>[] OrganizeModels(string tool) {
-        var byTool = (Dictionary<string, object>)Models.Listed(only: tool)["models"];
+        var byTool = (Dictionary<string, object>)Models.Listed(only: tool, automatic: true)["models"];
         object listed;
         return byTool.TryGetValue(tool, out listed) ? (Dictionary<string, object>[])listed : new Dictionary<string, object>[0];
     }
@@ -963,7 +965,7 @@ public sealed class TerminalAgent {
     void Awaken(string tool, string session) {
         object one;
         lock (awakening) { string key = tool + " " + session.ToLowerInvariant(); if (!awakening.TryGetValue(key, out one)) awakening[key] = one = new object(); }
-        lock (one) Tool.Named(tool).Wake(FindTool(tool), dataDir, session, Reach, WakeSeconds);
+        lock (one) Tool.Named(tool).Wake(Policy.Require(tool), dataDir, session, Reach, WakeSeconds);
     }
     /// What waited when this program stopped, or was released while nothing was at hand to carry it, is handed over
     /// once the conversations have been looked at: each item is tried once by this, and stays for the phone to see
@@ -1007,8 +1009,7 @@ public sealed class TerminalAgent {
         var prefs = Preferences(); var dirs = AllDirs(prefs);
         Tool kind = Tool.Of(one.Tool);
         if (kind == null || !kind.Chats) throw new ArgumentException("不能派给 " + one.Tool + "：它不在可派的 AI 里");
-        string launcher = FindTool(one.Tool);
-        if (launcher == null) throw new ArgumentException("电脑上没有安装 " + kind.Label);
+        string launcher = Policy.Require(one.Tool);
         lock (work) {
             LiveTerminal parent;
             if (!terminals.TryGetValue(one.Parent, out parent) || parent.Pty.Closed || parent.Chat == null) throw new InvalidOperationException("原对话已结束");
@@ -1072,8 +1073,7 @@ public sealed class TerminalAgent {
         if (!dirs.ContainsKey(one.Project)) throw new ArgumentException("目录未获允许");
         Tool kind = Tool.Named(one.Tool);
         if (!kind.Chats) throw new ArgumentException(kind.Label + " 不能作为协作成员");
-        string launcher = FindTool(one.Tool);
-        if (launcher == null) throw new ArgumentException("电脑上没有 " + kind.Label);
+        string launcher = Policy.Require(one.Tool);
         lock (work) {
             RequireTerminalSlot();
             // read only where it is asked for, and never wider than its owner allows
@@ -1184,6 +1184,7 @@ public sealed class TerminalAgent {
         };
         if (chat != null) chat.Turned += (how, words) => {
             if (live.Chat == chat) {
+                if (how == "failed" || how == "done") toolsAt = DateTime.MinValue;
                 Teams.Turned(live.Id, how, words);
                 Delegations.Turned(live.Id, how, words);
                 if ((how == "done" || how == "idle") && live.Mode != "read" && !String.IsNullOrWhiteSpace(live.Folder))
@@ -1279,7 +1280,7 @@ public sealed class TerminalAgent {
         Wake();
         return new Peers.CollabStarted { TeamId = team.Id, Prompt = prompt };
     }
-    string[] AvailableChatTools() { return Tool.All.Where(t => t.Chats && FindTool(t.Name) != null).Select(t => t.Name).ToArray(); }
+    string[] AutomaticChatTools() { return Policy.Chats(true); }
     readonly Queue<string[]> rested = new Queue<string[]>();       // conversations that have just stopped by themselves: tool, number
     static readonly string[] WorkActions = { "work_stats", "work_schedules", "work_schedule_set", "work_schedule_remove", "work_handoff", "work_brief", "work_chains", "work_chain_set", "work_chain_remove",
         "work_teams", "work_team_start", "work_team_stop", "work_team_resume", "work_team_remove", "work_team_say", "work_team_pick", "work_team_swap", "work_team_models" };
@@ -1668,6 +1669,7 @@ public sealed class TerminalAgent {
     readonly FileTransfers uploads = new FileTransfers();
     DateTime lastInput = DateTime.MinValue, lastScan = DateTime.MinValue, toolsAt = DateTime.MinValue;
     string[] tools = new string[0];
+    Dictionary<string, object> toolPolicy;
     long[] externalAgy = new long[0];
     void Wake() {
         try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } catch (ObjectDisposedException) { }
@@ -1883,6 +1885,9 @@ public sealed class TerminalAgent {
             }
         } catch { }
     }
+    internal bool CanQueueCodex() {
+        return Policy.Allows("codex") && CodexQueue.Supported(FindTool("codex"));
+    }
     void ScanCodex(Dictionary<string, string> dirs, LiveTerminal[] running, Dictionary<int, int> parents, List<SessionInfo> found, Action<string, string, DateTime, bool, string> note) {
         try {
             var index = new FileInfo(Path.Combine(CodexSessions.Home, "session_index.jsonl"));
@@ -1897,7 +1902,7 @@ public sealed class TerminalAgent {
             codexDirectories.Watch(root.FullName);
             var counts = new Dictionary<string, int>();
             codexSessions.Refresh();
-            bool queues = CodexQueue.Supported(FindTool("codex"));
+            bool queues = CanQueueCodex();
             int listed = 0;
             if (root.Exists) foreach (FileInfo file in codexDirectories.Recent(root, 1500)) {
                 string name = Path.GetFileNameWithoutExtension(file.Name), id = name.Length > 36 ? name.Substring(name.Length - 36) : "", folder, codexKind;
@@ -2180,7 +2185,7 @@ public sealed class TerminalAgent {
         });
         foreach (string bin in binaries)
             foreach (string folder in searchDirs)
-                foreach (string ext in new[] { ".exe", ".cmd" }) { try { string path = Path.Combine(folder.Trim(), bin + ext); if (File.Exists(path)) return path; } catch { } }
+                foreach (string ext in new[] { ".exe", ".cmd" }) { try { string path = Path.Combine(folder.Trim(), bin + ext); if (ToolPolicy.Installed(path)) return path; } catch { } }
         return null;
     }
     static Dictionary<string, string> Dirs(Dictionary<string, object> prefs) {
@@ -2657,6 +2662,7 @@ public sealed class TerminalAgent {
             if (where == null) throw new InvalidOperationException("这个项目已经从电脑端移除");
             tool = live.Tool;
             kind = Tool.Named(tool);
+            Policy.Require(tool);
             if (kind.Converses) {
                 if (!kind.NamedAtStart && live.Session.Length == 0) { Scan(dirs); }
                 session = live.Session;
@@ -2740,9 +2746,11 @@ public sealed class TerminalAgent {
                 return;
             }
             else if (action == "work_team_models") {
-                // each tool is started for a moment to say what it offers, beside the terminals' work
+                string selected = Get(op, "tool");
+                if (selected.Length > 0) Policy.Require(selected);
                 bool refresh = op.ContainsKey("refresh") && true.Equals(op["refresh"]);
-                RunAsync(id, () => Models.Listed(force: refresh), _ => "没有读出可选的模型，请稍后再试");
+                RunAsync(id, () => Models.Listed(only: selected.Length == 0 ? null : selected,
+                    force: refresh), _ => "没有读出可选的模型，请稍后再试");
                 return;
             }
             else if (organize) {
@@ -2769,9 +2777,22 @@ public sealed class TerminalAgent {
                 }), problem => problem is ArgumentException || problem is InvalidOperationException ? problem.Message : "Git 操作失败：" + problem.Message, limited: false);
                 return;
             }
-            else if (computer) { if (Computer == null) throw new InvalidOperationException("这台电脑运行的后台程序没有可在手机上更改的设置"); result = Computer(op); }
+            else if (computer) {
+                string name = Get(op, "name");
+                bool policyChange = action == "settings_change" && name.StartsWith("tool_", StringComparison.Ordinal);
+                if (policyChange) {
+                    Policy.Change(name.Substring(5), Get(op, "value"));
+                    toolsAt = DateTime.MinValue;
+                    soon = true;
+                }
+                if (Computer != null) result = Computer(policyChange ? new Dictionary<string, object> { { "action", "settings_read" } } : op);
+                else if (action == "settings_read" || policyChange) result = new Dictionary<string, object>();
+                else throw new InvalidOperationException("这台电脑运行的后台程序没有可在手机上更改的设置");
+                if (action == "settings_read" || action == "settings_change") result["tool_policy"] = Policy.Report();
+            }
             else if (desktop) {
                 string tool = Get(op, "tool"), folder, draft = Get(op, "draft");
+                if (Policy.Mode(tool) == "off") throw new ArgumentException(Policy.Refusal(tool, false));
                 if (!Desktop.Available(tool)) throw new InvalidOperationException("这台电脑暂不支持此桌面应用入口");
                 if (!AllDirs(prefs).TryGetValue(Get(op, "dir"), out folder) || !Directory.Exists(folder)) throw new ArgumentException("项目文件夹未获允许或已不存在");
                 Desktop.Check(tool, folder, draft); // validate before reserving the operation
@@ -3037,8 +3058,7 @@ public sealed class TerminalAgent {
                 // folder (the relay says which, from what this computer listed).
                 string folder = left != null ? left.Folder : dir.Length == 0 && (session.Length > 0 || previous.Length > 0) && kind.Converses ? NormalFolder(Get(op, "folder")) : "";
                 if (dir.Length == 0 ? folder.Length == 0 || !Directory.Exists(folder) : !dirs.ContainsKey(dir)) throw new ArgumentException("目录未获允许");
-                string launcher = FindTool(tool);
-                if (launcher == null) throw new ArgumentException("电脑未安装这个工具");
+                string launcher = Policy.Require(tool);
                 bool coldRestart = left != null && Get(op, "restart") == "True";
                 bool replaceEmpty = tune && !coldRestart && left.Chat.IsEmpty;
                 bool hasSavedRecord = left != null && !replaceEmpty && session.Length > 0 && ConversationFile(tool, session, Place(left, dirs)) != null;
@@ -3479,12 +3499,13 @@ public sealed class TerminalAgent {
                 }
             }
             if (DateTime.UtcNow - toolsAt > TimeSpan.FromSeconds(ToolSeconds(watching || hasRunningTerminal, toolsAt))) {
-                tools = Tool.All.Select(t => t.Name).Where(t => FindTool(t) != null).ToArray();
+                toolPolicy = Policy.Report();
+                tools = Tool.All.Select(t => t.Name).Where(t => Policy.Allows(t)).ToArray();
                 externalAgy = enabled ? Antigravity.ExternalStarts(FindTool("agy"), terminals.Values.Where(t => !t.Pty.Closed).Select(t => t.Pty.Id).ToArray(), agySessions.LivePids()) : new long[0];
                 toolsAt = DateTime.UtcNow;
-                if (enabled && tools.Contains("claude")) Quotas.AskClaude(FindTool("claude"));
-                if (enabled && tools.Contains("codex")) Quotas.AskCodex(FindTool("codex"));      // (at most once in ten minutes)
-                if (enabled && tools.Contains("agy")) Quotas.AskAgy(FindTool("agy"));            // (at most once in ten minutes)
+                if (enabled && Policy.Allows("claude", true)) Quotas.AskClaude(FindTool("claude"));
+                if (enabled && Policy.Allows("codex", true)) Quotas.AskCodex(FindTool("codex"));      // (at most once in ten minutes)
+                if (enabled && Policy.Allows("agy", true)) Quotas.AskAgy(FindTool("agy"));            // (at most once in ten minutes)
             }
             // An ended terminal whose conversation runs in a terminal again or was handed over is no longer one of the recent ones.
             ended.RemoveAll(e => e.Session.Length > 0 && (Handovers.GoneOn(e.Tool, e.Session)
@@ -3533,13 +3554,13 @@ public sealed class TerminalAgent {
             var teamCards = enabled ? Teams.Cards(term => { LiveTerminal one; return terminals.TryGetValue(term, out one) && one.Status == "confirm"; }) : new Dictionary<string, object>[0];
             teamsRunning = teamCards.Any(card => Equals(card["state"], "running"));
             info = new {
-                instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools,
+                instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools, tool_policy = toolPolicy,
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks" }
-                    .Concat(Tool.All.Where(t => t.Chats && t.Name != "claude" && t.Name != "codex").Select(t => "chat-" + t.Name))
-                    .Concat(Desktop.Tools.Select(tool => tool + "-desktop-open"))
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "tool-policy" }
+                    .Concat(Tool.All.Where(t => t.Chats && tools.Contains(t.Name)).Select(t => "chat-" + t.Name))
+                    .Concat(Desktop.Tools.Where(t => Policy.Mode(t) != "off").Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])
                     .Concat(UpdateRequested != null ? new[] { "update" } : new string[0])
                     .Concat(Computer != null ? new[] { "settings" } : new string[0]).ToArray(),

@@ -22,14 +22,14 @@ public static class LeadCheck {
         public Teams Teams; public Delegations Tasks;
         static int made;
         public Computer(string file) {
-            Tasks = new Delegations(new Delegations.Hands {
+            Tasks = new Delegations(new Delegations.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
                 Begin = one => { Open(one.Terminal, one.Tool, one.Read, one.Model, one.Effort, one.Words); return new Delegations.Began { Terminal = one.Terminal, Worktree = one.Worktree ? "C:/wt" : "" }; },
                 StateOf = StateOf, SessionOf = t => "session-" + t, Answer = (t, ask, decision) => { States[t] = "busy"; return true; },
                 Say = (t, words) => { Say(t, words); Teams.Told(t); },
                 Stop = t => Stopped.Add(t), Close = t => { Closed.Add(t); States[t] = ""; },
                 Card = (t, card) => Teams.Board(t, card), CrewOf = t => Teams.CrewOf(t),
                 Available = () => Installed, Limits = Limits });
-            Teams = new Teams(file, new Teams.Hands {
+            Teams = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
                 Begin = one => {
                     string t = "lead" + (++made); if (one.Leader) Leaders.Add(t);
                     Open(t, one.Tool, one.Read, one.Model, one.Effort, one.Words);

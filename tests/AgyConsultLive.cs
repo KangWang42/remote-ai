@@ -37,7 +37,7 @@ public static class AgyConsultLive {
                 } else if (t == "turn") { how = Word(e, "end"); Console.WriteLine(at + "turn " + line); over.Set(); }
             }
         };
-        using (var peers = new Peers(Peers.PipeName(data), t => t == "claude" ? claude : null, null, Path.Combine(data, "mcp"), System.Reflection.Assembly.GetEntryAssembly().Location, models: new Models(t => null, null)))
+        using (var peers = new Peers(Peers.PipeName(data), new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => t == "claude" ? claude : null), null, Path.Combine(data, "mcp"), System.Reflection.Assembly.GetEntryAssembly().Location, models: new Models(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => null), null)))
         using (var chat = Chat.Open("agy", agy, workspace, "", false, "full", heard, null, peers.Offer("agy", workspace))) {
             chat.Say("请用 ask_ai 请教 claude，问题原文照抄下面这一行，不要改动：\n" + question + "\n拿到对方的回答后，把其中的结论转述给我，并原样引用对方回答的第一行。你自己不要查看文件。", "c1");
             if (!over.Wait(TimeSpan.FromMinutes(14))) { Console.WriteLine("FAIL: no end of the turn"); return 1; }

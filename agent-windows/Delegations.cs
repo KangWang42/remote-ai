@@ -47,6 +47,8 @@ public sealed class Delegations {
         public Action<string, Dictionary<string, object>> Card;
         /// Whom a conversation may give work to; null for every AI installed here.
         public Func<string, Crew.Seat[]> CrewOf;
+        public readonly ToolPolicy Policy;
+        public Hands(ToolPolicy policy) { Policy = policy; }
         public Func<string[]> Available;
         /// How much of a tool's limits is used, as its account says it (Quotas.cs).
         public Func<string, Quotas.Window[]> Limits;
@@ -97,7 +99,7 @@ public sealed class Delegations {
     public event Action Changed;
 
     readonly Models models;
-    public Delegations(Hands hands) { this.hands = hands; models = hands.Models ?? new Models(); }
+    public Delegations(Hands hands) { this.hands = hands; models = hands.Models ?? new Models(hands.Policy, null); }
 
     public static readonly string[] Isolations = { "shared", "worktree" };
 
@@ -127,9 +129,10 @@ public sealed class Delegations {
         Crew.Seat seat;
         if (tool.Length == 0 || tool == "auto") {
             seat = Pick(task, crew);
-            if (seat == null) return Fail("现在没有可以派工的 AI（没有安装，或额度已用尽），请自己完成或告诉用户");
+            if (seat == null) return Fail("没有可用的自动成员，请由当前 AI 继续处理");
             tool = seat.Tool; task.Chosen = true;
         } else {
+            if (!hands.Policy.Allows(tool, crew == null)) return Fail(hands.Policy.Refusal(tool, crew == null));
             seat = crew == null ? new Crew.Seat { Tool = tool } : crew.FirstOrDefault(s => s.Tool == tool);
             if (seat == null) return Fail("用户为这次协作指定的成员里没有 " + tool + "，可派：" + String.Join("、", crew.Select(s => s.Tool).Distinct()));
         }
@@ -229,6 +232,7 @@ public sealed class Delegations {
     public Dictionary<string, object> Swap(string parent, string id, string tool, string model, string effort, string note) {
         Task task = Mine(parent, id);
         if (task == null) return Fail("没有找到这个子任务：" + id);
+        if (!hands.Policy.Allows(tool)) return Fail(hands.Policy.Refusal(tool, false));
         string label, error;
         if (!models.Resolve(tool, model ?? "", out model, out label, out error) || !models.ResolveEffort(tool, model, effort ?? "", out effort, out error)) return Fail(error);
         string before = Tool.LabelOf(task.Tool);
@@ -485,6 +489,11 @@ public sealed class Delegations {
         task.Note = Waits(task);
         task.State = task.Note.Length > 0 ? "queued" : "running";
     }
+    public string[] Candidates(string parent) {
+        var crew = hands.CrewOf == null ? null : hands.CrewOf(parent);
+        return crew == null ? hands.Policy.Chats(true)
+            : crew.Where(s => hands.Policy.Allows(s.Tool)).Select(s => s.Tool).Distinct().ToArray();
+    }
     Crew.Seat Pick(Task task, Crew.Seat[] crew) {
         var seats = crew ?? (hands.Available == null ? new string[0] : hands.Available() ?? new string[0]).Select(t => new Crew.Seat { Tool = t }).ToArray();
         string[] passed; Dictionary<string, int> busy;
@@ -492,12 +501,11 @@ public sealed class Delegations {
             passed = task.Tried.Concat(spent.Where(p => p.Value > Now()).Select(p => p.Key)).ToArray();
             busy = tasks.Values.Where(t => t.Parent == task.Parent && t != task && Open(t)).GroupBy(t => t.Tool).ToDictionary(g => g.Key, g => g.Count());
         }
-        return Crew.Pick(task.Kind, task.ParentTool, seats.Where(s => !passed.Contains(s.Tool)), Used, tool => busy.ContainsKey(tool) ? busy[tool] : 0);
+        return Crew.Pick(task.Kind, task.ParentTool, seats.Where(s => !passed.Contains(s.Tool) && hands.Policy.Allows(s.Tool, crew == null)), Used, tool => busy.ContainsKey(tool) ? busy[tool] : 0);
     }
     double Used(string tool) {
-        if (hands.Limits == null) return 0;
-        try { var windows = hands.Limits(tool); return windows == null || windows.Length == 0 ? 0 : windows.Max(w => w.Used); }
-        catch (Exception) { return 0; }
+        try { return ToolPolicy.Usage(hands.Limits == null ? null : hands.Limits(tool)); }
+        catch (Exception) { return Double.NaN; }
     }
 
     // ---- a turn that ended while what it waits for still runs

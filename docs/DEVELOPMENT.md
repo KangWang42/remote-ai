@@ -13,7 +13,17 @@
 - `python tests/console_new_check.py <chrome.exe> <输出目录>` 使用模拟设备和回执检查表单恢复、权限、设备信息晚到、旁白的项目和追问，以及 Git 刷新后的文件选择。
 - `python tests/console_delivery_check.py <chrome.exe> <输出目录>` 检查安全重试的回执和回显顺序、修改过的草稿和附件、两组待发消息的编辑焦点，以及切换面板和设置中的额度。
 - `python tests/tool_tabs_check.py <chrome.exe> <输出目录>` 在总控台和手机对话页逐一点击工具名称中央，同时检查文本边界、命中目标和选中状态。4、6、11 个工具各测 360、390、1280 和 1097 × 617（设备像素比 1.75）。
-- `node tests/console_quota_check.mjs` 检查余量、重置时间、不同周期并存和候选工具顺序。已知余量达到 15% 的工具按余量排序，已知有余额的工具也优先于额度未知的工具。
+- `node tests/console_quota_check.mjs` 检查余量、重置时间、不同周期并存和候选工具顺序。自动转交优先选择已知有余量的工具，其次才考虑额度未知的工具。
+
+### 工具可用性与自动派工
+
+Windows 的 `ToolPolicy.cs` 和 Linux 的 `tool_policy.py` 分别由每个电脑端实例持有。发现工具只检查启动文件和 npm 垫片指向的脚本。使用方式保存在数据目录的 `tool-policy.json`。忽略损坏的文件、未知工具和非法值。Linux 的工具列表和协作成员限 Claude Code、Codex、OpenCode、Qoder、Cline、Pi，结构化对话和只读请教限 Claude Code、Codex。
+
+自动候选必须可用且允许自动使用。按有效主额度窗口中的最高已用比例判断，达到 99.5% 就从自动候选中排除。未取得有效读数的工具排在已知有余量的工具之后。用户指定的协作名单可包含仅手动工具，恢复旧任务时保留原指派。更新后接回已打开的对话和删除历史记录直接查找原启动文件。
+
+- `python tests/tool_policy_check.py` 用假启动器统计三段 MCP 对话、目录刷新、自动派工、替补和手动读取的启动次数，并检查重启恢复和损坏的设置。
+- 在 `agent-linux` 和 `relay` 目录分别运行 `python -m unittest test_tool_policy test_delegations test_peers test_teams` 和 `python -m unittest test_relay`。
+- 构建总控台后运行 `python tests/policy_ui_check.py <chrome.exe> <输出目录>`。两端使用 `web/ui/tool-policy.js` 统一显示状态，检查选中工具、刷新、保存失败和跨设备更新。
 
 ## 内嵌页面与终端
 

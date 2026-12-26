@@ -132,19 +132,21 @@
   const TONE = { claude: 'n-cc', codex: 'n-cx', agy: 'n-ag' };
   const name = line => line.name || KIND[line.kind][0];
   const has = feature => !!device && (device.features || []).includes(feature);
-  async function loadTeamModels(force) {
+  async function loadTeamModels(force, tool) {
     if (!defaults || !device || !device.online || !device.enabled || !has('teams-models')) return;
-    if (!force && (teamCatalog || teamCatalogLoading)) return;
+    if (!force && ((!tool && teamCatalog) || teamCatalogLoading)) return;
     teamCatalogLoading = true; teamCatalogError = '';
     drawTeamDefaults();
     try {
       const payload = { id: newId(), action: 'team_models' };
-      if (force && teamCatalog) payload.refresh = true;
+      if (tool) payload.tool = tool;
+      if (force) payload.refresh = true;
       const res = await post('api/work', payload);
-      teamCatalog = defaults.normalizeModels(res && res.models);
+      if (tool && !res.models?.[tool]) throw new Error('请更新电脑端和中转');
+      teamCatalog = { ...teamCatalog, ...defaults.normalizeModels(res.models) };
       teamCatalogError = '';
     } catch (error) {
-      teamCatalogError = error.message || '无法读取模型列表';
+      teamCatalogError = '请检查连接并更新电脑端和中转';
     } finally {
       teamCatalogLoading = false;
       drawTeamDefaults();
@@ -167,8 +169,7 @@
       note.textContent = '当前电脑端版本暂不支持配置协作默认模型，请更新电脑端。';
       return;
     }
-    const availableTools = defaults.TOOLS_ORDER.filter(tool => ((device.tools || []).includes(tool)) || (teamCatalog && (teamCatalog[tool] || []).length > 0));
-    const tools = availableTools.length ? availableTools : defaults.TOOLS_ORDER;
+    const tools = defaults.TOOLS_ORDER.filter(tool => device.tools?.includes(tool) && RemoteToolPolicy.visible(device, tool));
     const prefs = defaults.readPrefs();
     const effortSupported = has('teams-effort');
     const items = [];
@@ -181,6 +182,14 @@
         el('small', { textContent: '正在从电脑读取各工具可用模型与思考深度…' })));
     }
     tools.forEach(tool => {
+      if (RemoteToolPolicy.selected(device, tool)) {
+        const loaded = !!teamCatalog?.[tool];
+        items.push(el('li', { className: 'team-default-actions' },
+          el('b', { textContent: defaults.TOOL_NAMES[tool] + ' · ' + RemoteToolPolicy.summary(device, tool) }),
+          el('button', { type: 'button', className: 'team-default-reset', textContent: loaded ? '刷新模型' : '读取模型',
+            disabled: teamCatalogLoading, onclick: () => loadTeamModels(loaded, tool) })));
+        if (!loaded) return;
+      }
       const catalogList = (teamCatalog && teamCatalog[tool]) || [];
       const currentModel = defaults.resolveModel(tool, teamCatalog, prefs);
       const modelOptions = [['', '工具默认']].concat(catalogList.map(item => [item.id, item.label]));

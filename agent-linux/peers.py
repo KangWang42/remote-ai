@@ -26,6 +26,7 @@ import threading
 import time
 
 import crew
+import tool_policy
 import delegations as delegations_mod
 
 SERVER_NAME = "remote_ai"
@@ -106,11 +107,9 @@ def step_of(tool, given):
 
 
 def peers_label(tool, labels=None):
-    known = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity CLI", "opencode": "OpenCode",
-             "qoder": "Qoder", "cline": "Cline", "pi": "Pi"}
-    if labels:
-        known.update(labels)
-    return known.get(tool, tool)
+    # A saved card may have come from another platform.
+    fallback = "Antigravity CLI" if tool == "agy" else tool
+    return (labels or {}).get(tool, tool_policy.LABELS.get(tool, fallback))
 
 
 def read_frame(stream):
@@ -204,10 +203,10 @@ class Question:
 class Peers:
     """The seats of this machine, and the Unix-domain socket that serves them."""
 
-    def __init__(self, sock_path, find_tool, quota_of=None, config_dir="", labels=None,
+    def __init__(self, sock_path, policy, quota_of=None, config_dir="", labels=None,
                  open_read_only=None, chat_tools=("claude", "codex"), bridge_script=None, delegations=None):
         self.path = sock_path
-        self.find_tool = find_tool or (lambda tool: None)
+        self.policy = policy
         self.quota_of = quota_of or (lambda tool: [])
         self.config_dir = config_dir
         self.labels = labels or {}
@@ -233,7 +232,7 @@ class Peers:
     def offer(self, caller_tool, folder, terminal="", child=False):
         """Offers `ask_ai` to a conversation of caller_tool working in folder, and to one the phone runs (`terminal`)
         that is no task itself (`child`) the task tools. None when there is nothing to offer."""
-        tasks = self.delegations is not None and bool(terminal) and not child and bool(self.available_tools())
+        tasks = self.delegations is not None and bool(terminal) and not child
         if self.disposed or not folder or not (self.available_peers(caller_tool) or tasks):
             return None
         token = secrets.token_hex(16)
@@ -313,7 +312,7 @@ class Peers:
             self._delete_quietly(self.path)
 
     def available_tools(self):
-        return [tool for tool in self.chat_tools if self.find_tool(tool)]
+        return [tool for tool in self.chat_tools if self.policy.allows(tool, True)]
 
     def available_peers(self, caller_tool):
         return [tool for tool in self.available_tools() if tool != caller_tool]
@@ -324,7 +323,7 @@ class Peers:
         return self.available_tools() if listed is None else listed
 
     def can_delegate(self, seat):
-        return self.delegations is not None and bool(seat.get("terminal")) and not seat.get("child") and bool(self.available_tools())
+        return self.delegations is not None and bool(seat.get("terminal")) and not seat.get("child") and bool(self.crew_of(seat))
 
     def tool_lines(self, tools):
         """One line per tool for the lists the AI reads: its name, what it is good at, and how much is left."""
@@ -436,7 +435,7 @@ class Peers:
             name = {"five_hour": "5 小时窗口", "seven_day": "本周"}.get(one["name"], one["name"])
             said.append(name + "已用 " + str(round(one["used"])) + "%" +
                         ("（" + _when(one["resets"]) + " 重置）" if one.get("resets", 0) > 0 else ""))
-        exhausted = any(round(one["used"]) >= 100 for one in windows)
+        exhausted = tool_policy.exhausted(tool_policy.usage(windows))
         tag = "，已用尽（不可派工）" if exhausted else ("，紧张" if any(round(one["used"]) >= 80 for one in windows) else "")
         return "额度：" + "，".join(said) + tag
 
@@ -451,9 +450,10 @@ class Peers:
             return self._fail("不支持请教工具：" + peer_tool)
         if peer_tool == seat["caller_tool"]:
             return self._fail("不能请教自己，请选择另一位 AI")
-        launcher = self.find_tool(peer_tool)
-        if not launcher:
-            return self._fail("电脑上没有安装 " + peers_label(peer_tool, self.labels))
+        try:
+            launcher = self.policy.require(peer_tool, True)
+        except ValueError as refused:
+            return self._fail(str(refused))
         if self.open_read_only is None:
             return self._fail("当前环境不支持只读请教")
 

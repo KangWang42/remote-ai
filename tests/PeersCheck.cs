@@ -59,20 +59,20 @@ public static class PeersCheck {
         string root = args[0], claudeCmd = args[1], codexCmd = args[2], agyCmd = args[3], workDir = args[4];
         string selfExe = System.Reflection.Assembly.GetEntryAssembly().Location;
         var launchers = new Dictionary<string, string> { { "claude", claudeCmd }, { "codex", codexCmd }, { "agy", agyCmd } };
-        var quotas = new Quotas(root);
+        var quotas = new Quotas(root, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake"));
         quotas.Note("codex", new List<Quotas.Window> { new Quotas.Window { Name = "five_hour", Used = 15, Resets = 0 } });
         quotas.Note("agy", new List<Quotas.Window> { new Quotas.Window { Name = "five_hour", Used = 92, Resets = 0 } });
 
         string pipe = Peers.PipeName(root);
         string mcpDir = Path.Combine(root, "mcp");
-        var models = new Models(t => null, null);
+        var models = new Models(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => null), null);
         models.RecordLive("codex", new[] {
             new Models.Choice { Id = "gpt-6.1-sol", IsDefault = true, Label = "GPT-6.1 Sol", DefaultEffort = "medium", Efforts = new[] { "medium" } },
             new Models.Choice { Id = "gpt-6.2-astra", Label = "GPT-6.2 Astra", Efforts = new[] { "high", "low" } }
         });
         string driverLog = Path.Combine(root, "codex.jsonl");
         Environment.SetEnvironmentVariable("STANDIN_CODEX_LOG", driverLog);
-        using (var peers = new Peers(pipe, t => launchers.ContainsKey(t) ? launchers[t] : null, quotas, mcpDir, selfExe, 20, models: models)) {
+        using (var peers = new Peers(pipe, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => launchers.ContainsKey(t) ? launchers[t] : null), quotas, mcpDir, selfExe, 20, models: models)) {
             // 1. Offer a seat for Claude Code, verify temp MCP config file and bridge handshake
             var seat = peers.Offer("claude", workDir);
             Require(seat != null, "seat offered");
@@ -198,7 +198,7 @@ public static class PeersCheck {
             }
         };
         // Single-tool host (only claude installed): ask_ai omitted, start_collaboration still offered!
-        using (var singlePeers = new Peers(pipe2, t => t == "claude" ? claudeCmd : null, quotas, mcpDir, selfExe, 20, hooks)) {
+        using (var singlePeers = new Peers(pipe2, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => t == "claude" ? claudeCmd : null), quotas, mcpDir, selfExe, 20, hooks)) {
             var seat2 = singlePeers.Offer("claude", workDir, "term-1", "demo-proj");
             Require(seat2 != null, "single-tool promotable chat still receives MCP server");
             var bInfo = new ProcessStartInfo(seat2.Command, String.Join(" ", seat2.Args.Select(a => "\"" + a + "\""))) {
@@ -249,7 +249,7 @@ public static class PeersCheck {
         }
 
         canPromote = true;
-        using (var panelPeers = new Peers(Peers.PipeName(root + "-panel"), t => launchers.ContainsKey(t) ? launchers[t] : null, quotas, mcpDir, selfExe, 20, hooks))
+        using (var panelPeers = new Peers(Peers.PipeName(root + "-panel"), new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => launchers.ContainsKey(t) ? launchers[t] : null), quotas, mcpDir, selfExe, 20, hooks))
         using (var seat = panelPeers.Offer("claude", workDir, "term-1", "demo-proj"))
         using (var bridge = Process.Start(new ProcessStartInfo(seat.Command, String.Join(" ", seat.Args.Select(a => "\"" + a + "\""))) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -270,12 +270,12 @@ public static class PeersCheck {
         //     phone runs, not to one that is a task itself; a call over the pipe reaches Delegations and is said in words.
         string pipe3 = Peers.PipeName(root + "-tasks");
         var begun = new List<Delegations.Opening>();
-        var delegations = new Delegations(new Delegations.Hands {
+        var delegations = new Delegations(new Delegations.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
             Models = models,
             Begin = one => { begun.Add(one); return new Delegations.Began { Terminal = "child-" + begun.Count }; },
             StateOf = t => t == "term-9" ? "busy" : t.StartsWith("child-") ? "busy" : "",
             Say = (t, w) => { }, Stop = t => { }, Close = t => { }, Answer = (t, a, d) => false, Card = (t, c) => { } });
-        using (var taskPeers = new Peers(pipe3, t => launchers.ContainsKey(t) ? launchers[t] : null, quotas, mcpDir, selfExe, 20, null, delegations, models)) {
+        using (var taskPeers = new Peers(pipe3, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => launchers.ContainsKey(t) ? launchers[t] : null), quotas, mcpDir, selfExe, 20, null, delegations, models)) {
             var giver = taskPeers.Offer("claude", workDir, "term-9", "demo-proj");
             var child = taskPeers.Offer("codex", workDir, "child-x", "demo-proj", true);
             Func<Chat.McpServer, Process> bridgeOf = s => Process.Start(new ProcessStartInfo(s.Command, String.Join(" ", s.Args.Select(a => "\"" + a + "\""))) {

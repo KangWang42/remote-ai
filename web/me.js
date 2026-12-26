@@ -358,7 +358,7 @@
       if (q.billing?.type === 'api') lines.push(line('Codex · API 余额',
         q.billing.balance && q.billing.unit ? q.billing.balance + ' ' + q.billing.unit : '暂未读到余额'));
       if (q.billing?.type === 'credits') lines.push(line('Codex · 额外额度', q.billing.unlimited ? '不限量' : q.billing.balance + ' 点'));
-      if (q.why && !q.windows.length) lines.push(line(TOOLS[q.tool] || q.tool, q.why));
+      if (q.why && !q.windows.length) lines.push(line(TOOLS[q.tool] || q.tool, '额度未知'));
       const main = q.windows.filter(w => !w.group), extra = main.length ? q.windows.filter(w => w.group) : [];
       (main.length ? main : q.windows).forEach(w => lines.push(quotaRow((w.group || TOOLS[q.tool] || q.tool) + ' · ' + windowName(w.name), w, rowIdx++, q.at)));
       if (extra.length) {
@@ -410,14 +410,37 @@
     deviceRows.push(row('computer', 't-accent', '电脑设置', '连接线路、远程访问与工具', page.usable() ? '在线' : '离线', () => { location.href = 'computer/'; }, page.usable() ? 'on' : ''));
     const dataRows = [row('chart', 't-agy', '工作统计', '每日趋势、工具占比与 Token 吞吐', expanded ? '收起' : '查看', () => { expanded = !expanded; draw(); })];
     if (native && native.update) dataRows.push(row('update', 't-muted', '检查更新', 'Remote AI 手机端', native.version ? 'v' + native.version() : '', () => native.update()));
-    return el('div', { className: 'settings-grid' }, group('偏好与设备', ...deviceRows), group('数据与版本', ...dataRows));
+    const policy = window.RemoteToolPolicy;
+    const rows = Object.entries(page.data.device.tool_policy || {}).filter(([tool]) => TOOLS[tool]).map(([tool, item]) => {
+      const label = TOOLS[tool] + ' · ' + policy.states[item.state];
+      const choices = seg(TOOLS[tool] + '使用方式', Object.entries(policy.modes), item.mode, async value => {
+        if (item.mode === value) return;
+        if (!page.usable()) return page.toast('请先连接电脑');
+        const buttons = choices.querySelectorAll('button');
+        buttons.forEach(b => { b.disabled = true; });
+        try {
+          const result = await api('api/computer', { id: newId(), action: 'settings_change', name: 'tool_' + tool, value });
+          if (result.tool_policy?.[tool]?.mode !== value) return page.toast('设置未保存，请更新电脑端和中转');
+          item.mode = value;
+          draw();
+          page.refresh().catch(() => {});
+        } catch {
+          page.toast('设置未保存，请检查连接并更新电脑端和中转');
+        } finally {
+          buttons.forEach(b => { b.disabled = false; });
+        }
+      });
+      return el('div', { className: 'setting-row policy-row' }, el('b', { textContent: label }), choices);
+    });
+    return el('div', { className: 'settings-grid' }, group('偏好与设备', ...deviceRows),
+      rows.length ? group('AI 工具使用方式', ...rows) : '', group('数据与版本', ...dataRows));
   }
   function draw() {
     const data = page.data, supported = page.has('work'), online = page.usable(), have = ensureCached(span);
     // asked anew when the tab is opened, and once a minute while it stays open; cached stats stay visible while refreshing
     const old = have ? (have.cached ? Infinity : Date.now() - have.at) : Infinity;
     if (expanded && supported && online && !asking && (old > 60000 || (wanted && old > 15000)) && Date.now() - tried > 8000) { load(span); return; }
-    const signature = JSON.stringify([expanded, Object.keys(expandedPools).filter(k => expandedPools[k]).sort(), span, metric, picked, pickedHour, have && have.at, have && have.cached, asking, failed, supported, online, data.device.version, data.device.newer, data.device.tools, data.device.quotas, Math.floor(Date.now() / 60000)]);
+    const signature = JSON.stringify([expanded, Object.keys(expandedPools).filter(k => expandedPools[k]).sort(), span, metric, picked, pickedHour, have && have.at, have && have.cached, asking, failed, supported, online, data.device.version, data.device.newer, data.device.tools, data.device.tool_policy, data.device.quotas, Math.floor(Date.now() / 60000)]);
     if (signature === drawn) return;
     drawn = signature;
     const parts = [quotas(), el('p', { className: 'settings-intro', textContent: '设备连接与个人偏好' }), settings()];

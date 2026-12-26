@@ -15,7 +15,7 @@ public static class TeamsCheck {
     static string changes = "";
     static int made;
     static Teams.Hands Hands() {
-        return new Teams.Hands {
+        return new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
             // what a member is begun as: "<tool>[:read][@folder][#model][~effort]"
             Begin = one => { string t = "t" + (++made); tools[t] = one.Tool + (one.Read ? ":read" : "") + (one.Folder.Length > 0 ? "@" + one.Folder : "") + (one.Model.Length > 0 ? "#" + one.Model : "") + (one.Effort.Length > 0 ? "~" + one.Effort : ""); told.Add(new[] { t, one.Tool, one.Words }); return t; },
             Say = (terminal, words) => { if (terminal == "gone") throw new InvalidOperationException("这个成员的对话已经结束"); told.Add(new[] { terminal, "", words }); },
@@ -38,7 +38,7 @@ public static class TeamsCheck {
         Require(clean.Length == 2 && clean[0].Label == "GPT-5" && clean[0].IsDefault && clean[0].Efforts.SequenceEqual(new[] { "low", "high", "ultra" }) && clean[0].DefaultEffort == "" && clean[1].Label == "o3" && !clean[1].IsDefault && clean[1].DefaultEffort == "high", "each once, safe names and efforts only, named by its id where it has no name");
 
         int asked = 0;
-        var listing = new Models(tool => (tool == "codex" || tool == "claude") ? "C:\\" + tool + ".exe" : null, (tool, launcher, ms) => {
+        var listing = new Models(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, tool => (tool == "codex" || tool == "claude") ? "C:\\" + tool + ".exe" : null), (tool, launcher, ms) => {
             asked++;
             return tool == "codex" ? new[] { new Models.Choice { Id = "gpt-5.1-codex", Label = "GPT-5.1 Codex", Efforts = new[] { "low", "medium", "high" }, DefaultEffort = "medium", IsDefault = true }, new Models.Choice { Id = "x y" } } : null;
         });
@@ -55,7 +55,7 @@ public static class TeamsCheck {
         string codexModel = "gpt-6.2-sol";
         int stampedAsked = 0;
         var stamped = new Models(
-            tool => tool == "codex" ? "C:\\codex.exe" : null,
+            new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, tool => tool == "codex" ? "C:\\codex.exe" : null),
             (tool, launcher, ms) => {
                 stampedAsked++;
                 return new[] { new Models.Choice { Id = codexModel, Label = codexModel, IsDefault = true } };
@@ -153,7 +153,7 @@ public static class TeamsCheck {
         try { teams.Swap(chosen, "writer", "codex", "", "a;b"); } catch (ArgumentException) { badSwap = true; }
         Require(badSwap, "a swap with an unsafe name is refused");
         // a member whose conversation is gone is begun anew with its model, also after a restart
-        var again = new Teams(Path.Combine(Path.GetDirectoryName(file), "choosing.dat"), new Teams.Hands { Begin = Hands().Begin, Say = (terminal, words) => { throw new InvalidOperationException("gone"); }, Stop = t => { }, Changes = d => "" });
+        var again = new Teams(Path.Combine(Path.GetDirectoryName(file), "choosing.dat"), new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) { Begin = Hands().Begin, Say = (terminal, words) => { throw new InvalidOperationException("gone"); }, Stop = t => { }, Changes = d => "" });
         Require(again.All().Single(t => t.Id == chosen).Models["agy"] == "gemini-3-pro", "kept");
         again.Say(chosen, "顺便看看金额格式", "reviewer");
         Require(tools[again.All().Single(t => t.Id == chosen).Members["reviewer"]] == "agy:read#gemini-3-pro", "begun anew with its model");
@@ -222,7 +222,7 @@ public static class TeamsCheck {
         var attachments = Attachments.Read(folder, new object[] { relative });
         string line = "\u9644\u56fe\uff1a" + Path.GetFullPath(absolute);
         var deliveredImages = new Dictionary<string, string[]>();
-        var hands = new Teams.Hands {
+        var hands = new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
             Begin = one => {
                 string terminal = "attach-" + (++made);
                 tools[terminal] = one.Tool;
@@ -263,7 +263,7 @@ public static class TeamsCheck {
     static void Promoting(string folder) {
         var dead = new HashSet<string>();
         var openedSessions = new List<string>();
-        var hands = new Teams.Hands {
+        var hands = new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
             Begin = one => {
                 if (one.Session == "unresumable-session-id") throw new InvalidOperationException("resume failed");
                 string t = "pro-" + (++made);
@@ -459,7 +459,7 @@ public static class TeamsCheck {
             Require(restarted.Members["writer"].Length > 0, "its member is known");
             int had = made;
             // (the member's terminal of before no longer answers)
-            var gone = new Teams(file, new Teams.Hands { Begin = Hands().Begin, Say = (terminal, words) => { throw new InvalidOperationException("这个成员的对话已经结束"); }, Stop = t => { }, Changes = d => "" });
+            var gone = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) { Begin = Hands().Begin, Say = (terminal, words) => { throw new InvalidOperationException("这个成员的对话已经结束"); }, Stop = t => { }, Changes = d => "" });
             gone.Resume(open);
             Require(made == had + 1 && gone.All().Single(t => t.Id == open).State == "running" && gone.All().Single(t => t.Id == open).Members["writer"] == "t" + made, "a member whose conversation is gone is begun anew");
 
@@ -468,7 +468,7 @@ public static class TeamsCheck {
             teams.Start(new Dictionary<string, object> { { "id", revLost }, { "mode", "review" }, { "dir", "web-shop" }, { "goal", "修缓存" }, { "tools", new object[] { "claude", "codex" } }, { "rounds", 2 } });
             teams.Turned(Team(teams, revLost).Members["writer"], "done", "修好了缓存");
             changes = "文件：\n M cache.js\n\n+ ttl()";
-            var revAgain = new Teams(file, new Teams.Hands { Begin = Hands().Begin, Say = (terminal, words) => { throw new InvalidOperationException("这个成员的对话已经结束"); }, Stop = t => { }, Changes = d => changes });
+            var revAgain = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) { Begin = Hands().Begin, Say = (terminal, words) => { throw new InvalidOperationException("这个成员的对话已经结束"); }, Stop = t => { }, Changes = d => changes });
             revAgain.Resume(revLost);
             string revTerminal = revAgain.All().Single(t => t.Id == revLost).Members["reviewer"];
             Require(tools[revTerminal] == "codex:read" && Last(revTerminal).Contains("REVIEW: PASS") && Last(revTerminal).Contains("+ ttl()"), "a restarted reviewer keeps read-only mode, diff and format");
@@ -477,7 +477,7 @@ public static class TeamsCheck {
             Require(Teams.IsQuotaError("You've hit your limit · resets 5pm") && Teams.IsQuotaError("HTTP 429 rate_limit_exceeded") && !Teams.IsQuotaError("syntax error on line 3"), "quota error detection");
 
             // ---- a writer whose account runs out gives way to another AI; the owner may swap one too
-            var failHands = new Teams.Hands {
+            var failHands = new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
                 Begin = Hands().Begin, Say = Hands().Say, Stop = Hands().Stop, Changes = d => changes,
                 Available = () => new[] { "claude", "codex", "agy" }
             };
@@ -553,7 +553,7 @@ public static class TeamsCheck {
             var wtDirs = new Dictionary<string, string>();
             var appliedTo = new List<string>();
             var cleaned = new List<string>();
-            var cmpHands = new Teams.Hands {
+            var cmpHands = new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
                 Begin = Hands().Begin,
                 Say = Hands().Say, Stop = Hands().Stop, Changes = d => "",
                 MakeWorktree = (dir, tid, tool) => { string p = "/wt/" + tid + "/" + tool; wtDirs[tid + ":" + tool] = p; return new Worktrees.Created { Path = p, BaseCommit = "abc1234" }; },

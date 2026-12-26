@@ -3,7 +3,7 @@ import * as act from '../runtime/actions';
 import { terminalEmbedUrl } from '../runtime/api';
 import { canSteer, chatOutbox, usePending } from '../runtime/chatOutbox';
 import { buildConversationOutline } from '../runtime/composerHelpers';
-import { isQuotaErrorText, pickHealthyPeerTool, summarizeToolQuota } from '../runtime/quota';
+import { isQuotaErrorText, pickHealthyPeerTool, remainingLabel, summarizeToolQuota } from '../runtime/quota';
 import { normalizeMs } from '../runtime/time';
 import { canAutoTakeOver, canReopen, canRestart, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
@@ -799,7 +799,7 @@ export function ThreadView(p: Props) {
                 <span>
                   {quotaHit.summary?.resetText ? ` · ${quotaHit.summary.resetText}` : ''}
                   {quotaHit.peer
-                    ? ` · 可无缝换用 ${quotaHit.peer.label}${quotaHit.peer.remaining !== null ? `（剩余 ${Math.round(quotaHit.peer.remaining)}%）` : ''}继续`
+                    ? ` · 可无缝换用 ${quotaHit.peer.label}${quotaHit.peer.remaining !== null ? `（剩余${remainingLabel(quotaHit.peer.remaining)}）` : ''}继续`
                     : ''}
                 </span>
               </span>

@@ -42,13 +42,14 @@ public static class Crew {
     public static Seat Pick(string kind, string giver, IEnumerable<Seat> seats, Func<string, double> used, Func<string, int> busy) {
         Kind known;
         if (!Known.TryGetValue(kind ?? "", out known)) known = Known["build"];
-        Seat best = null; double least = Double.MaxValue;
+        Seat best = null; double least = Double.MaxValue; int tier = 2;
         foreach (var seat in seats) {
             double spent = used(seat.Tool);
-            if (spent >= 99.5) continue;
+            int rank = ToolPolicy.Rank(spent);
+            if (rank == 2 || rank > tier) continue;
             int at = Array.IndexOf(known.Order, seat.Tool);
             double cost = (at < 0 ? known.Order.Length : at) + (spent >= 80 ? 2.5 : 0) + busy(seat.Tool) * 0.6 + (known.Other && seat.Tool == giver ? 1.5 : 0);
-            if (cost < least) { least = cost; best = seat; }
+            if (rank < tier || cost < least) { tier = rank; least = cost; best = seat; }
         }
         return best;
     }

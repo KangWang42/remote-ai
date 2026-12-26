@@ -1,3 +1,5 @@
+import '../../../web/ui/tool-policy.js';
+
 export interface RouteEntry {
   kind: 'lan' | 'tailscale' | 'tunnel' | 'own' | 'public' | string;
   url: string;
@@ -91,7 +93,24 @@ export interface ChainEntry {
   last?: { at: number; ok: boolean; note?: string } | null;
 }
 
+export type ToolMode = 'auto' | 'manual' | 'off';
+export type ToolState = 'missing' | 'signed_out' | 'ready';
+export type ToolPolicy = Record<string, { mode: ToolMode; state: ToolState }>;
+
+declare global {
+  var RemoteToolPolicy: {
+    modes: Record<ToolMode, string>;
+    states: Record<ToolState, string>;
+    visible(device: DeviceInfo | null, tool: string): boolean;
+    automatic(device: DeviceInfo | null, tool: string): boolean;
+    summary(device: DeviceInfo | null, tool: string): string;
+    selected(device: DeviceInfo | null, tool: string): string;
+  };
+}
+export const toolPolicy = globalThis.RemoteToolPolicy;
+
 export interface DeviceInfo {
+  tool_policy?: ToolPolicy;
   online: boolean;
   enabled: boolean;
   version?: string;

@@ -20,6 +20,7 @@ import threading
 import time
 
 import delegations as delegations_mod
+import tool_policy
 from worktrees import changes_in  # noqa: F401 (re-exported for callers/tests)
 
 MOST = 10               # teams kept at all (ended ones are dropped oldest first)
@@ -29,8 +30,7 @@ MAX_PAST_SESSIONS = 60
 CHAIN_QUIET_DEFAULT = 45.0
 
 MODES = ("review", "lead", "compare")
-TOOL_LABELS = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "qoder": "Qoder",
-               "cline": "Cline", "pi": "Pi", "agy": "Antigravity CLI", "shell": "终端"}
+TOOL_LABELS = dict(tool_policy.LABELS, shell="终端", agy="Antigravity CLI")
 # (The user's word: working together is there to use each AI's strengths, not to add steps.)
 LEADER_GUIDE = ("\n\n"
                 "- 先弄清用户要拿到什么、用什么证明做好了。只调查到能分工为止，细节留给做的人。\n"
@@ -130,11 +130,11 @@ class Hands:
     def __init__(self, begin=None, begin_in=None, say=None, say_with_attachments=None,
                  stop=None, close=None, changes=None, limits=None, available=None,
                  make_worktree=None, worktree_diff=None, worktree_stat=None,
-                 apply_worktree=None, clean_worktrees=None, tasks=None, leads=None):
+                 apply_worktree=None, clean_worktrees=None, tasks=None, leads=None, *, policy):
         self.begin, self.begin_in = begin, begin_in
         self.say, self.say_with_attachments = say, say_with_attachments
         self.stop, self.close = stop, close
-        self.changes, self.limits, self.available = changes, limits, available
+        self.changes, self.limits, self.available, self.policy = changes, limits, available, policy
         self.make_worktree, self.worktree_diff, self.worktree_stat = make_worktree, worktree_diff, worktree_stat
         self.apply_worktree, self.clean_worktrees = apply_worktree, clean_worktrees
         # the tasks a leader gives out (delegations.py), and the tools whose conversations are offered them
@@ -445,6 +445,7 @@ class Teams:
         if not isinstance(rows, list) or not rows or len(rows) > len(ROSTER_ROLES):
             raise OpError("领队和成员人数需要在 1 至 4 位之间")
         available = self.hands.available() if callable(getattr(self.hands, "available", None)) else []
+        available = [tool for tool in available if self.hands.policy.allows(tool)]
         seen, members = set(), []
         for index, row in enumerate(rows):
             if not isinstance(row, dict):
@@ -498,6 +499,8 @@ class Teams:
             if any(not effort_ok(one["effort"]) for one in roster):
                 raise OpError("思考深度选择无效")
             tools = [one["tool"] for one in roster]
+        for tool in tools:
+            self.hands.policy.require(tool)
         models = dict(given.get("models")) if isinstance(given.get("models"), dict) else {}
         efforts = dict(given.get("efforts")) if isinstance(given.get("efforts"), dict) else {}
         if roster:
@@ -1344,7 +1347,9 @@ class Teams:
             if team is None:
                 return None
             named = [] if team.auto_roster else list(dict.fromkeys(team.tools[1:]))
-        return named or ((self.hands.available() or []) if self.hands.available else [])
+        if team.auto_roster:
+            return [tool for tool in self.hands.available() if self.hands.policy.allows(tool, True)]
+        return [tool for tool in named if self.hands.policy.allows(tool)]
 
     def led_by(self, terminal):
         return next((one for one in self.items if terminal and one.mode == "lead" and terminal in (one.lead, one.members.get("leader"))), None)
@@ -1451,7 +1456,8 @@ class Teams:
         """The leader's first words: the goal, whom it may give work to, and how the work goes. How the tools are used
         is said by the tools themselves (peers.py), once."""
         members = "成员由你按需要派，不写 tool 时电脑端按工作类型和剩余额度选 AI。" if team.auto_roster else \
-            "用户指定的成员：" + "、".join(self.label(tool) for tool in dict.fromkeys(team.tools[1:])) + "。只派给他们。"
+            "用户指定的成员：" + "、".join(self.label(tool) for tool in dict.fromkeys(team.tools[1:])
+                                      if self.hands.policy.allows(tool)) + "。只派给他们。"
         return "【协作任务 · 领队】目标：" + team.goal + ("\n\n## 前期已确认背景\n" + cut(team.context, 4000) if team.context else "") + self.extra_rules(team) + \
             "\n\n你带几位 AI 完成这件事，用 delegate_task 派工。" + members + LEADER_GUIDE + \
             ("\n\n用户希望先讨论再动手：先用只读子任务请成员各自给出方案要点，由你定下做法后再派实现。" if team.discuss else "")
@@ -1513,18 +1519,16 @@ class Teams:
                 pass
         usable = []
         for index, tool in enumerate(one for one in candidates if among is None or one in among):
-            if tool in failed:
+            if tool in failed or not self.hands.policy.allows(tool, True):
                 continue
-            windows = self.safe_limits(tool)
-            if self.is_exhausted(windows):
-                continue
-            score = max((one["used"] for one in windows), default=50.0) if windows else 50.0
-            usable.append((score, index, tool))
+            score = tool_policy.usage(self.safe_limits(tool))
+            if not tool_policy.exhausted(score):
+                usable.append((float("inf") if score is None else score, index, tool))
         return min(usable)[2] if usable else None
 
     @staticmethod
     def is_exhausted(windows):
-        return bool(windows) and any(round(one["used"]) >= 100 for one in windows)
+        return tool_policy.exhausted(tool_policy.usage(windows))
 
     def safe_changes(self, team):
         if self.hands.changes is None:

@@ -32,7 +32,15 @@ const choose = (quotas, tools = ['claude', 'agy', 'codex']) => pickHealthyPeerTo
   tools, features: ['chat', 'chat-agy'], quotas,
 }, now)?.tool;
 for (const used of [30, 60, 85]) assert.equal(choose([entry(limit(used))]), 'codex');
-assert.equal(choose([entry(limit(100))]), 'agy');
+for (const used of [99.5, 99.6, 100]) assert.equal(choose([entry(limit(used))]), 'agy');
+assert.equal(choose([entry(limit(99.4))]), 'codex');
+for (const [mode, state, expected] of [['auto', 'ready', 'codex'], ['auto', 'signed_out'], ['manual', 'ready'], ['off', 'ready']]) {
+  const candidate = pickHealthyPeerTool('claude', {
+    tools: ['claude', 'codex'], features: ['chat'], tool_policy: { codex: { mode, state } },
+    quotas: [{ ...entry(), why: '登录 Codex 后可查看限额或计费信息' }],
+  }, now);
+  assert.equal(candidate?.tool, expected);
+}
 assert.equal(choose([{ ...entry(), billing: { type: 'api', balance: 12 } }]), 'codex');
 assert.equal(choose([{ ...entry(), billing: { type: 'api', balance: 0 } }], ['codex']), undefined);
 assert.equal(choose([{ ...entry(), why: '暂时无法读取账号限额' }], ['codex']), 'codex');

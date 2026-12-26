@@ -1,6 +1,6 @@
 import { formatRelativeTime, normalizeMs } from './time';
 import { isChatTool } from './threads';
-import { toolLabel, type DeviceInfo, type QuotaBilling, type QuotaEntry, type QuotaWindow } from './types';
+import { toolPolicy, toolLabel, type DeviceInfo, type QuotaBilling, type QuotaEntry, type QuotaWindow } from './types';
 
 export type QuotaLevel = 'ok' | 'warn' | 'critical' | 'exhausted';
 
@@ -121,7 +121,7 @@ export function summarizeToolQuota(entry: QuotaEntry, nowMs = Date.now()): ToolQ
   });
   const awaitingReset = windows.length > 0 && !pool.length;
   const billingText = formatQuotaBilling(entry.billing);
-  const why = awaitingReset ? '等待额度更新' : (entry.why || '').trim();
+  const why = awaitingReset ? '等待额度更新' : entry.why ? '额度未知' : '';
   if (pool.length === 0) {
     if (!billingText && !why) return null;
     return {
@@ -183,7 +183,7 @@ export function pickHealthyPeerTool(
   if (!device) return null;
   const features = device.features || [];
   const candidates = (device.tools || []).filter(
-    (t) => t !== 'shell' && t !== currentTool && isChatTool(t, features),
+    (t) => t !== 'shell' && t !== currentTool && toolPolicy.automatic(device, t) && isChatTool(t, features),
   );
   if (candidates.length === 0) return null;
   const byTool = new Map(device.quotas?.map((entry) => [entry.tool, entry]));
@@ -191,13 +191,13 @@ export function pickHealthyPeerTool(
   let best: { tool: string; label: string; remaining: number | null; billingText?: string; score: number } | null = null;
   for (const tool of candidates) {
     const entry = byTool.get(tool);
-    if (/登录|未安装|不可用|已停用|已禁用|已用完|已耗尽|not (?:logged in|installed)|unavailable|disabled/i.test(entry?.why || '')) continue;
+    if (!device.tool_policy?.[tool] && /登录|未安装|不可用|已停用|已禁用|已用完|已耗尽|not (?:logged in|installed)|unavailable|disabled/i.test(entry?.why || '')) continue;
     const q = entry && summarizeToolQuota(entry, nowMs);
     const billing = entry?.billing;
     const balance = String(billing?.balance ?? '').trim();
     if (!q?.hasWindows && !billing?.unlimited && balance && Number(balance) <= 0) continue;
     const rem = q && q.hasWindows ? q.remaining : null;
-    if (rem !== null && rem < 15) continue;
+    if (rem !== null && rem <= 0.5) continue;
     // A billing mode alone says nothing about the available balance.
     const score = rem ?? (billing?.unlimited || Number(balance) > 0 ? 1 : 0);
     if (!best || score > best.score) {

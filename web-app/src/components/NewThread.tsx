@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { fetchTeamModels, opId, workAction } from '../runtime/api';
 import { isChatTool, teamToolsFor } from '../runtime/threads';
-import { TOOL_CATALOG, toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type ToolModelOption } from '../runtime/types';
+import { TOOL_CATALOG, toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type ToolModelOption } from '../runtime/types';
 import { SelectPopover } from './SelectPopover';
 
 type Mode = 'full' | 'edit' | 'read';
@@ -48,7 +48,7 @@ const ADD = '\u0000add';
 export function NewThread({ draft, onBack, device, dir: initialDir, initialTogether = false, onAddProject, onStarted, onTeamStarted }: Props) {
   const features = device?.features || [];
   const workspaces = device?.workspaces || [];
-  const tools = (device?.tools || []).filter((t) => t !== 'shell');
+  const tools = (device?.tools || []).filter((t) => t !== 'shell' && toolPolicy.visible(device, t));
   const chatTools = tools.filter((t) => isChatTool(t, features));
   const teamTools = teamToolsFor(device);
   const params = features.includes('chat-params');
@@ -82,31 +82,26 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const [selectedReviewers, setReviewers] = useState(saved?.reviewers);
   const [rounds, setRounds] = useState(saved?.rounds || 3);
   const [selectedRacers, setRacers] = useState(saved?.racers);
-  const leader = teamTools.includes(selectedLeader) ? selectedLeader : teamTools[0] || '';
-  const writer = teamTools.includes(selectedWriter) ? selectedWriter : teamTools[0] || '';
-  const reviewer = teamTools.includes(selectedReviewer) ? selectedReviewer : teamTools[1] || '';
+  const automatic = teamTools.filter((t) => toolPolicy.automatic(device, t));
+  const leader = teamTools.includes(selectedLeader) ? selectedLeader : automatic[0] || '';
+  const writer = teamTools.includes(selectedWriter) ? selectedWriter : automatic[0] || '';
+  const reviewer = teamTools.includes(selectedReviewer) ? selectedReviewer : automatic[1] || '';
   const available = (t: string) => teamTools.includes(t);
-  const members = selectedMembers?.filter(available) ?? teamTools.filter((t) => t !== leader).slice(0, 1);
-  const reviewers = selectedReviewers?.filter(available) ?? [...teamTools.slice(1), ...teamTools.slice(0, 1)].slice(0, 2);
-  const racers = selectedRacers?.filter(available) ?? teamTools.slice(0, 2);
+  const members = selectedMembers?.filter(available) ?? automatic.filter((t) => t !== leader).slice(0, 1);
+  const reviewers = selectedReviewers?.filter(available) ?? [...automatic.slice(1), ...automatic.slice(0, 1)].slice(0, 2);
+  const racers = selectedRacers?.filter(available) ?? automatic.slice(0, 2);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const box = useRef<HTMLTextAreaElement | null>(null);
   const lastLoadedAt = useRef(0);
-  const loadingModels = useRef(false);
-
-  const refreshModels = (force = false) => {
-    if (!params || loadingModels.current) return;
-    loadingModels.current = true;
-    fetchTeamModels(force)
+  const refreshModels = (force = false, target = '') => {
+    if (!params && !features.includes('teams-models')) return;
+    fetchTeamModels(force, target)
       .then((next) => {
         lastLoadedAt.current = Date.now();
-        setCatalog(next);
+        setCatalog((old) => ({ ...old, ...next }));
       })
-      .catch(() => {})
-      .finally(() => {
-        loadingModels.current = false;
-      });
+      .catch(() => { if (target) setProblem('未读到模型，请检查连接并更新电脑端和中转'); });
   };
 
   useEffect(() => {
@@ -131,6 +126,8 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
     return () => window.removeEventListener('focus', onFocus);
   }, [params]);
   const chooseTool = (next: string) => {
+    const target = toolPolicy.selected(device, next);
+    if (target) refreshModels(false, target);
     if (next === tool) return;
     setTool(next);
     setModel('');
@@ -183,6 +180,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
         if (!goal) throw new Error('写下要几个 AI 一起完成什么');
         const chosen =
           teamMode === 'panel' ? [writer, ...reviewers] : teamMode === 'review' ? [writer, reviewer] : teamMode === 'lead' ? [leader, ...members.filter((m) => m !== leader)] : racers;
+        if (chosen.some((t) => !t)) throw new Error('请选择协作工具');
         if (teamMode === 'lead' && chosen.length < 2) throw new Error('至少选一个执行成员');
         if (teamMode === 'compare' && chosen.length < 2) throw new Error('比稿至少选 2 个 AI');
         if (teamMode === 'panel' && reviewers.length < 2) throw new Error('请选择 2 至 3 个审查工具');
@@ -223,7 +221,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   ];
   const toolOptions = tools.map((t) => ({
     value: t,
-    label: toolLabel(t),
+    label: [toolLabel(t), toolPolicy.summary(device, t)].filter(Boolean).join(' · '),
     sub: chatTools.includes(t) ? undefined : '在终端里运行',
     badge: toolMeta(t).mono,
     badgeStyle: toolBadgeStyle(t),
@@ -313,9 +311,10 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
             {teamMode === 'lead' && (
               <div class="team-row">
                 <span class="team-k">领队</span>
-                <ToolChips tools={teamTools} on={[leader]} pick={(t) => setLeader(t)} />
+                <ToolChips device={device} tools={teamTools} on={[leader]} pick={(t) => setLeader(t)} />
                 <span class="team-k">成员</span>
                 <ToolChips
+                  device={device}
                   tools={teamTools.filter((t) => t !== leader)}
                   on={members}
                   pick={(t) => toggleIn(members, t, setMembers, 3)}
@@ -326,9 +325,9 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
               <>
                 <div class="team-row">
                   <span class="team-k">主笔</span>
-                  <ToolChips tools={teamTools} on={[writer]} pick={setWriter} />
+                  <ToolChips device={device} tools={teamTools} on={[writer]} pick={setWriter} />
                   <span class="team-k">只读审查</span>
-                  <ToolChips tools={teamTools} on={reviewers} pick={(t) => toggleIn(reviewers, t, setReviewers, 3)} />
+                  <ToolChips device={device} tools={teamTools} on={reviewers} pick={(t) => toggleIn(reviewers, t, setReviewers, 3)} />
                   <span class="team-k">最多轮数</span>
                   <div class="seg">
                     {[1, 2, 3, 5, 10].map(n => <button key={n} type="button" class={rounds === n ? 'on' : ''} aria-pressed={rounds === n} onClick={() => setRounds(n)}>{n} 轮</button>)}
@@ -339,15 +338,15 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
             {teamMode === 'review' && (
               <div class="team-row">
                 <span class="team-k">写</span>
-                <ToolChips tools={teamTools} on={[writer]} pick={setWriter} />
+                <ToolChips device={device} tools={teamTools} on={[writer]} pick={setWriter} />
                 <span class="team-k">审</span>
-                <ToolChips tools={teamTools} on={[reviewer]} pick={setReviewer} />
+                <ToolChips device={device} tools={teamTools} on={[reviewer]} pick={setReviewer} />
               </div>
             )}
             {teamMode === 'compare' && (
               <div class="team-row">
                 <span class="team-k">参与</span>
-                <ToolChips tools={teamTools} on={racers} pick={(t) => toggleIn(racers, t, setRacers, 3)} />
+                <ToolChips device={device} tools={teamTools} on={racers} pick={(t) => toggleIn(racers, t, setRacers, 3)} />
               </div>
             )}
           </div>
@@ -408,9 +407,12 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
                     { value: '', label: defaultModel ? `默认模型 · ${defaultModel.label || defaultModel.id}` : '默认模型' },
                     ...models.map((m) => ({ value: m.id, label: m.label || m.id })),
                   ]}
-                  onOpen={() => refreshModels(true)}
+                  onOpen={() => refreshModels(false, toolPolicy.selected(device, tool))}
                   onChange={setModel}
                 />
+              )}
+              {params && asChat && features.includes('teams-models') && (
+                <button type="button" class="btn" onClick={() => refreshModels(true, toolPolicy.selected(device, tool))}>刷新模型</button>
               )}
               {params && efforts.length > 0 && (
                 <SelectPopover
@@ -457,7 +459,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   );
 }
 
-export function ToolChips({ tools, on, pick }: { tools: string[]; on: string[]; pick: (t: string) => void }) {
+export function ToolChips({ device, tools, on, pick }: { device: DeviceInfo | null; tools: string[]; on: string[]; pick: (t: string) => void }) {
   return (
     <span class="chips">
       {tools.map((t) => (
@@ -465,7 +467,7 @@ export function ToolChips({ tools, on, pick }: { tools: string[]; on: string[]; 
           <span class="tool-mark tiny" style={toolBadgeStyle(t)}>
             {TOOL_CATALOG[t]?.mono || t}
           </span>
-          {toolLabel(t)}
+          {[toolLabel(t), toolPolicy.summary(device, t)].filter(Boolean).join(' · ')}
         </button>
       ))}
     </span>

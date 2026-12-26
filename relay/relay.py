@@ -135,6 +135,14 @@ def _words(text, most=8000, allow_empty=False):
 QUOTA_TOOLS = ("claude", "codex", "agy", "gemini", "copilot", "cursor", "opencode")
 
 
+def _tool_policy(items):
+    if not isinstance(items, dict):
+        return {}
+    return {key: {"mode": value["mode"], "state": value["state"]} for key, value in items.items()
+            if key in SESSION_TOOLS and isinstance(value, dict) and value.get("mode") in ("auto", "manual", "off")
+            and value.get("state") in ("missing", "signed_out", "ready")}
+
+
 def _quotas(items):
     """How much of each tool's usage limits the computer's owner has used, as the computer read it from the tools
     (agent-windows/Quotas.cs): per tool, each window's share used (0..100) and when it starts anew; or why it is not
@@ -643,7 +651,7 @@ ALLOWED_FEATURES = frozenset(
         "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control",
         "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped",
         "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote",
-        "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks",
+        "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy",
     )
     + tuple(CHAT_FEATURES.values())
     + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS)
@@ -1549,6 +1557,11 @@ class Relay:
                 # folder that is no project runs there instead (`dir` is then empty): which folder is what the
                 # computer said of that conversation, never what the viewer says.
                 apart, where, called = folder == "", "", ""
+                policy = self._device.get("tool_policy", {}).get(tool, {}) if isinstance(tool, str) else {}
+                if policy.get("mode") == "off":
+                    raise RemoteError("该工具已停用，请先在设置中启用")
+                if policy.get("state") == "missing":
+                    raise RemoteError("该工具未安装，请先在电脑上安装")
                 if tool not in self._device["tools"] or not (apart or folder in self._device["workspaces"]):
                     raise RemoteError("电脑没有报告这个工具或目录")
                 previous = payload.get("previous", "")
@@ -2168,6 +2181,8 @@ class Relay:
             name, value = payload.get("name"), payload.get("value")
             if not isinstance(name, str) or not _word.fullmatch(name) or not (type(value) is bool or isinstance(value, str) and _word.fullmatch(value)):
                 raise RemoteError("设置无效")
+            if name.startswith("tool_") and (name[5:] not in SESSION_TOOLS or value not in ("auto", "manual", "off")):
+                raise RemoteError("请选择工具和使用方式")
             question.update(name=name, value=value)
         elif action == "line_switch":
             if not isinstance(payload.get("to"), str) or not _word.fullmatch(payload["to"]):
@@ -2183,7 +2198,9 @@ class Relay:
                 raise RemoteError("操作编号已被其它操作使用")
             if not self._view(now)["online"] or not self._device["enabled"]:
                 raise RemoteError("电脑未连接或远控已关闭，请等待电脑上线后重试")
-            if "settings" not in self._device.get("features", []):
+            features = self._device.get("features", [])
+            policy_request = action == "settings_read" or question.get("name", "").startswith("tool_")
+            if "settings" not in features and not (policy_request and "tool-policy" in features):
                 raise RemoteError("电脑端版本不支持在手机上设置，请更新电脑端")
             return self._held(question, now, wait)
 
@@ -2381,6 +2398,10 @@ class Relay:
                 if context.strip():
                     question["item"]["context"] = context.strip()
             elif action == "team_models":
+                if "tool" in payload:
+                    if payload["tool"] not in self._team_runs():
+                        raise RemoteError("请选择这台电脑上的可用工具")
+                    question["tool"] = payload["tool"]
                 if payload.get("refresh") is True:
                     question["refresh"] = True
             elif action in ("team_stop", "team_resume", "team_remove"):
@@ -2573,6 +2594,7 @@ class Relay:
                            max_mode=info.get("max_mode") if info.get("max_mode") in ("full", "edit", "read") else "",
                            features=[x for x in info.get("features", []) if x in ALLOWED_FEATURES],
                            tools=[x for x in info.get("tools", []) if isinstance(x, str) and x in LABELS],
+                           tool_policy=_tool_policy(info.get("tool_policy")),
                            agy_external=[x for x in info["agy_external"][:16] if type(x) is int and 0 < x < 8640000000000000]
                            if info.get("enabled") is True and isinstance(info.get("agy_external"), list) else [],
                            workspaces=[x for x in info.get("workspaces", []) if isinstance(x, str) and 0 < len(x) <= 60],

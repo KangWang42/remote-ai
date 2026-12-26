@@ -11,9 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-AGENT = os.path.join(ROOT, "agent-windows")
-CSC = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
+from agent_build import COMPILER, compile_check
 
 HARNESS_CS = r"""
 using System;
@@ -58,7 +56,7 @@ public static class V2BackendHarness {
                 { "windows", new object[] { new Dictionary<string, object> { { "name", "five_hour" }, { "used", 60.0 } } } }
             }
         };
-        var pick = LimitRecovery.PickFailoverTool("claude", new[] { "claude", "codex", "agy" }, quotas);
+        var pick = LimitRecovery.PickFailoverTool("claude", new[] { "claude", "codex", "agy" }, quotas, new ToolPolicy(System.IO.Path.GetTempPath(), t => "fake"));
         Assert(pick != null && pick.Tool == "codex", "expected codex as lowest-usage failover");
 
         // Portable handoff keeps first turn + recent turns + full new prompt intact
@@ -115,7 +113,7 @@ public static class V2BackendHarness {
 
 
 def main() -> int:
-    if not os.path.exists(CSC):
+    if not COMPILER.exists():
         print("SKIP: Windows csc.exe not found")
         return 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -123,25 +121,7 @@ def main() -> int:
         exe = os.path.join(tmp, "v2_harness.exe")
         with open(harness, "w", encoding="utf-8") as fh:
             fh.write(HARNESS_CS)
-        sources = [
-            harness,
-            os.path.join(AGENT, "ProcessText.cs"),
-            os.path.join(AGENT, "LimitRecovery.cs"),
-            os.path.join(AGENT, "CheckpointSafety.cs"),
-            os.path.join(AGENT, "BotMemory.cs"),
-        ]
-        comp = subprocess.run(
-            [CSC, "/nologo", "/target:exe", "/platform:x64", "/codepage:65001", f"/out:{exe}", *sources],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-        )
-        if comp.returncode != 0:
-            print(comp.stdout)
-            print(comp.stderr, file=sys.stderr)
-            return comp.returncode
+        compile_check("V2BackendHarness", exe, [harness])
         run = subprocess.run([exe, tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         print(run.stdout.strip())
         if run.stderr.strip():

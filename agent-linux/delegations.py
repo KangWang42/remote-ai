@@ -17,6 +17,7 @@ import time
 import uuid
 
 import crew
+import tool_policy
 
 MOST_RUNNING, MOST_OPEN = 6, 16     # tasks of one conversation at work at once (more wait), and not over yet
 RESULT_CHARS = 12000
@@ -65,10 +66,10 @@ class Hands:
     conversation that gave it out; label(tool) -> its name; session_of(terminal) -> its number in its tool, "" where it
     is not known; available(parent) -> the tools it may give work to; limits(tool) -> its quota windows."""
 
-    def __init__(self, begin, state_of, say, stop, close, answer, card, label=None, session_of=None, available=None, limits=None):
+    def __init__(self, begin, state_of, say, stop, close, answer, card, label=None, session_of=None, available=None, limits=None, *, policy):
         self.begin, self.state_of, self.say, self.stop, self.close = begin, state_of, say, stop, close
         self.answer, self.card, self.label = answer, card, label or (lambda tool: tool)
-        self.session_of, self.available, self.limits = session_of or (lambda terminal: ""), available, limits
+        self.session_of, self.available, self.limits, self.policy = session_of or (lambda terminal: ""), available, limits, policy
 
 
 def _now():
@@ -180,6 +181,10 @@ class Delegations:
                 return _fail("现在没有可以派工的 AI（没有安装，或额度已用尽），请自己完成或告诉用户")
         else:
             allowed = self.available(parent)
+            try:
+                self.hands.policy.require(tool, automatic=allowed is None or tool not in allowed)
+            except tool_policy.Refused as refused:
+                return _fail(str(refused))
             if allowed is not None and tool not in allowed:
                 return _fail("这里不能派给 %s，可派：%s" % (tool, "、".join(allowed)))
         with self.gate:
@@ -199,7 +204,9 @@ class Delegations:
 
     def available(self, parent):
         """The tools a conversation may give work to; None where that is not known here."""
-        return list(self.hands.available(parent) or []) if self.hands.available else None
+        if not self.hands.available:
+            return None
+        return [tool for tool in self.hands.available(parent) or [] if self.hands.policy.allows(tool)]
 
     def status(self, parent, task_id):
         task = self._mine(parent, task_id)
@@ -540,7 +547,7 @@ class Delegations:
                        "worktree_path": task["worktree"], "branch": task["branch"]}
         try:
             began = self.hands.begin(opening)
-        except Refused as error:
+        except (Refused, tool_policy.Refused) as error:
             return str(error)
         with self.gate:
             task["child"] = began["terminal"]
@@ -566,9 +573,9 @@ class Delegations:
 
     def _used(self, tool):
         try:
-            return max((float(one["used"]) for one in (self.hands.limits(tool) if self.hands.limits else None) or []), default=0)
+            return tool_policy.usage(self.hands.limits(tool) if self.hands.limits else None)
         except Exception:
-            return 0
+            return None
 
     # ---- inside
     def _mine(self, parent, task_id):

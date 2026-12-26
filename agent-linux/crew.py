@@ -3,6 +3,8 @@ is good at, in what order the tools come for each kind, and the choice among tho
 allowed, account not used up). It decides nothing about the work itself: delegations.py asks it where the conversation
 that gives work out names no tool, and again where a tool it chose has run out."""
 
+import tool_policy
+
 # kind: what it is called, the tools in order of preference, whether it only reads, and whether another tool than the
 # one that gives the work out comes first (it looks with other eyes). A tool that is not named comes after those that are.
 _KINDS = {
@@ -37,13 +39,14 @@ def pick(kind, giver, tools, used, busy):
     """The best placed of `tools` for `kind`; "" where none can work. A tool whose account is nearly used up, or that
     has work already, gives way to the next one; the order decides between equals."""
     _, order, _, other = _KINDS.get(kind) or _KINDS["build"]
-    best, least = "", None
+    best, least, tier = "", None, 2
     for tool in tools:
         spent = used(tool)
-        if spent >= 99.5:
+        current_tier = 1 if spent is None else 0
+        if tool_policy.exhausted(spent):
             continue
-        cost = ((order.index(tool) if tool in order else len(order)) + (2.5 if spent >= 80 else 0) + busy(tool) * 0.6
+        cost = ((order.index(tool) if tool in order else len(order)) + (2.5 if spent is not None and spent >= 80 else 0) + busy(tool) * 0.6
                 + (1.5 if other and tool == giver else 0))
-        if least is None or cost < least:
-            best, least = tool, cost
+        if current_tier < tier or (current_tier == tier and (least is None or cost < least)):
+            best, least, tier = tool, cost, current_tier
     return best

@@ -172,7 +172,7 @@ def make_cmd(folder: Path, name: str, script: str) -> Path:
     py = folder / (name + ".py")
     py.write_text(script.lstrip(), encoding="utf-8")
     cmd = folder / (name + ".cmd")
-    cmd.write_text(f'@echo off\r\n"{sys.executable}" "{py}" %*\r\n', encoding="utf-8")
+    cmd.write_text(f'@echo off\r\n"{sys.executable}" "%~dp0{py.name}" %*\r\n', encoding="utf-8")
     return cmd
 
 

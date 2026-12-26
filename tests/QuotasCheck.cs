@@ -18,6 +18,10 @@ public static class QuotasCheck {
     static long Now { get { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds; } }
 
     public static int Main(string[] args) {
+        try { return Run(args); }
+        catch (Exception e) { Console.Error.WriteLine(e.Message + " " + e.StackTrace); return 1; }
+    }
+    static int Run(string[] args) {
         string agent = args[0], folder = Path.Combine(Path.GetTempPath(), "remote-ai-quotas-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
@@ -58,7 +62,7 @@ public static class QuotasCheck {
             Require(agy[4].Name == "gemini_argon_wtu_seven_day" && agy[4].Group == "Gemini 4 Argon" && Math.Abs(agy[4].Used - 75) < 0.01, "secondary Argon weekly");
 
             // ---- kept and reported; a window whose time is over is left out
-            var quotas = new Quotas(folder);
+            var quotas = new Quotas(folder, new ToolPolicy(folder, t => "fake"));
             quotas.Note("claude", new[] { new Quotas.Window { Name = "five_hour", Used = 38, Resets = Now + 3600 }, new Quotas.Window { Name = "seven_day", Used = 120, Resets = Now - 10 } });
             quotas.Unknown("codex", "Codex 用 ChatGPT 账号登录后才能读取额度");
             quotas.Note("agy", new[] { new Quotas.Window { Name = "five_hour", Used = 12, Resets = Now + 3600 }, new Quotas.Window { Name = "3p_five_hour", Group = "Claude / GPT", Used = 44, Resets = Now + 3600 } });
@@ -70,7 +74,7 @@ public static class QuotasCheck {
             Require(!json.Serialize(report).Contains("token") && !json.Serialize(report).Contains("account"), "nothing of the account");
             var weighed = quotas.Of("agy");
             Require(weighed.Length == 1 && weighed[0].Name == "five_hour" && weighed[0].Used == 12 && weighed[0].Resets > Now, "a tool's main windows for the program: the other models' pool left out");
-            Require(quotas.Of("claude").Length == 1 && quotas.Of("codex").Length == 0 && new Quotas(Path.Combine(folder, "none")).Of("claude").Length == 0, "only windows still running; none where nothing is known");
+            Require(quotas.Of("claude").Length == 1 && quotas.Of("codex").Length == 0 && new Quotas(Path.Combine(folder, "none"), new ToolPolicy(folder, t => "fake")).Of("claude").Length == 0, "only windows still running; none where nothing is known");
             quotas.NoteCodex(json.DeserializeObject("{\"primary\":{\"usedPercent\":56,\"windowDurationMins\":300},\"credits\":{\"balance\":\"0\",\"unlimited\":false,\"hasCredits\":false}}"), "chatgpt");
             var codexReport = quotas.Report().Cast<Dictionary<string, object>>().Single(item => (string)item["tool"] == "codex");
             var billing = (Dictionary<string, object>)codexReport["billing"];
@@ -103,7 +107,7 @@ public static class QuotasCheck {
             string weeklyReset = DateTime.Now.AddDays(3).ToString("MMM d, h:mmtt", CultureInfo.InvariantCulture);
             usage["result"] = "Current session: 56% used · resets " + sessionReset + "\nCurrent week (all models): 33% used · resets " + weeklyReset;
             File.WriteAllText(claudeJson, json.Serialize(usage), new UTF8Encoding(false));
-            File.WriteAllText(claudeOk, "@echo off\r\nif not \"%8\"==\"/usage\" exit /b 8\r\ntype \"" + claudeJson + "\"\r\n", Encoding.ASCII);
+            File.WriteAllText(claudeOk, "@echo off\r\nif not \"%8\"==\"/usage\" exit /b 8\r\ntype \"%~dp0fake-claude.json\"\r\n", Encoding.ASCII);
             quotas.AskClaudeNow(claudeOk);
             quotas.Note("claude", new[] { new Quotas.Window { Name = "five_hour", Used = 18, Resets = Now + 3600 } });
             var liveUsage = quotas.Of("claude");
@@ -117,8 +121,8 @@ public static class QuotasCheck {
             string agyJson = Path.Combine(folder, "fake-agy.json");
             long future = Now + 7200;
             File.WriteAllText(agyJson, "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"description\":\"Gemini 4 Neon\",\"buckets\":[{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":0.75,\"reset_time\":" + future + "}]},{\"name\":\"Gemini 4 Argon\",\"buckets\":[{\"id\":\"gemini-argon-wtu-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.5,\"reset_time\":" + future + "}]}]}}}", new UTF8Encoding(false));
-            File.WriteAllText(agyOk, "@echo off\r\nif not \"%AGY_CLI_DISABLE_AUTO_UPDATE%\"==\"true\" exit /b 9\r\ntype \"" + agyJson + "\"\r\n", Encoding.ASCII);
-            var agyBox = new Quotas(Path.Combine(folder, "agy-box"));
+            File.WriteAllText(agyOk, "@echo off\r\nif not \"%AGY_CLI_DISABLE_AUTO_UPDATE%\"==\"true\" exit /b 9\r\ntype \"%~dp0fake-agy.json\"\r\n", Encoding.ASCII);
+            var agyBox = new Quotas(Path.Combine(folder, "agy-box"), new ToolPolicy(folder, t => "fake"));
             agyBox.AskAgyNow(agyOk);
             var agyBoxReport = agyBox.Report().Cast<Dictionary<string, object>>().Single();
             Require((string)agyBoxReport["tool"] == "agy" && ((object[])agyBoxReport["windows"]).Length == 2, "AskAgyNow records parsed windows: " + json.Serialize(agyBoxReport));
@@ -142,12 +146,12 @@ public static class QuotasCheck {
             };
             string line = run("{\"rate_limits\":{\"five_hour\":{\"used_percentage\":23.5,\"resets_at\":" + (Now + 3600) + "},\"seven_day\":{\"used_percentage\":41,\"resets_at\":" + (Now + 86400) + "}}}", new string[0]);
             Require(line == "5 小时 24% · 本周 41%", "the line it shows: " + line);
-            var seen = new Quotas(data).Report().Cast<Dictionary<string, object>>().Single();
+            var seen = new Quotas(data, new ToolPolicy(folder, t => "fake")).Report().Cast<Dictionary<string, object>>().Single();
             Require((string)seen["tool"] == "claude" && ((object[])seen["windows"]).Length == 2, "what it told is kept where the computer reports from");
             string own = "echo mine";
             line = run("{\"rate_limits\":{\"five_hour\":{\"used_percentage\":50,\"resets_at\":" + (Now + 3600) + "}}}", new[] { "--then", Convert.ToBase64String(Encoding.UTF8.GetBytes(own)) });
             Require(line.Trim() == "mine", "the owner's own status line is what shows: " + line);
-            Require(Math.Abs(Convert.ToDouble(((Dictionary<string, object>)((object[])new Quotas(data).Report().Cast<Dictionary<string, object>>().Single()["windows"])[0])["used"]) - 50) < 0.01, "and the limits are kept all the same");
+            Require(Math.Abs(Convert.ToDouble(((Dictionary<string, object>)((object[])new Quotas(data, new ToolPolicy(folder, t => "fake")).Report().Cast<Dictionary<string, object>>().Single()["windows"])[0])["used"]) - 50) < 0.01, "and the limits are kept all the same");
             Require(run("not json", new string[0]) == "", "words that are no status say nothing");
 
             // ---- into Claude Code's settings and out again; the owner's own line is kept and put back
@@ -165,7 +169,12 @@ public static class QuotasCheck {
             Require(!command.Contains("\"") && !command.Contains("'") && !command.Contains("Remote AI") && command.Contains(" --statusline ") && (string)read["model"] == "opus" && QuotaStatusLine.Installed(program, data), "put in, as one plain line: " + command);
             string runs = command.Substring(0, command.IndexOf(" --statusline ", StringComparison.Ordinal));
             Require(File.Exists(runs.Replace('/', '\\')), "what it runs is there: " + runs);
-            Require(!QuotaStatusLine.Command(program, Path.Combine(folder, "with space"), "").Contains("with space"), "a data folder with a space is named by its short name");
+            // Volumes with 8.3 names disabled require a quoted path. Both forms must name the actual folder.
+            string spaced = Directory.CreateDirectory(Path.Combine(folder, "with space")).FullName;
+            File.WriteAllText(Path.Combine(spaced, "marker"), "ok");
+            string arg = QuotaStatusLine.Command(program, spaced, "").Split(new[] { " --statusline " }, StringSplitOptions.None).Last();
+            if (arg.Contains(" ")) Require(arg == "'" + spaced.Replace('\\', '/').Replace("'", "''") + "'", "quoted data path");
+            else Require(File.Exists(Path.Combine(arg, "marker")), "short data path resolves to the original folder");
             Require(QuotaStatusLine.Copy(data) == Path.Combine(data, "statusline", "RemoteCliAgent.exe"), "where a copy of the program would be kept, for a drive without short names");
             QuotaStatusLine.Set(false, program, data);
             read = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(settings, Encoding.UTF8));

@@ -789,6 +789,11 @@ html[data-theme="dark"] .t-dot.t-agy, html[data-theme="dark"] .bar-seg.t-agy, ht
 .settings-group { background: var(--panel); border: 1px solid var(--card-border, var(--line)); border-radius: 22px; overflow: hidden; box-shadow: var(--elevate); }
 .setting-row { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 58px; padding: 11px 14px; border: 0; border-radius: 0; background: none; text-align: start; color: var(--ink); transition: background .12s; }
 .setting-row + .setting-row::before { content: ""; position: absolute; top: 0; left: 62px; right: 0; border-top: 1px solid var(--divider, var(--line)); }
+.setting-row.policy-row { flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.policy-row b { font-size: .9rem; }
+.policy-row .seg button { min-height: 40px; }
+.policy-row .seg { display: flex; width: 100%; }
+.policy-row .seg button { flex: 1; }
 .setting-row:hover { background: color-mix(in srgb, var(--raised) 55%, transparent); }
 .setting-row:active { background: var(--raised); }
 .setting-glyph { flex: none; width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; color: var(--tint, var(--accent)); background: color-mix(in srgb, var(--tint, var(--accent)) 14%, transparent); }

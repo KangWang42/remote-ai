@@ -69,6 +69,10 @@ def free_port():
         return probe.getsockname()[1]
 
 
+def fake_policy():
+    return agent.tool_policy.Policy(os.path.join(tempfile.gettempdir(), "absent-policy"), lambda tool: sys.executable)
+
+
 class Pure(unittest.TestCase):
     """The pieces that need no network and no processes."""
 
@@ -210,7 +214,7 @@ class Pure(unittest.TestCase):
     def test_chat_sweep_is_initialized_and_deferred(self):
         # The external CLI is not started; use the real Chat constructor and lifecycle.
         with mock.patch.object(agent.Chat, "start", create=True):
-            chat = agent.Chat("c" * 32, "p", "/tmp", "claude", "unused", lambda: None, "", False, "full")
+            chat = agent.Chat("c" * 32, "p", "/tmp", "claude", "unused", lambda: None, "", False, "full", fake_policy())
         agent.seal(chat)
         self.assertFalse(chat.take_sweep())
         chat.closing_at = time.time() - 4
@@ -2002,6 +2006,7 @@ class ToolTmpdir(unittest.TestCase):
             os.environ.pop("TMPDIR", None)
             chat = object.__new__(agent.Chat)
             chat.id, chat.tool = "d" * 32, "codex"
+            chat.policy = fake_policy()
             chat.dir = tempfile.mkdtemp(prefix="rcli-chat-tmp-")
             chat.lock, chat.gate = threading.Lock(), threading.RLock()
             chat.pending, chat.gather = [], ["", "", ""]
@@ -2079,7 +2084,7 @@ class Chats(unittest.TestCase):
                 with open(launcher, "w", encoding="utf-8") as stream:
                     stream.write('#!/bin/sh\nexec "%s" "%s" %s "$@"\n' % (sys.executable, os.path.join(REPO, "tests", "chat_standin.py"), tool))
                 os.chmod(launcher, 0o755)
-                chat = agent.open_chat("c" * 32, "p", folder, tool, launcher, lambda: None, "", False, "full")
+                chat = agent.open_chat("c" * 32, "p", folder, tool, launcher, lambda: None, "", False, "full", fake_policy())
                 try:
                     self.until(chat, lambda e: e["t"] == "session", "its id")
                     chat.say("帮我检查一下金额", "f" * 32)
@@ -2147,7 +2152,7 @@ class ChatEventChecks(unittest.TestCase):
             def send(self, message):
                 self.sent = getattr(self, "sent", []) + [message]
 
-        return Stub("c" * 32, "demo", "/tmp/demo", "claude", "/usr/bin/claude", lambda: None, "", False, "full")
+        return Stub("c" * 32, "demo", "/tmp/demo", "claude", "/usr/bin/claude", lambda: None, "", False, "full", fake_policy())
 
     def codex(self):
         class Stub(agent.CodexChat):
@@ -2158,7 +2163,7 @@ class ChatEventChecks(unittest.TestCase):
             def send(self, message):
                 self.sent = getattr(self, "sent", []) + [message]
 
-        return Stub("d" * 32, "demo", "/tmp/demo", "codex", "/usr/bin/codex", lambda: None, "", False, "full")
+        return Stub("d" * 32, "demo", "/tmp/demo", "codex", "/usr/bin/codex", lambda: None, "", False, "full", fake_policy())
 
     def tool_ask(self, chat, name, given):
         chat.received({"type": "control_request", "request_id": secrets.token_hex(4),
@@ -2460,6 +2465,7 @@ class TeamsQuiet(unittest.TestCase):
 
     def _store(self, said, begun):
         return agent.teams.Teams(os.path.join(tempfile.mkdtemp(), "teams.json"), agent.teams.Hands(
+            policy=fake_policy(),
             begin_in=lambda tool, dir_name, words, read, folder=None: begun.append(
                 (tool, dir_name, read, words)) or "t%d" % (len(begun) + 1),
             say=lambda terminal, words: said.append((terminal, words)),
@@ -2539,7 +2545,7 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
             def dispose(self):
                 pass
 
-        with tempfile.TemporaryDirectory() as root, mock.patch.object(agent, "find_tool", return_value="stub"), \
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(agent, "find_tool", return_value=sys.executable), \
                 mock.patch.object(agent, "ClaudeChat", Local):
             bot = agent.Agent(root, "")
             dirs, cfg = {"demo": root}, {"RemoteEnabled": True}
@@ -2613,7 +2619,7 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
         class Codex(Local, agent.CodexChat):
             pass
 
-        with tempfile.TemporaryDirectory() as root, mock.patch.object(agent, "find_tool", return_value="stub"), \
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(agent, "find_tool", return_value=sys.executable), \
                 mock.patch.object(agent, "ClaudeChat", Claude), mock.patch.object(agent, "CodexChat", Codex):
             bot = agent.Agent(root, "")
             dirs = {"demo": root}
@@ -2644,6 +2650,14 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
                 with self.assertRaises(agent.OpError):
                     replace(dict(switch, **bad), new)
                 self.assertFalse(source.closed)
+            for missing in (False, True):
+                bot.policy.change('codex', 'manual' if missing else 'off')
+                with mock.patch.object(bot.policy, 'find', return_value=None if missing else sys.executable):
+                    with self.assertRaisesRegex(agent.OpError, '未安装' if missing else '停用'):
+                        replace(switch, new)
+                self.assertFalse(source.closed)
+                self.assertEqual(list(bot.terminals), [old])
+            bot.policy.observe('codex', 'failed', 'login required')
             source.session, source.status = "", "starting"
             self.assertEqual(replace(switch, new), {"replaced_empty": True})
             self.assertEqual(list(bot.terminals), [new])
@@ -2705,6 +2719,7 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
         bot.teams = agent.teams.Teams(
             os.path.join(tmp.name, "teams.json"),
             agent.teams.Hands(
+                policy=fake_policy(),
                 begin_in=fake_begin_in,
                 say=lambda terminal, words: None,
                 stop=lambda terminal: None,
@@ -2758,7 +2773,7 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
                 sent.append(message)
 
         mcp = agent.peers_mod.McpServer("remote_ai", "python3", ["agent.py"], "/tmp/mcp.json")
-        chat = StubClaude("a" * 32, "demo", "/tmp/demo", "claude", "/usr/bin/claude", lambda: None, "", False, "read", mcp=mcp)
+        chat = StubClaude("a" * 32, "demo", "/tmp/demo", "claude", "/usr/bin/claude", lambda: None, "", False, "read", fake_policy(), mcp=mcp)
         self.assertIs(chat.mcp, mcp)
         chat.quotas_note = lambda tool, windows: noted.append((tool, windows))
         chat.turned = lambda how, said: (heard.append((how, said)), done.set())
@@ -2825,7 +2840,7 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
             def send(self, message):
                 sent.append(message)
 
-        chat = StubCodex("b" * 32, "demo", "/tmp/demo", "codex", "/usr/bin/codex", lambda: None, "", False, "read")
+        chat = StubCodex("b" * 32, "demo", "/tmp/demo", "codex", "/usr/bin/codex", lambda: None, "", False, "read", fake_policy())
         chat.quotas_note = lambda tool, windows: noted.append((tool, windows))
         chat.turned = lambda how, said: (heard.append((how, said)), done.set())
         chat.auto_ask = True
@@ -3006,7 +3021,7 @@ class LeadWiring(unittest.TestCase):
     class Spoken(agent.Chat):
         """A conversation without its tool's program: what is said to it is kept."""
 
-        def __init__(self, terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, mcp=None):
+        def __init__(self, terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, policy, mcp=None):
             self.id, self.project, self.dir, self.tool, self.session, self.status = terminal_id, project, cwd, tool, session, "idle"
             self.mode, self.mcp, self.resume, self.words, self.cards = mode, mcp, resume, [], []
             self.gate, self.closed, self.closing_at, self.created = threading.RLock(), False, None, 0
@@ -3046,7 +3061,7 @@ class LeadWiring(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         place = os.path.join(folder.name, "demo")
         os.makedirs(place)
-        for name, stand in (("open_chat", self.Spoken), ("Live", self.Typed), ("find_tool", lambda tool: "/bin/" + tool if tool in ("claude", "codex", "opencode") else None)):
+        for name, stand in (("open_chat", self.Spoken), ("Live", self.Typed), ("find_tool", lambda tool: sys.executable if tool in ("claude", "codex", "opencode") else None)):
             before = getattr(agent, name)
             setattr(agent, name, stand)
             self.addCleanup(setattr, agent, name, before)
@@ -3134,6 +3149,7 @@ class TeamsQuiet(unittest.TestCase):
 
     def _store(self, said, begun):
         return agent.teams.Teams(os.path.join(tempfile.mkdtemp(), "teams.json"), agent.teams.Hands(
+            policy=fake_policy(),
             begin_in=lambda tool, dir_name, words, read, folder=None: begun.append(
                 (tool, dir_name, read, words)) or "t%d" % (len(begun)),
             say=lambda terminal, words: said.append((terminal, words)),

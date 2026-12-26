@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { workAction } from '../runtime/api';
+import { remainingLabel, summarizeToolQuota } from '../runtime/quota';
 import { forwardTargets, teamToolsFor, type Thread } from '../runtime/threads';
-import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo } from '../runtime/types';
+import { toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo } from '../runtime/types';
 import { Dialog } from './Dialog';
 
 interface Props {
@@ -52,19 +53,16 @@ export function HandoffDialog({ from, device, threads, onClose, onDone }: Props)
 
   const remaining = (tool: string) => {
     const q = (device?.quotas || []).find((one) => one.tool === tool);
-    const all = q?.windows || [];
-    const main = all.filter((w) => !w.group);
-    const pool = main.length ? main : all;
-    if (!pool.length) return '';
-    const least = Math.min(...pool.map((w) => Math.max(0, Math.min(100, 100 - (Number(w.used) || 0)))));
-    return ` · 剩余额度 ${Math.round(least)}%`;
+    const summary = q && summarizeToolQuota(q);
+    if (summary?.awaitingReset) return ` · ${summary.resetText}`;
+    return summary?.hasWindows ? ` · 剩余额度${remainingLabel(summary.remaining)}` : '';
   };
 
   const offers = useMemo<Offer[]>(() => {
     if (member) {
       return teamToolsFor(device)
         .filter((tool) => tool !== from.tool)
-        .map((tool) => ({ key: `team:${tool}`, tool, label: toolLabel(tool), detail: `在协作任务中接手${remaining(tool)}` }));
+        .map((tool) => ({ key: `team:${tool}`, tool, label: [toolLabel(tool), toolPolicy.summary(device, tool)].filter(Boolean).join(' · '), detail: `在协作任务中接手${remaining(tool)}` }));
     }
     const open: Offer[] = forwardTargets(from, threads)
       .map((t) => ({ key: t.key, tool: t.tool, label: t.title, detail: `${toolLabel(t.tool)} · ${t.project || '其它文件夹'}`, to: t }));

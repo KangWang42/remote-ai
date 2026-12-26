@@ -105,7 +105,7 @@ public static class ConsultationsCheck {
         var cards = new List<Dictionary<string, object>>();
         var hooks = new Peers.CollabHooks { ConsultationCard = (parent, card) => { if (parent == "giver") lock (cards) cards.Add(card); } };
         Func<string, string, bool> hasCard = (ask, state) => { lock (cards) return cards.Any(c => (string)c["task_id"] == ask && (string)c["state"] == state && (string)c["kind"] == "consult" && (string)c["terminal"] == ""); };
-        using (var peers = new Peers(Peers.PipeName(root), t => t == "claude" ? claude : null, null, Path.Combine(root, "mcp"), self, wait, collab: hooks, models: new Models(t => null, null))) {
+        using (var peers = new Peers(Peers.PipeName(root), new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => t == "claude" ? claude : null), null, Path.Combine(root, "mcp"), self, wait, collab: hooks, models: new Models(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => null), null))) {
             var seat = peers.Offer("agy", folder, "giver");
             using (var bridge = new Bridge(seat)) {
                 // Work that outlasts one call: told so in time, not stopped, and the whole answer fetched afterwards.

@@ -60,7 +60,8 @@ public sealed class Quotas {
         return TimeSpan.FromMinutes(Math.Min(mins, normalMinutes));
     }
 
-    public Quotas(string dataFolder) { folder = Path.Combine(dataFolder, "quotas"); }
+    internal readonly ToolPolicy Policy;
+    public Quotas(string dataFolder, ToolPolicy policy) { Policy = policy; folder = Path.Combine(dataFolder, "quotas"); }
     string FileOf(string tool) { return Path.Combine(folder, tool + ".json"); }
 
     /// What a tool told of its limits now.
@@ -601,7 +602,7 @@ public sealed class Quotas {
         using (var input = Console.OpenStandardInput()) using (var reader = new StreamReader(input, new UTF8Encoding(false))) given = reader.ReadToEnd();
         List<Window> windows = new List<Window>();
         try { windows = FromClaudeStatus(json.DeserializeObject(given.Trim().TrimStart('﻿'))); } catch (ArgumentException) { } catch (InvalidOperationException) { }
-        if (windows.Count > 0) new Quotas(dataFolder).Note("claude", windows);
+        if (windows.Count > 0) new Quotas(dataFolder, new ToolPolicy(dataFolder, TerminalAgent.FindTool)).Note("claude", windows);
         string line;
         if (!String.IsNullOrEmpty(then)) line = Run(then, given);
         else line = String.Join(" · ", windows.Select(w => Said(w.Name) + " " + Math.Round(w.Used) + "%"));

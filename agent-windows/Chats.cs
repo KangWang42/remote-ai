@@ -531,6 +531,7 @@ public abstract class Chat : IRunning {
     public event Action<string, string, string, string> AskedFor;
     protected void Note(string text) { Event(new Dictionary<string, object> { { "t", "note" }, { "text", text }, { "at", Now() } }); }
     protected void TurnEndedQuiet(string how, string error) {
+        if (quotas != null) quotas.Policy.Observe(Tool, how, error);
         string shownError = error ?? "";
         string failureKind = "";
         if (how == "failed" && !String.IsNullOrEmpty(shownError)) {

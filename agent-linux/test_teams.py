@@ -4,6 +4,8 @@ import os
 import sys
 import tempfile
 import unittest
+
+import tool_policy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -15,6 +17,7 @@ class FakeHands:
     def __init__(self, tools=("claude", "codex", "opencode", "qoder", "cline", "pi")):
         self.opened, self.said, self.stopped, self.closed_terms = [], [], [], []
         self.changes_text = ""
+        self.policy = tool_policy.Policy(os.path.join(tempfile.gettempdir(), "absent-policy"), lambda tool: sys.executable)
         self.available_tools = list(tools)
         self.count = 0
         self.limits = None
@@ -320,7 +323,8 @@ class Computer:
             self.say(terminal, words)
             self.teams.told(terminal)
 
-        self.tasks = delegations.Delegations(delegations.Hands(
+        policy = tool_policy.Policy(os.path.join(tempfile.gettempdir(), "absent-policy"), lambda tool: sys.executable)
+        self.tasks = delegations.Delegations(delegations.Hands(policy=policy,
             begin=begin, state_of=self.state_of, say=told, stop=self.stopped.append, close=self.close, answer=lambda *_: True,
             card=lambda terminal, card: self.teams.board(terminal, card), session_of=lambda terminal: "session-" + terminal,
             available=lambda parent: self.teams.crew_of(parent), limits=limits))
@@ -330,7 +334,7 @@ class Computer:
             self.open("lead%d" % self.made, tool, read, words)
             return "lead%d" % self.made
 
-        self.teams = teams.Teams(file, teams.Hands(
+        self.teams = teams.Teams(file, teams.Hands(policy=policy,
             begin_in=lead, say=self.say, stop=self.stopped.append, close=self.close, changes=lambda name: "M cart.js",
             available=lambda: self.installed, limits=limits, tasks=self.tasks, leads=("claude", "codex")))
 
@@ -429,7 +433,7 @@ class LeadTest(unittest.TestCase):
             pc.start("opencode", "claude")
         leader = pc.start("codex", auto_roster=True, roster=[{"role": "leader", "tool": "codex"}])
         self.assertIn("按工作类型和剩余额度选 AI", pc.last(leader))
-        self.assertEqual(pc.teams.crew_of(leader), ["claude", "codex", "opencode"])
+        self.assertEqual(pc.teams.crew_of(leader), ["claude", "codex"])
         self.assertIsNone(pc.teams.crew_of("someone"))
         look = pc.give(leader, task="查用法", kind="research")
         self.assertEqual(pc.tools[pc.child(leader, look)], "claude:read")

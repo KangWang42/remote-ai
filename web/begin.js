@@ -12,29 +12,30 @@
   const CHAT_ORDER = ['codex', 'claude', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi', 'omp'];
   // what the computer offers: conversations (app) and terminals (term). Where the computer runs no
   // conversation of a tool, 应用 opens that tool's desktop app on the computer instead.
-  const desktop = tool => page.has(tool + '-desktop-open');
+  const policy = window.RemoteToolPolicy;
+  const desktop = tool => policy.visible(page.data.device, tool) && page.has(tool + '-desktop-open');
   const viaShell = 'agy-shell';
   function offered() {
     const device = page.data.device;
-    const term = Object.keys(TOOLS).filter(tool => (device.tools || []).includes(tool));
+    const term = Object.keys(TOOLS).filter(tool => (device.tools || []).includes(tool) && policy.visible(device, tool));
     // Before 1.7.14 the relay discarded agy even when the Windows agent advertised it.
     const version = /^1\.(\d+)\.(\d+)$/.exec(page.relayVersion);
     const oldRelay = version && (+version[1] < 7 || (+version[1] === 7 && +version[2] < 14));
     if (oldRelay && device.shell === 'PowerShell' && term.includes('shell') && !term.includes('agy')) {
       term.splice(term.indexOf('shell'), 0, viaShell);
     }
-    const chatApps = CHAT_ORDER.filter(tool => page.chatOk(tool));
+    const chatApps = CHAT_ORDER.filter(tool => page.chatOk(tool) && policy.visible(device, tool));
     return { app: chatApps.length ? chatApps : ['codex', 'claude', 'agy'].filter(tool => desktop(tool)), term };
   }
   // a desktop app is named as one, beside the same tool's terminal
   function named(kind, tool) {
-    if (tool === 'agy' || tool === viaShell) return kind === 'app' && !page.chatOk('agy') && desktop('agy') ? APPS.agy + ' 桌面版' : 'agy';
+    if (tool === 'agy' || tool === viaShell) return kind === 'app' && !page.chatOk('agy') && desktop('agy') ? APPS.agy + ' 桌面版' : APPS.agy;
     return kind !== 'app' ? TOOLS[tool] : page.chatOk(tool) ? APPS[tool] : APPS[tool] + ' 桌面版';
   }
   // (the tile of a tool of 应用 still opens its desktop app on a held press, where both are offered)
   const tile = (kind, tool, props, project) => {
     const icon = tool === viaShell ? 'agy' : tool;
-    const made = el('button', Object.assign({ type: 'button' }, props), el('span', { className: 'tool ' + icon, html: ICON[icon] || ICON.mark }), el('span', { textContent: named(kind, tool) }));
+    const made = el('button', Object.assign({ type: 'button' }, props), el('span', { className: 'tool ' + icon, html: ICON[icon] || ICON.mark }), el('span', { textContent: [named(kind, tool), policy.summary(page.data.device, tool)].filter(Boolean).join(' · ') }));
     return kind === 'app' && page.chatOk(tool) && desktop(tool) && project ? page.held(made, () => inApp(tool, project)) : made;
   };
   // Resolves with whether the page goes on with what began (a conversation's or a terminal's page), as everything
@@ -59,7 +60,7 @@
   // ---- on a project's page: the kinds, and a button for each tool of the one that stands open
   function draw(project) {
     const box = $('begin'), has = offered(), ready = page.usable();
-    const signature = JSON.stringify([project, has, ready, TOOLS.shell]);
+    const signature = JSON.stringify([project, has, ready, TOOLS.shell, page.data.device.tool_policy]);
     if (box.dataset.signature === signature) return;
     box.dataset.signature = signature;
     const list = choices(has);
@@ -69,20 +70,25 @@
   }
 
   // ---- model catalog cache for the visual parameter bar inside 新建对话
-  let modelCatalog = null, modelAsking = null;
-  function loadModels(force) {
+  let modelCatalog = null;
+  let modelAsking = 0;
+  async function loadModels(force, selected) {
     const d = window.RemoteTeamDefaults;
-    if (!d || !page.has('teams-models') || !page.usable()) return Promise.resolve(modelCatalog);
-    if (!force && modelCatalog) return Promise.resolve(modelCatalog);
-    if (!modelAsking) {
-      const body = { id: newId(), action: 'team_models' };
-      if (force && modelCatalog) body.refresh = true;
-      modelAsking = api('api/work', body)
-        .then(res => { modelCatalog = d.normalizeModels(res && res.models); return modelCatalog; })
-        .catch(() => modelCatalog)
-        .finally(() => { modelAsking = null; });
+    if (!d || !page.has('teams-models') || !page.usable()) return;
+    const tool = policy.selected(page.data.device, selected);
+    const body = { id: newId(), action: 'team_models' };
+    if (tool) body.tool = tool;
+    if (force) body.refresh = true;
+    modelAsking++;
+    try {
+      const res = await api('api/work', body);
+      if (tool && !res.models?.[tool]) return toast('请更新电脑端和中转后再读取模型');
+      modelCatalog = { ...modelCatalog, ...d.normalizeModels(res.models) };
+    } catch {
+      if (tool) toast('未读到模型，请检查连接');
+    } finally {
+      modelAsking--;
     }
-    return modelAsking;
   }
 
   // ---- for every project: the kinds, the tools of the one that stands open, optional visual parameters, and the projects.
@@ -131,13 +137,15 @@
         const headBtn = el('button', {
           type: 'button', className: 'begin-params-toggle' + (hasCustom ? ' active' : ''),
           'aria-expanded': String(paramsOpen),
-          onclick: () => { paramsOpen = !paramsOpen; if (paramsOpen) loadModels(true).then(() => { if ($('sheet').open) drawParams(); }); drawParams(); }
+          onclick: () => { paramsOpen = !paramsOpen; if (paramsOpen) loadModels(false, tool).then(() => { if ($('sheet').open) drawParams(); }); drawParams(); }
         }, el('span', { className: 'begin-params-label', textContent: '运行参数' }),
           el('span', { className: 'begin-params-val', textContent: summary }),
           el('span', { className: 'begin-params-chev', textContent: paramsOpen ? '收起 ▴' : '调整 ▾' }));
         const parts = [headBtn];
         if (paramsOpen) {
           const panel = el('div', { className: 'begin-params-panel' });
+          if (page.has('teams-models')) panel.append(el('button', { type: 'button', className: 'begin-chip', textContent: '刷新模型',
+            onclick: () => loadModels(true, tool).then(drawParams) }));
           if (list.length) {
             const mChips = el('div', { className: 'begin-chips', role: 'group', ariaLabel: '模型' },
               ...[['', '工具默认']].concat(list.map(m => [m.id, m.label])).map(([id, label]) =>
@@ -182,12 +190,15 @@
         tools.replaceChildren(...options.map(one => tile(one.kind, one.tool, { ariaPressed: String(one === chosen), onclick: event => {
           tool = one.tool; kind = one.kind; page.keep('newtool', keyOf(one));
           tools.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button === event.currentTarget)));
+          if (policy.selected(data.device, tool)) loadModels(false, tool).then(drawParams);
           drawParams();
         } })));
         drawParams();
       };
       show();
-      if (page.has('teams-models')) loadModels(true).then(() => { if ($('sheet').open) drawParams(); });
+      // Older computers rely on a forced refresh when reopening a cached catalog.
+      if (page.has('teams-models')) loadModels(!page.has('tool-policy') && !!modelCatalog)
+        .then(() => { if ($('sheet').open) drawParams(); });
       form.append(el('div', { className: 'head' }, el('h3', { textContent: '新建对话' })), tools, paramBox,
         el('p', { className: 'quiet', textContent: '选择项目后创建' }),
         el('div', { className: 'anywhere folders' }, ...names.slice(0, 12).map(name => el('button', { type: 'button', className: 'choice', onclick: () => {

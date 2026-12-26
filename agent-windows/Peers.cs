@@ -69,7 +69,7 @@ public sealed class Peers : IDisposable {
     }
 
     readonly string pipe;
-    readonly Func<string, string> findTool;
+    readonly ToolPolicy policy;
     readonly Quotas quotas;
     readonly string configDir;
     readonly string program;
@@ -84,16 +84,16 @@ public sealed class Peers : IDisposable {
 
     public string Pipe { get { return pipe; } }
 
-    public Peers(string pipeName, Func<string, string> findTool, Quotas quotas, string configDir, string program = null, int timeoutSeconds = DefaultTimeoutSeconds, CollabHooks collab = null, Delegations delegations = null, Models models = null) {
+    public Peers(string pipeName, ToolPolicy policy, Quotas quotas, string configDir, string program = null, int timeoutSeconds = DefaultTimeoutSeconds, CollabHooks collab = null, Delegations delegations = null, Models models = null) {
+        this.policy = policy;
         pipe = pipeName;
-        this.findTool = findTool ?? (_ => null);
         this.quotas = quotas;
         this.configDir = configDir;
         this.program = String.IsNullOrWhiteSpace(program) ? DefaultProgram() : program;
         this.timeoutSeconds = Math.Max(2, timeoutSeconds);
         this.collab = collab;
         this.delegations = delegations;
-        this.models = models ?? new Models();
+        this.models = models ?? new Models(policy, null);
         new Thread(Listen) { IsBackground = true, Name = "peers" }.Start();
     }
 
@@ -108,7 +108,7 @@ public sealed class Peers : IDisposable {
         if (disposed || String.IsNullOrEmpty(program) || !File.Exists(program) || String.IsNullOrEmpty(folder)) return null;
         bool hasPeers = AvailablePeers(callerTool).Length > 0;
         bool hasPromote = !child && collab != null && !String.IsNullOrEmpty(terminalId) && !String.IsNullOrEmpty(projectDir) && AvailableTools().Length > 0;
-        bool hasTasks = !child && delegations != null && !String.IsNullOrEmpty(terminalId) && AvailableTools().Length > 0;
+        bool hasTasks = !child && delegations != null && !String.IsNullOrEmpty(terminalId);
         if (!hasPeers && !hasPromote && !hasTasks) return null;
         if (hasPeers || hasTasks) models.WarmAsync(hasTasks ? AvailableTools() : AvailablePeers(callerTool));
         string token = Guid.NewGuid().ToString("N");
@@ -169,13 +169,13 @@ public sealed class Peers : IDisposable {
     }
 
     string[] AvailableTools() {
-        return Tool.All.Where(t => t.Chats && !String.IsNullOrEmpty(findTool(t.Name))).Select(t => t.Name).ToArray();
+        return policy.Chats(true);
     }
     string[] AvailablePeers(string callerTool) {
         return AvailableTools().Where(t => t != callerTool).ToArray();
     }
     bool CanDelegate(Seat seat) {
-        return delegations != null && !seat.Child && !String.IsNullOrEmpty(seat.TerminalId) && AvailableTools().Length > 0;
+        return delegations != null && !seat.Child && !String.IsNullOrEmpty(seat.TerminalId) && delegations.Candidates(seat.TerminalId).Length > 0;
     }
     bool CanPromoteSeat(Seat seat) {
         return !seat.Child && collab != null && collab.Promote != null && !String.IsNullOrEmpty(seat.TerminalId) && !String.IsNullOrEmpty(seat.ProjectDir)
@@ -256,7 +256,7 @@ public sealed class Peers : IDisposable {
                 { "annotations", annotations } });
         }
         bool canDelegate = CanDelegate(seat);
-        if (canDelegate) defs.AddRange(TaskToolDefinitions(AvailableTools()));
+        if (canDelegate) defs.AddRange(TaskToolDefinitions(delegations.Candidates(seat.TerminalId)));
         if (canDelegate || peers.Length > 0) defs.Add(new {
             name = ModelsToolName, description = "查看可用模型、工具默认模型及各模型支持的思考深度。",
             inputSchema = new { type = "object", additionalProperties = false, properties = new {
@@ -339,7 +339,7 @@ public sealed class Peers : IDisposable {
 
     /// A call of a task tool, given to Delegations; what comes back is said in words the AI reads.
     Dictionary<string, object> TaskCall(Seat seat, string name, Dictionary<string, object> args) {
-        if (!CanDelegate(seat)) return Fail("这段对话不能派出子任务");
+        if (delegations == null || seat.Child || String.IsNullOrEmpty(seat.TerminalId)) return Fail("这段对话不能派出子任务");
         args = args ?? new Dictionary<string, object>();
         string id = Text(args, "task_id");
         Dictionary<string, object> back =
@@ -359,6 +359,7 @@ public sealed class Peers : IDisposable {
     Dictionary<string, object> ListModels(Seat seat, object args) {
         string tool = Text(args, "tool").Trim().ToLowerInvariant();
         var allowed = CanDelegate(seat) ? AvailableTools() : AvailablePeers(seat.CallerTool);
+        if (tool.Length > 0 && !policy.Allows(tool, true)) return Fail(policy.Refusal(tool, true));
         if (allowed.Length == 0 || (tool.Length > 0 && !allowed.Contains(tool))) return Fail("当前对话无法选择该工具");
         int offset = 0;
         if (At(args, "offset") != null && (!Int32.TryParse(Convert.ToString(At(args, "offset")), out offset) || offset < 0))
@@ -368,7 +369,7 @@ public sealed class Peers : IDisposable {
         int index = 0, bytes = 0, emitted = 0;
         int limit = String.Equals(seat.CallerTool, "agy", StringComparison.OrdinalIgnoreCase) ? AgyMaxAnswerBytes : Int32.MaxValue;
         foreach (string name in tools) {
-            models.Listed(6000, name);
+            models.Listed(6000, name, automatic: true);
             page[name] = new List<object>();
             foreach (var c in models.Cached(name)) {
                 if (index++ < offset) continue;
@@ -392,8 +393,8 @@ public sealed class Peers : IDisposable {
         Tool kind = Tool.Of(peerTool);
         if (kind == null || !kind.Chats) return Fail("不支持请教工具：" + peerTool);
         if (peerTool == seat.CallerTool) return Fail("不能请教自己，请选择另一位 AI");
-        string launcher = findTool(peerTool);
-        if (String.IsNullOrEmpty(launcher)) return Fail("电脑上没有安装 " + kind.Label);
+        string launcher = policy.Automatic(peerTool);
+        if (String.IsNullOrEmpty(launcher)) return Fail(policy.Refusal(peerTool, true));
         string label, error;
         if (!models.Resolve(peerTool, model, out model, out label, out error) ||
             !models.ResolveEffort(peerTool, model, effort, out effort, out error)) return Fail(error);
@@ -432,6 +433,7 @@ public sealed class Peers : IDisposable {
     /// Opens a strictly read-only peer chat with no MCP server (preventing recursion) and automatic permission
     /// answers (allowing only read/search inspection, denying all edits, commands, plans, and user prompts).
     Chat OpenReadOnly(string peerTool, string launcher, string folder, string model, string effort, Action<string> heard) {
+        launcher = policy.Require(peerTool, true);
         Chat chat = Chat.Open(peerTool, launcher, folder, "", false, "read", heard, quotas, null, model, effort);
         chat.AskedFor += (askId, kind, title, text) => {
             string decision = (title == "读取文件" || title == "搜索" || kind == "read" || kind == "search") ? "allow" : "deny";
@@ -478,6 +480,7 @@ public sealed class Peers : IDisposable {
             if (raw != null && !(raw is IList)) return Fail("会审成员无效");
             var reviewers = raw == null ? available.OrderBy(t => t == seat.CallerTool).Take(2).ToArray()
                 : ((IList)raw).Cast<object>().Select(x => Convert.ToString(x).Trim().ToLowerInvariant()).ToArray();
+            foreach (string t in reviewers.Except(available)) return Fail(policy.Refusal(t, true));
             if (reviewers.Length < 2 || reviewers.Length > 3 || reviewers.Distinct().Count() != reviewers.Length || reviewers.Except(available).Any())
                 return Fail("会审需要 2 至 3 个不同且可用的审查工具");
             item["tools"] = new[] { seat.CallerTool }.Concat(reviewers).ToArray();
@@ -493,7 +496,7 @@ public sealed class Peers : IDisposable {
                 foreach (object one in memberEnum) {
                     string t = Convert.ToString(one ?? "").Trim().ToLowerInvariant();
                     if (t.Length == 0) continue;
-                    if (!available.Contains(t)) return Fail("电脑上不可用的协作成员工具：" + t);
+                    if (!available.Contains(t)) return Fail(policy.Refusal(t, true));
                     members.Add(t);
                 }
             }
@@ -517,7 +520,7 @@ public sealed class Peers : IDisposable {
         } else {
             string reviewer = Text(args, "reviewer").Trim().ToLowerInvariant();
             if (reviewer.Length == 0) reviewer = available.FirstOrDefault(t => t != seat.CallerTool) ?? seat.CallerTool;
-            if (!available.Contains(reviewer)) return Fail("电脑上不可用的审查工具：" + reviewer);
+            if (!available.Contains(reviewer)) return Fail(policy.Refusal(reviewer, true));
             item["tools"] = new[] { seat.CallerTool, reviewer };
             detail.AppendLine("方式：写审（" + rounds + " 轮）");
             detail.AppendLine("项目：" + seat.ProjectDir);

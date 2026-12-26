@@ -9,6 +9,8 @@ import sys
 import tempfile
 import threading
 import unittest
+
+import tool_policy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -47,7 +49,7 @@ class PeersTest(unittest.TestCase):
         self.data = os.path.join(self.folder.name, "data")
         os.makedirs(self.data)
         self.opened = []
-        self.peers = peers.Peers(peers.socket_path(self.data), lambda tool: "/usr/bin/" + tool,
+        self.peers = peers.Peers(peers.socket_path(self.data), tool_policy.Policy(self.data, lambda tool: sys.executable),
                                  quota_of=lambda tool: [], config_dir=self.data,
                                  chat_tools=("claude", "codex"),
                                  open_read_only=self.open_peer,

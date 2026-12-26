@@ -93,24 +93,23 @@ public sealed class LimitRecovery {
         return earliest;
     }
 
-    /// Picks the best available peer chat tool with healthy quota headroom (<90% primary pool used).
+    /// Picks the best available peer chat tool with available primary quota.
     /// Ignores expired windows (`resets <= nowSeconds`) so already-reset limits never cause false blocks,
-    /// and prefers tools with verified healthy windows over tools reporting an error/unauthenticated `why`.
+    /// and treats a missing current primary window as unknown, regardless of quota diagnostics.
     public static FailoverCandidate PickFailoverTool(
         string currentTool,
         IEnumerable<string> availableChatTools,
         IEnumerable<Dictionary<string, object>> quotaReadings,
-        long? nowSeconds = null) {
+        ToolPolicy policy, long? nowSeconds = null) {
         long nowSec = nowSeconds ?? (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
         var usedByTool = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-        var unknownByTool = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         if (quotaReadings != null) {
             foreach (var entry in quotaReadings) {
                 if (entry == null) continue;
-                object tObj, wObj, whyObj;
+                object tObj, wObj;
                 if (!entry.TryGetValue("tool", out tObj) || !(tObj is string)) continue;
                 string toolName = (string)tObj;
-                string why = entry.TryGetValue("why", out whyObj) && whyObj != null ? Convert.ToString(whyObj).Trim() : "";
                 double maxPrimary = 0;
                 int activePrimary = 0;
                 if (entry.TryGetValue("windows", out wObj) && wObj is System.Collections.IEnumerable) {
@@ -137,8 +136,8 @@ public sealed class LimitRecovery {
                         }
                     }
                 }
-                if (activePrimary == 0 && why.Length > 0) unknownByTool.Add(toolName);
-                else usedByTool[toolName] = maxPrimary;
+                if (activePrimary > 0)
+                    usedByTool[toolName] = maxPrimary;
             }
         }
 
@@ -146,7 +145,12 @@ public sealed class LimitRecovery {
         FailoverCandidate bestUnknown = null;
         foreach (string candidate in (availableChatTools ?? new string[0])) {
             if (String.IsNullOrEmpty(candidate) || String.Equals(candidate, currentTool, StringComparison.OrdinalIgnoreCase)) continue;
-            if (unknownByTool.Contains(candidate)) {
+            if (!policy.Allows(candidate, true)) continue;
+            double used;
+            if (!usedByTool.TryGetValue(candidate, out used)) used = Double.NaN;
+            int rank = ToolPolicy.Rank(used);
+            if (rank == 2) continue;
+            if (rank == 1) {
                 if (bestUnknown == null) {
                     bestUnknown = new FailoverCandidate {
                         Tool = candidate,
@@ -156,8 +160,6 @@ public sealed class LimitRecovery {
                 }
                 continue;
             }
-            double used = usedByTool.ContainsKey(candidate) ? usedByTool[candidate] : 0;
-            if (used >= 90.0) continue;
             if (bestKnown == null || used < bestKnown.PrimaryUsedPercent) {
                 bestKnown = new FailoverCandidate {
                     Tool = candidate,

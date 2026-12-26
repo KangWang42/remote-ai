@@ -36,7 +36,7 @@ public static class TeamsLive {
         var transcript = new StringBuilder();
         Action<string, string> note = (head, text) => { lock (transcript) transcript.Append("\n## " + head + " · " + DateTime.Now.ToString("HH:mm:ss") + "\n\n" + text + "\n"); };
         Teams teams = null;
-        var hands = new Teams.Hands {
+        var hands = new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, TerminalAgent.FindTool)) {
             Begin = one => {
                 string id = Guid.NewGuid().ToString("N").Substring(0, 8), tool = one.Tool, words = one.Words; bool read = one.Read;
                 var chat = Chat.Open(tool, TerminalAgent.FindTool(tool), folder, "", false, read ? "read" : "full", text => { }, null, null, one.Model, one.Effort);

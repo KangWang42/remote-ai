@@ -796,7 +796,7 @@ export function Home({
                     <span>
                       {hotQuota.label} {hotQuota.level === 'exhausted' ? '额度已用完' : hotQuota.remaining < 1 ? '剩余不足 1%' : `余量不足 (${remainingLabel(hotQuota.remaining)})`}
                       {hotQuota.resetText ? ` · ${hotQuota.resetText}` : ''}
-                      {hotFallback ? ` · 建议改用 ${hotFallback.label}${hotFallback.remaining !== null ? `（剩 ${Math.round(hotFallback.remaining)}%）` : ''}` : ''}
+                      {hotFallback ? ` · 建议改用 ${hotFallback.label}${hotFallback.remaining !== null ? `（剩余${remainingLabel(hotFallback.remaining)}）` : ''}` : ''}
                     </span>
                     {onSettings && (
                       <button type="button" class="link-btn" onClick={onSettings}>

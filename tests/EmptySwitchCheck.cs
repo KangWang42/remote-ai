@@ -38,6 +38,12 @@ class EmptySwitchCheck {
             if (args[1] == "starting") Check(chat.Status == "starting" && chat.Session.Length == 0, "waiting for ACP session");
             else Check(SpinWait.SpinUntil(() => chat.Status == "idle", 5000) && chat.Session.Length > 0, "ACP ready");
             Func<Row> replace = () => new Row { {"reopen", old}, {"replace_empty", true}, {"model", "gpt-6.2-astra"}, {"effort", "high"} };
+            if (args[1] == "switch") {
+                agent.Policy.Change("codex", "off");
+                Check(start(Id(), "codex", replace()).Contains("停用") && !chat.Closed && live.Count == 1, "off lost draft");
+                agent.Policy.Change("codex", "manual");
+                agent.Policy.Observe("codex", "failed", "login required");
+            }
             if (args[1] == "slow") {
                 Check(start(last, "agy", new Row()) == "", "second chat");
                 Check(SpinWait.SpinUntil(() => live[last].Chat.Status == "idle", 5000), "second ready");

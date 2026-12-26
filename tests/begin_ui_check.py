@@ -201,12 +201,12 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-begin-", ignore_cleanup_error
         # ---- Antigravity CLI: a terminal, unless the computer runs it as a conversation (chat-agy)
         played.info["tools"] = played.info["tools"] + ["agy"]
         browser.open(played.origin + "/?project=web-shop", project, "a project's page, with agy", **phone(390))
-        assert "agy" in texts("#launch button"), texts("#launch button")
+        assert "Antigravity" in texts("#launch button"), texts("#launch button")
         played.info["features"] += ["chat", "chat-agy"]
         browser.open(played.origin + "/?project=web-shop", project, "a project's page, agy as a conversation", **phone(390))
         until("document.querySelectorAll('#launch button').length === 4", "the conversations with agy")
-        assert texts("#launch button") == ["Codex", "Claude", "agy", "PowerShell"], texts("#launch button")
-        press("#launch button", "agy")
+        assert texts("#launch button") == ["Codex", "Claude", "Antigravity", "PowerShell"], texts("#launch button")
+        press("#launch button", "Antigravity")
         until("location.pathname.endsWith('/chat/')", "agy's conversation page")
         op = asked("start")[-1]
         assert (op["tool"], op["dir"], op.get("form")) == ("agy", "web-shop", "chat"), op

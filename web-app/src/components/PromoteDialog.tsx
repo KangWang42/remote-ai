@@ -3,7 +3,7 @@ import '../../../web/ui/promotion.js';
 import { opId, terminalOp, workAction } from '../runtime/api';
 import { chatOutbox } from '../runtime/chatOutbox';
 import { promotionBlock, teamToolsFor, type Thread } from '../runtime/threads';
-import { toolLabel, type DeviceInfo } from '../runtime/types';
+import { toolPolicy, toolLabel, type DeviceInfo } from '../runtime/types';
 import { consoleDraftStore } from '../runtime/uiPrimitives';
 import { Dialog } from './Dialog';
 import { ToolChips } from './NewThread';
@@ -31,11 +31,12 @@ export function PromoteDialog({ from, device, onClose, onStarted }: Props) {
   const { goals, resume } = window.RemotePromotion;
   const tools = teamToolsFor(device);
   const others = tools.filter(t => t !== from.tool);
+  const automatic = others.filter(t => toolPolicy.automatic(device, t));
   const panel = device?.features?.includes('teams-panel');
   const [mode, setMode] = useState<Mode>(panel ? 'panel' : 'review');
-  const [reviewers, setReviewers] = useState([...others, from.tool].slice(0, 2));
-  const [reviewer, setReviewer] = useState(others[0]);
-  const [members, setMembers] = useState(others.slice(0, 2));
+  const [reviewers, setReviewers] = useState([...others, from.tool].filter(t => toolPolicy.automatic(device, t)).slice(0, 2));
+  const [reviewer, setReviewer] = useState(automatic[0] || '');
+  const [members, setMembers] = useState(automatic.slice(0, 2));
   const [rounds, setRounds] = useState(3);
   const [goal, setGoal] = useState(goals['接着完善']);
   const [draft] = useState(() => consoleDraftStore.get(`rcli-draft:${from.key}`)?.trim());
@@ -48,6 +49,7 @@ export function PromoteDialog({ from, device, onClose, onStarted }: Props) {
     (from.needs === 'confirm' ? '请先回到原对话处理确认请求' :
       from.busy || (from.terminal && chatOutbox.hasWaiting(from.terminal.id)) ? '可先设置协作，等本轮和排队消息完成后再开始' :
       mode === 'panel' && !panel ? '当前电脑不支持会审' :
+      mode === 'review' && !reviewer ? '请选择审查工具' :
       selected.some(t => !tools.includes(t)) ? '所选工具已不可用，请重新选择' :
       mode === 'panel' && reviewers.length < 2 ? '请选择 2 至 3 个审查工具' :
       mode === 'lead' && !members.length ? '请选择至少一个执行成员' : '');
@@ -105,7 +107,7 @@ export function PromoteDialog({ from, device, onClose, onStarted }: Props) {
         : mode === 'review' ? '原对话先写，另一位 AI 只读审查，再交回原对话修改。' : '原对话拆分任务，分派给成员并汇总成果。'}</span>
       <div class="team-row">
         <span class="team-k">{mode === 'lead' ? '执行成员' : '只读审查'}</span>
-        <ToolChips tools={mode === 'panel' ? tools : others} on={selected} pick={pick} />
+        <ToolChips device={device} tools={mode === 'panel' ? tools : others} on={selected} pick={pick} />
         {mode !== 'lead' && <>
           <span class="team-k">最多轮数</span>
           <div class="seg">{[1, 2, 3, 5, 10].map(n =>

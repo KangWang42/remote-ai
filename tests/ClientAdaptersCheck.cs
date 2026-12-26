@@ -161,7 +161,7 @@ public static class ClientAdaptersCheck {
 
     static void CheckQuotasAndForeignSqlite(string tempRoot, string dbPath) {
         string qDir = Path.Combine(tempRoot, "quotas-data");
-        var quotas = new Quotas(qDir);
+        var quotas = new Quotas(qDir, new ToolPolicy(qDir, t => "fake"));
         long future = (long)(DateTimeOffset.UtcNow.AddHours(3) - new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero)).TotalSeconds;
 
         var gWin = Quotas.FromGemini(Json.DeserializeObject("{\"buckets\":[{\"modelId\":\"gemini-3-pro\",\"remainingFraction\":0.75,\"resetTime\":" + future + "}]}"));
@@ -577,7 +577,8 @@ public static class ClientAdaptersCheck {
             string liveId = "ses_takeoverlive0001";
             var psi = new ProcessStartInfo {
                 FileName = nodeExe,
-                Arguments = "-e \"setTimeout(function(){}, 30000)\" -- opencode --session " + liveId,
+                // The initial WMI scan can exceed 30s on a busy machine. The finally block owns this child.
+                Arguments = "-e \"setTimeout(function(){}, 120000)\" -- opencode --session " + liveId,
                 UseShellExecute = false, CreateNoWindow = true
             };
             using (var child = Process.Start(psi)) {

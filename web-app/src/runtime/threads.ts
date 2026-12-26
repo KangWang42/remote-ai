@@ -1,5 +1,5 @@
 import { normalizeMs } from './time';
-import { toolLabel, toolShort, type DeviceInfo, type SessionEntry, type TeamCardEntry, type TerminalEntry } from './types';
+import { toolPolicy, toolLabel, toolShort, type DeviceInfo, type SessionEntry, type TeamCardEntry, type TerminalEntry } from './types';
 
 /**
  * One conversation, wherever it runs. A conversation is its tool and its id in that tool; the terminals the computer
@@ -34,7 +34,7 @@ export function isChatTool(tool: string, features?: readonly string[]): boolean 
 }
 
 export function teamToolsFor(device: DeviceInfo | null): string[] {
-  const tools = (device?.tools || []).filter(tool => tool !== 'shell');
+  const tools = (device?.tools || []).filter(tool => tool !== 'shell' && toolPolicy.visible(device, tool));
   const features = device?.features || [];
   const flagged = tools.filter(tool => features.includes(`${tool}-team`));
   return flagged.length ? flagged : tools.filter(tool => isChatTool(tool, features));

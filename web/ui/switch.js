@@ -13,7 +13,7 @@
   'use strict';
   const { ui } = window.RemoteSheet, { el } = ui;
   const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro CLI', copilot: 'GitHub Copilot', pi: 'Pi', omp: 'OMP' };
-  const SHORT = { claude: 'Claude', codex: 'Codex', agy: 'Agy', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro', copilot: 'Copilot', pi: 'Pi', omp: 'OMP' };
+  const SHORT = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro', copilot: 'Copilot', pi: 'Pi', omp: 'OMP' };
   const iconOf = tool => ['claude', 'codex', 'agy'].includes(tool) ? tool : 'spark';
   const tint = tool => ['claude', 'agy'].includes(tool) ? tool : 'codex';
 
@@ -30,16 +30,22 @@
     return {
       title: '切换 AI 与模型',
       build(p) {
+        const policy = window.RemoteToolPolicy;
+        const load = (name, refresh = false) => window.RemoteRestart.models(work, refresh, name).then(found => {
+          state.catalog = found;
+          p.refresh();
+        });
         if (!state.asked) {
           state.asked = true;
-          work.ensure().then(() => work.member(conv.terminal)).then(member => { state.member = member; }, () => { state.member = null; }).then(p.refresh);
-          window.RemoteRestart.models(work, true).then(found => { state.catalog = found; p.refresh(); });
+          work.ensure().then(() => { load(state.viewTool); return work.member(conv.terminal); }).then(member => { state.member = member; }, () => { state.member = null; }).then(p.refresh);
         }
         if (state.member === undefined) { p.body.append(ui.loading(), ui.loading()); return; }
         const catalog = state.catalog || null;
         const fresh = work.freshTools(conv);
-        const tools = fresh.includes(conv.tool) ? fresh : [conv.tool].concat(fresh);
-        if (!tools.includes(state.viewTool)) state.viewTool = conv.tool;
+        const device = work.data?.device;
+        const tools = (fresh.includes(conv.tool) ? fresh : [conv.tool].concat(fresh)).filter(t => policy.visible(device, t));
+        if (!tools.length) { p.body.append(ui.summary('请先在设置中启用 AI 工具', 'bad', 'spark')); return; }
+        if (!tools.includes(state.viewTool)) state.viewTool = tools[0];
         const activeTool = state.viewTool;
         const isCurrent = activeTool === conv.tool;
         const list = (catalog && catalog[activeTool]) || [];
@@ -58,7 +64,7 @@
         if (tools.length > 1) {
           const bar = el('div', { className: 'rs-agent-bar', role: 'tablist', ariaLabel: '选择 AI' },
             ...tools.map(tool => {
-              const q = left(tool);
+              const q = [policy.summary(device, tool), left(tool)].filter(Boolean).join(' · ');
               const selected = tool === activeTool;
               return el('button', {
                 type: 'button',
@@ -67,7 +73,7 @@
                 ariaSelected: String(selected),
                 dataTool: tool,
                 disabled: !!state.going,
-                onclick: () => { state.viewTool = tool; state.problem = ''; p.refresh(); }
+                onclick: () => { state.viewTool = tool; state.problem = ''; load(tool); p.refresh(); }
               },
               el('span', { className: 'rs-agent-ico', html: ui.icon(iconOf(tool), 18) }),
               el('span', { className: 'rs-agent-name', textContent: SHORT[tool] || tool }),
@@ -76,6 +82,8 @@
           p.body.append(bar);
         }
 
+        if (work.has('teams-models')) p.body.append(el('button', { type: 'button', className: 'rs-btn',
+          textContent: '刷新模型', onclick: () => load(activeTool, true) }));
         const going = key => state.going === key ? '正在切换…' : '';
         const models = [{ id: '', label: '工具默认' }].concat(list.filter(item => item.id));
 

@@ -143,7 +143,7 @@ public static class BackendOptimizationsCheck {
         // 4. Teams first-turn snapshot injection (first turn has snapshot, follow-up does not) + head-tail fold
         var told = new List<string>();
         int mid = 0;
-        var teamsHands = new Teams.Hands {
+        var teamsHands = new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
             Begin = one => { told.Add(one.Words); return "m" + (++mid); },
             Say = (tid, words) => { told.Add(words); },
             Stop = tid => { }, Close = tid => { }, Changes = d => changes, Snapshot = d => snap
@@ -170,7 +170,7 @@ public static class BackendOptimizationsCheck {
             }
         };
         // Test Content-Length framing and agy prompt byte ceiling on start_collaboration
-        using (var peers = new Peers(pipe, t => t == "agy" ? "dummy" : null, null, Path.Combine(root, "mcp"), selfExe, 20, new Peers.CollabHooks {
+        using (var peers = new Peers(pipe, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => t == "agy" ? "dummy" : null), null, Path.Combine(root, "mcp"), selfExe, 20, new Peers.CollabHooks {
             CanPromote = tid => true,
             Confirm = (tid, kind, title, detail, cancel) => true,
             Promote = collabHooks.Promote

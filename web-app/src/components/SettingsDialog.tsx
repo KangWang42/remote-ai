@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'preact/hooks';
-import { API_BASE, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
+import { API_BASE, setToolMode, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
 import { chatOutbox } from '../runtime/chatOutbox';
 import { getMarkdownCacheStats } from '../runtime/markdown';
 import { formatQuotaBilling, primaryQuotaWindows, quotaWindowName, remainingLabel, summarizeToolQuota } from '../runtime/quota';
 import { getConsoleRpcHub } from '../runtime/rpcTransport';
 import { formatRelativeTime } from '../runtime/time';
-import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type RouteEntry } from '../runtime/types';
+import { toolPolicy, type ToolMode, toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type RouteEntry } from '../runtime/types';
 import { Dialog } from './Dialog';
 
 interface Props {
@@ -36,6 +36,8 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onCl
   const [loadingRoutes, setLoadingRoutes] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [updating, setUpdating] = useState(false);
+  const [toolModes, setToolModes] = useState<Record<string, ToolMode>>({});
+  useEffect(() => setToolModes({}), [device?.tool_policy]);
   const [, setDiagTick] = useState(0);
   const desktop = typeof (window as any).chrome?.webview?.postMessage === 'function';
   const canRemoteUpdate = Boolean(device?.features?.includes('update'));
@@ -87,6 +89,7 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onCl
   };
 
   const quotas = (device?.quotas || []).filter((q) => q.windows?.length || q.billing || q.why);
+  const policy = device?.tool_policy || {};
 
   return (
     <Dialog title="设置" wide onClose={onClose}>
@@ -168,17 +171,40 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onCl
       </section>
 
       <section class="set-sec">
-        <h3>AI 工具</h3>
-        <div class="chips">
-          {(device?.tools || []).map((t) => (
-            <span key={t} class="chip">
-              <span class="tool-mark tiny" style={toolBadgeStyle(t)}>
-                {toolMeta(t).mono}
+        <h3>{Object.keys(policy).length ? 'AI 工具使用方式' : 'AI 工具'}</h3>
+        {Object.keys(policy).length ? (
+          <div class="settings-tool-policy">
+            {Object.entries(policy).map(([name, value]) => {
+              const mode = toolModes[name] || value.mode;
+              return <div class="kv" key={name}>
+                <span>{toolLabel(name)} · {toolPolicy.states[value.state]}</span>
+                <select value={mode} aria-label={`${toolLabel(name)}使用方式`} onChange={async (event) => {
+                  const next = event.currentTarget.value as ToolMode;
+                  setToolModes((old) => ({ ...old, [name]: next }));
+                  try {
+                    await setToolMode(name, next);
+                  } catch {
+                    setToolModes({});
+                    onToast?.('设置未保存，请检查连接并更新电脑端和中转', true);
+                  }
+                }}>
+                  {Object.entries(toolPolicy.modes).map(([key, text]) => <option value={key}>{text}</option>)}
+                </select>
+              </div>;
+            })}
+          </div>
+        ) : (
+          <div class="chips">
+            {(device?.tools || []).map((t) => (
+              <span key={t} class="chip">
+                <span class="tool-mark tiny" style={toolBadgeStyle(t)}>
+                  {toolMeta(t).mono}
+                </span>
+                {toolLabel(t)}
               </span>
-              {toolLabel(t)}
-            </span>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
         {desktop && (
           <div class="row-btns">
             <button type="button" class="btn quiet small" onClick={() => postDesktopMessage('open-installer')}>
@@ -219,7 +245,7 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onCl
                 {(billingText || (windows.length === 0 && q.why)) && (
                   <div class="quota-extra">
                     <span>{toolLabel(q.tool)}</span>
-                    <span class="muted small">{billingText || q.why}</span>
+                    <span class="muted small">{billingText || '额度未知'}</span>
                   </div>
                 )}
               </div>

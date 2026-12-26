@@ -5,7 +5,7 @@ import * as act from '../runtime/actions';
 import { fetchTeamModels } from '../runtime/api';
 import { remainingLabel, summarizeToolQuota } from '../runtime/quota';
 import { isChatTool, type Thread } from '../runtime/threads';
-import { toolBadgeStyle, toolLabel, toolMeta, toolShort, type DeviceInfo, type ToolModelOption } from '../runtime/types';
+import { toolPolicy, toolBadgeStyle, toolLabel, toolMeta, toolShort, type DeviceInfo, type ToolModelOption } from '../runtime/types';
 
 // The models each tool offers, kept for instant rendering and refreshed whenever the switcher opens.
 let lastCatalog: Record<string, ToolModelOption[]> | null = null;
@@ -14,8 +14,8 @@ const loadCatalog = (refresh = false) => {
   if (!refresh && catalogAsked) return catalogAsked;
   const req = fetchTeamModels(refresh)
     .then((found) => {
-      lastCatalog = found;
-      return found;
+      lastCatalog = { ...lastCatalog, ...found };
+      return lastCatalog;
     })
     .finally(() => {
       if (catalogAsked === req) catalogAsked = null;
@@ -67,7 +67,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     if (!open && allModels) return;
     let active = true;
     loadCatalog(open && !!lastCatalog)
-      .then((found) => active && setAllModels(found || {}))
+      .then((found) => active && setAllModels((old) => ({ ...old, ...found })))
       .catch(() => active && open && !allModels && setAllModels({}));
     return () => { active = false; };
   }, [wanted, open]);
@@ -94,9 +94,18 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
 
   const canSwitchAi = Boolean(thread.project && features.includes('chat') && (thread.runtime === 'chat' || features.includes('handover') || thread.team));
   const availableTools = canSwitchAi
-    ? (device?.tools || []).filter((tool) => tool === thread.tool || isChatTool(tool, features))
-    : [thread.tool];
-  const activeTool = availableTools.includes(viewTool) ? viewTool : thread.tool;
+    ? (device?.tools || []).filter((tool) => toolPolicy.visible(device, tool) && (tool === thread.tool || isChatTool(tool, features)))
+    : toolPolicy.visible(device, thread.tool) ? [thread.tool] : [];
+  const activeTool = availableTools.includes(viewTool) ? viewTool : availableTools[0];
+  if (!activeTool) return null;
+  const readModels = (tool: string, refresh = false) => {
+    const target = toolPolicy.selected(device, tool);
+    if ((!target && !refresh) || !features.includes('teams-models')) return;
+    fetchTeamModels(refresh, target).then((found) => {
+      lastCatalog = { ...lastCatalog, ...found };
+      setAllModels((old) => ({ ...old, ...found }));
+    }).catch(() => setProblem('未读到模型，请检查连接并更新电脑端和中转'));
+  };
   const isCurrentTool = activeTool === thread.tool;
   const list = !features.includes('teams-models') ? [] : allModels ? (allModels[activeTool] || []) : null;
 
@@ -187,6 +196,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
             const next = !v;
             if (next) {
               setViewTool(pending?.tool || thread.tool);
+              readModels(pending?.tool || thread.tool);
               setProblem('');
             }
             return next;
@@ -215,17 +225,18 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
                     data-tool={tool}
                     class={`tsp-tool-tab${on ? ' on' : ''}`}
                     disabled={!!going}
-                    onClick={() => { setViewTool(tool); setProblem(''); }}
+                    onClick={() => { setViewTool(tool); setProblem(''); readModels(tool); }}
                   >
                     <span class="tool-mark" style={toolBadgeStyle(tool)}>{tm.mono}</span>
-                    <span>{toolShort(tool)}</span>
+                    <span>{[toolShort(tool), toolPolicy.summary(device, tool)].filter(Boolean).join(' · ')}</span>
                   </button>
                 );
               })}
             </div>
           )}
           <div class="tsp-head">
-            <span>{toolLabel(activeTool)}</span>
+            <span>{availableTools.length > 1 ? toolLabel(activeTool) : [toolLabel(activeTool), toolPolicy.summary(device, activeTool)].filter(Boolean).join(' · ')}</span>
+            {features.includes('teams-models') && <button type="button" class="btn quiet small" onClick={() => readModels(activeTool, true)}>刷新</button>}
             {quotaText && <span class="tsp-quota">{quotaText}</span>}
           </div>
           {!isCurrentTool && thread.team ? (

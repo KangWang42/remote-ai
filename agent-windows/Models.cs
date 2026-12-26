@@ -50,7 +50,6 @@ public sealed class Models {
         return clean.ToArray();
     }
 
-    readonly Func<string, string> find;                                 // tool -> its program, null where it is not installed
     readonly Func<string, string, int, Choice[]> read;                  // tool, program, milliseconds -> its list, null where not known
     readonly Func<string, string> fingerprint;                          // tool -> config/catalog stamp; a change invalidates cache
     readonly object gate = new object();
@@ -60,10 +59,11 @@ public sealed class Models {
     readonly Dictionary<string, Task> reading = new Dictionary<string, Task>();
     readonly Dictionary<string, string> readingStamps = new Dictionary<string, string>();
 
-    public Models(Func<string, string> find, Func<string, string, int, Choice[]> read, Func<string, string> fingerprint = null) {
-        this.find = find; this.read = read; this.fingerprint = fingerprint;
+    readonly ToolPolicy policy;
+    public Models(ToolPolicy policy, Func<string, string, int, Choice[]> read, Func<string, string> fingerprint = null) {
+        this.policy = policy;
+        this.read = read; this.fingerprint = fingerprint;
     }
-    internal Models() : this(tool => null, null, null) { }
 
     public static string DefaultFingerprint(string tool) {
         if (tool == "codex") return CodexModels.ConfigFingerprint(CodexSessions.Home);
@@ -79,7 +79,7 @@ public sealed class Models {
     public void WarmAsync(params string[] only) {
         Task.Run(() => {
             if (only == null || only.Length == 0) Listed(0);
-            else foreach (string tool in only) Listed(0, tool);
+            else foreach (string tool in only) Listed(0, tool, automatic: true);
         });
     }
 
@@ -178,10 +178,12 @@ public sealed class Models {
 
     /// Each installed chat tool's models (`team_models`): those known, read again where they are old, config changed,
     /// or `force` is requested, waiting for a reading at most `wait` milliseconds. A tool that is not installed is not listed.
-    public Dictionary<string, object> Listed(int wait = Patience, string only = null, bool force = false) {
+    public Dictionary<string, object> Listed(int wait = Patience, string only = null, bool force = false, bool automatic = false) {
+        automatic = automatic || only == null;
         var tasks = new List<Task>();
         var tools = Tools.Where(tool => only == null || tool == only)
-            .Select(tool => new { tool, launcher = find(tool), stamp = fingerprint != null ? (fingerprint(tool) ?? "") : "" })
+            .Where(tool => policy.Allows(tool, automatic))
+            .Select(tool => new { tool, launcher = policy.Require(tool, automatic), stamp = fingerprint != null ? (fingerprint(tool) ?? "") : "" })
             .Where(x => x.launcher != null).ToArray();
         lock (gate) {
             foreach (var one in tools) {
@@ -203,7 +205,7 @@ public sealed class Models {
                 Task task = null;
                 task = Task.Run(() => {
                     Choice[] found = null;
-                    try { found = read(tool, launcher, Patience); } catch (Exception) { }
+                    try { if (read != null && policy.Allows(tool, automatic)) found = read(tool, launcher, Patience); } catch (Exception) { }
                     lock (gate) {
                         Task current;
                         bool isLatest = !reading.TryGetValue(tool, out current) || ReferenceEquals(current, task);

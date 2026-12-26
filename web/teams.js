@@ -49,7 +49,7 @@
     const device = (page.data && page.data.device) || {};
     const feats = device.features || [];
     const flagged = (device.tools || []).filter(tool => feats.includes(tool + '-team'));
-    return flagged.length ? flagged : ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi', 'omp'].filter(tool => page.chatOk(tool));
+    return (flagged.length ? flagged : ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi', 'omp'].filter(tool => page.chatOk(tool))).filter(t => policy.visible(device, t));
   };
   const PHASE_LABELS = new Map([['discuss', '讨论方案'], ['members', '成员在做'], ['inspect', '独立审查'], ['edit', '主笔汇总'], ['brief', '交接中']]);
   const phaseLabel = phase => PHASE_LABELS.get(phase) || '';
@@ -144,16 +144,21 @@
   };
 
   const normalizeModels = raw => defaults ? defaults.normalizeModels(raw) : {};
-  async function loadModels(force) {
+  async function loadModels(force, selected) {
+    const tool = policy.selected(page.data.device, selected);
     if (!hasModels() || !page.usable()) return modelCatalog;
-    if (!force && modelCatalog && !modelError) return modelCatalog;
-    if (modelPromise) return modelPromise;
+    if (!force && modelCatalog && (!tool || modelCatalog[tool]) && !modelError) return modelCatalog;
+    if (modelPromise) {
+      await modelPromise;
+      return tool || force ? loadModels(force, selected) : modelCatalog;
+    }
     modelLoading = true;
     modelError = '';
     modelPromise = (async () => {
       try {
-        const res = await work('team_models', force && modelCatalog ? { refresh: true } : undefined);
-        modelCatalog = normalizeModels(res && res.models);
+        const res = await work('team_models', { ...(tool ? { tool } : {}), ...(force ? { refresh: true } : {}) });
+        if (tool && !res.models?.[tool]) throw new Error('请更新电脑端和中转');
+        modelCatalog = { ...modelCatalog, ...normalizeModels(res.models) };
         modelError = '';
       } catch (error) {
         modelError = (error && error.message) || '无法读取模型列表';
@@ -275,12 +280,11 @@
   }
 
   const remaining = tool => {
-    const q = ((page.data.device || {}).quotas || []).find(one => one.tool === tool);
-    const all = (q && q.windows) || [], main = all.filter(w => !w.group), pool = main.length ? main : all;
-    const least = pool.length ? Math.min(...pool.map(w => Math.max(0, Math.min(100, 100 - (Number(w.used) || 0))))) : null;
-    return least === null ? '' : ' · 剩 ' + Math.round(least) + '%';
+    const left = RemoteWork.quotaLeft(page.data.device, tool);
+    return left === null ? '' : ' · 剩 ' + left + '%';
   };
-  const namedTools = tools => tools.map(tool => [tool, TOOLS[tool] + remaining(tool)]);
+  const policy = window.RemoteToolPolicy;
+  const namedTools = tools => tools.map(tool => [tool, [TOOLS[tool], policy.summary(page.data.device, tool)].filter(Boolean).join(' · ') + remaining(tool)]);
 
   const RULES_KEY = 'remotecli.team.rules';
   const LEADER_KEY = 'remotecli.team.leader';
@@ -315,25 +319,24 @@
     const defaultModelFor = tool => (hasModels() && defaults) ? defaults.resolveModel(tool, modelCatalog, savedPrefs) : '';
     const defaultEffortFor = (tool, modelId) => (hasEffort() && defaults) ? defaults.resolveEffort(tool, modelId, modelCatalog, savedPrefs) : '';
 
-    const defaultWriter = tools.includes('claude') ? 'claude' : tools[0];
-    const defaultReviewer = (tools.includes('agy') && defaultWriter !== 'agy') ? 'agy' : (tools.find(t => t !== defaultWriter) || tools[0]);
+    const automatic = tools.filter(t => policy.automatic(page.data.device, t));
+    const defaultWriter = automatic.includes('claude') ? 'claude' : automatic[0] || '';
+    const defaultReviewer = automatic.includes('agy') && defaultWriter !== 'agy' ? 'agy' : automatic.find(t => t !== defaultWriter) || '';
     const restored = savedLeader();
-    const restoredTool = restored && tools.includes(restored.tool) ? restored.tool : '';
-    const defaultLeader = restoredTool || (tools.includes('codex') ? 'codex' : tools[0]);
-    const defaultMember1 = tools.find(t => t !== defaultLeader) || tools[0];
-    const defaultMember2 = tools.find(t => t !== defaultLeader && t !== defaultMember1) || '';
+    const restoredTool = restored && automatic.includes(restored.tool) ? restored.tool : '';
+    const defaultLeader = restoredTool || (automatic.includes('codex') ? 'codex' : automatic[0] || '');
+    const defaultMembers = automatic.filter(t => t !== defaultLeader);
     const plan = {
       id: newId(), mode: tools.length < 2 && rosterSupported ? 'lead' : 'review', goal: '', rules: savedRules(), discuss: false,
       dir: projects.length === 1 ? projects[0] : '',
       writer: defaultWriter, reviewer: defaultReviewer, leader: defaultLeader,
-      reviewers: tools.filter(t => t !== defaultWriter).concat(defaultWriter).slice(0, 2),
-      members: tools.filter(t => t !== defaultLeader),
+      reviewers: automatic.filter(t => t !== defaultWriter).concat(defaultWriter).filter(Boolean).slice(0, 2),
+      members: defaultMembers,
       autoRoster: restoredTool && typeof restored.autoRoster === 'boolean' ? restored.autoRoster : hasRoster(),
       leaderModel: '', leaderCustomModel: false,
       leaderEffort: '', leaderCustomEffort: false,
-      rosterMembers: [{ tool: defaultMember1, model: '', effort: '', customModel: false, customEffort: false }]
-        .concat(defaultMember2 ? [{ tool: defaultMember2, model: '', effort: '', customModel: false, customEffort: false }] : []),
-      compareTools: tools.slice(0, 3),
+      rosterMembers: defaultMembers.slice(0, 2).map(tool => ({ tool, model: '', effort: '', customModel: false, customEffort: false })),
+      compareTools: automatic.slice(0, 3),
       modelOverrides: {},
       effortOverrides: {},
       moreOpen: false,
@@ -419,6 +422,7 @@
         return modelLabel(tool, m) + (e ? '·' + shortE(e) : '');
       }).join(' / ');
     }
+    let requestedTool = '';
     function modelNoticeNodes(onRetry) {
       const nodes = [];
       if (modelLoading && !modelCatalog) {
@@ -430,16 +434,22 @@
           el('button', {
             type: 'button', id: 'team-models-retry', className: 'team-models-retry',
             textContent: modelLoading ? '读取中…' : '重试', disabled: modelLoading,
-            onclick: () => { loadModels(true).then(() => { syncCatalogDefaults(); onRetry(); }); onRetry(); }
+            onclick: () => { loadModels(true, requestedTool).then(() => { syncCatalogDefaults(); onRetry(); }); onRetry(); }
           })));
       }
       return nodes;
     }
+    function selectedTool(tool) {
+      if (!policy.selected(page.data.device, tool)) return;
+      requestedTool = tool;
+      loadModels(false, tool).then(() => { syncCatalogDefaults(); refreshAllSections(); });
+    }
     function makeToolSelect({ id, value, ariaLabel, onchange }) {
       const options = namedTools(tools);
+      if (!value) options.unshift(['', '请选择工具']);
       const select = el('select', { id, className: 'team-slot-select', 'aria-label': ariaLabel },
         ...options.map(([val, label]) => el('option', { value: val, textContent: label, selected: val === value })));
-      select.addEventListener('change', () => onchange(select.value));
+      select.addEventListener('change', () => { onchange(select.value); selectedTool(select.value); });
       return select;
     }
     function makeField(labelText, control) {
@@ -598,7 +608,7 @@
       const seenTools = new Set();
       const rows = [];
       roles.forEach(({ role, tool }) => {
-        if (seenTools.has(tool)) return;
+        if (!tool || seenTools.has(tool)) return;
         seenTools.add(tool);
         const chosen = effectiveToolModel(tool);
         const chosenEffort = effectiveToolEffort(tool, chosen);
@@ -670,7 +680,7 @@
         discussToggle.id = 'team-discuss';
         panelChildren.push(kit.group(kit.row({ icon: 'chat', tint: 'agy', label: '先讨论再动手', detail: '先由各 AI 只读分析方案并汇总共识，再开始改代码', end: discussToggle })));
       }
-      const rules = kit.area({ id: 'team-rules', value: plan.rules, placeholder: '选填：默认 Codex 决策、Claude 写作、Gemini 做 UI，交叉检查优先 Claude/Gemini（自动记住）', max: 1000, rows: 2, label: '分工偏好' }, value => { plan.rules = value; });
+      const rules = kit.area({ id: 'team-rules', value: plan.rules, placeholder: '选填：写下成员分工和审查要求', max: 1000, rows: 2, label: '分工偏好' }, value => { plan.rules = value; });
       panelChildren.push(kit.section('分工偏好（选填）', rules));
 
       const panel = el('div', { id: 'team-more-panel', className: 'team-more-panel', hidden: !plan.moreOpen }, ...panelChildren);
@@ -696,16 +706,16 @@
       const named = namedTools(tools);
       if (plan.mode === 'panel') {
         rosterBox = null;
-        p.body.append(kit.section('主笔', kit.chips(named, { chosen: plan.writer, label: '主笔' }, value => { plan.writer = value; renderMore(); })));
-        p.body.append(kit.section('独立审查', kit.chips(named, { chosen: plan.reviewers, multi: true, label: '会审成员' }, value => { plan.reviewers = value; renderMore(); }), '选 2 至 3 个工具。与主笔用同一工具时，另开只读对话。'));
+        p.body.append(kit.section('主笔', kit.chips(named, { chosen: plan.writer, label: '主笔' }, value => { plan.writer = value; selectedTool(value); renderMore(); })));
+        p.body.append(kit.section('独立审查', kit.chips(named, { chosen: plan.reviewers, multi: true, label: '会审成员' }, value => { value.filter(t => !plan.reviewers.includes(t)).forEach(selectedTool); plan.reviewers = value; renderMore(); }), '选 2 至 3 个工具。与主笔用同一工具时，另开只读对话。'));
       } else if (plan.mode === 'review') {
         rosterBox = null;
         p.body.append(kit.section('写', kit.chips(named, { chosen: plan.writer, label: '写的 AI' }, value => {
-          plan.writer = value;
-          if (plan.reviewer === value && tools.length > 1) { plan.reviewer = tools.find(t => t !== value) || value; p.refresh(); return; }
+          plan.writer = value; selectedTool(value);
+          if (plan.reviewer === value && tools.length > 1) { plan.reviewer = automatic.find(t => t !== value) || ''; p.refresh(); return; }
           renderMore();
         })));
-        p.body.append(kit.section('审查', kit.chips(named, { chosen: plan.reviewer, label: '审查的 AI' }, value => { plan.reviewer = value; renderMore(); }), '审查的 AI 以只读方式运行'));
+        p.body.append(kit.section('审查', kit.chips(named, { chosen: plan.reviewer, label: '审查的 AI' }, value => { plan.reviewer = value; selectedTool(value); renderMore(); }), '审查的 AI 以只读方式运行'));
       } else if (plan.mode === 'lead') {
         if (hasRoster()) {
           p.body.append(kit.section('组队方式', kit.seg([['auto', '自动组队'], ['manual', '指定成员']], plan.autoRoster ? 'auto' : 'manual', value => {
@@ -717,12 +727,12 @@
           renderRoster();
         } else {
           rosterBox = null;
-          p.body.append(kit.section('领队', kit.chips(named, { chosen: plan.leader, label: '领队' }, value => { plan.leader = value; plan.members = plan.members.filter(t => t !== value); p.refresh(); })));
-          p.body.append(kit.section('执行成员', kit.chips(named.filter(([tool]) => tool !== plan.leader), { chosen: plan.members, multi: true, label: '执行成员' }, value => { plan.members = value; renderMore(); }), '领队按任务和剩余额度按需派工，避免多人改同一批文件'));
+          p.body.append(kit.section('领队', kit.chips(named, { chosen: plan.leader, label: '领队' }, value => { plan.leader = value; selectedTool(value); plan.members = plan.members.filter(t => t !== value); p.refresh(); })));
+          p.body.append(kit.section('执行成员', kit.chips(named.filter(([tool]) => tool !== plan.leader), { chosen: plan.members, multi: true, label: '执行成员' }, value => { value.filter(t => !plan.members.includes(t)).forEach(selectedTool); plan.members = value; renderMore(); }), '领队按任务和剩余额度按需派工，避免多人改同一批文件'));
         }
       } else {
         rosterBox = null;
-        p.body.append(kit.section('参与比稿的 AI', kit.chips(named, { chosen: plan.compareTools, multi: true, label: '比稿 AI' }, value => { plan.compareTools = value; renderMore(); }), '至少选 2 个不同 AI；要求项目目录是已有提交的 Git 仓库'));
+        p.body.append(kit.section('参与比稿的 AI', kit.chips(named, { chosen: plan.compareTools, multi: true, label: '比稿 AI' }, value => { value.filter(t => !plan.compareTools.includes(t)).forEach(selectedTool); plan.compareTools = value; renderMore(); }), '至少选 2 个不同 AI；要求项目目录是已有提交的 Git 仓库'));
       }
       if (plan.mode === 'review' || plan.mode === 'panel') {
         p.body.append(kit.section('最多几轮', kit.seg(ROUNDS.map(n => [n, n + ' 轮']), plan.rounds, value => { plan.rounds = value; }, { label: '轮数', full: true })));
@@ -734,6 +744,7 @@
       const go = kit.go('开始', async () => {
         if (!plan.goal.trim()) { goal.box.focus(); throw new Error('请写下要完成什么'); }
         if (!plan.dir) throw new Error('请选择项目');
+        if (activeRoleRows().some(row => !row.tool)) throw new Error('请选择协作工具');
         const trimmedRules = plan.rules.trim();
         keepRules(trimmedRules);
         let item;
@@ -1421,7 +1432,7 @@
             el('button', {
               type: 'button', id: 'team-swap-models-retry', className: 'team-models-retry',
               textContent: modelLoading ? '读取中…' : '重试', disabled: modelLoading,
-              onclick: () => { loadModels(true).then(renderSwapModel); renderSwapModel(); }
+              onclick: () => { loadModels(true, state.tool).then(renderSwapModel); renderSwapModel(); }
             })));
         }
         const rows = [];
@@ -1473,6 +1484,7 @@
         const choices = namedTools(isRosterLead ? tools : tools.filter(t => t !== currentOf(state.role)));
         p.body.append(kit.section('交给哪个 AI 继续', kit.chips(choices, { chosen: state.tool, label: '接手 AI' }, val => {
           state.tool = val;
+          loadModels(false, val).then(renderSwapModel);
           state.model = modelForChoice(state.role, val);
           state.effort = effortForChoice(state.role, val, state.model);
           renderSwapModel();

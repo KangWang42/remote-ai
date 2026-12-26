@@ -126,7 +126,7 @@ class IdleBackendCheck {
     }
 
     static void Quota(string root) {
-        var q = new Quotas(root);
+        var q = new Quotas(root, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake"));
         var window = new Quotas.Window { Name = "five_hour", Used = 57 };
         q.Note("codex", new[] { window });
         Require(q.Of("codex").Single().Used == 57, "first quota");

@@ -1377,6 +1377,8 @@ html[data-theme="dark"] :is(.btn.danger, .toast.bad, .nav-badge.is-bad, .pill-n.
 }
 
 .set-sec { display: flex; flex-direction: column; gap: 8px; }
+.settings-tool-policy .kv { align-items: center; gap: 8px; padding-block: 4px; }
+.settings-tool-policy select { background: var(--panel); color: inherit; border: 1px solid var(--line); border-radius: 6px; min-height: 36px; padding-inline: 8px; }
 .set-sec h3 { margin: 6px 0 0; font-size: 13px; font-weight: 680; }
 .set-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
 .set-sec-head h3 { margin: 0; }

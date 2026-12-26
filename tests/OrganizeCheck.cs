@@ -300,7 +300,7 @@ static class OrganizeCheck {
         string sessions = Path.Combine(CodexSessions.Home, "sessions");
         var before = new HashSet<string>(Directory.Exists(sessions) ? Directory.GetFiles(sessions, "rollout-*.jsonl", SearchOption.AllDirectories) : new string[0]);
         Directory.CreateDirectory(Path.Combine(root, "models"));
-        var models = new Models(TerminalAgent.FindTool, (tool, launcher, ms) => Chat.ListModels(tool, launcher, Path.Combine(root, "models"), ms));
+        var models = new Models(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, TerminalAgent.FindTool), (tool, launcher, ms) => Chat.ListModels(tool, launcher, Path.Combine(root, "models"), ms));
         Func<string, Dictionary<string, object>[]> listed = tool => (Dictionary<string, object>[])((Dictionary<string, object>)models.Listed(only: tool)["models"])[tool];
         var installed = OrganizeSources.Tools.Where(t => TerminalAgent.FindTool(t) != null).ToArray();
         foreach (string tool in OrganizeSources.Tools) {
