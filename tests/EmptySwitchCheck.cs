@@ -78,7 +78,13 @@ class EmptySwitchCheck {
                 live = (Dictionary<string, TerminalAgent.LiveTerminal>)typeof(TerminalAgent).GetField("terminals", flags).GetValue(agent);
                 done = (Dictionary<string, Row>)typeof(TerminalAgent).GetField("completed", flags).GetValue(agent);
                 var kept = (List<Row>)typeof(TerminalAgent).GetField("returning", flags).GetValue(agent);
-                typeof(TerminalAgent).GetMethod("Return", flags).Invoke(agent, new object[] {kept[0], prefs});
+                var restore = typeof(TerminalAgent).GetMethod("Return", flags);
+                var removed = new Row(kept[0]);
+                removed["dir"] = "removed";
+                removed["worktree"] = "orphan";
+                restore.Invoke(agent, new object[] {removed, prefs});
+                Check(live.Count == 0, "restored worktree from removed project");
+                restore.Invoke(agent, new object[] {kept[0], prefs});
                 Check(live[next].Chat.IsEmpty && live[next].Mode == mode, "restart lost draft or mode");
                 Check(start(next, "codex", op) == "" && done[(string)op["id"]].ContainsKey("result") && live.Count == 1, "restart receipt");
             } else if (args[1] != "continue" && args[1] != "read") {

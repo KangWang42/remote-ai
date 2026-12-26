@@ -947,7 +947,10 @@ the operation ID, draft state, mode and workspace over a managed restart. A draf
 instead of resuming an unpersisted session. A pending switch at shutdown leaves the source in the restart list.
 When a replacement times out, the relay removes the provisional terminal, marks the error with
 `result.unconfirmed:true` and keeps the request ID for reconciliation. A late success receipt or a
-matching terminal report can still complete it. Viewers follow the confirmed `replaces` relationship
+matching terminal report can still complete it. A late success restores the provisional record only
+for the same computer instance and a running target in the same terminal list. If the list is absent,
+success remains unconfirmed until a `replaces` report. A definite failure clears `unconfirmed`.
+Viewers follow the confirmed `replaces` relationship
 even when their own wait ended earlier.
 There is no handover prompt or entry in `handovers.json`. Viewers carry the draft and uploaded attachment
 references to the new terminal. Linux supports this for Claude Code and Codex, with manual model and effort
@@ -956,7 +959,9 @@ entry when there is no model catalog.
 An older relay may strip the capability and terminal flag. Viewers can still read `empty` on the driver's
 idle `state` event. With a complete event stream and no evidence of a turn, viewers ask for confirmation
 if the computer predates the flag. A truncated or malformed event stream cannot establish emptiness.
-They open a new chat first and require idle plus a driver handshake before checking the old chat again.
+They open a new chat first. Computers predating `chat-empty` never emit a readiness event, so a
+confirmed legacy switch accepts a running, idle target. If the overview advertises `chat-empty` or
+the original driver's events verified emptiness, viewers require idle plus a driver handshake.
 The driver emits `{t:"ready"}` after successful initialization of a fresh chat. For Codex an idle
 thread with an ID returned by `thread/start` also suffices. An early idle from Claude or Pi does not.
 If readiness cannot be confirmed, the old chat stays open. If the driver identified the original as

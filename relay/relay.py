@@ -2602,8 +2602,11 @@ class Relay:
                     _trim(term)
                     dirty = True
             reported = payload.get("terminals") if isinstance(payload.get("terminals"), list) else None
-            reported_ids = {item.get("id") for item in reported[:200]
-                            if isinstance(item, dict) and isinstance(item.get("id"), str)} if reported is not None else set()
+            listings = [item for item in (reported or [])[:200] if isinstance(item, dict)]
+            listings.sort(key=lambda item: item.get("state") != "running")
+            listings = listings[:MAX_TERMINALS + MAX_HISTORY]
+            running = {item["id"] for item in listings
+                       if item.get("state") == "running" and isinstance(item.get("id"), str)}
             replaced = set()
             for ack in payload.get("acks", [])[:200]:
                 if not isinstance(ack, dict):
@@ -2611,15 +2614,20 @@ class Relay:
                 op = self._pending.get(ack.get("id"))
                 if op and "expired_target" in op:
                     target = op.pop("expired_target")
-                    can_restore = (not ack.get("error") and ack.get("result") == {"replaced_empty": True}
-                                   and target.get("instance") == instance
-                                   and op["terminal"] in reported_ids)
-                    if can_restore:
+                    if target.get("instance") != instance:
                         op.pop("result", None)
-                        state["threads"].setdefault(op["terminal"], target)
-                        op["state"] = "queued"
+                        op["error"] = "电脑后台已重启，请刷新查看对话"
                     elif ack.get("error"):
+                        op.pop("result", None)
                         op["error"] = str(ack["error"])[:300]
+                    elif ack.get("result") == {"replaced_empty": True} and reported is not None:
+                        op.pop("result", None)
+                        if op["terminal"] in running:
+                            state["threads"].setdefault(op["terminal"], target)
+                            op["state"] = "queued"
+                        else:
+                            op["error"] = "新对话已不在运行，请刷新查看对话"
+                    # An ack-only frame leaves success unconfirmed until a live `replaces` report.
                 if op and op["state"] == "queued":
                     answer = ack.get("result")
                     if op["payload"]["action"] in ANSWERED or (op["payload"]["action"] == "start" and isinstance(answer, dict)):
@@ -2687,9 +2695,7 @@ class Relay:
                                if old["state"] == "closed" and (old.get("tool"), (old.get("session") or "").lower()) in superseded]:
                     state["threads"].pop(old_id, None)
                     dirty = list_dirty = True
-            listings = [item for item in (reported or [])[:200] if isinstance(item, dict)]
-            listings.sort(key=lambda item: item.get("state") != "running")
-            for item in listings[:MAX_TERMINALS + MAX_HISTORY]:
+            for item in listings:
                 # A start ack may travel with the previous heartbeat's terminal list.
                 if isinstance(item.get("id"), str) and item["id"] in replaced:
                     continue

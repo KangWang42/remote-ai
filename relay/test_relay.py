@@ -297,6 +297,16 @@ class TerminalRelayTests(unittest.TestCase):
                      "acks": [{"id": change["id"], "result": {"replaced_empty": True}}]}, now=expired + 1)
         self.assertNotIn(new, [t["id"] for t in relay.overview(now=expired + 1)["terminals"]],
                          "a report without the successor must not resurrect its starting record")
+        missing = relay.command(change, now=expired + 1)
+        self.assertEqual(missing["state"], "error")
+        self.assertNotIn("unconfirmed", missing.get("result", {}))
+
+        relay, info, change, old, new, origin, expired = prepare()
+        relay.agent({"info": info, "terminals": [origin],
+                     "acks": [{"id": change["id"], "error": "模型不可用"}]}, now=expired + 1)
+        failed = relay.command(change, now=expired + 1)
+        self.assertEqual((failed["state"], failed["error"]), ("error", "模型不可用"))
+        self.assertNotIn("unconfirmed", failed.get("result", {}))
 
         relay, info, change, old, new, origin, expired = prepare()
         other = dict(info, instance="d" * 32)
@@ -308,6 +318,7 @@ class TerminalRelayTests(unittest.TestCase):
         self.assertEqual(restarted.get("instance"), "d" * 32)
         self.assertNotEqual(restarted.get("replaces"), old)
         self.assertNotEqual(restarted.get("state"), "starting")
+        self.assertEqual(relay.command(change, now=expired + 1)["state"], "error")
 
         relay, info, change, old, new, origin, expired = prepare()
         target = dict(origin, id=new, tool="codex", created=1003000)
@@ -321,6 +332,11 @@ class TerminalRelayTests(unittest.TestCase):
                      "acks": [{"id": change["id"], "result": {"replaced_empty": True}}]}, now=expired + 1)
         self.assertNotIn(new, [t["id"] for t in relay.overview(now=expired + 1)["terminals"]],
                          "without a terminal list the relay cannot confirm a late successor")
+        self.assertTrue(relay.command(change, now=expired + 1)["result"]["unconfirmed"])
+        target = dict(origin, id=new, tool="codex", created=1003000, replaces=old)
+        relay.agent({"info": info, "terminals": [target]}, now=expired + 2)
+        self.assertEqual(relay.command(change, now=expired + 2)["state"], "done")
+        self.assertEqual(relay._state()["threads"][new]["replaces"], old)
 
     def test_replacement_report_without_ack_after_restart(self):
         self.info["features"] = ["chat", "chat-model", "reopen", "chat-empty"]

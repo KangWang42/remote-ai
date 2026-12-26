@@ -371,7 +371,6 @@ public sealed class TerminalAgent {
     }
     /// Before a restart for an update: writes down which terminals are open and what each of them runs.
     public void KeepForRestart() {
-        LiveTerminal[] candidates;
         lock (work) lock (gate) {
             restarting = true;
             foreach (var t in terminals.Values) Seal(t);
@@ -382,12 +381,8 @@ public sealed class TerminalAgent {
                 empty = t.Chat != null && t.Chat.IsEmpty, replaces = t.Replaces, replacementOp = t.ReplacementOp
             }).ToArray();
             try { File.WriteAllText(RestartFile, json.Serialize(new Dictionary<string, object> { { "instance", instance }, { "at", DateTime.UtcNow.ToString("o") }, { "terminals", open } }), new UTF8Encoding(false)); } catch { }
-            candidates = replacementCandidates.ToArray();
-            replacementCandidates.Clear();
         }
-        foreach (var candidate in candidates) {
-            try { if (candidate.Pty != null) candidate.Pty.Dispose(); } catch { }
-        }
+        DisposeReplacementCandidates();
     }
     // A terminal that was open before the restart: Claude Code and Codex go on with the conversation they had, a shell
     // starts afresh in its folder. Its output continues the numbering, so the relay and the phone take it as the same terminal.
@@ -3139,7 +3134,9 @@ public sealed class TerminalAgent {
                         }
                     }
                     Action open = () => {
-                        live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
+                        // A provisional driver must be independently disposable even when its handshake stalls.
+                        // Releasing a pooled lease alone leaves the process alive until idle eviction.
+                        live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort, replaceEmpty ? null : SharedServers);
                         live.Chat.ModelsObserved = Models.RecordLive;
                         Heard(live);
                     };
@@ -3263,7 +3260,10 @@ public sealed class TerminalAgent {
         LiveTerminal discard = live;
         try {
             open();
-            lock (work) replacementCandidates.Add(live);
+            lock (work) {
+                if (restarting) throw new InvalidOperationException("电脑后台正在重启，请稍后重试");
+                replacementCandidates.Add(live);
+            }
             if (!live.Chat.ReadyForReplacement()) throw new InvalidOperationException("新 AI 启动失败，原对话已保留，请重试");
             lock (work) {
                 var prefs = Preferences();
@@ -3278,6 +3278,7 @@ public sealed class TerminalAgent {
                 live.ReplacementOp = Get(op, "id");
                 RetireDraft(left);
                 terminals[live.Id] = live;
+                replacementCandidates.Remove(live);
                 discard = left;
             }
             return ReplacedEmpty();

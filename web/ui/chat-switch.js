@@ -3,13 +3,14 @@
   'use strict';
   const pause = () => new Promise(resolve => setTimeout(resolve, 200));
   const active = t => t && (t.state === 'running' || t.state === 'starting');
-  async function reported(id, overview, handshake) {
+  async function reported(id, overview, handshake, verified = false) {
     for (let n = 0; n < 75; n++) {
       const data = await overview();
       const t = data.terminals.find(one => one.id === id);
       if (!active(t)) throw new Error('对话未能启动，请重试');
-      if (t.state === 'running' && (data.device.features.includes('chat-empty') ? typeof t.empty === 'boolean' : !!t.status && t.status !== 'starting')) {
-        if (!handshake || t.status !== 'idle') return t;
+      const modern = data.device.features.includes('chat-empty');
+      if (t.state === 'running' && (modern ? typeof t.empty === 'boolean' : !!t.status && t.status !== 'starting')) {
+        if (!handshake || t.status !== 'idle' || (!verified && !modern)) return t;
         // Codex names its thread on thread/start. Claude and Pi can already be idle before initialization.
         if (t.tool === 'codex' && t.session) return t;
         if (events(await handshake(id)).some(e => e.t === 'ready')) return t;
@@ -70,7 +71,7 @@
     try {
       // A new driver reports a ready event while it initializes. Legacy drivers do not
       // emit it, so only wait for it when the computer or relay proved the new contract.
-      const ready = await reported(next.terminal, overview, modern || legacy === 'verified' ? read : undefined);
+      const ready = await reported(next.terminal, overview, read, legacy === 'verified');
       if (ready.status !== 'idle') throw new Error('新 AI 启动失败，原对话已保留');
       const old = await reported(t.id, overview);
       if (old.seq !== t.seq || old.status !== 'idle' || old.team) throw new Error('原对话已变更，请刷新后重试');

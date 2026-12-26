@@ -91,6 +91,20 @@ test('new computer on a legacy relay keeps the old draft until the successor is 
   assert.deepEqual(closed, ['new']);
 });
 
+test('a refreshed overview advertising chat-empty requires initialization even after a legacy prompt', async () => {
+  const closed = [];
+  const api = {
+    confirm: async () => true,
+    read: async () => view('{"t":"state","state":"idle"}\n'),
+    overview: async () => ({ device: { features: ['chat-empty'] }, terminals: [
+      { ...source, empty: true }, { ...source, id: 'new', tool: 'pi', empty: true },
+    ] }),
+    send: async op => op.action === 'close' ? closed.push(op.terminal) : { terminal: 'new' },
+  };
+  await assert.rejects(switcher()(source, { tool: 'pi' }, false, api), /启动/);
+  assert.deepEqual(closed, ['new']);
+});
+
 test('partial JSON is not a draft verdict', async () => {
   assert.equal(await switcher()(source, { tool: 'pi' }, false, { read: async () => view(idle + '{"t":') }), '');
 });
