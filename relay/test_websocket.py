@@ -156,10 +156,10 @@ class WebSocketIntegrationTests(unittest.TestCase):
         self.sockets.append(ws)
         return ws
 
-    def next_type(self, ws, kind):
+    def next_type(self, ws, kind, chunks=False):
         for _ in range(10):
             item = ws.receive(3)
-            if item.get("t") == kind:
+            if item.get("t") == kind and (not chunks or item.get("chunks")):
                 return item
         self.fail("message type did not arrive")
 
@@ -177,7 +177,7 @@ class WebSocketIntegrationTests(unittest.TestCase):
         queued = self.relay.pull({"instance": self.info["instance"], "wait": 0})["operations"]
         self.assertEqual([o["data"] for o in queued], ["a", "中", "\r"])
         self.relay.agent(dict(self.live, output=[{"terminal": self.terminal, "seq": 1, "data": "实时输出"}]))
-        self.assertEqual(self.next_type(ws, "out")["chunks"], [{"seq": 1, "data": "实时输出"}])
+        self.assertEqual(self.next_type(ws, "out", chunks=True)["chunks"], [{"seq": 1, "data": "实时输出"}])
         resumed = self.connect(after=1)
         self.assertEqual(resumed.receive()["chunks"], [])
         self.client.call("/api/terminal", ops[0])
