@@ -48,6 +48,7 @@ public sealed class ExternalRoots {
 }
 
 internal sealed class ProcessCommands {
+    const int MaxFilteredPids = 200;
     readonly Dictionary<int, Tuple<long, string>> commands = new Dictionary<int, Tuple<long, string>>();
     readonly Func<int[], Dictionary<int, string>> query;
     readonly Func<int, long> startedUtc;
@@ -57,10 +58,17 @@ internal sealed class ProcessCommands {
     }
     static Dictionary<int, string> Query(int[] pids) {
         var result = new Dictionary<int, string>();
-        string filter = String.Join(" OR ", pids.Select(pid => "ProcessId=" + pid));
-        using (var search = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE " + filter))
+        var requested = new HashSet<int>(pids);
+        string sql = "SELECT ProcessId, CommandLine FROM Win32_Process";
+        // Long OR chains can exceed the WMI query quota.
+        if (requested.Count <= MaxFilteredPids)
+            sql += " WHERE " + String.Join(" OR ", requested.Select(pid => "ProcessId=" + pid));
+        using (var search = new ManagementObjectSearcher(sql))
         using (var rows = search.Get()) foreach (ManagementObject row in rows) using (row) {
-            try { result[Convert.ToInt32(row["ProcessId"])] = Convert.ToString(row["CommandLine"]); }
+            try {
+                int pid = Convert.ToInt32(row["ProcessId"]);
+                if (requested.Contains(pid)) result[pid] = Convert.ToString(row["CommandLine"]);
+            }
             catch (ManagementException) { }
             catch (UnauthorizedAccessException) { }
             catch (System.Runtime.InteropServices.COMException) { }
@@ -92,11 +100,11 @@ internal sealed class ProcessCommands {
         catch (System.Runtime.InteropServices.COMException) { return; }
         foreach (var entry in missing) {
             string text;
-            if (!result.TryGetValue(entry.Pid, out text) || String.IsNullOrEmpty(text)) continue;
+            if (!result.TryGetValue(entry.Pid, out text)) continue;
             // The PID may have changed hands while WMI was reading the batch.
             if (startedUtc(entry.Pid) != entry.Started) continue;
-            entry.CommandLine = text;
-            lock (commands) commands[entry.Pid] = Tuple.Create(entry.Started, text);
+            entry.CommandLine = text ?? "";
+            lock (commands) commands[entry.Pid] = Tuple.Create(entry.Started, entry.CommandLine);
         }
     }
     internal void Retain(HashSet<int> live) {

@@ -83,7 +83,7 @@ powershell -ExecutionPolicy Bypass -File android\build.ps1 -Jdk <JDK 目录> -Sd
 
 CI 的 `Windows session behavior` 作业在 Windows 上编译并运行会话归属、活动状态、操作能力和历史去重测试；Android 的界面源文件检查不依赖 Windows 实现中的具体调用文本。
 
-Windows 扫描外部对话时，按进程 ID 和启动时间复用命令行，对未命中的进程只发起一次 WMI 查询。查询后再次核对启动时间，未读到命令行的进程在下次扫描时重试。
+Windows 扫描外部对话时，对缓存未命中的进程只发起一次 WMI 查询，超过 200 个时读取全部进程，再按请求的进程 ID 筛选。核对启动时间后，按进程 ID 和启动时间缓存返回的命令行（包括空值），查询失败或未返回对应记录的进程在下次扫描时重试。
 
 ```powershell
 # 测试
