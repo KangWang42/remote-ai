@@ -21,6 +21,7 @@ import base64
 import io
 import http.client
 import json
+import math
 import os
 import secrets
 import subprocess
@@ -53,7 +54,7 @@ def main():
         environment["PATH"] = str(tools) + os.pathsep + environment["PATH"]
     (data / "config.json").write_text(json.dumps({"Server": "http://127.0.0.1:%d" % PORT, "RemoteEnabled": True, "RemoteMaxMode": "full", "RemoteDirs": ["demo=" + str(work)]}), encoding="utf-8")
     relay = subprocess.Popen([sys.executable, str(ROOT / "relay" / "server.py"), "--port", str(PORT), "--data", str(Path(temp.name) / "relay")], env=environment)
-    agent_exe = ROOT / "agent-windows" / "bin" / "RemoteCliAgent.exe"
+    agent_exe = Path(os.environ.get("RCLI_TEST_AGENT", ROOT / "agent-windows" / "bin" / "RemoteCliAgent.exe"))
     subprocess.run([str(agent_exe), "--set-password", str(data)], input=password.encode(), check=True)
     agent = subprocess.Popen([str(agent_exe), "--data", str(data)], env=environment)
     browser = None
@@ -100,16 +101,20 @@ def main():
         # A screen as dense as a phone's: about two and a half to three of its pixels to one of the page's, seldom a
         # whole number. The terminal measures its picture in the screen's pixels, which an emulated density does not change.
         browser = subprocess.Popen([chrome, "--headless=new", "--force-device-scale-factor=" + os.environ.get("RCLI_TEST_DENSITY", "2.625"), "--enable-unsafe-swiftshader", "--hide-scrollbars", "--no-first-run", "--user-data-dir=" + str(profile),
-                                    "--remote-debugging-port=%d" % (PORT + 1), "--remote-allow-origins=*", "--window-size=412,892", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                    "--remote-debugging-port=0", "--remote-allow-origins=*", "--window-size=412,892", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(60):
             try:
-                connection = http.client.HTTPConnection("127.0.0.1", PORT + 1, timeout=5)
+                debug = int((profile / "DevToolsActivePort").read_text().partition("\n")[0])
+                connection = http.client.HTTPConnection("127.0.0.1", debug, timeout=5)
                 connection.request("PUT", "/json/new?about:blank")
                 page = json.loads(connection.getresponse().read())
+                connection.close()
                 break
             except (OSError, ValueError):
                 time.sleep(0.5)
-        pipe = Socket("http://127.0.0.1:%d" % (PORT + 1), "/devtools/page/" + page["id"], "", 20)
+        else:
+            raise AssertionError("Chrome debugging endpoint did not become ready")
+        pipe = Socket("http://127.0.0.1:%d" % debug, "/devtools/page/" + page["id"], "", 20)
         sent, said = [0], []
 
         def ask(method, **params):
@@ -180,6 +185,9 @@ def main():
         WATCH = """(() => {
           const t = TerminalUI.terminal, slide = TerminalUI.slide, strip = TerminalUI.strip, seen = window.__watched = { draws: 0, copies: 0, calls: 0, frames: 0, glides: 0 };
           window.__slid = [];
+          const moved = slide.moved;
+          document.addEventListener('touchstart', () => { seen.motion = 0; }, { capture: true, passive: true });
+          slide.moved = function (pixels) { seen.motion += Math.abs(pixels); return moved.call(this, pixels); };
           t.onRender(() => { if (slide.active) seen.draws++; });
           const card = WebGL2RenderingContext.prototype, flat = CanvasRenderingContext2D.prototype;
           for (const [name, key] of [['texSubImage2D', 'copies'], ['texImage2D', 'copies'], ['drawArrays', ''], ['clear', '']]) { const real = card[name]; card[name] = function () { if (this === strip.gl) { seen.calls++; if (key) seen[key]++; } return real.apply(this, arguments); }; }
@@ -188,7 +196,7 @@ def main():
           (function look() {
             window.__slid.push(strip.shown ? [strip.between(), true, strip.blank()] : [0, false, 0]);
             if (strip.shown) { seen.frames++; const now = [strip.place, seen.calls]; if (before && now[0] !== before[0] && now[1] === before[1]) seen.glides++; before = now; } else before = null;
-            if (window.__slid.length < 1500) requestAnimationFrame(look);
+            if (!seen.finished) requestAnimationFrame(look);
           })();
           return 1;
         })()"""
@@ -214,11 +222,15 @@ def main():
             ask("Page.navigate", url=base + "/terminal/?id=" + terminal)
             until(READY, 60, "the page knows the program is fullscreen and reads the mouse")
 
-        def drag(lines, steps=24, pause=0.016, halfway=None):
+        def drag(lines, steps=24, pause=0.016, halfway=None, prime=False):
             """One finger moves down (lines > 0: towards older output) by that many rows of the terminal, then lifts."""
             box = page_value("(() => { const r = document.getElementById('screen').getBoundingClientRect(), t = TerminalUI.terminal; return [r.left + r.width / 2, r.top + r.height / 2, document.getElementById('terminal').clientHeight / t.rows]; })()")
             x, y, row = box
-            ask("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+            # Without priming, Chrome batches the first ~16 vertical pixels into one jump.
+            # Only the slow-drag measurement needs every sub-row step from the outset.
+            ask("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x - 25 if prime else x, "y": y}])
+            if prime:
+                ask("Input.dispatchTouchEvent", type="touchMove", touchPoints=[{"x": x, "y": y}])
             for step in range(1, steps + 1):
                 time.sleep(pause)
                 ask("Input.dispatchTouchEvent", type="touchMove", touchPoints=[{"x": x, "y": y + lines * row * step / steps}])
@@ -306,13 +318,16 @@ def main():
         assert moved - 4 <= top - page_value(TOP) <= moved - 3, (top, page_value(TOP), moved)
         # ---- a slow drag is followed by the pixel: between the program's moves the picture is slid under the finger,
         # the rows the program holds still stay where they are, and at rest the picture is where the terminal draws it
+        until("!TerminalUI.slide.active && !TerminalUI.strip.shown", 5, "previous drag has settled")
         page_value(WATCH)
         rest, resting = picture("fullscreen-at-rest.png"), page_value(PLACED)
         # a finger comes down and moves a little, less than makes the program move: what is on the screen is the same
         # rows, a few pixels further down, with nothing lying over them
         x, y = page_value("(() => { const r = document.getElementById('screen').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()")
-        ask("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
-        for far in (30, 33):                # the first move says where the finger is, the second moves the picture
+        # The scroller counts from touchStart. Cross the browser gesture threshold horizontally,
+        # then move exactly 3 CSS pixels vertically (less than half a terminal row).
+        ask("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x - 25, "y": y}])
+        for far in (0, 3):
             time.sleep(0.05)
             ask("Input.dispatchTouchEvent", type="touchMove", touchPoints=[{"x": x, "y": y + far}])
         time.sleep(0.4)
@@ -332,9 +347,9 @@ def main():
             state = page_value(PLACED)
             halfway.extend([picture("fullscreen-sliding.png"), state, page_value(PLACED)])
 
-        drag(5, steps=75, pause=0.02, halfway=look)
+        drag(5, steps=75, pause=0.05, halfway=look, prime=True)
         time.sleep(0.6)
-        samples = page_value("window.__slid.splice(0)")
+        samples = page_value("(__watched.finished = true, window.__slid.splice(0))")
         places = [sample[0] for sample in samples]
         report["frames_seen"], report["frames_slid"], report["places_between_rows"] = len(places), sum(1 for place in places if place), len(set(places))
         report["drawn_over_the_terminal"] = any(sample[1] for sample in samples)
@@ -388,11 +403,24 @@ def main():
         ask("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
         time.sleep(0.15)
         ask("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": box[0], "y": box[1]}])        # a finger put down on the moving picture
-        time.sleep(0.3)
-        HELD = "(() => { const s = TerminalUI.slide; return [TerminalUI.strip.place, s.active, s.base, s.offset, s.asked.length, s.led]; })()"
-        place = page_value(HELD)
-        time.sleep(0.8)
-        assert place[0] is not None and page_value(HELD)[0] == place[0], ("the picture moved on under a finger that held it", place, page_value(HELD))
+        # Contact must stop *all* inertial motion immediately. A frame already in flight
+        # may still be easing into place. Compare settled pixels before selection (480 ms).
+        place, held_place, motion, selecting = page_value("""new Promise(resolve => {
+          const started = performance.now(), slide = TerminalUI.slide, strip = TerminalUI.strip;
+          let first = null;
+          function check(now) {
+            if (slide.ease) first = null;
+            else if (!first && now - started >= 200) first = { at: now, place: strip.place };
+            if (now - started < 440 && (!first || now - first.at < 60)) return requestAnimationFrame(check);
+            resolve([first && now - first.at >= 60 ? first.place : null, strip.place,
+                     __watched.motion, !!document.querySelector('dialog[open] .terminal-text')]);
+          }
+          requestAnimationFrame(check);
+        })""")
+        assert not selecting and motion == 0, ("selection or glide during short touch", selecting, motion)
+        # Rebasing the strip on a fresh frame can change the final floating-point digit.
+        assert place is not None and held_place is not None and math.isclose(
+            held_place, place, rel_tol=0, abs_tol=1e-9), ("picture moved under a stationary finger", place, held_place)
         ask("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
         time.sleep(1.2)             # the program comes back the rows it was kept ahead of the finger by
         held = page_value(TOP)
@@ -403,6 +431,19 @@ def main():
         assert tap("latest") == ["click latest"]
         until(TOP + " === %d" % top, 10, "back at the end")
         assert page_value("document.getElementById('latest').hidden") is True
+
+        # A stationary long press releases the scrolling layer and offers selectable text.
+        ask("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": box[0], "y": box[1]}])
+        time.sleep(0.7)
+        ask("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+        until("!!document.querySelector('dialog[open] .terminal-text')", 3, "long press opens text selection")
+        assert page_value("!TerminalUI.strip.shown && !TerminalUI.slide.active && "
+                          "getComputedStyle(document.querySelector('.terminal-text')).userSelect === 'text' && "
+                          "document.querySelector('.terminal-text').textContent.includes('line 299')")
+        picture("fullscreen-selection.png")
+        page_value("document.querySelector('dialog[open] .rs-close').click(); true")
+        until("!document.querySelector('dialog[open]')", 3, "close selection")
+        assert page_value(TOP) == top
 
         # ---- a program that offers its own way back to the end, in words over the last row of its list (Claude Code):
         # that row is no row of the list any more. The rows above it are shown a row lower, over it, so that the

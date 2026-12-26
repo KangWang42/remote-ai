@@ -34,7 +34,7 @@ import { HandoffDialog } from './components/HandoffDialog';
 import { PromoteDialog } from './components/PromoteDialog';
 import { Home, type HomeView } from './components/Home';
 import { Inspector, type InspectorTab } from './components/Inspector';
-import { NewThread } from './components/NewThread';
+import { NewThread, type NewThreadDraft } from './components/NewThread';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar, type SideGroupMode, type SideNavSection } from './components/Sidebar';
 import { SharedTooltipHost } from './components/SharedTooltip';
@@ -70,6 +70,7 @@ export function App() {
   const [seen, setSeen] = useState<Record<string, number>>(loadSeen);
   const [pinned, setPinned] = useState<Record<string, boolean>>(loadPinned);
 
+  const newDraft = useRef<NewThreadDraft | null>(null);
   const [center, setCenter] = useState<Center>({ kind: 'home' });
   const [homeView, setHomeView] = useState<HomeView>('all');
   const [autoCount, setAutoCount] = useState(0);
@@ -525,12 +526,12 @@ export function App() {
   };
   const newThread = (dir?: string) => {
     setBrowse('');
-    setCenter({ kind: 'new', dir: dir ?? current?.project ?? '', together: false });
+    setCenter({ kind: 'new', dir: dir ?? newDraft.current?.dir ?? current?.project ?? '', together: false });
     setNarrowList(false);
   };
   const newTeam = (dir?: string) => {
     setBrowse('');
-    setCenter({ kind: 'new', dir: dir ?? current?.project ?? '', together: true });
+    setCenter({ kind: 'new', dir: dir ?? newDraft.current?.dir ?? current?.project ?? '', together: true });
     setNarrowList(false);
   };
   const openTeam = (card: TeamCardEntry | string) => {
@@ -907,7 +908,7 @@ export function App() {
     (window as any).RemoteAiConsoleIdle = () => {
       if (!signedIn || !connected || adding || endingBatch || document.querySelector('[data-console-idle="busy"]') ||
           chatOutbox.items.some((item) => item.state === 'waiting' || item.state === 'sending')) return 'busy';
-      if (chatOutbox.items.length || split || termOpen || drawer || browse || inspectorTab !== 'changes' ||
+      if (newDraft.current || chatOutbox.items.length || split || termOpen || drawer || browse || inspectorTab !== 'changes' ||
           menu || sideSelect || Object.keys(picked).length || modalOpen() ||
           document.querySelector('iframe, [data-console-idle="keep"]')) return 'keep';
       if (center.kind === 'home' && homeView === 'all') return 'home';
@@ -1140,10 +1141,11 @@ export function App() {
   } else if (center.kind === 'new') {
     middle = (
       <NewThread
+        draft={newDraft}
+        onBack={goHome}
         device={device}
         dir={center.dir}
         initialTogether={center.together}
-        onCancel={goHome}
         onAddProject={addProject}
         onStarted={openTerminal}
         onTeamStarted={(id) => (openTeam(id), refresh())}

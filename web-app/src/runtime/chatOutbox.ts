@@ -6,6 +6,12 @@ import type { ChatMessageItem } from './types';
 
 export type PendingState = 'waiting' | 'paused' | 'sending' | 'sent' | 'unknown';
 
+export class UnknownDelivery extends Error {
+  constructor(readonly operation: string) {
+    super('送达结果未知，请先检查对话');
+  }
+}
+
 export interface PendingMessage {
   id: string;
   terminal: string;
@@ -268,7 +274,7 @@ class ChatOutbox {
         throw e;
       }
       this.mark(new Set([id]), 'unknown');
-      throw new Error('送达结果未知，请先检查对话');
+      throw new UnknownDelivery(id);
     }
   }
 

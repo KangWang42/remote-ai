@@ -1,3 +1,4 @@
+import { formatRelativeTime, normalizeMs } from './time';
 import { isChatTool } from './threads';
 import { toolLabel, type DeviceInfo, type QuotaBilling, type QuotaEntry, type QuotaWindow } from './types';
 
@@ -16,6 +17,7 @@ export interface ToolQuotaSummary {
   billingText?: string;
   why?: string;
   hasWindows: boolean;
+  awaitingReset?: boolean;
   note?: string;
 }
 
@@ -99,17 +101,27 @@ export function primaryQuotaWindows(entry: QuotaEntry): QuotaWindow[] {
   return main.length > 0 ? main : all;
 }
 
+export function remainingLabel(remaining: number): string {
+  return remaining > 0 && remaining < 1 ? '不足 1%' : `${Math.round(remaining)}%`;
+}
+
 export function quotaLevelOf(used: number): QuotaLevel {
-  if (used >= 99.5) return 'exhausted';
+  if (used >= 100) return 'exhausted';
   if (used >= 90) return 'critical';
   if (used >= 75) return 'warn';
   return 'ok';
 }
 
 export function summarizeToolQuota(entry: QuotaEntry, nowMs = Date.now()): ToolQuotaSummary | null {
-  const pool = primaryQuotaWindows(entry);
+  const windows = primaryQuotaWindows(entry);
+  const at = normalizeMs(entry.at);
+  const pool = windows.filter((w) => {
+    const reset = normalizeResetMs(w.resets);
+    return !reset || reset > nowMs || reset <= at;
+  });
+  const awaitingReset = windows.length > 0 && !pool.length;
   const billingText = formatQuotaBilling(entry.billing);
-  const why = (entry.why || '').trim();
+  const why = awaitingReset ? '等待额度更新' : (entry.why || '').trim();
   if (pool.length === 0) {
     if (!billingText && !why) return null;
     return {
@@ -120,8 +132,9 @@ export function summarizeToolQuota(entry: QuotaEntry, nowMs = Date.now()): ToolQ
       level: 'ok',
       windowLabel: billingText ? 'API' : '状态',
       resetsMs: 0,
-      resetText: '',
-      shortReset: '',
+      awaitingReset,
+      resetText: awaitingReset ? why : '',
+      shortReset: awaitingReset && at ? `${formatRelativeTime(at, nowMs)}采集` : '',
       billingText: billingText || undefined,
       why: why || undefined,
       hasWindows: false,
@@ -133,12 +146,12 @@ export function summarizeToolQuota(entry: QuotaEntry, nowMs = Date.now()): ToolQ
     if ((Number(w.used) || 0) > (Number(tightest.used) || 0)) tightest = w;
   }
   const used = Math.min(100, Math.max(0, Number(tightest.used) || 0));
-  const remaining = Math.max(0, Math.round((100 - used) * 10) / 10);
+  const remaining = 100 - used;
   const reset = formatResetCountdown(tightest.resets, nowMs);
   return {
     tool: entry.tool,
     label: toolLabel(entry.tool),
-    used: Math.round(used * 10) / 10,
+    used,
     remaining,
     level: quotaLevelOf(used),
     windowLabel: quotaWindowName(tightest.name),
@@ -173,16 +186,20 @@ export function pickHealthyPeerTool(
     (t) => t !== 'shell' && t !== currentTool && isChatTool(t, features),
   );
   if (candidates.length === 0) return null;
-  const byTool = new Map<string, ToolQuotaSummary>();
-  for (const s of summarizeAllQuotas(device, nowMs)) byTool.set(s.tool, s);
+  const byTool = new Map(device.quotas?.map((entry) => [entry.tool, entry]));
 
   let best: { tool: string; label: string; remaining: number | null; billingText?: string; score: number } | null = null;
   for (const tool of candidates) {
-    const q = byTool.get(tool);
-    if (q && !q.hasWindows && q.why && !q.billingText) continue;
+    const entry = byTool.get(tool);
+    if (/登录|未安装|不可用|已停用|已禁用|已用完|已耗尽|not (?:logged in|installed)|unavailable|disabled/i.test(entry?.why || '')) continue;
+    const q = entry && summarizeToolQuota(entry, nowMs);
+    const billing = entry?.billing;
+    const balance = String(billing?.balance ?? '').trim();
+    if (!q?.hasWindows && !billing?.unlimited && balance && Number(balance) <= 0) continue;
     const rem = q && q.hasWindows ? q.remaining : null;
     if (rem !== null && rem < 15) continue;
-    const score = q?.billingText ? 85 : rem ?? 70;
+    // A billing mode alone says nothing about the available balance.
+    const score = rem ?? (billing?.unlimited || Number(balance) > 0 ? 1 : 0);
     if (!best || score > best.score) {
       best = { tool, label: toolLabel(tool), remaining: rem, billingText: q?.billingText, score };
     }

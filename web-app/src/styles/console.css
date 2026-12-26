@@ -1267,8 +1267,7 @@ html[data-theme="dark"] :is(.btn.danger, .toast.bad, .nav-badge.is-bad, .pill-n.
 .tool-switch-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-switch-pop { position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 30; width: 276px; max-height: min(420px, 60vh); overflow-y: auto; padding: 6px; border: 1px solid var(--card-border); border-radius: 14px; background: var(--panel); box-shadow: 0 12px 36px rgb(0 0 0 / .16); }
 .tsp-tools { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; margin-bottom: 4px; border-radius: 10px; background: var(--raised); }
-.tsp-tools .tsp-tool-tab { flex: 1 0 auto; white-space: nowrap; }
-.tsp-tool-tab { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: color-mix(in srgb, var(--ink) 74%, var(--muted)); font-size: 12px; font-weight: 550; cursor: pointer; transition: background-color .14s, color .14s; }
+.tsp-tool-tab { display: inline-flex; flex: 1 0 max-content; min-width: 100px; white-space: nowrap; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: color-mix(in srgb, var(--ink) 74%, var(--muted)); font-size: 12px; font-weight: 550; cursor: pointer; transition: background-color .14s, color .14s; }
 .tsp-tool-tab:hover:not(:disabled) { color: var(--ink); }
 .tsp-tool-tab.on { background: var(--panel); color: var(--ink); font-weight: 650; box-shadow: 0 1px 3px rgb(0 0 0 / .1); }
 .tsp-tool-tab .tool-mark { width: 18px; height: 18px; font-size: 9.5px; }
@@ -1405,6 +1404,7 @@ html[data-theme="dark"] .quota-bar:not(.high):not(.elevated) span { background: 
 .quota-bar.elevated span { background: var(--busy); }
 .quota-bar.high span { background: var(--bad); }
 .quota-n { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.quota-sample { grid-column: 2 / -1; }
 
 /* Home compact hairline quota & reset strip */
 .home-quota-strip {

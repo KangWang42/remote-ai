@@ -328,19 +328,25 @@
   function renews(seconds) {
     if (!seconds) return '';
     const left = seconds * 1000 - Date.now();
-    if (left <= 0) return '已重置';
+    if (left <= 0) return '';
     const minutes = Math.round(left / 60000);
     return (minutes < 60 ? minutes + ' 分钟' : minutes < 2880 ? Math.round(minutes / 60) + ' 小时' : Math.round(minutes / 1440) + ' 天') + '后重置';
   }
   const quotaLeft = used => Math.max(0, Math.min(100, 100 - (Number(used) || 0)));
   const quotaBar = used => { const left = quotaLeft(used); return left <= 0 ? 0 : Math.max(2, Math.min(100, left)); };
   const quotaLevel = used => used >= 80 ? 'high' : used > 50 ? 'elevated' : '';
-  function quotaRow(title, w, index) {
-    const left = quotaLeft(w.used), shown = Math.round(left);
+  function quotaRow(title, w, index, at) {
+    const reset = w.resets * 1000;
+    if (at < reset && reset <= Date.now()) {
+      return el('li', null, el('div', { className: 'line' }, el('b', { textContent: title }),
+        el('span', { textContent: '等待更新 · ' + page.ago(at) + '采集' })));
+    }
+    const left = quotaLeft(w.used), next = renews(w.resets);
+    const shown = left > 0 && left < 1 ? '剩余不足 1%' : '剩余 ' + Math.round(left) + '%';
     return el('li', { className: quotaLevel(w.used), style: '--stagger:' + Math.min(index || 0, 8) },
       el('div', { className: 'line' }, el('b', { textContent: title }),
-        el('span', { textContent: '剩余 ' + shown + '%' + (w.resets ? ' · ' + renews(w.resets) : '') })),
-      el('div', { className: 'track', role: 'img', ariaLabel: '剩余 ' + shown + '%' }, el('i', { style: 'width:' + quotaBar(w.used).toFixed(1) + '%' })));
+        el('span', { textContent: shown + (next ? ' · ' + next : '') })),
+      el('div', { className: 'track', role: 'img', ariaLabel: shown }, el('i', { style: 'width:' + quotaBar(w.used).toFixed(1) + '%' })));
   }
   function quotas() {
     const known = (page.data.device.quotas || []).filter(q => q.windows.length || q.why || q.billing);
@@ -354,7 +360,7 @@
       if (q.billing?.type === 'credits') lines.push(line('Codex · 额外额度', q.billing.unlimited ? '不限量' : q.billing.balance + ' 点'));
       if (q.why && !q.windows.length) lines.push(line(TOOLS[q.tool] || q.tool, q.why));
       const main = q.windows.filter(w => !w.group), extra = main.length ? q.windows.filter(w => w.group) : [];
-      (main.length ? main : q.windows).forEach(w => lines.push(quotaRow((w.group || TOOLS[q.tool] || q.tool) + ' · ' + windowName(w.name), w, rowIdx++)));
+      (main.length ? main : q.windows).forEach(w => lines.push(quotaRow((w.group || TOOLS[q.tool] || q.tool) + ' · ' + windowName(w.name), w, rowIdx++, q.at)));
       if (extra.length) {
         const open = !!expandedPools[q.tool], pools = new Set(extra.map(w => w.group)).size, warn = !open && extra.some(w => quotaLevel(w.used) === 'high');
         const toggle = el('button', { type: 'button', className: 'quota-more' + (warn ? ' warn' : ''), ariaExpanded: String(open),
@@ -362,7 +368,7 @@
           el('span', { textContent: '其他 ' + pools + ' 个池子' }),
           el('b', { textContent: (warn ? '余量不足 · ' : '') + (open ? '收起 ▴' : '展开 ▾') }));
         const wrap = el('li', { className: 'quota-extra-wrap' }, toggle);
-        if (open) wrap.append(el('ul', { className: 'quota-extra' }, ...extra.map((w, idx) => quotaRow(w.group + ' · ' + windowName(w.name), w, idx))));
+        if (open) wrap.append(el('ul', { className: 'quota-extra' }, ...extra.map((w, idx) => quotaRow(w.group + ' · ' + windowName(w.name), w, idx, q.at))));
         lines.push(wrap);
       }
     });

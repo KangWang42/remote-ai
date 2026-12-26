@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { findProjectFiles, listFiles, uploadAttachment } from '../runtime/api';
+import { UnknownDelivery } from '../runtime/chatOutbox';
 import {
   appendReturnedDraftText,
   applyAutocompleteChoice,
@@ -74,6 +75,7 @@ interface Props {
   /** Text to put into the box, e.g. a cited file or recalled queued prompt (changes when `nonce` does). */
   insert?: { nonce: number; text: string; mode?: 'cite' | 'return' } | null;
   onDraftDirtyChange?: (dirty: boolean) => void;
+  delivered?: (operation: string) => boolean;
   onSend: (text: string, pictures: string[], queue: boolean) => Promise<void>;
   onStop: () => Promise<void>;
   onStopAndSend?: (text: string, pictures: string[]) => Promise<void>;
@@ -100,6 +102,8 @@ export function Composer(p: Props) {
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState('');
+  const revision = useRef(0);
+  const [uncertain, setUncertain] = useState<{ error: UnknownDelivery; version: number; files: string[] } | null>(null);
   const [projectFiles, setProjectFiles] = useState<string[]>([]);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const [menuIdx, setMenuIdx] = useState(0);
@@ -235,6 +239,7 @@ export function Composer(p: Props) {
   }, [text]);
 
   const keep = (value: string) => {
+    revision.current++;
     setText(value);
     consoleDraftStore.set(p.draftKey, value);
     try {
@@ -290,17 +295,31 @@ export function Composer(p: Props) {
     }
   };
 
+  // A receipt may arrive via the live conversation before the retry request returns.
+  const delivered = uncertain && p.delivered?.(uncertain.error.operation);
+  useLayoutEffect(() => {
+    if (!delivered || !uncertain) return;
+    setUncertain(null);
+    if (revision.current === uncertain.version && pictures === uncertain.files) {
+      keep('');
+      setPictures([]);
+    }
+  }, [delivered, uncertain]);
+
   const send = async (queue = !!p.queueMode) => {
     const words = text.trim();
     if ((!words && pictures.length === 0) || sending || uploading || p.disabled) return;
     setSending(true);
     setNote('');
+    setUncertain(null);
+    const version = revision.current;
     try {
       await p.onSend(words, pictures, queue);
       if (box.current?.value === text) keep('');
       setPictures((current) => current.filter((path) => !pictures.includes(path)));
     } catch (err: any) {
-      setNote(err?.message || '没有发出');
+      if (err instanceof UnknownDelivery) setUncertain({ error: err, version, files: pictures });
+      else setNote(err?.message || '没有发出');
     } finally {
       setSending(false);
     }
@@ -334,6 +353,7 @@ export function Composer(p: Props) {
   const canSteerNow = Boolean(p.busy && p.canStop && p.onStopAndSend && hasDraft);
   const shortHint = uploading ? '上传中…' : p.stopping ? '已请求停止' : p.queueMode
     ? '本轮结束后发送' : p.busy ? '可以继续补充' : '';
+  const feedback = note || uncertain?.error.message;
   const hintText = uploading
     ? '正在上传附件…'
     : p.stopping
@@ -355,7 +375,7 @@ export function Composer(p: Props) {
         send();
       }}
     >
-      {(note || p.disabled) && <div class={`composer-note${note && !note.startsWith('已暂存') && !note.startsWith('已自动') ? ' bad' : ''}`}>{note || p.disabled}</div>}
+      {(feedback || p.disabled) && <div class={`composer-note${feedback && !feedback.startsWith('已暂存') && !feedback.startsWith('已自动') ? ' bad' : ''}`}>{feedback || p.disabled}</div>}
       {stashed && (
         <div class="composer-stash" role="status">
           <span class="stash-label">已暂存草稿：{stashed.slice(0, 64)}{stashed.length > 64 ? '…' : ''}</span>

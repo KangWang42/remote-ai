@@ -112,7 +112,7 @@ export function ThreadView(p: Props) {
   const stoppingNow = chatOutbox.isStopping(t.terminal?.id || '');
   const [flushingNow, setFlushingNow] = useState(false);
   const [recallInsert, setRecallInsert] = useState<{ nonce: number; text: string; mode?: 'cite' | 'return' } | null>(null);
-  const [editingPending, setEditingPending] = useState<{ id: string; text: string; pictures: string[]; group: 'waiting' | 'paused' } | null>(null);
+  const [editingPending, setEditingPending] = useState<{ id: string; text: string; pictures: string[] } | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
   const [workerDockOpen, setWorkerDockOpen] = useState(false);
   const owner = useRef<HTMLElement>(null);
@@ -384,9 +384,16 @@ export function ThreadView(p: Props) {
     }
   };
 
-  const startEditPending = (id: string, text: string, pictures: string[], group: 'waiting' | 'paused') => {
-    setEditingPending({ id, text, pictures, group });
-  };
+  const pendingEditor = useRef<HTMLTextAreaElement>(null);
+  const editedId = useRef('');
+  useLayoutEffect(() => {
+    if (editingPending) pendingEditor.current?.focus();
+    else if (editedId.current) {
+      const buttons = owner.current?.querySelectorAll<HTMLButtonElement>('[data-edit-id]');
+      Array.from(buttons || []).find(button => button.dataset.editId === editedId.current)?.focus();
+    }
+    editedId.current = editingPending?.id || '';
+  }, [editingPending?.id]);
 
   const commitEditPending = () => {
     if (!editingPending || !t.terminal) return;
@@ -396,6 +403,57 @@ export function ThreadView(p: Props) {
     } else chatOutbox.remove(new Set([editingPending.id]));
     setEditingPending(null);
   };
+
+  const pendingList = (items: typeof pending, group: 'waiting' | 'paused') => (
+    <ul class="pending-list">
+      {items.map((m, idx) => (
+        <li key={m.id}>
+          <span class="pending-idx">{idx + 1}</span>
+          {editingPending?.id === m.id ? (
+            <span class="pending-edit-slot">
+              <textarea
+                ref={pendingEditor}
+                aria-label={`编辑第 ${idx + 1} 条${group === 'waiting' ? '待发送' : '已暂停'}消息`}
+                rows={2}
+                value={editingPending.text}
+                onInput={(e) => setEditingPending((prev) => (prev ? { ...prev, text: (e.target as HTMLTextAreaElement).value } : null))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                    e.preventDefault();
+                    commitEditPending();
+                  } else if (e.key === 'Escape' && !e.isComposing) {
+                    e.stopPropagation();
+                    setEditingPending(null);
+                  }
+                }}
+              />
+              <button type="button" class="link-btn" onClick={commitEditPending}>保存</button>
+              <button type="button" class="link-btn" onClick={() => setEditingPending(null)}>取消</button>
+            </span>
+          ) : (
+            <>
+              <span class="pending-text">
+                {[m.text, ...m.pictures.map((path) => path.split('/').pop())].filter(Boolean).join(' · ')}
+              </span>
+              <button type="button" class="link-btn" data-edit-id={m.id}
+                onClick={() => setEditingPending({ id: m.id, text: m.text, pictures: m.pictures })}>
+                编辑
+              </button>
+              <button
+                type="button"
+                class="pending-del"
+                title="移除这条待发送消息"
+                aria-label="移除"
+                onClick={() => chatOutbox.remove(new Set([m.id]))}
+              >
+                ×
+              </button>
+            </>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
 
   const workingMode = livePhase ? livePhase.workingMode : t.terminal?.working_mode;
   const isStale = Boolean(t.terminal?.stale);
@@ -788,50 +846,7 @@ export function ThreadView(p: Props) {
                         </button>
                       </span>
                     </div>
-                    <ul class="pending-list">
-                      {waitingPending.map((m, idx) => (
-                        <li key={m.id}>
-                          <span class="pending-idx">{idx + 1}</span>
-                          {editingPending?.id === m.id ? (
-                            <span class="pending-edit-slot">
-                              <textarea
-                                rows={2}
-                                value={editingPending.text}
-                                onInput={(e) => setEditingPending((prev) => (prev ? { ...prev, text: (e.target as HTMLTextAreaElement).value } : null))}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-                                    e.preventDefault();
-                                    commitEditPending();
-                                  } else if (e.key === 'Escape') {
-                                    setEditingPending(null);
-                                  }
-                                }}
-                              />
-                              <button type="button" class="link-btn" onClick={commitEditPending}>保存</button>
-                              <button type="button" class="link-btn" onClick={() => setEditingPending(null)}>取消</button>
-                            </span>
-                          ) : (
-                            <>
-                              <span class="pending-text">
-                                {[m.text, ...m.pictures.map((path) => path.split('/').pop())].filter(Boolean).join(' · ')}
-                              </span>
-                              <button type="button" class="link-btn" onClick={() => startEditPending(m.id, m.text, m.pictures, 'waiting')}>
-                                编辑
-                              </button>
-                              <button
-                                type="button"
-                                class="pending-del"
-                                title="移除这条待发送消息"
-                                aria-label="移除"
-                                onClick={() => chatOutbox.remove(new Set([m.id]))}
-                              >
-                                ×
-                              </button>
-                            </>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
+                    {pendingList(waitingPending, 'waiting')}
                   </div>
                 )}
 
@@ -861,50 +876,7 @@ export function ThreadView(p: Props) {
                         </button>
                       </span>
                     </div>
-                    <ul class="pending-list">
-                      {pausedPending.map((m, idx) => (
-                        <li key={m.id}>
-                          <span class="pending-idx">{idx + 1}</span>
-                          {editingPending?.id === m.id ? (
-                            <span class="pending-edit-slot">
-                              <textarea
-                                rows={2}
-                                value={editingPending.text}
-                                onInput={(e) => setEditingPending((prev) => (prev ? { ...prev, text: (e.target as HTMLTextAreaElement).value } : null))}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-                                    e.preventDefault();
-                                    commitEditPending();
-                                  } else if (e.key === 'Escape') {
-                                    setEditingPending(null);
-                                  }
-                                }}
-                              />
-                              <button type="button" class="link-btn" onClick={commitEditPending}>保存</button>
-                              <button type="button" class="link-btn" onClick={() => setEditingPending(null)}>取消</button>
-                            </span>
-                          ) : (
-                            <>
-                              <span class="pending-text">
-                                {[m.text, ...m.pictures.map((path) => path.split('/').pop())].filter(Boolean).join(' · ')}
-                              </span>
-                              <button type="button" class="link-btn" onClick={() => startEditPending(m.id, m.text, m.pictures, 'paused')}>
-                                编辑
-                              </button>
-                              <button
-                                type="button"
-                                class="pending-del"
-                                title="移除这条待发送消息"
-                                aria-label="移除"
-                                onClick={() => chatOutbox.remove(new Set([m.id]))}
-                              >
-                                ×
-                              </button>
-                            </>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
+                    {pendingList(pausedPending, 'paused')}
                   </div>
                 )}
 
@@ -1003,6 +975,8 @@ export function ThreadView(p: Props) {
             allowFiles={p.features.includes('file-attachments')}
             attachmentDir={p.features.includes('attachments') && t.runtime === 'chat' && t.project && !pendingSwitch ? t.project : ''}
             onDraftDirtyChange={p.onDraftDirtyChange}
+            delivered={id => pending.some(m => m.id === id && m.state === 'sent') ||
+              conv.messages.some(m => m.role === 'user' && (m.op === id || m.ops?.includes(id)))}
             tail={(sending) => (
               <ToolSwitch
                 thread={t}

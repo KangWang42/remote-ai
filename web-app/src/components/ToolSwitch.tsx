@@ -3,7 +3,7 @@ import { createPortal } from 'preact/compat';
 import { Dialog } from './Dialog';
 import * as act from '../runtime/actions';
 import { fetchTeamModels } from '../runtime/api';
-import { summarizeToolQuota } from '../runtime/quota';
+import { remainingLabel, summarizeToolQuota } from '../runtime/quota';
 import { isChatTool, type Thread } from '../runtime/threads';
 import { toolBadgeStyle, toolLabel, toolMeta, toolShort, type DeviceInfo, type ToolModelOption } from '../runtime/types';
 
@@ -106,8 +106,9 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     if (!q) return '';
     const s = summarizeToolQuota(q);
     if (!s) return '';
+    if (s.awaitingReset) return [s.resetText, s.shortReset].filter(Boolean).join(' · ');
     if (!s.hasWindows) return s.billingText || s.why || '';
-    const pct = s.level === 'exhausted' ? '额度已用完' : `剩余 ${Math.round(s.remaining)}%`;
+    const pct = s.level === 'exhausted' ? '额度已用完' : `剩余${remainingLabel(s.remaining)}`;
     return s.shortReset ? `${pct} · ${s.shortReset}` : pct;
   };
 

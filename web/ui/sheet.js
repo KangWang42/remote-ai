@@ -152,6 +152,8 @@
       const page = this.page;
       if (!page) return;
       const keep = page.scroll || 0;
+      const focusedTool = direction === 'same' && this.body.contains(document.activeElement)
+        ? document.activeElement.closest('.rs-agent-tab')?.dataset.tool : null;
       this.body.replaceChildren(); this.foot.replaceChildren();
       const view = el('div', { className: 'rs-page' + (direction === 'back' ? ' back' : '') });
       const p = {
@@ -182,6 +184,7 @@
       this.titleNode.textContent = page.title || '';
       this.body.append(view);
       this.body.scrollTop = direction === 'same' || direction === 'back' ? keep : 0;
+      if (focusedTool) view.querySelector(`.rs-agent-tab[data-tool="${CSS.escape(focusedTool)}"]`)?.focus({ preventScroll: true });
     }
     open(page) {
       if (current && current !== this) current.finish(null, true);

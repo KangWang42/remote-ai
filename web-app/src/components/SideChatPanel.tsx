@@ -1,7 +1,8 @@
 import { useState } from 'preact/hooks';
 import { terminalOp } from '../runtime/api';
 import { useConversation } from '../runtime/useConversation';
-import type { Thread } from '../runtime/threads';
+import { isChatTool, type Thread } from '../runtime/threads';
+import { toolLabel } from '../runtime/types';
 import { MarkdownView } from './MarkdownView';
 
 interface Props {
@@ -16,22 +17,23 @@ interface Props {
  * Lets the user ask quick read-only questions alongside the main conversation without
  * polluting the main thread context or acquiring a workspace write lock (safe with CheckpointSafety).
  */
-export function SideChatPanel({ project, activeThread, availableTools, features }: Props) {
+export function SideChatPanel(props: Props) {
+  const { project, activeThread, availableTools, features } = props;
+  const tools = availableTools.filter((tool) => isChatTool(tool, features));
+  const tool = activeThread && tools.includes(activeThread.tool) ? activeThread.tool : tools[0] || '';
+  return <SideChat key={JSON.stringify([project, tool])} project={project} activeThread={activeThread} chatTool={tool} />;
+}
+
+function SideChat({ project, activeThread, chatTool }: Pick<Props, 'project' | 'activeThread'> & { chatTool: string }) {
   const [sideTerminalId, setSideTerminalId] = useState('');
   const [question, setQuestion] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const chatTool =
-    (activeThread && features.includes(`${activeThread.tool}-chat`) && activeThread.tool) ||
-    availableTools.find((t) => features.includes(`${t}-chat`)) ||
-    availableTools[0] ||
-    '';
-
   const syntheticThread: Thread | null = sideTerminalId
     ? {
         key: `t:${sideTerminalId}`,
-        tool: chatTool || 'claude',
+        tool: chatTool,
         title: '只读旁白',
         project,
         folder: activeThread?.folder || '',
@@ -48,7 +50,7 @@ export function SideChatPanel({ project, activeThread, availableTools, features 
         team: '',
         terminal: {
           id: sideTerminalId,
-          tool: chatTool || 'claude',
+          tool: chatTool,
           dir: project,
           folder: activeThread?.folder || '',
           title: '只读旁白',
@@ -85,7 +87,7 @@ export function SideChatPanel({ project, activeThread, availableTools, features 
         if (!tid) throw new Error('未能启动只读旁白会话');
         setSideTerminalId(tid);
       } else {
-        await terminalOp({ action: 'send', terminal: tid, text: prompt });
+        await terminalOp({ action: 'say', terminal: tid, text: prompt });
       }
       setQuestion('');
     } catch (err: any) {
@@ -154,7 +156,7 @@ export function SideChatPanel({ project, activeThread, availableTools, features 
         <textarea
           rows={2}
           value={question}
-          placeholder={chatTool ? `向 ${chatTool} 发起只读提问…（Enter 发送）` : '当前未检测到可用 AI 工具'}
+          placeholder={chatTool ? `向 ${toolLabel(chatTool)} 提问（只读）` : '当前未检测到可用 AI 工具'}
           disabled={busy || !chatTool}
           onInput={(e) => setQuestion((e.target as HTMLTextAreaElement).value)}
           onKeyDown={(e) => {

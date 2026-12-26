@@ -34,7 +34,7 @@
   // (the tile of a tool of 应用 still opens its desktop app on a held press, where both are offered)
   const tile = (kind, tool, props, project) => {
     const icon = tool === viaShell ? 'agy' : tool;
-    const made = el('button', Object.assign({ type: 'button' }, props), el('span', { className: 'tool ' + icon, html: ICON[icon] }), el('span', { textContent: named(kind, tool) }));
+    const made = el('button', Object.assign({ type: 'button' }, props), el('span', { className: 'tool ' + icon, html: ICON[icon] || ICON.mark }), el('span', { textContent: named(kind, tool) }));
     return kind === 'app' && page.chatOk(tool) && desktop(tool) && project ? page.held(made, () => inApp(tool, project)) : made;
   };
   // Resolves with whether the page goes on with what began (a conversation's or a terminal's page), as everything

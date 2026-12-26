@@ -99,11 +99,11 @@ button.rs-row:active, label.rs-row:active { background: var(--raised); }
 .rs-seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 28%, transparent); }
 
 /* horizontal AI selector bar at the top of the model/AI switcher sheet */
-.rs-agent-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 8px; }
-.rs-agent-tab { display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 62px; padding: 8px 6px; border-radius: 16px; background: var(--panel); border: 1.5px solid var(--card-border, var(--line)); color: var(--muted); transition: border-color .15s, background .15s, color .15s, transform .1s; }
+.rs-agent-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.rs-agent-tab { display: grid; flex: 1 0 max-content; min-width: 5.5rem; justify-items: center; align-content: center; gap: 3px; min-height: 62px; padding: 8px 6px; border-radius: 16px; background: var(--panel); border: 1.5px solid var(--card-border, var(--line)); color: var(--muted); transition: border-color .15s, background .15s, color .15s, transform .1s; }
 .rs-agent-tab:active { transform: scale(.97); }
 .rs-agent-tab .rs-agent-ico { display: grid; place-items: center; color: var(--tint, var(--accent)); }
-.rs-agent-tab .rs-agent-name { font-size: .84rem; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.rs-agent-tab .rs-agent-name { font-size: .84rem; font-weight: 600; color: var(--ink); white-space: nowrap; }
 .rs-agent-tab .rs-agent-quota { font-size: .7rem; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.1; }
 .rs-agent-tab[aria-selected="true"] { border-color: var(--tint, var(--accent)); background: color-mix(in srgb, var(--tint, var(--accent)) 10%, var(--panel)); box-shadow: 0 2px 10px color-mix(in srgb, var(--tint, var(--accent)) 18%, transparent); }
 .rs-agent-tab[aria-selected="true"] .rs-agent-name { color: var(--tint, var(--accent)); }

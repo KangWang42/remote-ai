@@ -8,6 +8,13 @@
 
 修改总控台后，运行 `npm --prefix web-app run typecheck` 和 `npm --prefix web-app run build`，同步提交 `web/console/` 的入口和构建文件（构建自动清理旧的哈希资源）。用 `python tests/console_scale_check.py <chrome.exe> <输出目录>` 检查大列表、键盘导航、窄屏工具栏与工作台布局，用 `python tests/console_history_check.py <chrome.exe>` 检查实时连接下的历史翻页、滚动位置、并发消息和待确认操作，用 `python tests/console_ux_check.py <chrome.exe>` 检查侧栏搜索筛选提示、下拉无障碍与筛选、并行看板确认态与待发队列、额度重置提示、长输出目录定位、运行诊断及移动端零溢出。`tests/console_ui_check.py` 配合 Windows 测试程序验证工作台快捷入口、待处理筛选和输入框命令与文件引用。`tests/chat_ui_check.py` 检查手机经典对话页的提问定位、模型名称和输入区宽度。
 
+新建对话时，返回总览保留当前窗口的草稿和选项，取消或创建成功后清空。权限初值取电脑允许的上限，后续上限收紧时同步收紧，放宽时保留原选择。换模型后不支持的思考深度回到默认。额度采集后若已过预计重置时间，该窗口等待下一次采集。已用不足 100% 时保留实际余量，小于 1% 的余量单独标明。
+
+- `python tests/console_new_check.py <chrome.exe> <输出目录>` 使用模拟设备和回执检查表单恢复、权限、设备信息晚到、旁白的项目和追问，以及 Git 刷新后的文件选择。
+- `python tests/console_delivery_check.py <chrome.exe> <输出目录>` 检查安全重试的回执和回显顺序、修改过的草稿和附件、两组待发消息的编辑焦点，以及切换面板和设置中的额度。
+- `python tests/tool_tabs_check.py <chrome.exe> <输出目录>` 在总控台和手机对话页逐一点击工具名称中央，同时检查文本边界、命中目标和选中状态。4、6、11 个工具各测 360、390、1280 和 1097 × 617（设备像素比 1.75）。
+- `node tests/console_quota_check.mjs` 检查余量、重置时间、不同周期并存和候选工具顺序。已知余量达到 15% 的工具按余量排序，已知有余额的工具也优先于额度未知的工具。
+
 ## 内嵌页面与终端
 
 锦鲤池塘主题位于 `web/themes/`，仅在选择该主题时加载；上游来源、生命周期和性能限制见该目录的 README。运行 `python tests/pond_ui_check.py <chrome.exe> <输出目录>` 检查终端、对话和设置的主题行为与布局。
@@ -92,6 +99,7 @@ python3 -m unittest discover -s agent-linux -p "test_*.py"   # Linux 电脑端�
 python tests\e2e_windows.py
 node tests\bridge_check.js                                # 传输选择、连接状态、延迟测量、连续输入和断线重试
 node tests\terminal_scroll_check.js                       # 拖动、惯性、起滑不跳动、画面跟随手指（两侧都有内容、网络停顿时的跟随、滑到列表尽头不漂移）、固定行的识别、只在终端重画时复制画面、滑动图层中途丢失时退回按行滚动、Codex 普通/全屏模式、Claude Code 的滚轮配速、鼠标编码、回到最新和程序自己的回到末尾提示的识别、提示所在行由上面的内容补上
+# 终端从按下位置累计纵向位移。短按应立即停住惯性滚动，已在途的画面校正结束后再比较像素位置。静止长按 480 毫秒会释放滚动层并打开可选文字。移动达到 6 像素会取消选字计时。
 python tests\fullscreen_check.py <chrome.exe>             # 占满屏幕的程序：触摸拖动逐行滚动；滑动时屏幕截图与静止时的终端画面逐像素比对（每一行都在应在的位置，没有遮挡），移动图层时不重画；手机给不出滑动图层、图层中途丢失或复制画面过慢时退回按行滚动；手指点“回到最新”回到末尾，程序自己在画面上给出回到末尾的提示时（Claude Code 的 Jump to bottom）上面的内容下移一行盖住它，不留空行，没有滑动图层时才只盖住这一行，按钮按程序的方式回去；长时间运行后重新打开只读最近的输出且画面完整。真实的中转和电脑端，Codex 用替身程序；屏幕密度按手机取 2.625（`RCLI_TEST_DENSITY` 可改）；读截图需要 Pillow
 python tests\phone_line_check.py [chrome.exe [输出文件夹]]  # 手机切换隧道、局域网和中转；验证到达确认、超时回退及旧进程退出。局域网使用系统分配的回环端口，隧道由测试程序模拟。带浏览器时还验证页面点按。先运行 tools\package_windows.py
 python tests\copy_ui_check.py <chrome.exe> <输出文件夹>    # 复制：总控台的消息、代码、命令和输出，经 App、浏览器接口和普通 http 三种途径；引用；终端的选中、Ctrl+C、使用鼠标的程序、按住选字和 OSC 52

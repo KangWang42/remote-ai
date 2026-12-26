@@ -150,7 +150,7 @@
           if (from.terminal && state.member === undefined) { p.body.append(ui.loading(), ui.loading()); return; }
           const listed = work.find(from.id);
           const takers = work.takersOf(from.id);
-          const offers = takers.map(c => ({ key: c.id, c, tool: c.tool, label: c.title || TOOLS[c.tool], detail: c.where + (c.place ? ' · ' + c.place : ''), tint: tint(c.tool), icon: ['claude', 'codex', 'agy'].includes(c.tool) ? c.tool : 'chat' }));
+          const offers = takers.map(c => ({ key: c.id, c, tool: c.tool, label: c.title || TOOLS[c.tool], detail: c.where + (c.place ? ' · ' + c.place : ''), tint: tint(c.tool), icon: mark(c.tool) }));
           offers.sort((a, b) => (a.tool === from.tool) - (b.tool === from.tool));
           if (!offers.some(o => o.key === state.to)) state.to = (offers.find(o => o.tool && o.tool !== from.tool) || offers[0] || {}).key || '';
           const chosen = offers.find(o => o.key === state.to);
@@ -194,8 +194,11 @@
     quotaLeft(tool) {
       const device = (this.data || {}).device || {};
       const q = (device.quotas || []).find(one => one.tool === tool);
-      const all = (q && q.windows) || [], main = all.filter(w => !w.group), pool = main.length ? main : all;
-      return pool.length ? Math.round(Math.min(...pool.map(w => Math.max(0, Math.min(100, 100 - (Number(w.used) || 0)))))) : null;
+      const all = (q && q.windows) || [], main = all.filter(w => !w.group);
+      const pool = (main.length ? main : all).filter(w => !(q.at < w.resets * 1000 && w.resets * 1000 <= Date.now()));
+      if (!pool.length) return null;
+      const left = Math.min(...pool.map(w => Math.max(0, Math.min(100, 100 - (Number(w.used) || 0)))));
+      return left > 0 && left < 1 ? '<1' : Math.round(left);
     }
     // A team member's work given to another AI in the same task (`team_swap`): it takes over with the task's record and
     // the folder's changes, and the conversation that takes over is shown in place of this one.
@@ -208,7 +211,7 @@
         if (!['running', 'paused'].includes(team.state)) { p.body.append(ui.summary('协作任务已结束，在协作页发新要求后再换 AI', 'bad', 'hand')); return; }
         if (!tools.length) { p.body.append(ui.summary('电脑上没有可以接手的其它 AI', 'bad', 'hand')); return; }
         if (!tools.includes(state.to)) state.to = tools[0];
-        p.body.append(ui.section('在协作中交给', ui.group(...tools.map(tool => ui.row({ icon: tool, tint: tint(tool), label: TOOLS[tool], checked: tool === state.to, act: () => { state.to = tool; p.refresh(); } })))));
+        p.body.append(ui.section('在协作中交给', ui.group(...tools.map(tool => ui.row({ icon: mark(tool), tint: tint(tool), label: TOOLS[tool], checked: tool === state.to, act: () => { state.to = tool; p.refresh(); } })))));
         const note = ui.area({ id: 'handoff-note', value: state.note, placeholder: '补充说明（可不填）', max: 1000, rows: 3, label: '补充说明' }, value => { state.note = value; });
         p.body.append(ui.section('补充说明', note));
         const go = ui.go('交给 ' + TOOLS[state.to] + ' 接手', async () => {
@@ -425,13 +428,7 @@
           }
           const why = work.ready('转为协作');
           const tools = work.teamTools();
-          const device = (work.data || {}).device || {};
-          const remaining = tool => {
-            const q = (device.quotas || []).find(one => one.tool === tool);
-            const all = (q && q.windows) || [], main = all.filter(w => !w.group), pool = main.length ? main : all;
-            const least = pool.length ? Math.min(...pool.map(w => Math.max(0, Math.min(100, 100 - (Number(w.used) || 0))))) : null;
-            return least === null ? null : Math.round(least);
-          };
+          const remaining = tool => work.quotaLeft(tool);
           const named = tools.map(tool => { const left = remaining(tool); return [tool, (TOOLS[tool] || tool) + (left === null ? '' : ' · 剩 ' + left + '%')]; });
 
           p.body.append(ui.who({
@@ -606,5 +603,6 @@
   RemoteWork.nextOf = nextOf;
   RemoteWork.daysSaid = daysSaid;
   RemoteWork.TOOLS = TOOLS;
+  RemoteWork.mark = mark;
   window.RemoteWork = RemoteWork;
 })();

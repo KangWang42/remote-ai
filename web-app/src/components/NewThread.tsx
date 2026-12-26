@@ -1,15 +1,37 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { fetchTeamModels, opId, workAction } from '../runtime/api';
 import { isChatTool, teamToolsFor } from '../runtime/threads';
 import { TOOL_CATALOG, toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type ToolModelOption } from '../runtime/types';
 import { SelectPopover } from './SelectPopover';
 
+type Mode = 'full' | 'edit' | 'read';
+export interface NewThreadDraft {
+  dir: string;
+  tool: string;
+  text: string;
+  model: string;
+  effort: string;
+  mode?: Mode;
+  worktree: boolean;
+  branch: string;
+  together: boolean;
+  teamMode: TeamMode;
+  leader: string;
+  members?: string[];
+  writer: string;
+  reviewer: string;
+  reviewers?: string[];
+  racers?: string[];
+  rounds: number;
+}
+
 interface Props {
+  draft: { current: NewThreadDraft | null };
+  onBack: () => void;
   device: DeviceInfo | null;
   dir: string;
   initialTogether?: boolean;
-  onCancel: () => void;
   onAddProject: () => void;
   onStarted: (terminal: string) => void;
   onTeamStarted: (team: string) => void;
@@ -23,7 +45,7 @@ const ADD = '\u0000add';
  * it may work sit on one line above it. An AI that has a chat mode is begun as a chat (it can be shown on its own
  * screen later); one that has none runs on its screen. "多个 AI 协作" begins a collaboration task instead.
  */
-export function NewThread({ device, dir: initialDir, initialTogether = false, onCancel, onAddProject, onStarted, onTeamStarted }: Props) {
+export function NewThread({ draft, onBack, device, dir: initialDir, initialTogether = false, onAddProject, onStarted, onTeamStarted }: Props) {
   const features = device?.features || [];
   const workspaces = device?.workspaces || [];
   const tools = (device?.tools || []).filter((t) => t !== 'shell');
@@ -32,24 +54,41 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
   const params = features.includes('chat-params');
   const teams = features.includes('teams') && teamTools.length >= 2;
 
-  const [dir, setDir] = useState(initialDir || workspaces[0] || '');
-  const [tool, setTool] = useState(() => (tools.includes('claude') ? 'claude' : tools[0] || ''));
-  const [text, setText] = useState('');
-  const [model, setModel] = useState('');
-  const [effort, setEffort] = useState('');
-  const [mode, setMode] = useState<'full' | 'edit' | 'read'>('full');
-  const [worktree, setWorktree] = useState(false);
-  const [branch, setBranch] = useState('');
+  const saved = draft.current;
+  const [dir, setDir] = useState(initialDir || saved?.dir || workspaces[0] || '');
+  const [selected, setTool] = useState(saved?.tool || '');
+  const tool = tools.includes(selected) ? selected : tools.includes('claude') ? 'claude' : tools[0] || '';
+  const [text, setText] = useState(saved?.text || '');
+  const [model, setModel] = useState(saved?.model || '');
+  const [depth, setEffort] = useState(saved?.effort || '');
+  const [requestedMode, setMode] = useState<Mode | undefined>(saved?.mode);
+  const limit = device?.max_mode === 'read' || device?.max_mode === 'edit' ? device.max_mode : 'full';
+  const allowed = (id: Mode) => id === 'read' || limit === 'full' || id === limit;
+  const mode = requestedMode && allowed(requestedMode) ? requestedMode : limit;
+  // Remember a tighter limit even if the computer later raises it.
+  useEffect(() => {
+    if (params && mode !== requestedMode) setMode(mode);
+  }, [params, mode, requestedMode]);
+  const [worktree, setWorktree] = useState(saved?.worktree || false);
+  const [branch, setBranch] = useState(saved?.branch || '');
   const [catalog, setCatalog] = useState<Record<string, ToolModelOption[]>>({});
-  const [together, setTogether] = useState(() => initialTogether && teams);
-  const [teamMode, setTeamMode] = useState<TeamMode>('lead');
-  const [leader, setLeader] = useState(teamTools[0] || '');
-  const [members, setMembers] = useState<string[]>(teamTools.slice(1, 2));
-  const [writer, setWriter] = useState(teamTools[0] || '');
-  const [reviewer, setReviewer] = useState(teamTools[1] || teamTools[0] || '');
-  const [reviewers, setReviewers] = useState<string[]>(teamTools.slice(1).concat(teamTools[0]).slice(0, 2));
-  const [rounds, setRounds] = useState(3);
-  const [racers, setRacers] = useState<string[]>(teamTools.slice(0, 2));
+  const [wantTeam, setTogether] = useState(initialTogether || saved?.together || false);
+  const together = wantTeam && teams;
+  const [teamMode, setTeamMode] = useState<TeamMode>(saved?.teamMode || 'lead');
+  const [selectedLeader, setLeader] = useState(saved?.leader || '');
+  const [selectedMembers, setMembers] = useState(saved?.members);
+  const [selectedWriter, setWriter] = useState(saved?.writer || '');
+  const [selectedReviewer, setReviewer] = useState(saved?.reviewer || '');
+  const [selectedReviewers, setReviewers] = useState(saved?.reviewers);
+  const [rounds, setRounds] = useState(saved?.rounds || 3);
+  const [selectedRacers, setRacers] = useState(saved?.racers);
+  const leader = teamTools.includes(selectedLeader) ? selectedLeader : teamTools[0] || '';
+  const writer = teamTools.includes(selectedWriter) ? selectedWriter : teamTools[0] || '';
+  const reviewer = teamTools.includes(selectedReviewer) ? selectedReviewer : teamTools[1] || '';
+  const available = (t: string) => teamTools.includes(t);
+  const members = selectedMembers?.filter(available) ?? teamTools.filter((t) => t !== leader).slice(0, 1);
+  const reviewers = selectedReviewers?.filter(available) ?? [...teamTools.slice(1), ...teamTools.slice(0, 1)].slice(0, 2);
+  const racers = selectedRacers?.filter(available) ?? teamTools.slice(0, 2);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const box = useRef<HTMLTextAreaElement | null>(null);
@@ -74,8 +113,8 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
     if (initialDir) setDir(initialDir);
   }, [initialDir]);
   useEffect(() => {
-    setTogether(initialTogether && teams);
-  }, [initialTogether, teams]);
+    if (initialTogether) setTogether(true);
+  }, [initialTogether]);
   useEffect(() => {
     if (!dir && workspaces[0]) setDir(workspaces[0]);
   }, [workspaces.join('|')]);
@@ -91,10 +130,12 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [params]);
-  useEffect(() => {
+  const chooseTool = (next: string) => {
+    if (next === tool) return;
+    setTool(next);
     setModel('');
     setEffort('');
-  }, [tool]);
+  };
   useEffect(() => {
     const list = catalog[tool] || [];
     if (model && list.length > 0 && !list.some((m) => m.id === model)) {
@@ -115,6 +156,19 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
   const activeEntry = models.find((m) => (model ? m.id === model : m.isDefault));
   const efforts = activeEntry?.efforts || (tool === 'claude' || tool === 'codex' ? ['low', 'medium', 'high'] : []);
 
+  const effort = efforts.includes(depth) ? depth : '';
+  useEffect(() => {
+    if (depth && activeEntry && !effort) setEffort('');
+  }, [activeEntry, depth, effort]);
+  // Keep drafts in this console window only. Opening the overview unmounts this component.
+  useLayoutEffect(() => {
+    draft.current = {
+      dir, tool, text, model, effort: depth, mode: device && params ? mode : requestedMode, worktree, branch,
+      together: wantTeam, teamMode, rounds, leader, writer, reviewer,
+      members: selectedMembers, reviewers: selectedReviewers, racers: selectedRacers,
+    };
+  });
+
   const start = async () => {
     if (busy) return;
     if (!dir) {
@@ -134,6 +188,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
         if (teamMode === 'panel' && reviewers.length < 2) throw new Error('请选择 2 至 3 个审查工具');
         const item = { id: opId(), mode: teamMode, dir, goal, tools: chosen, ...(teamMode === 'review' ? { rounds: 3 } : teamMode === 'panel' ? { rounds } : {}) };
         const made = await workAction<{ team?: { id: string } }>('team_start', { item });
+        draft.current = null;
         onTeamStarted(made.team?.id || item.id);
         return;
       }
@@ -147,9 +202,17 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
         worktree: worktree && features.includes('worktree'),
         branch: branch.trim(),
       });
+      draft.current = null;
       onStarted(terminal);
     } catch (err: any) {
-      setProblem(err?.message || '没有开始');
+      const reason = err?.message || '';
+      if (!navigator.onLine || /failed to fetch|networkerror|load failed/i.test(reason)) {
+        setProblem('连接中断，请检查网络后重试');
+      } else if (/ENOENT|CreateProcess error=2\b/i.test(reason)) {
+        setProblem(`找不到 ${toolLabel(tool)}，请在电脑上检查安装和命令路径`);
+      } else {
+        setProblem(/^(?:\w*Error:|Traceback)|\n\s*at /i.test(reason) ? '启动失败，请在电脑上检查工具后重试' : reason || '启动失败，请重试');
+      }
       setBusy(false);
     }
   };
@@ -173,7 +236,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
     <main class="new-page">
       <div class="new-inner">
         <div class="new-head-row">
-          <button type="button" class="link-btn new-back" onClick={onCancel}>
+          <button type="button" class="link-btn new-back" onClick={onBack}>
             ← 返回总览
           </button>
         </div>
@@ -200,10 +263,10 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
               </button>
             )}
           </label>
-          {!together && (
+          {!together && tools.length > 0 && (
             <label class="new-field">
               <span>AI</span>
-              <SelectPopover label="AI 工具" value={tool} options={toolOptions} onChange={setTool} />
+              <SelectPopover label="AI 工具" value={tool} options={toolOptions} onChange={chooseTool} />
             </label>
           )}
           {teams && (
@@ -310,11 +373,15 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
                 }
               }}
             />
+          ) : !tool ? (
+            <div class="new-screen-note" role="status">
+              {device?.online ? '未检测到 AI 工具，请在电脑上安装后刷新' : '请先连接电脑'}
+            </div>
           ) : (
             <div class="new-screen-note">{toolLabel(tool)} 没有对话方式，会在它自己的终端界面里开始。</div>
           )}
 
-          {!together && (
+          {!together && tool && (
             <div class="new-opts">
               {params && (
                 <div class="seg small" title="它能改动多少">
@@ -325,7 +392,8 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
                       ['read', '只读'],
                     ] as const
                   ).map(([id, label]) => (
-                    <button key={id} type="button" class={mode === id ? 'on' : ''} onClick={() => setMode(id)}>
+                    <button key={id} type="button" class={mode === id ? 'on' : ''} disabled={!allowed(id)}
+                      title={allowed(id) ? undefined : '超出电脑允许的权限'} onClick={() => setMode(id)}>
                       {label}
                     </button>
                   ))}
@@ -376,7 +444,7 @@ export function NewThread({ device, dir: initialDir, initialTogether = false, on
           <div class="new-foot">
             <span class="muted small">{asChat || together ? 'Ctrl+Enter 开始' : ''}</span>
             <span class="grow" />
-            <button type="button" class="btn quiet" onClick={onCancel}>
+            <button type="button" class="btn quiet" onClick={() => { draft.current = null; onBack(); }}>
               取消
             </button>
             <button type="submit" class="btn primary" disabled={busy || !dir || (!together && !tool)}>

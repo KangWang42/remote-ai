@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { API_BASE, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
 import { chatOutbox } from '../runtime/chatOutbox';
 import { getMarkdownCacheStats } from '../runtime/markdown';
-import { formatQuotaBilling, formatResetCountdown, quotaWindowName } from '../runtime/quota';
+import { formatQuotaBilling, primaryQuotaWindows, quotaWindowName, remainingLabel, summarizeToolQuota } from '../runtime/quota';
 import { getConsoleRpcHub } from '../runtime/rpcTransport';
 import { formatRelativeTime } from '../runtime/time';
 import { toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type RouteEntry } from '../runtime/types';
@@ -192,25 +192,27 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onCl
         <section class="set-sec">
           <h3>额度与重置</h3>
           {quotas.map((q) => {
-            const windows = q.windows?.length
-              ? (q.windows.some((w) => !w.group) ? q.windows.filter((w) => !w.group) : q.windows)
-              : [];
+            const windows = primaryQuotaWindows(q);
             const billingText = formatQuotaBilling(q.billing);
             return (
               <div key={q.tool} class="quota-group">
                 {windows.map((w) => {
-                  const used = Math.min(100, Math.max(0, w.used));
-                  const reset = formatResetCountdown(w.resets);
+                  const summary = summarizeToolQuota({ ...q, windows: [w] });
+                  if (!summary) return null;
+                  const { used, remaining, awaitingReset, resetText, shortReset } = summary;
                   return (
                     <div key={`${q.tool}:${w.name}`} class="quota">
                       <span class="quota-name">
                         <span>{w.group || toolLabel(q.tool)} · {quotaWindowName(w.name)}</span>
-                        {reset.full && <span class="quota-reset">{reset.full}</span>}
+                        {resetText && <span class="quota-reset">{resetText}</span>}
                       </span>
-                      <span class={`quota-bar${used >= 80 ? ' high' : used > 50 ? ' elevated' : ''}`}>
-                        <span style={{ width: `${used}%` }} />
-                      </span>
-                      <span class="quota-n">已用 {Number(used.toFixed(1))}%</span>
+                      {awaitingReset ? <span class="quota-n quota-sample">{shortReset}</span> : <>
+                        <span class={`quota-bar${used >= 80 ? ' high' : used > 50 ? ' elevated' : ''}`}>
+                          <span style={{ width: `${used}%` }} />
+                        </span>
+                        <span class="quota-n">{remaining > 0 && remaining < 1
+                          ? `剩余${remainingLabel(remaining)}` : `已用 ${Number(used.toFixed(1))}%`}</span>
+                      </>}
                     </div>
                   );
                 })}

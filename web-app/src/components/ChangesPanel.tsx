@@ -58,7 +58,7 @@ export function ChangesPanel({ project, worktree: given, openFile, refreshNonce 
       if (seq !== reqSeqRef.current) return;
       setStatus(res);
       setSnapshots(cps.checkpoints || []);
-      setChosen(Object.fromEntries((res.files || []).map((f) => [f.path, true])));
+      setChosen((previous) => Object.fromEntries((res.files || []).map((f) => [f.path, previous[f.path] !== false])));
     } catch (err: any) {
       if (seq !== reqSeqRef.current) return;
       setNote({ text: err?.message || '读不到 Git 状态', bad: true });
@@ -69,6 +69,7 @@ export function ChangesPanel({ project, worktree: given, openFile, refreshNonce 
 
   useEffect(() => {
     setStatus(null);
+    setChosen({});
     setNote(null);
     refresh();
     return () => {

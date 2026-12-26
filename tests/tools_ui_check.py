@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix='release-167-ui-', ignore_cleanup_errors
             terminal = next(op['terminal'] for op in reversed(played.asked) if op['action'] == 'start')
             assert next(op for op in reversed(played.asked) if op['action'] == 'start')['tool'] == tool
             played.relay.agent({'info': played.info, 'terminals': [{'id': terminal, 'state': 'running'}]})
-            browser.until("document.getElementById('status-text').textContent.includes('已连接')", 'terminal connected')
+            browser.until("document.getElementById('dot').classList.contains('ready') && document.getElementById('status-text').textContent.endsWith('等待输入')", 'terminal connected')
             assert browser.value(f"document.getElementById('status-text').textContent.startsWith({json.dumps(name)})"), 'terminal retains tool name'
             browser.value("document.querySelector('[data-key=ctrlp]').click()")
             for _ in range(80):

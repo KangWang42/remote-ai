@@ -11,7 +11,7 @@
 (() => {
   'use strict';
   const { ui } = window.RemoteSheet;
-  const TOOLS = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity CLI' };
+  const { TOOLS, mark } = window.RemoteWork;
   const tint = tool => ['claude', 'agy'].includes(tool) ? tool : 'codex';
   let catalog = null, asking = null;
   // the models each tool offers, as the computer lists them (`team_models`); refreshed when pickers open
@@ -39,7 +39,7 @@
           work.ensure().then(() => work.member(conv.terminal)).then(member => { state.member = member; }, () => { state.member = null; }).then(p.refresh);
           models(work, true).then(p.refresh);
         }
-        p.body.append(ui.who({ icon: conv.tool, tint: tint(conv.tool), title: conv.title || TOOLS[conv.tool] || '对话',
+        p.body.append(ui.who({ icon: mark(conv.tool), tint: tint(conv.tool), title: conv.title || TOOLS[conv.tool] || '对话',
           line: (TOOLS[conv.tool] || conv.tool) + (conv.dir ? ' · ' + conv.dir : '') }));
         if (state.member === undefined) { p.body.append(ui.loading(), ui.loading()); return; }
         const list = (catalog && catalog[conv.tool]) || [];
@@ -108,7 +108,7 @@
         ];
         if (conv.tool !== 'agy' && state.mode && d) summaryParts.push(d.modeLabel(state.mode, true));
         p.body.append(ui.who({
-          icon: conv.tool, tint: tint(conv.tool),
+          icon: mark(conv.tool), tint: tint(conv.tool),
           title: TOOLS[conv.tool] || conv.tool,
           line: summaryParts.join(' · ')
         }));
