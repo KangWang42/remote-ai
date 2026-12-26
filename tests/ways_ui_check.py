@@ -44,7 +44,7 @@ def main():
                  ways={'say': 'hook', 'stop': 'codex-desktop', 'answer': '', 'end': ''}, why={'end': '这段对话由电脑上的应用管理，请在那里关闭它'}),
             # A discovered conversation outside projects whose native channel is temporarily unavailable.
             dict(usual, id=OUTSIDE, dir='', folder='D:\\outside', tool='codex', title='项目之外的对话', origin='Codex 桌面版', kind='Codex 桌面版', status='idle', reach=[], transport='', can_takeover=False,
-                 ways={'say': '', 'stop': '', 'answer': '', 'end': ''}, why={'say': '暂时无法连接 Codex 原对话：应用连接尚未就绪、工作目录无法确认，或此版本尚未适配。请在电脑上打开这段对话后刷新；无需先添加项目', 'end': '这段对话由电脑上的应用管理，请在那里关闭它'}),
+                 ways={'say': '', 'stop': '', 'answer': '', 'end': ''}, why={'say': '暂时无法连接 Codex 原对话。请在电脑上打开这段对话后刷新手机。也可在手机上新开副本继续，无需先添加项目', 'end': '这段对话由电脑上的应用管理，请在那里关闭它'}),
         ]
         asked, forwarded, opened, events, refuse = [], [], [], [], [False]
         agy_live_ask = [None]
@@ -71,7 +71,7 @@ def main():
             def do_GET(self):
                 if self.path == '/api/session':
                     return self.reply({'signed_in': True})
-                if self.path == '/api/terminal':
+                if self.path.partition('?')[0] == '/api/terminal':
                     report()
                     overview = relay.overview()
                     if board_mode[0]: overview['terminals'] = board_terminals
@@ -108,6 +108,8 @@ def main():
                         forwarded.append(op)
                         if refuse[0]:
                             ack = {'id': op['id'], 'error': '电脑上的这段对话现在联系不上，请刷新后重试'}
+                        elif op['action'] == 'session_say' and op['session'] == OUTSIDE and sessions[3]['status'] == 'idle':
+                            ack = {'id': op['id'], 'result': {'status': 'accepted', 'sent': True, 'now': False, 'way': by, 'session': OUTSIDE, 'operation': op['id']}}
                         elif op['action'] == 'session_say':
                             ack = {'id': op['id'], 'result': {'status': 'accepted', 'sent': True, 'now': by == 'codex-desktop', 'way': by or 'hook', 'turn': 'turn-8'}}
                         elif op['action'] == 'session_stop':
@@ -371,9 +373,16 @@ def main():
             assert value("document.querySelector('#sheet .control-mode').textContent.includes('无需先添加项目')"), 'why nothing can be said to it'
             picture('outside.png')
 
-            # The same outside conversation becomes reachable as soon as the app channel is available.
-            sessions[3].update(status='waiting', reach=['say'], transport='codex-desktop',
+            # The desktop queue can wake an idle conversation without a project or an active turn.
+            sessions[3].update(reach=['say'], transport='codex-desktop',
                                ways={'say': 'codex-desktop', 'stop': '', 'answer': '', 'end': ''}, why={})
+            window(OUTSIDE)
+            assert not shown('停止回答')
+            write('唤醒原对话')
+            until("document.querySelector('#sheet .said').textContent.includes('已排队')")
+            assert asked[-1]['transport'] == 'codex-desktop' and forwarded[-1]['session'] == OUTSIDE
+            assert forwarded[-1]['dir'] == '' and not forwarded[-1]['receipt']
+            sessions[3].update(status='waiting')
             window(OUTSIDE)
             assert not value("document.querySelector('#sheet .write').hidden"), 'project membership is not required for the composer'
             until("!!document.querySelector('#sheet button.go:not([hidden])')")

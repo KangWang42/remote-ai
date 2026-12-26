@@ -265,7 +265,7 @@ public sealed class TerminalAgent {
         AgyDesktopClient = agyDesktopClient ?? new AntigravityDesktopClient();
         AgyDesktop = new AntigravityDesktopSessions(AgyDesktopClient);
         AgyDesktop.Changed += () => { sessionsDirty = true; Wake(); };
-        Desktop = new DesktopOperations(dataDir, new CodexDesktopAdapter(), new ClaudeDesktopAdapter(), new AntigravityDesktopAdapter(AgyDesktopClient));
+        Desktop = new DesktopOperations(dataDir, codexApp, new ClaudeDesktopAdapter(), new AntigravityDesktopAdapter(AgyDesktopClient));
         OpenDesktopConversation = desktopConversation ?? (() => CodexDesktopControl.Connect());
         NativeDesktop = new CodexDesktopSessions(OpenDesktopConversation);
         NativeDesktop.Changed += () => { sessionsDirty = true; Wake(); };
@@ -332,6 +332,7 @@ public sealed class TerminalAgent {
     static readonly string[] ComputerActions = { "settings_read", "settings_change", "line_switch", "line_take", "line_keep", "routes_read" };
     static readonly string[] GitActions = { "git_status", "git_file_diff", "git_commit", "git_push", "git_worktree_list", "git_worktree_apply", "git_worktree_remove", "git_checkpoint", "git_branches", "git_checkout", "git_checkpoints_list", "git_checkpoint_restore", "project_scripts" };
     readonly DesktopOperations Desktop;
+    readonly CodexDesktopAdapter codexApp = new CodexDesktopAdapter();
     readonly Func<IDesktopConversation> OpenDesktopConversation;
     readonly CodexDesktopSessions NativeDesktop;
     readonly AntigravityDesktopClient AgyDesktopClient;
@@ -700,7 +701,15 @@ public sealed class TerminalAgent {
     // can be made a project from there.
     // Live: a program on this computer holds it. Now: it is in use (InUse); only then is it something that is going on.
     // Wakes: a message for it can be handed to it where it is even while it sits idle (ClaudeRelay, CodexQueue).
-    public sealed class SessionInfo { public bool Now, Wakes, MultipleOwners, Named; public string Kind = ""; public string Id, Tool, Dir, Folder = "", ControlFolder = "", Title, Status = "", Host = "", Origin = ""; public long Updated; public DateTime Created; public bool Live, CanTakeover, OwnershipKnown; public string TakeoverReason = "", Same = ""; }
+    public sealed class SessionInfo {
+        public bool Now, Wakes, MultipleOwners, Named;
+        internal bool DesktopQueue;
+        public string Kind = "";
+        public string Id, Tool, Dir, Folder = "", ControlFolder = "", Title, Status = "", Host = "", Origin = "";
+        public long Updated; public DateTime Created;
+        public bool Live, CanTakeover, OwnershipKnown;
+        public string TakeoverReason = "", Same = "";
+    }
     public static string ObservedStatus(SessionInfo s, Reach.Open known) {
         // Hooks are keyed by conversation, not process: an idle copy cannot stop the busy copy.
         if (s.MultipleOwners && s.Status == "busy" && (known == null || known.Status == "idle" || known.Status == "waiting")) return s.Status;
@@ -1730,7 +1739,9 @@ public sealed class TerminalAgent {
             .OrderByDescending(s => s.Live || Marks.Is("pinned", s.Tool, s.Id)).ThenByDescending(s => s.Updated);
         sessions = members.Concat(others).Take(200).ToList();
         foreach (var s in sessions) { string root; s.ControlFolder = dirs.TryGetValue(s.Dir, out root) ? root : s.Folder; }       // the folder it is in: its project's, or the one it was found open in
-        NativeDesktop.Refresh(sessions.Where(s => s.Live && s.Tool == "codex" && s.Origin == Ways.CodexDesktop).Select(s => s.Id));
+        var desktops = sessions.Where(s => s.Live && s.Tool == "codex" && s.Origin == Ways.CodexDesktop).ToArray();
+        foreach (var s in desktops) s.DesktopQueue = codexApp.CanWake(codexSessions.Get(s.Id));
+        NativeDesktop.Refresh(desktops.Select(s => s.Id));
         folders.End();
         candidates = Offer(dirs, false, 40);
         return sessions;
@@ -2771,12 +2782,20 @@ public sealed class TerminalAgent {
                 RunAsync(id, () => Desktop.Run(id, new[] { action, "codex", session, dir, text, expectedTurn }, () => {
                     ValidateDesktopConversation(session, dir, root, server);
                     if (action == "session_say") {
+                        Ways ways;
                         lock (work) {
                             var current = sessions.FirstOrDefault(s => s.Tool == "codex" && s.Id == session && s.Live && s.Dir == dir);
-                            if (current != null && SamePath(current.ControlFolder, root) && WaysOf(current, Reach.Of("codex", session)).Say == Ways.Hook) {
+                            if (current == null || !SamePath(current.ControlFolder, root)) throw new InvalidOperationException("电脑上的原对话或工作目录已变化，请刷新后重试");
+                            ways = WaysOf(current, Reach.Of("codex", session));
+                            if (ways.Say == Ways.Hook) {
                                 ValidateDesktopConversation(session, dir, root, server);
                                 return new Dictionary<string, object> { { "status", "accepted" }, { "sent", true }, { "now", Reach.Say("codex", session, text, id) }, { "way", Ways.Hook }, { "state", Outbox.Queued }, { "message", id } };
                             }
+                        }
+                        if (ways.QueueInDesktop) {
+                            if (String.IsNullOrWhiteSpace(text) || text.Length > 8000) throw new ArgumentException("消息需为 1 至 8000 字");
+                            codexApp.QueueAndWake(session, text, () => ValidateDesktopConversation(session, dir, root, server));
+                            return new Dictionary<string, object> { { "status", "accepted" }, { "sent", true }, { "now", false }, { "way", Ways.App }, { "session", session }, { "operation", id } };
                         }
                     }
                     using (var control = OpenDesktopConversation()) {

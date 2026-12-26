@@ -111,15 +111,20 @@ public static class CodexDesktopControlCheck {
         Require(((string)task.Result["error"]).Length > 0 && conversation.Sends == 1, "remote disable during inspect prevents dispatch");
         prefs["RemoteEnabled"] = true; save();
         var list = typeof(TerminalAgent).GetMethod("Listed", BindingFlags.Instance | BindingFlags.NonPublic);
-        // The ways into a conversation fall back on one another, each tool by what is its own. Codex's desktop app is
-        // never told through Codex's queue (that is another program's, which would write to a conversation the app
-        // has): without the app's channel nothing is sent to one that sits idle. Claude Code's conversations, the
-        // desktop app's too, take a message where they sit idle by Claude Code's own way between conversations.
+        // A command-line queue alone cannot wake an idle desktop conversation.
         sessions[0].Tool = "codex"; sessions[0].Origin = "Codex 桌面版"; sessions[0].Wakes = true;
         var shown = list.Invoke(agent, new object[] { sessions[0] });
-        Require(!true.Equals(shown.GetType().GetProperty("wake").GetValue(shown, null)), "Codex's desktop app is not told through Codex's queue");
+        Require(!true.Equals(shown.GetType().GetProperty("wake").GetValue(shown, null)), "no ordinary CLI wake on desktop");
         var fallback = request(); fallback["tool"] = "codex"; fallback.Remove("transport");
         Require(((string)run(fallback)["error"]).Contains("暂时无法连接 Codex 原对话") && conversation.Sends == 1, "and without its channel nothing is dispatched to one that sits idle");
+        sessions[0].DesktopQueue = true;
+        shown = list.Invoke(agent, new object[] { sessions[0] });
+        Require((string)shown.GetType().GetProperty("transport").GetValue(shown, null) == Ways.App, "desktop queue uses native receipts");
+        var stale = request();
+        Require(((string)run(stale)["error"]).Contains("原对话已关闭") && conversation.Sends == 1, "cached desktop capability cannot dispatch without the current writer");
+        sessions[0].DesktopQueue = false;
+        stale["receipt"] = true;
+        Require(((string)run(stale)["error"]).Contains("原对话已关闭") && conversation.Sends == 1, "same operation cannot fall through to a new turn after a route change");
         sessions[0].Tool = "claude"; sessions[0].Origin = "Claude 桌面版"; sessions[0].Wakes = true;
         shown = list.Invoke(agent, new object[] { sessions[0] });
         Require(true.Equals(shown.GetType().GetProperty("wake").GetValue(shown, null)) && ((string[])shown.GetType().GetProperty("reach").GetValue(shown, null)).Contains("say") && (string)shown.GetType().GetProperty("transport").GetValue(shown, null) == "", "Claude's desktop app is told where it sits idle, by Claude Code's own way");
@@ -271,6 +276,14 @@ public static class CodexDesktopControlCheck {
             installed.Replace("x64", "x86"), installed.Replace("ChatGPT.exe", "helper.exe"), installed.Replace("Program Files", "Temp") })
             Require(!CodexDesktopControl.IsSupportedExecutable("ChatGPT", invalid), "invalid router executable: " + invalid);
         Require(!CodexDesktopControl.IsSupportedExecutable("codex", installed), "wrong router process name");
+        string current = installed.Replace("26.1117.4957.0", "26.1218.5643.0");
+        Require(CodexDesktopAdapter.SupportsWake(current) && !CodexDesktopAdapter.SupportsWake(installed) &&
+            !CodexDesktopAdapter.SupportsWake(current.Replace("ChatGPT.exe", "other.exe")), "only verified desktop packages with the wake link");
+        Require(CodexDesktopAdapter.WakeLink(Session) == "codex://threads/wake/" + Session, "wake only this conversation");
+        Fails<ArgumentException>(() => CodexDesktopAdapter.WakeLink(Session + "?prompt=bad"));
+        string receipt = "Queued message 01a2b36e-9aa8-7013-9bc7-3d44295b26ec for thread " + Session + ".";
+        Require(CodexQueue.Confirmed(receipt + "\r\n", Session) && !CodexQueue.Confirmed(receipt, Guid.NewGuid().ToString()) &&
+            !CodexQueue.Confirmed("Queued message for thread " + Session + ".", Session), "only a queue receipt for this thread can trigger wake");
 
         string name = "remote-ai-router-check-" + Guid.NewGuid().ToString("N"), path = @"\\.\pipe\" + name;
         Require(CodexDesktopControl.PipeMissing(path), "missing router detected");

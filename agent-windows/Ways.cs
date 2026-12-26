@@ -10,7 +10,7 @@ namespace RemoteCli {
 /// A conversation has up to three ways in. For each thing that can be done the best one that is there is used, and
 /// the next one where it is not:
 ///   App    the application's own channel (Codex's desktop app: CodexDesktopControl); it takes a message while
-///          the conversation works too, into the turn that runs
+///          the conversation works too, into the turn that runs. Newer versions can wake a queued follow-up.
 ///   Hook   the tool's hooks (Reach): what is said is left for a conversation at work and handed to it when it
 ///          stops, a request is answered, Claude Code is told to stop before its next step
 ///   Wake   the tool's own way to a conversation that sits idle: Claude Code's messages between conversations (its
@@ -50,6 +50,7 @@ public sealed class Ways {
     public string Transport { get { return channel.Length > 0 ? channel : Stop == Hook ? Hook : ""; } }
     /// What is said is handed to it where it sits idle, and it is woken: that takes some seconds.
     public bool Woken { get { return Say == Wake; } }
+    internal bool QueueInDesktop { get; private set; }
 
     public static Ways Of(TerminalAgent.SessionInfo s, Reach.Open known, CodexDesktopSessions.State channel, AntigravityDesktopClient.State agyChannel = null) {
         var ways = new Ways { Status = TerminalAgent.ObservedStatus(s, known), Now = s.Now };
@@ -88,10 +89,15 @@ public sealed class Ways {
         string toolLabel = s.Tool == "codex" ? "Codex 命令行" : Tool.LabelOf(s.Tool);
         if (channel != null && (channel.Ready || channel.Takes) && !asks) ways.Say = App;
         else if (known != null && known.Sayable) ways.Say = Hook;
-        // (never Codex's queue for its desktop app: the queue is another program's, which would write to a conversation the app has)
+        else if (desktop && s.DesktopQueue && channel == null && !busy && ways.Status != "confirm") {
+            ways.QueueInDesktop = true;
+            ways.Told = true;
+            ways.Say = ways.channel = App;
+        }
+        // The ordinary CLI route cannot tell the desktop app to pick up its queue.
         else if (s.Wakes && !desktop && !asks) ways.Say = Wake;
         else ways.Why["say"] = channel != null ? "Codex 桌面版还没有就绪：等它当前的执行或电脑上的确认结束后再发"
-            : desktop ? "暂时无法连接 Codex 原对话。可在电脑上发送，或开启「停下等待」后从手机发送。也可在手机上新开副本继续，无需先添加项目"
+            : desktop ? "暂时无法连接 Codex 原对话。请在电脑上打开这段对话后刷新手机。也可在手机上新开副本继续，无需先添加项目"
             : agy ? (known == null ? AgyBefore : "Antigravity CLI 停下后只能在电脑上输入；它执行时发的消息会在它下一次思考前交给它")
             : "电脑上的 " + toolLabel + " 现在收不到手机的消息：它执行时发的消息会在它做完后收到";
 

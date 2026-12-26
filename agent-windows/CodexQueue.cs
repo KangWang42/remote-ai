@@ -70,16 +70,27 @@ public static class CodexQueue {
     }
     /// Queues the message; returns when Codex has taken it into its queue. InvalidOperationException says, in words
     /// for the person, why it was not.
-    public static void Send(string launcher, string session, string text) {
+    public static void Send(string launcher, string session, string text, bool desktop = false) {
         string program = Program(launcher);
         if (program == null) throw new InvalidOperationException("电脑上没有找到 Codex，消息没有送出");
         string said; int code;
         try { code = Run(program, "queue --thread " + Quoted(session) + " --message " + Quoted(text), Seconds, out said); }
         catch (System.ComponentModel.Win32Exception) { throw new InvalidOperationException("消息没有送出：电脑上启动不了 Codex"); }
+        if (desktop) {
+            if (code == 0 && Confirmed(said, session)) return;
+            // A lost receipt may already have queued the message. Keep the durable operation unknown.
+            throw new IOException("无法确认 Codex 桌面版是否已接收消息");
+        }
         if (code == 0 && said.IndexOf("Queued", StringComparison.OrdinalIgnoreCase) >= 0) return;
         said = said.Trim();
         if (said.Length > 160) said = said.Substring(said.Length - 160);
         throw new InvalidOperationException(code == -1 ? "Codex 没有及时接下这条消息，请稍后重试" : "消息没有送进这段对话" + (said.Length > 0 ? "：" + said : ""));
+    }
+    internal static bool Confirmed(string output, string session) {
+        string prefix = "Queued message ", suffix = " for thread " + session + ".";
+        return output.Split('\n').Select(line => line.Trim()).Any(line =>
+            line.StartsWith(prefix, StringComparison.Ordinal) && line.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) &&
+            line.Length == prefix.Length + 36 + suffix.Length && SessionLocks.IsUuid(line.Substring(prefix.Length, 36)));
     }
 }
 }

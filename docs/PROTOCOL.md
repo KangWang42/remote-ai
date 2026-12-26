@@ -1382,9 +1382,9 @@ what is its own:
 
 | way | name | what it does | where |
 | --- | --- | --- | --- |
-| the application's own channel | `codex-desktop` | `say` while ready or working, `stop` of the one turn that is named | Codex's Windows desktop app, a supported version, a verified open conversation |
+| the application's own channel | `codex-desktop` | `say` by direct input or desktop queue and wake, `stop` only with a named turn on the direct channel | Codex's Windows desktop app, a supported version, a verified open conversation |
 | the tool's hooks | `hook` | `answer` to a request for permission; `say` left for a conversation at work, handed over when it stops; `stop` before its next step | Claude Code and Codex in any program, for the hooks they run |
-| the tool's own way to a conversation that sits idle | `wake` | `say`: the conversation is woken where it is | Claude Code by its messages between conversations (the desktop app's conversations too); Codex's command line by `codex queue`, never the desktop app's |
+| the tool's own way to a conversation that sits idle | `wake` | `say`: the conversation is woken where it is | Claude Code by its messages between conversations (the desktop app's conversations too), Codex CLI by `codex queue` |
 | closing its program | `process` | `end` | where the computer knows for certain which program has it (`can_takeover`) |
 
 One place on the computer decides this (`Ways.cs`), for the list the phone is shown and for carrying out what
@@ -1483,8 +1483,8 @@ Background completion reminders use an explicit completion token from a Claude s
 
 ## Codex desktop conversation control (Windows)
 
-`codex-desktop-control` identifies the Windows agent's native-control protocol support. A session advertises
-`transport: "codex-desktop"` only after a fresh owner discovery and snapshot from the supported application,
+`codex-desktop-control` identifies the Windows agent's native-control protocol support. The direct channel advertises
+`transport: "codex-desktop"` after a fresh owner discovery and snapshot from the supported application,
 with its working directory matching the folder discovered by the computer (whether or not it is a Remote AI
 project). `reach` contains `say` while ready and while it
 works (both by the channel: `thread-follower-start-turn` to one that is ready; to one at work the
@@ -1493,10 +1493,9 @@ the message as its box would restore it, `{"text", "context": {"workspaceRoots",
 "collaborationMode"}}`; its answer names the running turn), and `stop` when one active turn is identified. While the
 conversation shows a request of its own (`requests` in its state, or flags on its runtime status) the channel
 takes no message, and `say` goes by the hooks where they tell of it (`ways.say: "hook"`). `turn` names that execution. Cached capabilities expire after 15 seconds;
-every mutation opens a fresh connection and checks ownership and the discovered working folder again. Expired or incompatible
-connections do not fall back to a second backend or Codex queue. What they fall back on is the tool's hooks, which
-run in the application's own process: a message left for a conversation at work is handed to it when it stops.
-A conversation of the desktop app that sits idle, without the application's channel, cannot be told.
+each direct mutation opens a fresh connection and checks ownership and the discovered working folder again.
+When the channel is unavailable, a hook that can take a message has priority over desktop queue delivery.
+No failed dispatch is replayed on a second channel.
 
 The embedded reader sends `POST /api/conversation`:
 
@@ -1512,11 +1511,17 @@ provide a permission request continue to use `session_answer`; native approvals 
 
 ### Windows desktop conversation discovery and control
 
-On the Windows installation of Codex `26.1117.4957.0`, the legacy `codex-ipc` pipe was absent.
-The Windows agent checks the pipe before connecting. Opening the composer remains a separate
-capability. An available hook can accept a follow-up or hold a stopped conversation for input.
-Otherwise the phone shows how to continue on the computer or open a copy. `codex queue` is
-reserved for the command-line route.
+Windows Codex `26.1117.4957.0` and `26.1218.5643.0` did not expose the legacy `codex-ipc` pipe.
+Starting with package `26.1218.5643.0`, a live desktop session can additionally advertise
+`ways.say` and `transport` as `codex-desktop` for queue delivery. This alone grants no stop or
+approval capability. The agent checks that the single writer belongs to the registered desktop
+package, rechecks it at dispatch, and validates the working directory and remote permission.
+It runs that package's `resources\codex.exe queue --thread <uuid> --message <text>` without `--resume`.
+Only a queue receipt naming the same thread and a message UUID triggers `codex://threads/wake/<uuid>`
+via the package's `ChatGPT.exe`. Only the thread ID appears in the link. The desktop app reads its
+queue and resumes the thread. No second writer is started. The durable `accepted` receipt with
+`now: false` confirms queue acceptance and a wake request, not a new turn or a model response.
+An ambiguous dispatch stays `unknown`. Opening the composer remains a separate capability.
 
 Claude Code can publish a live owner record before writing its first transcript. The Windows
 agent uses `ClaudeSessions.LiveSessions` for both registered projects and eligible external
@@ -1598,7 +1603,7 @@ messages are persisted separately on the computer until handed over, withdrawn o
 
 Implementation: `CodexDesktopControl.cs` uses the installed package's `codex-ipc` named pipe, verifies the
 server process and package path, and exchanges length-prefixed UTF-8 JSON (4-byte little-endian size,
-16 MiB maximum). The inspected package is **26.1007.2314.0**; other versions fail closed. This private
+16 MiB maximum). This channel was inspected on **26.1007.2314.0** and requires a compatible handshake. This private
 desktop protocol is distinct from app-server JSON-RPC and is not a public compatibility guarantee.
 Handshake and `thread-owner-discovery` version 1 identify the owner. Snapshot broadcasts are version 11;
 start uses `thread-follower-start-turn` version 2 with inherited thread settings, and interrupt uses

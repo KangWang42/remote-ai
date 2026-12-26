@@ -89,6 +89,30 @@ public sealed class CodexDesktopAdapter : LinkedDesktopApp {
         executable = package == null ? null : Path.Combine(package[0], "app", "ChatGPT.exe");
     }
 
+    // The packaged CLI and the application share this queue. A CLI on PATH or a
+    // separately running daemon doesn't establish who has the conversation open.
+    string QueueProgram { get { return Path.Combine(Path.GetDirectoryName(executable), "resources", "codex.exe"); } }
+    internal static bool SupportsWake(string app) {
+        return CodexDesktopControl.IsSupportedExecutable("ChatGPT", app, new Version(26, 1218, 5643, 0));
+    }
+    internal bool CanWake(CodexSessions.Owner owner) {
+        return owner.Live && owner.Host == "shared" && owner.Origin == Ways.CodexDesktop &&
+            String.Equals(executable, owner.DesktopPath, StringComparison.OrdinalIgnoreCase) &&
+            SupportsWake(executable) && Available && File.Exists(QueueProgram);
+    }
+    internal static string WakeLink(string session) {
+        if (!SessionLocks.IsUuid(session)) throw new ArgumentException("对话编号无效");
+        return "codex://threads/wake/" + session;
+    }
+    internal void QueueAndWake(string session, string text, Action validate) {
+        string link = WakeLink(session);
+        if (!CanWake(CodexSessions.Inspect(session))) throw new InvalidOperationException("原对话已关闭或切换了应用，请刷新后重试");
+        validate();
+        CodexQueue.Send(QueueProgram, session, text, true);
+        // Never submit the message twice. Only the thread ID goes to the existing app.
+        Launch(link, Path.GetDirectoryName(executable));
+    }
+
     public static string Link(string folder, string draft) {
         Usual(folder, draft);
         string link = "codex://threads/new?path=" + Uri.EscapeDataString(Path.GetFullPath(folder));

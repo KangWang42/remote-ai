@@ -14,6 +14,7 @@ using System.Web.Script.Serialization;
 namespace RemoteCli {
 public sealed class SessionOrigin {
     public bool Remote;
+    internal string DesktopPath = "";
     /// Where a conversation runs, in words for its owner: a command line unless a program that is known stands above it.
     public const string CommandLine = "命令行";
     public string Name = CommandLine;
@@ -101,6 +102,7 @@ public sealed class SessionOrigin {
                     if (result.Name == CommandLine) {
                         string host = HostOf(name);
                         if (host.Length > 0) result.Name = host;
+                        if (host == Ways.CodexDesktop) result.DesktopPath = ancestor.MainModule.FileName;
                     }
                 }
             } catch (ArgumentException) { break; }
@@ -255,7 +257,7 @@ public sealed class ClaudeSessions {
 // Read-only ownership checks run outside the terminal input/report lock.
 public sealed class CodexSessions {
     readonly ProcessCommands commands = new ProcessCommands();
-    public sealed class Owner : LockOwner { }
+    public sealed class Owner : LockOwner { internal string DesktopPath = ""; }
     readonly object gate = new object();
     Dictionary<string, Owner> cached;       // null until the first look at the locks has finished
     bool refreshing;
@@ -288,6 +290,7 @@ public sealed class CodexSessions {
             }
             if (Regex.IsMatch(command, @"(?:^|\s)(?:app-server|mcp-server)(?:\s|$)", RegexOptions.IgnoreCase)) {
                 result.Host = "shared";
+                result.DesktopPath = origin.DesktopPath;
                 if (result.Origin == SessionOrigin.CommandLine) result.Origin = "Codex 后台服务";      // the shared background service, with no window of its own
                 result.Reason = "此对话由共享后台占用。请先在电脑原应用中结束并关闭此对话，释放后手机才能接管同一段历史；仅切换页面可能不会释放";
                 return result;

@@ -69,11 +69,24 @@ public static class WaysCheck {
         Is("codex app neither ready nor at work", Ways.Of(In("codex", D, true, false), null, Channel(false, false, "")), "", "", "", "", "confirm", "", A);
         Require(Ways.Of(In("codex", D, true, false), Hooked("busy"), Channel(false, true, "")).Why["stop"].Contains("目标"), "why a goal cannot be stopped from here");
 
-        // ---- Codex's desktop app without a working channel (unready or another version): hooks only, never the queue
+        // ---- The ordinary CLI route is insufficient. A verified desktop wake opens only a send path.
         Is("codex app without channel, at work", Ways.Of(In("codex", D, true, false), Hooked("busy"), null), H, "", "", "", "busy", "say", "");
         Is("codex app without channel, idle", Ways.Of(In("codex", D, true, false), Hooked("idle"), null), "", "", "", "", "idle", "", "");
         Is("codex app without channel, untold", Ways.Of(In("codex", D, true, false), null, null), "", "", "", "", "idle", "null", "");
-        Require(Ways.Of(In("codex", D, true, false), Hooked("idle"), null).Why["say"].Contains("无需先添加项目") && !Ways.Of(In("codex", D, true, false), Hooked("idle"), null).Woken, "Codex's desktop app is never told through Codex's queue, and explains that project membership is not the unlock");
+        Require(Ways.Of(In("codex", D, true, false), Hooked("idle"), null).Why["say"].Contains("无需先添加项目") && !Ways.Of(In("codex", D, true, false), Hooked("idle"), null).Woken, "an installed CLI alone cannot wake the desktop app");
+        var modern = Outside("codex", D, false);
+        modern.DesktopQueue = true;
+        var queued = Ways.Of(modern, null, null);
+        Is("verified desktop wake without project or CLI", queued, A, "", "", "", "idle", "say", A);
+        Require(queued.QueueInDesktop && !queued.Woken, "desktop wake uses a durable receipt");
+        Require(Ways.Of(modern, Hooked("waiting"), null).QueueInDesktop, "unheld stop can wake");
+        Is("held stop first", Ways.Of(modern, Hooked("waiting", held: true), null), H, "", "", "", "waiting", "say", "");
+        Is("busy hook first", Ways.Of(modern, Hooked("busy"), null), H, "", "", "", "busy", "say", "");
+        Is("approval stays on hook", Ways.Of(modern, Hooked("confirm"), null), H, "", H, "", "confirm", "say,answer", "");
+        Require(!Ways.Of(modern, null, Channel(true, false, "")).QueueInDesktop, "direct channel first");
+        Require(Ways.Of(modern, null, Channel(false, false, "")).Say == "", "queue cannot override a blocked channel");
+        modern.Live = false;
+        Require(Ways.Of(modern, null, null).Say == "", "no wake after close");
         Is("codex app outside a project, native channel ready", Ways.Of(Outside("codex", D, false), null, Channel(true, false, "")), A, "", "", "", "waiting", "say", A);
         Is("claude app outside a project, idle message wake", Ways.Of(Outside("claude", "Claude 桌面版", true), null, null), W, "", "", "", "idle", "say", "");
 

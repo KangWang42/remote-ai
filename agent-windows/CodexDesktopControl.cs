@@ -31,13 +31,13 @@ public sealed class CodexDesktopControl : IDesktopConversation {
     static extern bool WaitNamedPipe(string path, uint milliseconds);
 
     public CodexDesktopControl(Stream stream, int timeoutMilliseconds) { this.stream = stream; timeout = timeoutMilliseconds; }
-    public static bool IsSupportedExecutable(string processName, string exePath) {
+    public static bool IsSupportedExecutable(string processName, string exePath, Version minimum = null) {
         if (!String.Equals(processName, "ChatGPT", StringComparison.OrdinalIgnoreCase)) return false;
         var match = Regex.Match(exePath ?? "",
             @"\A[A-Z]:\\(?:Program Files\\)?WindowsApps\\OpenAI\.Codex_(\d+\.\d+\.\d+\.\d+)_x64__2p2nqsd0c76g0\\app\\ChatGPT\.exe\z",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         Version version;
-        return match.Success && Version.TryParse(match.Groups[1].Value, out version) && version >= new Version(26, 1007, 2314, 0);
+        return match.Success && Version.TryParse(match.Groups[1].Value, out version) && version >= (minimum ?? new Version(26, 1007, 2314, 0));
     }
     internal static bool PipeMissing(string path) {
         // A busy router still gets the normal connection timeout. An absent pipe returns ERROR_FILE_NOT_FOUND immediately.
