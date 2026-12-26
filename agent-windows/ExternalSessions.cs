@@ -49,21 +49,54 @@ public sealed class ExternalRoots {
 
 internal sealed class ProcessCommands {
     readonly Dictionary<int, Tuple<long, string>> commands = new Dictionary<int, Tuple<long, string>>();
-    readonly Func<int, string> query;
-    internal ProcessCommands(Func<int, string> query = null) { this.query = query ?? CommandOf; }
-    static string CommandOf(int pid) {
-        using (var search = new ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE ProcessId=" + pid))
-        using (var rows = search.Get()) foreach (ManagementObject row in rows) using (row) return Convert.ToString(row["CommandLine"]);
-        return "";
+    readonly Func<int[], Dictionary<int, string>> query;
+    readonly Func<int, long> startedUtc;
+    internal ProcessCommands(Func<int[], Dictionary<int, string>> query = null, Func<int, long> startedUtc = null) {
+        this.query = query ?? Query;
+        this.startedUtc = startedUtc ?? ProcessSnapshot.StartedUtc;
+    }
+    static Dictionary<int, string> Query(int[] pids) {
+        var result = new Dictionary<int, string>();
+        string filter = String.Join(" OR ", pids.Select(pid => "ProcessId=" + pid));
+        using (var search = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE " + filter))
+        using (var rows = search.Get()) foreach (ManagementObject row in rows) using (row) {
+            try { result[Convert.ToInt32(row["ProcessId"])] = Convert.ToString(row["CommandLine"]); }
+            catch (ManagementException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
+        }
+        return result;
     }
     internal string Read(int pid, long started) {
-        if (started <= 0) return "";
+        var entry = new ProcessSnapshot.Entry { Pid = pid, Started = started };
+        Read(new[] { entry });
+        return entry.CommandLine;
+    }
+    internal void Read(IList<ProcessSnapshot.Entry> entries) {
+        var missing = new List<ProcessSnapshot.Entry>();
         lock (commands) {
-            Tuple<long, string> saved;
-            if (commands.TryGetValue(pid, out saved) && saved.Item1 == started) return saved.Item2;
-            var text = query(pid);
-            commands[pid] = Tuple.Create(started, text);
-            return text;
+            foreach (var entry in entries) {
+                entry.CommandLine = "";
+                if (entry.Started <= 0) continue;
+                Tuple<long, string> saved;
+                if (commands.TryGetValue(entry.Pid, out saved) && saved.Item1 == entry.Started)
+                    entry.CommandLine = saved.Item2;
+                else missing.Add(entry);
+            }
+        }
+        if (missing.Count == 0) return;
+        Dictionary<int, string> result;
+        try { result = query(missing.Select(e => e.Pid).ToArray()); }
+        catch (ManagementException) { return; }
+        catch (UnauthorizedAccessException) { return; }
+        catch (System.Runtime.InteropServices.COMException) { return; }
+        foreach (var entry in missing) {
+            string text;
+            if (!result.TryGetValue(entry.Pid, out text) || String.IsNullOrEmpty(text)) continue;
+            // The PID may have changed hands while WMI was reading the batch.
+            if (startedUtc(entry.Pid) != entry.Started) continue;
+            entry.CommandLine = text;
+            lock (commands) commands[entry.Pid] = Tuple.Create(entry.Started, text);
         }
     }
     internal void Retain(HashSet<int> live) {
@@ -101,21 +134,19 @@ public sealed class ProcessSnapshot {
             if (InterestingNames.Contains(name)) list.Add(new Entry { Pid = pid, ParentPid = parent, Name = name });
         });
         commands.Retain(new HashSet<int>(list.Select(e => e.Pid)));
-        foreach (var entry in list) {
-            try { entry.CommandLine = commands.Read(entry.Pid, ResolveStartedUtc(entry)); }
-            catch (ManagementException) { } catch (UnauthorizedAccessException) { } catch (System.Runtime.InteropServices.COMException) { }
-        }
+        foreach (var entry in list) ResolveStartedUtc(entry);
+        commands.Read(list);
         return new ProcessSnapshot(list);
     }
 
     public static long ResolveStartedUtc(Entry entry) {
         if (entry == null) return 0;
-        if (entry.Started > 0) return entry.Started;
+        if (entry.Started <= 0) entry.Started = StartedUtc(entry.Pid);
+        return entry.Started;
+    }
+    internal static long StartedUtc(int pid) {
         try {
-            using (var proc = Process.GetProcessById(entry.Pid)) {
-                entry.Started = proc.StartTime.ToUniversalTime().ToFileTimeUtc();
-                return entry.Started;
-            }
+            using (var proc = Process.GetProcessById(pid)) return proc.StartTime.ToUniversalTime().ToFileTimeUtc();
         } catch { return 0; }
     }
 }
