@@ -46,16 +46,64 @@ class IdleBackendCheck {
     }
 
     static void Commands() {
-        int self = Process.GetCurrentProcess().Id, reads = 0;
-        var cache = new ProcessCommands(pid => { if (pid == self) reads++; return "example"; });
+        int self = Process.GetCurrentProcess().Id, reads = 0, batches = 0;
+        var cache = new ProcessCommands(pids => {
+            batches++;
+            if (pids.Contains(self)) reads++;
+            return new Dictionary<int, string> { { self, "example" } };
+        });
         var first = ProcessSnapshot.Capture(cache).Entries.Single(p => p.Pid == self);
-        Require(first.Started > 0 && first.Name == "node" && first.CommandLine == "example", "native process selection");
+        Require(batches == 1 && first.Started > 0 && first.Name == "node" && first.CommandLine == "example",
+            "one query for the native process snapshot");
         ProcessSnapshot.Capture(cache);
         Require(reads == 1, "stable process command queried once across captures");
-        cache.Read(self, first.Started + 1);
+        Require(cache.Read(self, first.Started + 1) == "", "recheck identity after querying a reused PID");
         cache.Retain(new HashSet<int>());
-        cache.Read(self, first.Started + 1);
-        Require(reads == 3, "PID reuse and exit clear the cached identity");
+        Require(cache.Read(self, first.Started) == "example" && reads == 3, "exit clears the cached identity");
+    }
+
+    static void CommandBatches() {
+        var entries = new[] {
+            new ProcessSnapshot.Entry { Pid = 1, Started = 10 },
+            new ProcessSnapshot.Entry { Pid = 2, Started = 20 },
+            new ProcessSnapshot.Entry { Pid = 3, Started = 30 },
+            new ProcessSnapshot.Entry { Pid = 4, Started = 0 }
+        };
+        var calls = new List<int[]>();
+        long firstStart = 10;
+        var cache = new ProcessCommands(pids => {
+            calls.Add(pids);
+            if (calls.Count == 1) return new Dictionary<int, string> { { 1, "first" }, { 3, "" } };
+            if (calls.Count == 2) throw new System.Management.ManagementException();
+            if (calls.Count == 3) return new Dictionary<int, string> { { 3, "third" }, { 2, "second" } };
+            if (calls.Count == 4) firstStart++;
+            return new Dictionary<int, string> { { 1, "replacement" } };
+        }, pid => pid == 1 ? firstStart : pid * 10);
+        cache.Read(entries);
+        Require(calls.Count == 1 && calls[0].SequenceEqual(new[] { 1, 2, 3 }), "one batch for all verifiable PIDs");
+        Require(entries.Select(e => e.CommandLine).SequenceEqual(new[] { "first", "", "", "" }), "partial rows");
+        cache.Read(entries);
+        Require(calls.Count == 2 && calls[1].SequenceEqual(new[] { 2, 3 }) &&
+            entries.Select(e => e.CommandLine).SequenceEqual(new[] { "first", "", "", "" }), "failure preserves hits");
+        cache.Read(entries);
+        cache.Read(entries);
+        Require(calls.Count == 3 && calls[2].SequenceEqual(new[] { 2, 3 }) &&
+            entries.Select(e => e.CommandLine).SequenceEqual(new[] { "first", "second", "third", "" }), "retry and cache by PID");
+        entries[0].Started = ++firstStart;
+        cache.Read(entries);
+        Require(calls.Count == 4 && calls[3].SequenceEqual(new[] { 1 }) && entries[0].CommandLine == "", "PID reused during query");
+        Require(cache.Read(1, firstStart) == "replacement" && calls.Count == 5, "new process gets its own command");
+    }
+
+    static void CommandLock() {
+        ProcessCommands cache = null;
+        cache = new ProcessCommands(pids => {
+            if (pids.Single() == 1) return new Dictionary<int, string> { { 1, "cached" } };
+            var hit = System.Threading.Tasks.Task.Run(() => cache.Read(1, 10));
+            Require(hit.Wait(2000) && hit.Result == "cached", "pending query must not block cache hits");
+            throw new UnauthorizedAccessException();
+        }, pid => 10);
+        Require(cache.Read(1, 10) == "cached" && cache.Read(2, 10) == "", "access denied leaves the command empty");
     }
 
     static void Quota(string root) {
@@ -219,7 +267,8 @@ class IdleBackendCheck {
             TerminalAgent.CheckListed(false, false, TimeSpan.FromSeconds(60), true) &&
             TerminalAgent.CheckListed(true, false, TimeSpan.Zero), "listed cadence and invalidation");
         Cadence(); Watching(); Owners(root);
-        Routes(); Database(root); Commands(); Quota(root); Directories(root); Summaries(root); Headers(root);
+        Routes(); Database(root); Commands(); CommandBatches(); CommandLock();
+        Quota(root); Directories(root); Summaries(root); Headers(root);
         Console.WriteLine("Idle backend checks passed: idle cadence, watching relays, lock owners, routes, SQLite/WAL, native processes, quotas, transcript directories, summaries, headers, LRU and scheduling.");
     }
 }
