@@ -257,7 +257,7 @@ class ChatOutbox {
       throw new Error('这条消息仍在等待确认，请先查看发送状态');
     }
     const id = opId();
-    this.save([...this.items, { id, terminal, text, pictures: [...pictures], state: 'sending' }]);
+    this.save([...this.items, { id, terminal, text, pictures: [...pictures], state: 'sending', createdAt: Date.now() }]);
     try {
       await say(thread, text, pictures, id);
       if (this.items.some((p) => p.id === id)) this.mark(new Set([id]), 'sent');
@@ -290,7 +290,7 @@ class ChatOutbox {
     this.flushing.add(terminal);
     const id = batch[0].id;
     const withoutBatch = this.items.filter((p) => !batchIds.has(p.id));
-    this.save([...withoutBatch, { id, terminal, text: merged.text, pictures: merged.pictures, state: 'sending' }]);
+    this.save([...withoutBatch, { id, terminal, text: merged.text, pictures: merged.pictures, state: 'sending', createdAt: Date.now() }]);
     try {
       await say(thread, merged.text, merged.pictures, id);
       if (this.items.some((p) => p.id === id)) this.mark(new Set([id]), 'sent');

@@ -154,7 +154,7 @@ export class ChatTimelineReducer {
         else if (kind === 'text') this.add({ id, role: 'assistant', text: String(ev.text || ''), at: ev.at });
         else if (kind === 'thought') this.add({ id, role: 'thought', text: String(ev.text || ''), at: ev.at });
         else if (kind === 'step')
-          this.add({ id, role: 'tool', title: String(ev.name || ev.text || '操作'), text: String(ev.detail || ev.text || ''), status: 'running', output: '', at: ev.at });
+          this.add({ id, role: 'tool', title: String(ev.name?.includes('remote_ai__') ? ev.text || ev.name : ev.name || ev.text || '操作'), text: String(ev.detail || ev.text || ''), status: 'running', output: '', at: ev.at });
         else if (kind === 'note') this.add({ id, role: 'note', text: String(ev.text || ''), at: ev.at });
         return;
       }
@@ -212,7 +212,7 @@ export class ChatTimelineReducer {
         // one card per task, brought up to date in place; it takes the place of the step that gave the task out
         const card = ev as TaskCard, placed = this.cards.get(id);
         if (placed !== undefined) { this.change(placed, () => ({ task: card })); return; }
-        const step = [...this.items].reverse().find((it) => it.role === 'tool' && (it.title || '').startsWith('派给 '));
+        const step = card.kind !== 'consult' && [...this.items].reverse().find((it) => it.role === 'tool' && /^(派给 |派出子任务)/.test(it.title || ''));
         if (step) {
           this.cards.set(id, step.id);
           this.change(step.id, () => ({ role: 'task', task: card }));

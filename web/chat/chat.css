@@ -122,6 +122,8 @@ main > .attach-tray { margin: 4px 12px 0; padding-left: 4px; }
 .task .line { color: var(--muted); font-size: .8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task .state { flex: none; color: var(--muted); font-size: .76rem; }
 .task .chev { transform: none; }
+.task[aria-expanded="true"] .line { white-space: pre-wrap; overflow-wrap: anywhere; }
+.task[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .steps > [hidden]:first-child + .task { border-top: 0; }
 .task[data-state="waiting"] .state { color: var(--busy-ink, var(--busy)); font-weight: 600; }
 .task[data-state="failed"] .state { color: var(--bad); }

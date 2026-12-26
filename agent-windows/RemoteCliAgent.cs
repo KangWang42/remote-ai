@@ -282,7 +282,7 @@ public sealed class TerminalAgent {
             CrewOf = terminal => Teams.CrewOf(terminal), Available = AvailableChatTools, Limits = Quotas.Of });
         Delegations.Changed += () => { soon = true; Wake(); };
         Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), FindTool, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
-            CanPromote = CanPromoteTerminal,
+            ConsultationCard = CardIn, CanPromote = CanPromoteTerminal,
             Confirm = ConfirmInTerminal,
             Promote = PromoteFromMcp
         }, Delegations, Models);
@@ -1511,7 +1511,27 @@ public sealed class TerminalAgent {
     readonly AgySessions agySessions = new AgySessions();
     readonly Antigravity.SummaryCache agySummaries = new Antigravity.SummaryCache();
     readonly ExternalSessions externalSessions = new ExternalSessions();
-    sealed class FolderSource { internal string Path, Kind, Origin; }
+    sealed class FolderSource { internal string Path, Kind, Origin; internal bool RemoteAi; }
+    readonly RecentEntries<bool> consultationHeads = new RecentEntries<bool>(500);
+    bool ConsultationHistory(string tool, string file) {
+        if (String.IsNullOrEmpty(file)) return false;
+        bool peer;
+        if (consultationHeads.TryGetValue(file, out peer)) return peer;
+        try {
+            int limit = tool == "agy" ? 64 * 1024 : 256 * 1024;
+            string head = ReadPart(file, false, limit);
+            if (head.IndexOf(Consultations.FirstPrompt, StringComparison.Ordinal) < 0 &&
+                (head.IndexOf(tool == "agy" ? "\"USER_INPUT\"" : "\"user_input_order\"", StringComparison.Ordinal) >= 0 ||
+                 Encoding.UTF8.GetByteCount(head) >= limit)) {
+                consultationHeads[file] = false;
+                return false;
+            }
+            var found = Transcripts.ConsultationHead(head, tool);
+            // A just-created history may not contain the prompt yet.
+            if (found.HasValue) consultationHeads[file] = found.Value;
+            return found == true;
+        } catch (IOException) { return false; } catch (UnauthorizedAccessException) { return false; }
+    }
     readonly RecentEntries<FolderSource> codexFolders = new RecentEntries<FolderSource>(3000);
     Dictionary<string, string> codexNames = new Dictionary<string, string>();
     long codexNamesStamp;
@@ -1826,7 +1846,7 @@ public sealed class TerminalAgent {
                     // A helper that a conversation started for itself is part of that conversation, not one to continue.
                     string source = JsonText(head, @"""source"":", false), originator = JsonText(head, @"""originator"":", false);
                     metadata = new FolderSource { Path = Regex.IsMatch(head, @"""parent_thread_id""\s*:\s*""") ? "" : JsonText(head, @"""cwd"":", false),
-                        Kind = Folders.OfCodex(source, originator), Origin = Folders.CodexOrigin("", source, originator) };
+                        Kind = Folders.OfCodex(source, originator), Origin = Folders.CodexOrigin("", source, originator), RemoteAi = originator == "remote-ai" };
                     codexFolders[file.FullName] = metadata;
                 }
                 folder = metadata.Path;
@@ -1843,6 +1863,7 @@ public sealed class TerminalAgent {
                 }
                 bool live = owner.Live;
                 if (++listed > 150 && !live) { note(folder, "codex", file.LastWriteTimeUtc, false, codexKind); continue; }
+                if (metadata.RemoteAi && ConsultationHistory("codex", file.FullName)) continue;
                 bool phone = owner.Pid > 0 && SessionOrigin.Descends(owner.Pid, running.Select(t => t.Pty.Id), parents);
                 string title; codexNames.TryGetValue(id, out title); title = Tidy(title);
                 if (live && !phone) codexKind = Folders.Held(origin, codexKind);
@@ -1868,6 +1889,7 @@ public sealed class TerminalAgent {
             agySessions.Refresh();
             var agyCounts = new Dictionary<string, int>();
             foreach (var item in Antigravity.Summaries(agySummaries, null, agySessions.LiveIds())) {
+                if (ConsultationHistory("agy", Antigravity.TranscriptPath(item.Id))) continue;
                 var owner = agySessions.Get(item.Id);
                 bool live = owner.Live;
                 LiveTerminal phoneOwner = live && owner.Pid > 0

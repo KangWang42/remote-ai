@@ -187,12 +187,12 @@
     if (Array.isArray(pending)) pending.forEach(p => {
       if (p && /^[a-f0-9]{32}$/.test(p.id) && typeof p.text === 'string' && typeof p.draft === 'string' && p.draft.length <= 8000) {
         const pictures = Array.isArray(p.pictures) ? p.pictures.filter(name => RemoteAttach.NAME.test(name)).slice(0, RemoteAttach.MOST) : [];
-        mine.set(p.id, { id: p.id, text: p.text, draft: p.draft, pictures, state: ['accepted', 'rejected'].includes(p.state) ? p.state : 'unknown', error: p.error || '', node: null });
+        mine.set(p.id, { id: p.id, text: p.text, draft: p.draft, pictures, sentAt: p.sentAt, state: ['accepted', 'rejected'].includes(p.state) ? p.state : 'unknown', error: p.error || '', node: null });
       }
     });
   } catch (error) { /* an unreadable receipt does not prevent the conversation from loading */ }
   function saveMine() {
-    const rows = Array.from(mine.values(), ({ id, text, draft, pictures, state, error }) => ({ id, text, draft, pictures, state, error }));
+    const rows = Array.from(mine.values(), ({ id, text, draft, pictures, sentAt, state, error }) => ({ id, text, draft, pictures, sentAt, state, error }));
     pendingStore.set(rows.length ? JSON.stringify(rows) : '');
   }
   const OUT_MOST = 200000;
@@ -241,10 +241,10 @@
   // the task's own conversation.
   const tasks = new Map();
   const TASK_STATES = { queued: '排队', running: '进行中', waiting: '等回答', completed: '已完成', failed: '未完成', cancelled: '已停止' };
-  function tookOf(e) {
-    if (!e.ended || !e.started) return '';
-    const s = Math.max(0, Math.round((e.ended - e.started) / 1000));
-    return s < 60 ? s + ' 秒' : Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒';
+  function taskTime(card) {
+    const e = card.event;
+    const end = e.ended || (['running', 'queued', 'waiting'].includes(e.state) && Date.now());
+    card.state.textContent = (TASK_STATES[e.state] || e.state) + (end && e.started ? ' · ' + worked(end - e.started) : '');
   }
   function taskCard(e) {
     let card = tasks.get(e.id);
@@ -254,11 +254,15 @@
       card.node.append(card.mark, el('span', { className: 'body' }, card.title, card.line), card.state, chev());
       tasks.set(e.id, card);
       // the card takes the place of the step that gave the task out: it says the same, and more
-      const step = Array.from(said.querySelectorAll('.step:not([data-task])')).reverse().find(n => /^(派给 |派出子任务)/.test((n.querySelector('.what') || {}).textContent || ''));
+      const step = e.kind !== 'consult' && Array.from(said.querySelectorAll('.step:not([data-task])')).reverse().find(n => /^(派给 |派出子任务)/.test((n.querySelector('.what') || {}).textContent || ''));
       if (step) { step.dataset.task = e.id; step.after(card.node); step.hidden = true; }
       else intoSteps(said, card.node);
     }
-    card.node.onclick = () => { if (e.terminal) location.href = '?id=' + encodeURIComponent(e.terminal) + '&from=task'; };
+    card.event = e;
+    card.node.onclick = () => {
+      if (e.terminal) location.href = '?id=' + encodeURIComponent(e.terminal) + '&from=task';
+      else if (e.kind === 'consult') { card.open = !card.open; taskCard(e); }
+    };
     if (card.tool !== e.tool) {       // (another AI may take the task over)
       card.tool = e.tool;
       card.mark.className = 'mark tool-' + (['claude', 'codex', 'agy'].includes(e.tool) ? e.tool : 'codex');
@@ -267,8 +271,11 @@
     card.node.dataset.state = e.state;
     card.title.textContent = (TOOLS[e.tool] || e.tool) + ' · ' + (e.title || '子任务');
     card.line.textContent = e.state === 'completed' ? (e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.note || (e.worktree ? '在独立工作树里进行' : '正在进行')) : (e.note || e.error || '');
-    const took = tookOf(e);
-    card.state.textContent = (TASK_STATES[e.state] || e.state) + (took ? ' · ' + took : '');
+    if (e.kind === 'consult') {
+      card.node.setAttribute('aria-expanded', String(!!card.open));
+      if (card.open) card.line.textContent = e.question + '\n\n' + card.line.textContent;
+    }
+    taskTime(card);
   }
   const shotsOf = names => RemoteAttach.shots(names, { base: '../', dir: terminal ? terminal.dir : '', from: 'terminal' });
   function userNode(text) {
@@ -734,13 +741,16 @@
   // ---- what is written here
   const box = $('box');
   box.value = draft.get();
+  function receiptLabel(p) {
+    const labels = { queued: '正在送达', retrying: '连接中断，正在确认送达', accepted: workingMode === 'compacting' ? '已提交，等待压缩完成' : '已提交，等待回执', unknown: '送达结果未知，请先检查对话', rejected: '没有送出：' + (p.error || '') };
+    return (labels[p.state] || labels.queued) + (p.sentAt && ['queued', 'retrying', 'accepted'].includes(p.state) ? ' · ' + worked(Date.now() - p.sentAt) : '');
+  }
   function bubble(p) {
-    const labels = { queued: '正在送达', retrying: '连接中断，正在确认送达', accepted: '已提交，等待对话接收', unknown: '送达结果未知，请先检查对话', rejected: '没有送出：' + (p.error || '') };
     const pictures = p.pictures || [];
     const node = el('div', { className: 'user going' + (pictures.length ? ' with-shots' : '') + (p.state === 'rejected' || p.state === 'unknown' ? ' failed' : '') },
       pictures.length ? (p.text ? el('span', { className: 'words', textContent: p.text }) : '') : p.text,
       pictures.length ? shotsOf(pictures) : '',
-      el('small', { textContent: labels[p.state] || labels.queued }));
+      el('small', { textContent: receiptLabel(p) }));
     if (p.state === 'rejected' || p.state === 'unknown') node.append(el('button', { type: 'button', textContent: p.state === 'unknown' ? '检查后重新编辑' : '重新编辑', onclick: () => {
       const restore = () => {
         if ((box.value.trim() && box.value !== p.draft) || (p.pictures && p.pictures.length && picker.count)) return toast('输入框里还有未发送的内容，请先处理');
@@ -763,7 +773,7 @@
     text = text.trim();
     if ((!text && !attachments.length) || !terminal || terminal.state === 'closed') return false;
     if (Array.from(mine.values()).some(p => sameMessage(p, text, pictures))) { toast('这条消息正在确认送达，请先查看它的状态'); return false; }
-    const p = { id: newId(), text, draft: original, pictures, state: 'queued' };
+    const p = { id: newId(), text, draft: original, pictures, sentAt: Date.now(), state: 'queued' };
     draft.set(box.value);
     mine.set(p.id, p);
     saveMine();
@@ -1200,7 +1210,10 @@
     skins: () => [], spacings: () => [], screenText: () => said.innerText
   };
   setInterval(() => {
+    if (document.hidden) return;
     if ($('stands').className === 'busy') $('clock').textContent = worked(Date.now() - (compactSince || since));
+    mine.forEach(p => { if (p.node && p.sentAt && !p.node.classList.contains('failed')) p.node.querySelector('small').textContent = receiptLabel(p); });
+    tasks.forEach(card => { if (!card.event.ended && card.node.isConnected) taskTime(card); });
   }, 1000);
   paint();
   grow();

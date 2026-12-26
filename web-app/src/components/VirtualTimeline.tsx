@@ -10,6 +10,7 @@ import { isEditing, modalOpen } from '../runtime/useModal';
 import { CopyButton } from './CopyButton';
 import { MarkdownView } from './MarkdownView';
 import { ThoughtBlock } from './ThoughtBlock';
+import { Elapsed } from './RunStatus';
 
 const VIRTUAL_THRESHOLD = 45;
 const OVERSCAN_PX = 720;
@@ -297,6 +298,8 @@ const TimelineRow = memo(function TimelineRow({
     const c = item.task;
     const m = toolMeta(c.tool);
     const took = tookOf(c.started, c.ended);
+    const consult = c.kind === 'consult';
+    const ticking = !c.ended && c.started && ['running', 'waiting', 'queued'].includes(c.state);
     const line =
       c.state === 'completed'
         ? c.said || '已交回结果'
@@ -306,7 +309,8 @@ const TimelineRow = memo(function TimelineRow({
             ? c.note || (c.worktree ? '在独立工作树里进行' : '正在进行')
             : c.note || c.error || '';
     content = (
-      <button type="button" class={`task-card state-${c.state}`} onClick={() => c.terminal && onOpenTask?.(c.terminal)}>
+      <button type="button" class={`task-card state-${c.state}`} aria-expanded={consult ? expanded : undefined}
+        onClick={() => consult ? onToggleTool(item.id, !expanded) : c.terminal && onOpenTask?.(c.terminal)}>
         <span class="tool-mark" style={toolBadgeStyle(c.tool)}>
           {m.mono}
         </span>
@@ -315,9 +319,11 @@ const TimelineRow = memo(function TimelineRow({
             {m.label} · {c.title || '子任务'}
           </b>
           <span class="task-card-line">{line}</span>
+          {consult && expanded && <span class="consult-detail">{c.question}{'\n\n'}{line}</span>}
         </span>
-        <span class="task-card-state">{(TASK_STATES[c.state] || c.state) + (took ? ` · ${took}` : '')}</span>
-        <span class="caret">▸</span>
+        <span class="task-card-state">{(TASK_STATES[c.state] || c.state) + (took ? ` · ${took}` : '')}
+          {ticking ? <> · <Elapsed since={c.started!} /></> : null}</span>
+        <span class="caret">{consult && expanded ? '▾' : '▸'}</span>
       </button>
     );
   } else if (item.role === 'relayed') {

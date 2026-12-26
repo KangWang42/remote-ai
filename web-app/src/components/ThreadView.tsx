@@ -16,7 +16,7 @@ import { PagedGrid } from './PagedGrid';
 import { Dots } from './Sidebar';
 import { VirtualTimeline } from './VirtualTimeline';
 import { ToolSwitch, type PendingSwitch } from './ToolSwitch';
-import { RunStatus, workingLabel } from './RunStatus';
+import { Elapsed, RunStatus, workingLabel } from './RunStatus';
 
 export type ActivityLevel = 'all' | 'key' | 'compact' | 'zen';
 
@@ -703,6 +703,7 @@ export function ThreadView(p: Props) {
               <button
                 type="button"
                 class={`worker-dock-pill${waitingChildConfirm ? ' is-alert' : ''}`}
+                aria-expanded={workerDockOpen}
                 onClick={() => setWorkerDockOpen((v) => !v)}
               >
                 <span>子任务 {childTasks.length}</span>
@@ -723,7 +724,9 @@ export function ThreadView(p: Props) {
                       </span>
                       <span class="wd-title">{ct.title}</span>
                       <span class={`wd-state${ct.needs === 'confirm' ? ' is-bad' : ''}`}>
-                        {ct.needs === 'confirm' ? '待确认' : ct.busy ? '运行中' : '已结束'}
+                        {ct.needs === 'confirm' ? '待确认' : ct.busy ? <>运行中 <Elapsed since={normalizeMs(ct.terminal?.phase_at || ct.terminal?.created)} /></>
+                          : ct.terminal?.outcome === 'failed' ? '未完成' : ct.terminal?.outcome === 'stopped' ? '已停止'
+                          : ct.terminal?.outcome === 'done' ? '已完成' : '已结束'}
                       </span>
                     </button>
                   ))}
@@ -924,7 +927,10 @@ export function ThreadView(p: Props) {
                       const unknown = m.state === 'unknown' || t.runtime !== 'chat';
                       return (
                         <li key={m.id}>
-                          <strong>{unknown ? '送达结果未知' : m.state === 'sending' ? '正在提交' : '已提交，等待接收'}</strong>
+                          <strong>{unknown ? '送达结果未知' : m.state === 'sending' ? '正在提交'
+                            : workingMode === 'compacting' ? '已提交，等待压缩完成' : '已提交，等待回执'}
+                            {!unknown && <> · <Elapsed since={m.createdAt || 0} /></>}
+                          </strong>
                           <span class="pending-text">
                             {[m.text, ...m.pictures.map((path) => path.split('/').pop())].filter(Boolean).join(' · ')}
                           </span>

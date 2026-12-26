@@ -21,11 +21,22 @@ function formatElapsed(startMs: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/**
- * Direct-DOM elapsed timer (Orca `WorkingTimer` pattern):
- * updates `timerRef.current.textContent` once per second with zero Preact re-renders
- * and pauses CSS pulse animations automatically when scrolled offscreen.
- */
+/** Keep the clock local to a visible row, without re-rendering the conversation. */
+export function Elapsed({ since }: { since: number }) {
+  const ref = useRef<HTMLSpanElement | null>(null);
+  const visible = useVisibleAnimation(ref);
+  const observed = useRef(Date.now());
+  const start = since || observed.current;
+  useEffect(() => {
+    if (!visible) return;
+    const paint = () => { if (ref.current) ref.current.textContent = formatElapsed(start); };
+    paint();
+    const timer = window.setInterval(paint, 1000);
+    return () => window.clearInterval(timer);
+  }, [start, visible]);
+  return <span ref={ref} role="timer">{formatElapsed(start)}</span>;
+}
+
 export function RunStatus({
   phase,
   since,
@@ -38,23 +49,7 @@ export function RunStatus({
   stale?: boolean;
 }) {
   const hostRef = useRef<HTMLSpanElement | null>(null);
-  const timerRef = useRef<HTMLSpanElement | null>(null);
-  const observedRef = useRef(Date.now());
   const visible = useVisibleAnimation(hostRef);
-
-  useEffect(() => {
-    if (phase !== 'busy') return;
-    observedRef.current = since || Date.now();
-    const paint = () => {
-      if (timerRef.current) {
-        timerRef.current.textContent = formatElapsed(since || observedRef.current);
-      }
-    };
-    paint();
-    if (!visible) return;
-    const timer = window.setInterval(paint, 1000);
-    return () => window.clearInterval(timer);
-  }, [phase, since, visible]);
 
   const label = phase === 'busy'
     ? workingLabel(workingMode) || labels.busy
@@ -63,11 +58,7 @@ export function RunStatus({
   return (
     <span ref={hostRef} class="run-status" data-anim-visible={visible ? '1' : '0'}>
       <span role="status">{label}</span>
-      {phase === 'busy' && (
-        <span ref={timerRef} role="timer">
-          {formatElapsed(since || observedRef.current)}
-        </span>
-      )}
+      {phase === 'busy' && <Elapsed since={since} />}
     </span>
   );
 }

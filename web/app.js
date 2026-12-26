@@ -1236,7 +1236,10 @@
       const belongs = (t.team && teamIds.has(t.team)) || (s && s.team && teamIds.has(s.team));
       if (belongs) return;
       // a task another conversation gave out is found in that conversation's card, unless it waits for the user
-      if (t.parent && terminalIds.has(t.parent) && phaseOf(t) !== 'confirm') return;
+      if (t.parent && terminalIds.has(t.parent) && phaseOf(t) !== 'confirm') {
+        if (t.session) seenLogical.add(logicalOf(t.tool, t.session));
+        return;
+      }
       const threadId = t.thread_id || (s && s.thread_id) || '';
       const lkey = logicalOf(t.tool, t.session, threadId, t.id);
       const skey = t.session ? (t.tool + ':' + String(t.session).toLowerCase()) : '';

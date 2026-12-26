@@ -311,6 +311,30 @@ public static class Transcripts {
         }
     }
 
+    // Only the first real request identifies a read-only peer. A later quotation in an ordinary chat does not.
+    internal static bool? ConsultationHead(string head, string tool) {
+        var reader = new JavaScriptSerializer();
+        var c = new Collector();
+        foreach (string line in head.Split('\n')) {
+            if (line.IndexOf(tool == "agy" ? "\"USER_INPUT\"" : "\"user\"", StringComparison.Ordinal) < 0) continue;
+            Dictionary<string, object> row;
+            try { row = reader.Deserialize<Dictionary<string, object>>(line); }
+            catch (ArgumentException) { return null; }
+            catch (InvalidOperationException) { return null; }
+            string type = Get(row, "type");
+            if (tool == "agy") ParseAgy(c, row, type);
+            else {
+                // Codex records AGENTS.md and environment context under "user" before the numbered input.
+                var metadata = At(row, "metadata") as Dictionary<string, object>;
+                if (metadata != null && metadata.ContainsKey("history_sequence") && !metadata.ContainsKey("user_input_order")) continue;
+                ParseCodex(c, row, type, false);
+            }
+            var first = c.Messages.FirstOrDefault(m => Get(m, "role") == "user");
+            if (first != null) return Get(first, "text").StartsWith(Consultations.FirstPrompt, StringComparison.Ordinal);
+        }
+        return null;
+    }
+
     // The last things said in a saved conversation, oldest first, for the phone to look at before anything is done to
     // the program that has it open: what the person asked, what the tool answered, and the name of each thing it did.
     public static Dictionary<string, object> Said(string path, string tool) {

@@ -45,6 +45,7 @@ public sealed class Peers : IDisposable {
     /// Host callbacks allowing an active standalone conversation to be promoted in-place into a collaboration task
     /// (`Teams.cs`) after explicit confirmation on the user's phone.
     public sealed class CollabHooks {
+        public Action<string, Dictionary<string, object>> ConsultationCard;
         public Func<string, bool> CanPromote;
         public Func<string, string, string, string, CancellationToken, bool> Confirm;
         public Func<string, Dictionary<string, object>, CollabStarted> Promote;
@@ -114,7 +115,10 @@ public sealed class Peers : IDisposable {
         string[] args = { Flag, pipe, token };
         string configFile = WriteClaudeConfig(token, program, args);
         var seat = new Seat { Token = token, CallerTool = callerTool ?? "", Folder = folder, ConfigFile = configFile, TerminalId = terminalId ?? "", ProjectDir = projectDir ?? "", Child = child };
-        seat.Asked = new Consultations(folder, seat.CallerTool, OpenReadOnly);
+        Action<Dictionary<string, object>> show = null;
+        if (collab != null && collab.ConsultationCard != null && seat.TerminalId.Length > 0)
+            show = card => collab.ConsultationCard(seat.TerminalId, card);
+        seat.Asked = new Consultations(folder, seat.CallerTool, OpenReadOnly, show: show);
         lock (gate) {
             if (disposed) { DeleteQuietly(configFile); return null; }
             seats[token] = seat;

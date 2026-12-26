@@ -89,7 +89,7 @@ public abstract class Chat : IRunning {
     public bool IsEmpty { get; private set; }
     /// starting, busy (at work), idle, confirm (it asks), ended.
     public string Status { get; private set; }
-    /// Sub-mode while busy: "monitoring" for background tasks, "compacting" for Codex context compression.
+    /// Sub-mode while busy: "monitoring" for background tasks, "compacting" for context compression.
     public string WorkingMode { get; protected set; }
     /// Outcome of the most recently completed turn: "done", "stopped", "failed", or "" before any turn ended.
     public string LastOutcome { get; private set; }
@@ -641,7 +641,7 @@ public sealed class ClaudeChat : Chat {
                 if (Status != "confirm") State("busy");
                 return;
             }
-            if (Status != "confirm") State("busy");
+            if (Status != "confirm" && WorkingMode != "compacting") State("busy");
             SendUser(shown, attachments, new[] { id });
         }
     }
@@ -663,7 +663,14 @@ public sealed class ClaudeChat : Chat {
         string type = Text(m, "type");
         if (type == "system") {
             if (Text(m, "subtype") == "init") Known(Text(m, "session_id"));
-            else if (Text(m, "subtype") == "status" && Text(m, "status") == "requesting" && Status == "idle") State("busy");
+            // Claude can spend minutes compacting before --replay-user-messages echoes the prompt.
+            else if (Text(m, "subtype") == "status" && m.ContainsKey("status")) {
+                string status = Text(m, "status");
+                if (status == "compacting" && (Status == "busy" || Status == "idle")) State("busy", "compacting");
+                else if ((status == "requesting" && Status == "idle") ||
+                         (WorkingMode == "compacting" && (status == "requesting" || status == ""))) State("busy");
+            }
+            else if (Text(m, "subtype") == "compact_boundary" && WorkingMode == "compacting") State("busy");
             // the commands it runs in the background (Claude Code 2.1.322: the whole list, each time it changes); when
             // one ends it goes on by itself, in a turn of its own
             else if (Text(m, "subtype") == "background_tasks_changed") {

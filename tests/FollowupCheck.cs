@@ -23,9 +23,16 @@ public static class FollowupCheck {
             lock (lines) lines.Add(json.Deserialize<Dictionary<string, object>>(line));
         })) {
             chat.Say("original", "a");
+            if (args[0] == "claude") {
+                if (!SpinWait.SpinUntil(() => chat.WorkingMode == "compacting", 5000) || echoed("a"))
+                    throw new Exception("missing compression state before receipt");
+                File.WriteAllText(file("compacted"), "");
+            }
             if (!SpinWait.SpinUntil(() => echoed("a"), 5000)) throw new Exception("no initial echo");
+            if (chat.WorkingMode != "") throw new Exception("compression still active after boundary");
             chat.Say("steer", "b");
             if (!SpinWait.SpinUntil(() => echoed("b"), 5000)) throw new Exception("no busy echo");
+            if (chat.WorkingMode != "") throw new Exception("compression still active after status reset");
             chat.Stop();
             chat.Say("first", "c");
             chat.Stop();

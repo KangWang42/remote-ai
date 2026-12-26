@@ -27,6 +27,13 @@ def driver(tool):
         msg = json.loads(line)
         if tool == "claude":
             if msg["type"] == "user":
+                if msg["message"]["content"] == "original":
+                    emit(type="system", subtype="status", status="compacting")
+                    wait("compacted")
+                    emit(type="system", subtype="compact_boundary")
+                elif msg["message"]["content"] == "steer":
+                    emit(type="system", subtype="status", status="compacting")
+                    emit(type="system", subtype="status", status=None)
                 emit(type="user", message=msg["message"])
             elif msg["request"]["subtype"] == "interrupt":
                 wait("finish")

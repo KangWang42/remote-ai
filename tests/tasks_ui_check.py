@@ -146,7 +146,9 @@ def main():
             ask("Page.navigate", url=base + "chat/?id=" + PARENT)
             until("document.querySelector('.task')?.dataset.state === 'running'", "the running card")
             assert value("document.querySelector('.task b').textContent") == "Codex · 核对条文"
-            assert value("document.querySelector('.task .state').textContent") == "进行中"
+            assert value("document.querySelector('.task .state').textContent.startsWith('进行中 · ')")
+            clock = value("document.querySelector('.task .state').textContent")
+            until("document.querySelector('.task .state').textContent !== " + json.dumps(clock), "live child clock")
             assert value("!!document.querySelector('.task').closest('.steps')"), "the card is a row of the steps"
             assert value("document.querySelector('.step[data-task]').hidden"), "the step that gave the task out gives way to the card"
             picture("tasks-running.png")
@@ -173,6 +175,16 @@ def main():
             until("document.querySelector('.user')?.textContent.startsWith('【子任务】')", "the task's first words")
             value("document.getElementById('back').click()")
             until("location.search.includes('id=" + PARENT + "')", "back to the giver")
+            consult = dict(t="task", id="consult-agy-12345678", kind="consult", task_id="agy-12345678",
+                           tool="agy", title="只读请教", terminal="", started=now - 90000, question="检查条款是否适用")
+            computer.emit(PARENT, **consult, state="running", note="第 3 步 · 读取文档")
+            until("document.querySelector('.task[aria-expanded] .state')?.textContent.includes('进行中 · 1 分')", "consultation with elapsed time")
+            value("document.querySelector('.task[aria-expanded]').click()")
+            until("document.querySelector('.task[aria-expanded=true] .line')?.textContent.includes('检查条款是否适用')", "inline question")
+            picture("consult-running.png")
+            computer.emit(PARENT, **consult, state="failed", ended=now, error="工具提前退出")
+            until("document.querySelector('.task[aria-expanded=true] .line')?.textContent.includes('工具提前退出')", "inline failure")
+            assert value("document.querySelectorAll('.task').length===2 && document.documentElement.scrollWidth===390")
             assert not problems, problems
             print("tasks ui: list without the task, card running and completed in place, result folded, card opens the task and back ok")
         finally:

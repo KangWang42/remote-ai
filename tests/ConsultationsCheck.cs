@@ -94,18 +94,32 @@ public static class ConsultationsCheck {
         Directory.CreateDirectory(folder);
         log = Path.Combine(root, "peer.jsonl");
         Environment.SetEnvironmentVariable("STANDIN_PEER_LOG", log);
-        using (var peers = new Peers(Peers.PipeName(root), t => t == "claude" ? claude : null, null, Path.Combine(root, "mcp"), self, wait, models: new Models(t => null, null))) {
-            var seat = peers.Offer("agy", folder);
+        string prompt = "【只读请教】同一项目里的另一位 AI（Claude Code）向你请教以下问题。";
+        Func<string, string> request = text => Json.Serialize(new { type = "response_item", payload = new { type = "message", role = "user", content = new[] { new { type = "input_text", text } } } });
+        string instructions = Json.Serialize(new { type = "response_item", metadata = new { history_sequence = 4 }, payload = new { type = "message", role = "user", content = new[] { new { text = "# AGENTS.md instructions" } } } });
+        Require(Transcripts.ConsultationHead(instructions + "\n" + request(prompt), "codex") == true, "project instructions mistaken for a question");
+        Require(Transcripts.ConsultationHead(request("<environment_context>") + "\n" + request(prompt), "codex") == true, "Codex peer mistaken for standalone");
+        Require(Transcripts.ConsultationHead(request("独立问题") + "\n" + request(prompt), "codex") == false, "later quote hid independent chat");
+        Require(Transcripts.ConsultationHead(request("<environment_context>"), "codex") == null, "empty history cached too soon");
+        Require(Transcripts.ConsultationHead(Json.Serialize(new { type = "USER_INPUT", content = "<USER_REQUEST>\n" + prompt + "\n</USER_REQUEST>" }), "agy") == true, "AGY peer mistaken for standalone");
+        var cards = new List<Dictionary<string, object>>();
+        var hooks = new Peers.CollabHooks { ConsultationCard = (parent, card) => { if (parent == "giver") lock (cards) cards.Add(card); } };
+        Func<string, string, bool> hasCard = (ask, state) => { lock (cards) return cards.Any(c => (string)c["task_id"] == ask && (string)c["state"] == state && (string)c["kind"] == "consult" && (string)c["terminal"] == ""); };
+        using (var peers = new Peers(Peers.PipeName(root), t => t == "claude" ? claude : null, null, Path.Combine(root, "mcp"), self, wait, collab: hooks, models: new Models(t => null, null))) {
+            var seat = peers.Offer("agy", folder, "giver");
             using (var bridge = new Bridge(seat)) {
                 // Work that outlasts one call: told so in time, not stopped, and the whole answer fetched afterwards.
                 var first = bridge.Ask("深读 " + work + " 秒，锁的边界", limit + 12);
                 string id = IdIn(first);
+                Require(hasCard(id, "running") && !hasCard(id, "completed"), "still working after the first call");
+                lock (cards) Require(cards.Any(c => Convert.ToString(At(c, "note")).Contains("第 1 步")), "missing progress on parent");
                 Require(first.Seconds >= limit - 1 && first.Seconds < limit + 8, "the call returned within its limit: " + first.Seconds);
                 Require(first.Text.Contains("初步判断：锁的顺序可能有问题。") && first.Text.Contains("已做 1 步") && !first.Text.Contains("超时"), "what is written so far and the step: " + first.Text);
                 Answer last; int fetched = 0;
                 do { last = bridge.Call("ask_result", new { ask_id = id }, limit + 12); fetched++; } while (last.Text.Contains("仍在工作") && fetched < 10);
                 Require(!last.Error && last.Text.StartsWith("claude只读回复（第 1 轮）") && last.Text.Contains("锁的边界"), "the whole answer: " + last.Text);
                 Require(Log("stopped").Length == 0, "the AI asked was not stopped");
+                Until(() => hasCard(id, "completed"), "consultation completed in place");
                 Require(bridge.Call("ask_result", new { ask_id = id }).Text == last.Text, "an answer can be fetched again");
                 int pid = Convert.ToInt32(At(Log("asked").Last(), "pid"));
                 var follow = bridge.Ask("再问一句");
@@ -136,6 +150,7 @@ public static class ConsultationsCheck {
                 // Given up by the asker: stopped, what was written is kept, and the next question is not taken for stopped.
                 id = IdIn(bridge.Ask("深读 60 秒，丙"));
                 var given = bridge.Call("ask_result", new { ask_id = id, stop = true });
+                Until(() => hasCard(id, "cancelled"), "consultation cancellation visible");
                 Require(given.Error && given.Text.Contains("请教已取消") && given.Text.Contains("初步判断"), "given up with what was written: " + given.Text);
                 Require(Log("stopped").Length == 1 && bridge.Ask("丁").Text.EndsWith("丁"), "stopped once, and the next one is answered");
 

@@ -26,6 +26,8 @@ SCRIPT = FIXTURE + r"""
 const fetchFixture = window.fetch;
 const target = terminals[1];
 target.seq = 3;
+terminals.push({...target, id:'c'.repeat(32), parent:target.id, task:'c0ffee01', title:'核对条文',
+  session:'00000000-0000-4000-8000-000000000099', tool:'agy', phase:'busy', status:'busy'});
 if (location.search.startsWith('?replacement')) target.id = 'b'.repeat(32);
 if (location.search.includes('external')) sessions.push({
   id:target.session, tool:target.tool, title:target.title, dir:target.dir, live:false, updated:now,
@@ -135,6 +137,17 @@ def main():
             time.sleep(.4)
             print("busy after 400ms:", b.value("[ops.map(o=>o.action), document.querySelector('.pending-panel')?.innerText]"))
             assert b.value("ops.length===1 && ops[0].action==='say' && ops[0].text==='补充 A'"), "busy follow-up did not leave the console"
+            b.value("""emit({t:'state',state:'busy',working_mode:'compacting',at:Date.now()-83000});
+                emit({t:'task',kind:'consult',id:'consult-agy-test',task_id:'agy-test',terminal:'',tool:'agy',
+                title:'只读请教',question:'核对当前项目的规则',started:Date.now()-70000,state:'running',note:'第 2 步 · 读取文档'})""")
+            b.until("document.querySelector('.pending-panel')?.innerText.includes('等待压缩完成') && document.querySelector('.pending-panel [role=timer]')?.innerText !== '0:00'", "compression and pending timer")
+            b.until("document.querySelector('.task-card-state')?.innerText.includes('进行中 · 1:')", "consultation clock")
+            b.value("document.querySelector('.task-card').click(); document.querySelector('.worker-dock-pill').click()")
+            b.until("document.querySelector('.consult-detail')?.innerText.includes('核对当前项目') && document.querySelector('.worker-dock-item')?.innerText.includes('核对条文')", "consultation and hidden worker")
+            for width in (1440, 390):
+                snapshot(b, output, width)
+                b.picture(output / f"progress-{width}.png")
+            b.value("emit({t:'state',state:'busy',at:Date.now()})")
             b.value("emit({t:'item',id:'first',kind:'user',op:ops[0].id,text:ops[0].text})")
             b.until("!document.querySelector('.pending-panel')", "echo clears receipt")
             enter(b, "第一项", ".queue-next")

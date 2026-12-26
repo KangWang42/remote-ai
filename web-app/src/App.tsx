@@ -1060,7 +1060,7 @@ export function App() {
   const promotionThread = promote && findThread(promote.key, promote.terminal);
   const threadView = (t: Thread, isSplit: boolean) => {
     const childTasks = t.terminal
-      ? model.all.filter((x) => x.terminal?.parent && x.terminal.parent === t.terminal!.id)
+      ? [...model.byKey.values()].filter((x) => x.terminal?.parent === t.terminal!.id)
       : [];
     return (
       <ThreadView

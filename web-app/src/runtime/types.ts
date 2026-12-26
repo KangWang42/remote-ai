@@ -226,6 +226,7 @@ export interface ChatMessageItem {
 }
 
 export interface TaskCard {
+  kind?: string;
   task_id: string;
   tool: string;
   title: string;

@@ -600,7 +600,8 @@ def main():
             assert not value("document.querySelector('.user.going').classList.contains('failed')")
             value("TerminalUI.inputState('accepted', sentOps[0])")
             assert value("document.getElementById('box').value") == '下一条消息'
-            assert value("document.querySelector('.user.going').textContent.includes('已提交，等待对话接收')")
+            assert value("document.querySelector('.user.going').textContent.includes('已提交，等待回执')")
+            until(r"/等待回执 · [1-9]\d* 秒/.test(document.querySelector('.user.going small').textContent)", "pending receipt timer")
             value("document.getElementById('write').requestSubmit(); TerminalUI.inputState('unknown', sentOps[1])")
             before_retry = value("sentOps.length")
             value("document.getElementById('write').requestSubmit()")

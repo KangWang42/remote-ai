@@ -70,6 +70,23 @@ public sealed class Consultations : IDisposable {
         static string Word(Dictionary<string, object> from, string key) { object v; return from.TryGetValue(key, out v) ? v as string ?? "" : ""; }
 
         internal void Touch() { lock (gate) alive = DateTime.UtcNow; }
+        internal int Steps { get { lock (gate) return steps; } }
+        internal Dictionary<string, object> Card(string state) {
+            lock (gate) {
+                var card = new Dictionary<string, object> {
+                    { "t", "task" }, { "kind", "consult" }, { "id", "consult-" + Id }, { "task_id", Id },
+                    { "tool", Tool }, { "title", "只读请教" }, { "terminal", "" }, { "state", state },
+                    { "started", new DateTimeOffset(asked).ToUnixTimeMilliseconds() },
+                    { "question", ProcessText.TruncateSafe(Text, 500) }
+                };
+                if (Ended.IsSet) {
+                    card["ended"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    card[Ok ? "said" : "error"] = ProcessText.TruncateSafe(Result, 500);
+                } else card["note"] = state == "queued" ? "等待上一条请教结束" : steps == 0 ? "正在查看问题"
+                    : "第 " + steps + " 步 · " + ProcessText.TruncateSafe(step.Replace('\n', ' '), 120);
+                return card;
+            }
+        }
         internal TimeSpan Silence { get { lock (gate) return DateTime.UtcNow - alive; } }
         internal string Partial { get { lock (gate) return String.Join("\n\n", order.Select(id => texts[id].ToString().Trim()).Where(t => t.Length > 0)); } }
         internal string Progress {
@@ -97,29 +114,31 @@ public sealed class Consultations : IDisposable {
 
     readonly string folder, callerTool;
     readonly Opener open;
+    readonly Action<Dictionary<string, object>> show;
     readonly TimeSpan quiet;
     readonly object gate = new object();
     readonly Dictionary<string, Context> contexts = new Dictionary<string, Context>();
     readonly List<Question> questions = new List<Question>();
     bool closed;
 
-    public Consultations(string folder, string callerTool, Opener open, TimeSpan? quiet = null) {
-        this.folder = folder; this.callerTool = callerTool; this.open = open; this.quiet = quiet ?? DefaultQuiet;
+    public Consultations(string folder, string callerTool, Opener open, TimeSpan? quiet = null, Action<Dictionary<string, object>> show = null) {
+        this.folder = folder; this.callerTool = callerTool; this.open = open; this.quiet = quiet ?? DefaultQuiet; this.show = show;
     }
 
     /// Puts a question to an AI and returns at once; null when the conversation that asks has ended. The same tool, model
     /// and effort go on with the same conversation unless `fresh`. `waitSeconds`: how long one call of the asker waits.
     public Question Begin(string tool, string launcher, string text, bool fresh, string model, string effort, int waitSeconds) {
         var question = new Question { Id = tool + "-" + Guid.NewGuid().ToString("N").Substring(0, 8), Tool = tool, Launcher = launcher, Text = text, Fresh = fresh, Model = model, Effort = effort, WaitSeconds = waitSeconds };
-        Context context;
+        Context context; bool queued;
         lock (gate) {
             if (closed) return null;
             string key = tool + "|" + model + "|" + effort;
             if (!contexts.TryGetValue(key, out context)) contexts[key] = context = new Context();
             foreach (var old in questions.Where(q => q.Ended.IsSet).Take(Math.Max(0, questions.Count(q => q.Ended.IsSet) - KeptAnswers + 1)).ToArray()) questions.Remove(old);
             questions.Add(question);
-            lock (context.Line) context.Line.Add(question);
+            lock (context.Line) { queued = context.Line.Count > 0; context.Line.Add(question); }
         }
+        if (queued) Show(question, "queued");
         new Thread(() => Run(context, question)) { IsBackground = true, Name = "consultation" }.Start();
         return question;
     }
@@ -149,15 +168,23 @@ public sealed class Consultations : IDisposable {
         foreach (var chat in chats) { try { chat.Dispose(); } catch (Exception) { } }
     }
 
+    void Show(Question question, string state) {
+        if (show != null) show(question.Card(state));
+    }
+
     void Run(Context context, Question question) {
         try {
-            if (Turn(context, question)) Consult(context, question);
+            if (Turn(context, question)) {
+                Show(question, "running");
+                Consult(context, question);
+            }
         } catch (Exception ex) {
             question.Fail(question.Label + " 未能完成回答：" + ex.Message);
         } finally {
-            context.Current = null;
+            if (context.Current == question) context.Current = null;
             lock (context.Line) { context.Line.Remove(question); Monitor.PulseAll(context.Line); }
             question.Fail("请教已取消" + (question.Stopping ? "：" + question.StopWhy : ""));
+            Show(question, question.Ok ? "completed" : question.Stopping ? "cancelled" : "failed");
         }
     }
     /// Waits for the questions asked before it in the same conversation; false when it is given up meanwhile.
@@ -197,7 +224,10 @@ public sealed class Consultations : IDisposable {
             try {
                 try { chat.Say(prompt, null); }
                 catch (Exception ex) { Reset(context); question.Fail(label + " 没有收下问题：" + ex.Message); return; }
+                int shownSteps = 0;
                 while (!done.Wait(200)) {
+                    int steps = question.Steps;
+                    if (steps != shownSteps) { shownSteps = steps; Show(question, "running"); }
                     if (question.Stopping) {
                         // The end of the stopped turn is waited for here, or the next question would take it for its own.
                         try { chat.Stop(); } catch (Exception) { }
@@ -227,10 +257,11 @@ public sealed class Consultations : IDisposable {
     string Prompt(Context context, Question question) {
         if (context.Turns > 0) return "【继续请教】\n" + question.Text;
         string snapshot = WorkspaceSnapshot.Build(folder);
-        return "【只读请教】同一项目里的另一位 AI（" + RemoteCli.Tool.LabelOf(callerTool) + "）向你请教以下问题。请只读查看所需文件并直接给出简明、具体、可操作的意见；不要修改任何文件，不要执行会改动状态的命令，也不要等待额外确认。\n"
+        return FirstPrompt + RemoteCli.Tool.LabelOf(callerTool) + "）向你请教以下问题。请只读查看所需文件并直接给出简明、具体、可操作的意见；不要修改任何文件，不要执行会改动状态的命令，也不要等待额外确认。\n"
             + "时间安排：对方每次等待约 " + question.WaitSeconds + " 秒，简单的问题请在这之内答完。需要深入查看时可以继续，不会被打断：先写一两句初步判断，再接着查，最后一条消息给出完整回答。"
             + (snapshot.Length > 0 ? "\n\n【工作区快照（只读）】\n" + snapshot : "") + "\n\n" + question.Text;
     }
+    internal const string FirstPrompt = "【只读请教】同一项目里的另一位 AI（";
 
     void Reset(Context context) {
         Chat chat;

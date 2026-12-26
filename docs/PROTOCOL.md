@@ -218,7 +218,7 @@ Each terminal also says what it is doing:
 
 PTY status adjudication (`StatusAdjudicator`) follows authority precedence **Structured Chat > CLI Hook > OSC 7501 > OSC 0/2 Window Title > 4s output silence**, with a 2-minute hook silence fallback to OSC 7501 (immediate `confirm` override for `agy`), settled-turn anti-reopen protection (earlier OSC `working` cannot reopen a hook-settled `idle`), and 30-minute staleness decay (`stale: true`, surfacing as `idle` without claiming `done: true`). Structured chats may also report optional `outcome` (`"done"`, `"stopped"`, `"failed"`) and, while busy, `working_mode` in terminal listings and `state` events.
 
-`monitoring` means the main turn ended while background commands are still running. `compacting` begins on Codex `item/started` for `contextCompaction`, possibly before the user message appears. Display elapsed time from the state event's `at` until `item/completed` restores ordinary busy status or the turn ends, including interruption. Codex provides no percentage in this item.
+`monitoring` means the main turn ended while background commands are still running. `compacting` begins on Codex `item/started` for `contextCompaction` or on Windows Claude Code `system/status` with `status: "compacting"`, possibly before the user message appears. Display elapsed time from the state event's `at`. Codex `item/completed`, Claude `compact_boundary`, cleared status or `requesting` restores ordinary busy status. A turn ending or being interrupted clears the mode. Time awaiting a message echo is measured separately from submission. Neither the busy state nor the compression event acknowledges a message.
 
 `asks` is given for a terminal whose phase is `confirm`: up to 14 lines from the bottom of its screen, the question
 it waits on, so that a viewer can show it where it offers to answer (`input` with `\r` for yes, `\x1b` for no).
@@ -1067,6 +1067,8 @@ when the first `ask_ai` call is cancelled before its `ask_id` was returned, or w
 minutes. Cancelling an `ask_result` call only ends the wait. A failure is returned with `isError: true`, its cause,
 and the text written before it.
 
+On Windows the caller receives `task` events with `kind: "consult"`, `id: "consult-<ask_id>"`, `task_id: "<ask_id>"`, `terminal: ""`, `tool`, `title`, `question`, `started` (Unix milliseconds) and `state`. The same card updates in place from `queued` or `running` with a progress `note` to `completed` with `said`, or `failed` / `cancelled` with `error` and a final `ended` timestamp. The question and answer previews are limited to 500 characters each. A single MCP wait expiring does not end the card. It expands inline and never opens a writable terminal. Delegated work retains a separate child terminal that can be opened from its parent even while omitted from the top-level list.
+
 On Windows, `ask_ai` and `delegate_task` advertise cached default and representative models in `tools/list`.
 Both accept a model ID, display name or family alias. For example, `astra` selects the newest Astra version
 in the tool's catalogue. An omitted model uses the CLI default. An unknown or ambiguous selection returns
@@ -1150,7 +1152,7 @@ The events (`t` names the kind; `at` is the computer's time in milliseconds):
 
 | `t` | Fields | Means |
 | --- | --- | --- |
-| `state` | `state`: `starting`, `busy`, `confirm`, `idle`, `ended`; `at`, optional `working_mode` | Busy sub-modes include `monitoring` for background tasks and `compacting` for Codex context compaction. A new state without a mode clears the previous mode. |
+| `state` | `state`: `starting`, `busy`, `confirm`, `idle`, `ended`; `at`, optional `working_mode` | Busy sub-modes include `monitoring` for background tasks and `compacting` for Codex or Windows Claude Code context compaction. A new state without a mode clears the previous mode. |
 | `session` | `session` | the conversation's id in its tool, once known |
 | `history` | `messages` (as `/api/conversation` gives them: `role` including `switch` with `tool` and label `text`, plus `detail`, `result`), `more` | what was said before, where a saved or handed-over conversation is gone on with; it comes before what follows |
 | `item` | `id`, `kind` (`user`, `text`, `thought`, `step`, `note`), `text`, `at`; a `user` item may have `op` and `ops` (merged operation IDs); a `step` has `name`, `detail` (the command, or the file), `state: "run"` | something said or done begins |
