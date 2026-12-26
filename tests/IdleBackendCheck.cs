@@ -73,7 +73,7 @@ class IdleBackendCheck {
         long firstStart = 10;
         var cache = new ProcessCommands(pids => {
             calls.Add(pids);
-            if (calls.Count == 1) return new Dictionary<int, string> { { 1, "first" }, { 3, "" } };
+            if (calls.Count == 1) return new Dictionary<int, string> { { 1, "first" } };
             if (calls.Count == 2) throw new System.Management.ManagementException();
             if (calls.Count == 3) return new Dictionary<int, string> { { 3, "third" }, { 2, "second" } };
             if (calls.Count == 4) firstStart++;
@@ -93,6 +93,25 @@ class IdleBackendCheck {
         cache.Read(entries);
         Require(calls.Count == 4 && calls[3].SequenceEqual(new[] { 1 }) && entries[0].CommandLine == "", "PID reused during query");
         Require(cache.Read(1, firstStart) == "replacement" && calls.Count == 5, "new process gets its own command");
+    }
+
+    static void LargeCommandBatch() {
+        var entries = Enumerable.Range(1, 1200).Select(pid => new ProcessSnapshot.Entry { Pid = pid, Started = 10 }).ToArray();
+        int calls = 0;
+        var cache = new ProcessCommands(pids => {
+            calls++;
+            Require(pids.OrderBy(pid => pid).SequenceEqual(Enumerable.Range(1, 1200)), "all missing PIDs in one request");
+            var rows = pids.Reverse().ToDictionary(pid => pid, pid => "command-" + pid);
+            rows[1] = "";
+            rows[2] = null;
+            return rows;
+        }, pid => 10);
+        cache.Read(entries);
+        Require(calls == 1 && entries.All(e => e.CommandLine == (e.Pid <= 2 ? "" : "command-" + e.Pid)),
+            "large batch matches rows by PID, including empty values");
+        cache.Read(entries);
+        Require(calls == 1 && entries[0].CommandLine == "" && entries[1].CommandLine == "",
+            "verified empty and null command lines need no second query");
     }
 
     static void CommandLock() {
@@ -267,7 +286,7 @@ class IdleBackendCheck {
             TerminalAgent.CheckListed(false, false, TimeSpan.FromSeconds(60), true) &&
             TerminalAgent.CheckListed(true, false, TimeSpan.Zero), "listed cadence and invalidation");
         Cadence(); Watching(); Owners(root);
-        Routes(); Database(root); Commands(); CommandBatches(); CommandLock();
+        Routes(); Database(root); Commands(); CommandBatches(); LargeCommandBatch(); CommandLock();
         Quota(root); Directories(root); Summaries(root); Headers(root);
         Console.WriteLine("Idle backend checks passed: idle cadence, watching relays, lock owners, routes, SQLite/WAL, native processes, quotas, transcript directories, summaries, headers, LRU and scheduling.");
     }
