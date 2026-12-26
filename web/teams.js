@@ -525,6 +525,7 @@
               const usedTools = new Set([plan.leader].concat(plan.rosterMembers.map(s => s.tool)));
               const nextTool = tools.find(t => !usedTools.has(t)) || tools[0];
               plan.rosterMembers.push({ tool: nextTool, model: '', effort: '', customModel: false, customEffort: false });
+              selectedTool(nextTool);
               refreshAllSections();
             }
           }));
@@ -1467,15 +1468,23 @@
         nodes.push(kit.group(...rows));
         swapModelBox.replaceChildren(kit.section(state.role === 'leader' && hasEffort() ? '接手模型与思考深度' : '接手模型', nodes, '不选则使用该工具默认配置'));
       }
-      if (hasModels() && (!modelCatalog || modelError)) {
-        loadModels().then(() => { if (activeSheet && !activeSheet.gone) { state.effort = reconcileEffort(state.tool, state.model, state.effort); renderSwapModel(); } });
+      function loadSwapModels() {
+        if (!hasModels()) return;
+        const tool = state.tool;
+        loadModels(false, tool).then(() => {
+          if (!activeSheet || activeSheet.gone || tool !== state.tool) return;
+          state.effort = reconcileEffort(tool, state.model, state.effort);
+          renderSwapModel();
+        });
       }
+      loadSwapModels();
       return { title: '换 AI 接手', build(p) {
         if (menuButton) menuButton.hidden = true;
         p.body.append(kit.section(team.mode === 'lead' ? '要转交的工作' : '要替换的角色', kit.chips(roleChoices, { chosen: state.role, label: '替换角色' }, val => {
           state.role = val;
           if (!isRosterLead && state.tool === currentOf(val)) {
             state.tool = tools.find(t => t !== currentOf(val)) || tools[0];
+            loadSwapModels();
           }
           state.model = modelForChoice(state.role, state.tool);
           state.effort = effortForChoice(state.role, state.tool, state.model);
@@ -1484,7 +1493,7 @@
         const choices = namedTools(isRosterLead ? tools : tools.filter(t => t !== currentOf(state.role)));
         p.body.append(kit.section('交给哪个 AI 继续', kit.chips(choices, { chosen: state.tool, label: '接手 AI' }, val => {
           state.tool = val;
-          loadModels(false, val).then(renderSwapModel);
+          loadSwapModels();
           state.model = modelForChoice(state.role, val);
           state.effort = effortForChoice(state.role, val, state.model);
           renderSwapModel();

@@ -489,9 +489,10 @@ public sealed class Delegations {
         task.Note = Waits(task);
         task.State = task.Note.Length > 0 ? "queued" : "running";
     }
-    public string[] Candidates(string parent) {
+    public string[] Candidates(string parent, out bool automatic) {
         var crew = hands.CrewOf == null ? null : hands.CrewOf(parent);
-        return crew == null ? hands.Policy.Chats(true)
+        automatic = crew == null;
+        return automatic ? hands.Policy.Chats(true)
             : crew.Where(s => hands.Policy.Allows(s.Tool)).Select(s => s.Tool).Distinct().ToArray();
     }
     Crew.Seat Pick(Task task, Crew.Seat[] crew) {

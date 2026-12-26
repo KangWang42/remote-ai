@@ -20,6 +20,7 @@
   function page(work, conv, { reopen, stage, pending, busy }) {
     const state = {
       asked: false,
+      requested: '',
       member: undefined,
       going: '',
       problem: '',
@@ -37,7 +38,7 @@
         });
         if (!state.asked) {
           state.asked = true;
-          work.ensure().then(() => { load(state.viewTool); return work.member(conv.terminal); }).then(member => { state.member = member; }, () => { state.member = null; }).then(p.refresh);
+          work.ensure().then(() => work.member(conv.terminal)).then(member => { state.member = member; }, () => { state.member = null; }).then(p.refresh);
         }
         if (state.member === undefined) { p.body.append(ui.loading(), ui.loading()); return; }
         const catalog = state.catalog || null;
@@ -47,6 +48,10 @@
         if (!tools.length) { p.body.append(ui.summary('请先在设置中启用 AI 工具', 'bad', 'spark')); return; }
         if (!tools.includes(state.viewTool)) state.viewTool = tools[0];
         const activeTool = state.viewTool;
+        if (state.requested !== activeTool) {
+          state.requested = activeTool;
+          load(activeTool);
+        }
         const isCurrent = activeTool === conv.tool;
         const list = (catalog && catalog[activeTool]) || [];
         const left = tool => { const n = work.quotaLeft(tool); return n === null ? '' : '剩 ' + n + '%'; };
@@ -73,7 +78,7 @@
                 ariaSelected: String(selected),
                 dataTool: tool,
                 disabled: !!state.going,
-                onclick: () => { state.viewTool = tool; state.problem = ''; load(tool); p.refresh(); }
+                onclick: () => { state.viewTool = tool; state.problem = ''; p.refresh(); }
               },
               el('span', { className: 'rs-agent-ico', html: ui.icon(iconOf(tool), 18) }),
               el('span', { className: 'rs-agent-name', textContent: SHORT[tool] || tool }),
@@ -82,8 +87,16 @@
           p.body.append(bar);
         }
 
-        if (work.has('teams-models')) p.body.append(el('button', { type: 'button', className: 'rs-btn',
-          textContent: '刷新模型', onclick: () => load(activeTool, true) }));
+        const modelSection = (rows, note) => {
+          const title = (TOOLS[activeTool] || activeTool) + (!isCurrent && left(activeTool) ? ' · ' + left(activeTool) : '');
+          const section = ui.section(title, rows, note);
+          if (work.has('teams-models')) {
+            const heading = section.querySelector('.rs-label');
+            heading.classList.add('rs-model-heading');
+            heading.append(el('button', { type: 'button', className: 'rs-chip', textContent: '刷新模型', onclick: () => load(activeTool, true) }));
+          }
+          return section;
+        };
         const going = key => state.going === key ? '正在切换…' : '';
         const models = [{ id: '', label: '工具默认' }].concat(list.filter(item => item.id));
 
@@ -126,7 +139,7 @@
             });
           };
           const activeCheck = id => (!pending || pending.tool === conv.tool) && id === currentModel;
-          p.body.append(ui.section(TOOLS[conv.tool] || conv.tool, ui.group(
+          p.body.append(modelSection(ui.group(
             ...models.map(item => ui.row({
               icon: iconOf(conv.tool), tint: tint(conv.tool), label: item.label,
               value: going('model:' + item.id) || (item.isDefault ? '默认' : ''),
@@ -159,7 +172,7 @@
           });
         };
         const stagedHere = id => !!(pending && pending.tool === activeTool && (pending.model || '') === id);
-        p.body.append(ui.section((TOOLS[activeTool] || activeTool) + (left(activeTool) ? ' · ' + left(activeTool) : ''), ui.group(
+        p.body.append(modelSection(ui.group(
           ...models.map(item => ui.row({
             icon: iconOf(activeTool), tint: tint(activeTool), label: item.label,
             value: going('to:' + activeTool) || (item.isDefault ? '默认' : ''),

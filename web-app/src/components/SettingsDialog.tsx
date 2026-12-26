@@ -14,6 +14,7 @@ interface Props {
   syncHealth?: { lastSyncAt: number; reconnectCount: number; lastError: string };
   onSkin: (skin: string) => void;
   onToast?: (text: string, bad?: boolean) => void;
+  onRefresh: () => void;
   onClose: () => void;
 }
 
@@ -31,13 +32,35 @@ const SKINS: Array<{ id: string; label: string; side: string; main: string; ink:
 
 const ROUTE: Record<string, string> = { lan: '局域网', tailscale: 'Tailscale', tunnel: '公网隧道', own: '自有中转', public: '公共中转' };
 
-export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onClose }: Props) {
+function ToolModeSelect({ name, mode, onToast, onRefresh }: Pick<Props, 'onToast' | 'onRefresh'> & { name: string; mode: ToolMode }) {
+  const [choice, setChoice] = useState<ToolMode | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (!saving && choice === mode) setChoice(null);
+  }, [mode, choice, saving]);
+  return <select value={choice ?? mode} disabled={saving} aria-label={`${toolLabel(name)}使用方式`} onChange={async (event) => {
+    const next = event.currentTarget.value as ToolMode;
+    setChoice(next);
+    setSaving(true);
+    try {
+      await setToolMode(name, next);
+      onRefresh();
+    } catch {
+      setChoice(null);
+      onToast?.('设置未保存，请检查连接并更新电脑端和中转', true);
+    } finally {
+      setSaving(false);
+    }
+  }}>
+    {Object.entries(toolPolicy.modes).map(([key, text]) => <option value={key}>{text}</option>)}
+  </select>;
+}
+
+export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onRefresh, onClose }: Props) {
   const [routes, setRoutes] = useState<RouteEntry[]>(device?.routes || []);
   const [loadingRoutes, setLoadingRoutes] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [updating, setUpdating] = useState(false);
-  const [toolModes, setToolModes] = useState<Record<string, ToolMode>>({});
-  useEffect(() => setToolModes({}), [device?.tool_policy]);
   const [, setDiagTick] = useState(0);
   const desktop = typeof (window as any).chrome?.webview?.postMessage === 'function';
   const canRemoteUpdate = Boolean(device?.features?.includes('update'));
@@ -175,21 +198,9 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onCl
         {Object.keys(policy).length ? (
           <div class="settings-tool-policy">
             {Object.entries(policy).map(([name, value]) => {
-              const mode = toolModes[name] || value.mode;
               return <div class="kv" key={name}>
                 <span>{toolLabel(name)} · {toolPolicy.states[value.state]}</span>
-                <select value={mode} aria-label={`${toolLabel(name)}使用方式`} onChange={async (event) => {
-                  const next = event.currentTarget.value as ToolMode;
-                  setToolModes((old) => ({ ...old, [name]: next }));
-                  try {
-                    await setToolMode(name, next);
-                  } catch {
-                    setToolModes({});
-                    onToast?.('设置未保存，请检查连接并更新电脑端和中转', true);
-                  }
-                }}>
-                  {Object.entries(toolPolicy.modes).map(([key, text]) => <option value={key}>{text}</option>)}
-                </select>
+                <ToolModeSelect name={name} mode={value.mode} onRefresh={onRefresh} onToast={onToast} />
               </div>;
             })}
           </div>

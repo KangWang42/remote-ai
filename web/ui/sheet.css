@@ -41,6 +41,7 @@ dialog.rs.closing { display: block; z-index: 2147483000; pointer-events: none; }
 
 /* ---- what a page is made of */
 .rs-section { display: grid; gap: 8px; min-width: 0; }
+.rs-model-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rs-label { margin: 0 6px; color: var(--muted); font-size: .78rem; font-weight: 600; letter-spacing: .02em; }
 .rs-note { margin: 0 6px; color: var(--muted); font-size: .8rem; line-height: 1.5; }
 .rs-note.bad { color: var(--bad); }

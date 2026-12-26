@@ -85,9 +85,14 @@ class Policy:
         updated[tool] = mode
         folder = os.path.dirname(self.path)
         os.makedirs(folder, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", dir=folder, encoding="utf-8", delete=False) as stream:
-            json.dump(updated, stream)
-        os.replace(stream.name, self.path)
+        temporary = tempfile.NamedTemporaryFile(mode="w", dir=folder, encoding="utf-8", delete=False)
+        try:
+            with temporary:
+                json.dump(updated, temporary)
+            os.replace(temporary.name, self.path)
+        except BaseException:
+            os.unlink(temporary.name)
+            raise
         self.modes = updated
 
     def observe(self, tool, outcome, error):

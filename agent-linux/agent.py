@@ -5403,7 +5403,9 @@ class Agent:
     def crew_of(self, terminal):
         """The tools a conversation may give work to: its team's where it leads one, else those run as conversations."""
         crew = self.teams.crew_of(terminal)
-        return self.policy.chats(True) if crew is None else [one for one in crew if self.policy.allows(one)]
+        if crew is None:
+            return [tool for tool in CHAT_TOOLS if self.policy.allows(tool, True)]
+        return [tool for tool in crew if self.policy.allows(tool)]
 
     def begin_task(self, one):
         """Begins a task's conversation beside the one that gives it out, or goes on with it: in the giver's folder,

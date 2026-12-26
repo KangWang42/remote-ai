@@ -84,7 +84,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     };
   }, [open, question]);
 
-  if (!isChatTool(thread.tool, features)) return null;
+  if (!isChatTool(thread.tool)) return null;
   const canModel = ['chat', 'idle'].includes(thread.runtime);
   const modern = features.includes('chat-empty');
   const empty = thread.runtime === 'chat' && thread.terminal?.empty === true && !thread.team;
@@ -97,7 +97,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     ? (device?.tools || []).filter((tool) => toolPolicy.visible(device, tool) && (tool === thread.tool || isChatTool(tool, features)))
     : toolPolicy.visible(device, thread.tool) ? [thread.tool] : [];
   const activeTool = availableTools.includes(viewTool) ? viewTool : availableTools[0];
-  if (!activeTool) return null;
+  if (!activeTool || (!isChatTool(thread.tool, features) && activeTool === thread.tool)) return null;
   const readModels = (tool: string, refresh = false) => {
     const target = toolPolicy.selected(device, tool);
     if ((!target && !refresh) || !features.includes('teams-models')) return;
@@ -195,8 +195,10 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
           setOpen((v) => {
             const next = !v;
             if (next) {
-              setViewTool(pending?.tool || thread.tool);
-              readModels(pending?.tool || thread.tool);
+              const preferred = pending?.tool || thread.tool;
+              const selected = availableTools.includes(preferred) ? preferred : availableTools[0];
+              setViewTool(selected);
+              readModels(selected);
               setProblem('');
             }
             return next;

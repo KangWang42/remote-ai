@@ -52,6 +52,25 @@ class ToolPolicyTests(unittest.TestCase):
         self.policy.change('pi', 'off')
         self.assertNotIn('pi', bot.chat_tools_available())
 
+    def test_terminal_only_tools_cannot_receive_ordinary_delegations(self):
+        for name in ('opencode', 'pi'):
+            self.policy.change(name, 'auto')
+        self.assertEqual(self.bot.crew_of('ordinary'), ['claude', 'codex'])
+        self.policy.change('codex', 'off')
+        self.policy.observe('claude', 'failed', 'login required')
+        self.assertEqual(self.bot.crew_of('ordinary'), [])
+
+    def test_failed_policy_write_cleans_temporary_file(self):
+        self.policy.change('pi', 'auto')
+        files = set(os.listdir(self.folder))
+        for target in ('json.dump', 'os.replace'):
+            with self.subTest(target=target), patch(target, side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    self.policy.change('pi', 'off')
+                self.assertEqual(set(os.listdir(self.folder)), files)
+                self.assertEqual(self.policy.mode('pi'), 'auto')
+                self.assertEqual(tool_policy.Policy(self.folder, self.policy.find).mode('pi'), 'auto')
+
     def test_chat_observes_login_and_success(self):
         with patch.object(agent.ClaudeChat, 'start'):
             chat = self.bot.open_peer_chat('claude', sys.executable, self.folder)

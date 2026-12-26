@@ -270,12 +270,22 @@ public static class PeersCheck {
         //     phone runs, not to one that is a task itself; a call over the pipe reaches Delegations and is said in words.
         string pipe3 = Peers.PipeName(root + "-tasks");
         var begun = new List<Delegations.Opening>();
-        var delegations = new Delegations(new Delegations.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
+        Crew.Seat[] named = null;
+        int manualReads = 0;
+        var taskPolicy = new ToolPolicy(root, t => t == "opencode" ? selfExe : launchers.ContainsKey(t) ? launchers[t] : null);
+        var taskModels = new Models(taskPolicy, (tool, path, ms) => {
+            if (tool != "opencode") return models.Cached(tool);
+            Interlocked.Increment(ref manualReads);
+            return new[] { new Models.Choice { Id = "manual-model", Label = "Manual" } };
+        });
+        taskModels.RecordLive("codex", models.Cached("codex"));
+        var delegations = new Delegations(new Delegations.Hands(taskPolicy) {
+            CrewOf = parent => named,
             Models = models,
             Begin = one => { begun.Add(one); return new Delegations.Began { Terminal = "child-" + begun.Count }; },
             StateOf = t => t == "term-9" ? "busy" : t.StartsWith("child-") ? "busy" : "",
             Say = (t, w) => { }, Stop = t => { }, Close = t => { }, Answer = (t, a, d) => false, Card = (t, c) => { } });
-        using (var taskPeers = new Peers(pipe3, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => launchers.ContainsKey(t) ? launchers[t] : null), quotas, mcpDir, selfExe, 20, null, delegations, models)) {
+        using (var taskPeers = new Peers(pipe3, taskPolicy, quotas, mcpDir, selfExe, 20, null, delegations, taskModels)) {
             var giver = taskPeers.Offer("claude", workDir, "term-9", "demo-proj");
             var child = taskPeers.Offer("codex", workDir, "child-x", "demo-proj", true);
             Func<Chat.McpServer, Process> bridgeOf = s => Process.Start(new ProcessStartInfo(s.Command, String.Join(" ", s.Args.Select(a => "\"" + a + "\""))) {
@@ -309,6 +319,18 @@ public static class PeersCheck {
                     Require(isErr && refused.Contains("不能派出子任务") && begun.Count == 1, "a task cannot give work out: " + refused);
                     string selected = Call(b1, "delegate_task", new { tool = "codex", task = "审查", model = "astra", effort = "high" });
                     Require(selected.Contains("gpt-6.2-astra") && selected.Contains("high") && begun.Last().Model == "gpt-6.2-astra" && begun.Last().Effort == "high", "delegate selection over pipe");
+                    Func<string[]> modelTools = () => {
+                        var defs = (IEnumerable)At(At(Rpc(b1, new { jsonrpc = "2.0", id = 51, method = "tools/list" }), "result"), "tools");
+                        var def = defs.Cast<object>().Single(t => Text(t, "name") == Peers.ModelsToolName);
+                        return ((IEnumerable)At(At(At(At(def, "inputSchema"), "properties"), "tool"), "enum")).Cast<string>().ToArray();
+                    };
+                    Require(!modelTools().Contains("opencode") && !Call(b1, "list_models", new {}).Contains("opencode"), "no manual tool by default");
+                    CallText(Rpc(b1, new { jsonrpc = "2.0", id = 52, method = "tools/call", @params = new { name = "list_models", arguments = new { tool = "opencode" } } }), out isErr);
+                    Require(isErr && manualReads == 0, "no manual probe without a named member");
+                    named = new[] { new Crew.Seat { Tool = "opencode" } };
+                    Require(modelTools().SequenceEqual(new[] { "opencode" }), "leader model enum must follow the named roster");
+                    Require(Call(b1, "list_models", new { tool = "opencode" }).Contains("manual-model") && manualReads == 1, "read the named manual member's models");
+                    Require(!Call(b1, "list_models", new {}).Contains("codex"), "do not list nonmembers");
                 } finally {
                     foreach (var b in new[] { b1, b2 }) { try { b.StandardInput.Close(); } catch { } if (!b.WaitForExit(3000)) try { b.Kill(); } catch { } }
                     giver.Dispose(); child.Dispose();

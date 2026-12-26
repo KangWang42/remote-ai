@@ -1500,7 +1500,7 @@ export function App() {
           }}
         />
       )}
-      {settings && <SettingsDialog device={device} skin={skin} syncHealth={syncHealth} onSkin={setSkin} onToast={say} onClose={() => setSettings(false)} />}
+      {settings && <SettingsDialog onRefresh={refresh} device={device} skin={skin} syncHealth={syncHealth} onSkin={setSkin} onToast={say} onClose={() => setSettings(false)} />}
       {palette && (
         <CommandPalette
           model={model}

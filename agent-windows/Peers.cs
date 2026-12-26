@@ -174,8 +174,10 @@ public sealed class Peers : IDisposable {
     string[] AvailablePeers(string callerTool) {
         return AvailableTools().Where(t => t != callerTool).ToArray();
     }
-    bool CanDelegate(Seat seat) {
-        return delegations != null && !seat.Child && !String.IsNullOrEmpty(seat.TerminalId) && delegations.Candidates(seat.TerminalId).Length > 0;
+    string[] DelegationTools(Seat seat, out bool automatic) {
+        automatic = true;
+        if (delegations == null || seat.Child || String.IsNullOrEmpty(seat.TerminalId)) return new string[0];
+        return delegations.Candidates(seat.TerminalId, out automatic);
     }
     bool CanPromoteSeat(Seat seat) {
         return !seat.Child && collab != null && collab.Promote != null && !String.IsNullOrEmpty(seat.TerminalId) && !String.IsNullOrEmpty(seat.ProjectDir)
@@ -255,12 +257,13 @@ public sealed class Peers : IDisposable {
                 { "inputSchema", schema },
                 { "annotations", annotations } });
         }
-        bool canDelegate = CanDelegate(seat);
-        if (canDelegate) defs.AddRange(TaskToolDefinitions(delegations.Candidates(seat.TerminalId)));
-        if (canDelegate || peers.Length > 0) defs.Add(new {
+        bool automatic;
+        var candidates = DelegationTools(seat, out automatic);
+        if (candidates.Length > 0) defs.AddRange(TaskToolDefinitions(candidates));
+        if (candidates.Length > 0 || peers.Length > 0) defs.Add(new {
             name = ModelsToolName, description = "查看可用模型、工具默认模型及各模型支持的思考深度。",
             inputSchema = new { type = "object", additionalProperties = false, properties = new {
-                tool = new { type = "string", @enum = canDelegate ? AvailableTools() : peers },
+                tool = new { type = "string", @enum = candidates.Length > 0 ? candidates : peers },
                 offset = new { type = "integer", minimum = 0, description = "结果分页时传入返回的 next_offset。" }
             } },
             annotations = new { title = "查看可用模型", readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = false }
@@ -358,8 +361,13 @@ public sealed class Peers : IDisposable {
 
     Dictionary<string, object> ListModels(Seat seat, object args) {
         string tool = Text(args, "tool").Trim().ToLowerInvariant();
-        var allowed = CanDelegate(seat) ? AvailableTools() : AvailablePeers(seat.CallerTool);
-        if (tool.Length > 0 && !policy.Allows(tool, true)) return Fail(policy.Refusal(tool, true));
+        bool automatic;
+        var allowed = DelegationTools(seat, out automatic);
+        if (allowed.Length == 0) {
+            allowed = AvailablePeers(seat.CallerTool);
+            automatic = true;
+        }
+        if (tool.Length > 0 && !policy.Allows(tool, automatic)) return Fail(policy.Refusal(tool, automatic));
         if (allowed.Length == 0 || (tool.Length > 0 && !allowed.Contains(tool))) return Fail("当前对话无法选择该工具");
         int offset = 0;
         if (At(args, "offset") != null && (!Int32.TryParse(Convert.ToString(At(args, "offset")), out offset) || offset < 0))
@@ -369,7 +377,7 @@ public sealed class Peers : IDisposable {
         int index = 0, bytes = 0, emitted = 0;
         int limit = String.Equals(seat.CallerTool, "agy", StringComparison.OrdinalIgnoreCase) ? AgyMaxAnswerBytes : Int32.MaxValue;
         foreach (string name in tools) {
-            models.Listed(6000, name, automatic: true);
+            models.Listed(6000, name, automatic: automatic);
             page[name] = new List<object>();
             foreach (var c in models.Cached(name)) {
                 if (index++ < offset) continue;
