@@ -202,7 +202,7 @@ public sealed class Worktrees {
     /// Low-overhead automatic turn checkpoint using the persistent scratch index:
     /// skips creating a ref when the working tree matches HEAD or the previous auto-checkpoint,
     /// and prunes older auto-* refs beyond MaxAutoCheckpoints so ref storage stays bounded.
-    public Dictionary<string, object> CaptureAutoCheckpoint(string folder, string label = "") {
+    public Dictionary<string, object> CaptureAutoCheckpoint(string folder, string label = "", bool force = false) {
         if (String.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) return null;
         string normalized = Path.GetFullPath(folder).TrimEnd('\\');
         lock (autoCpGate) {
@@ -227,7 +227,7 @@ public sealed class Worktrees {
             string treeOid = tree.Out.Trim();
 
             string prevTree;
-            if (treeOid == headTreeOid || (lastAutoTree.TryGetValue(normalized, out prevTree) && prevTree == treeOid)) {
+            if (treeOid == headTreeOid || (!force && lastAutoTree.TryGetValue(normalized, out prevTree) && prevTree == treeOid)) {
                 return null;
             }
             string cpId = "auto-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-") + Guid.NewGuid().ToString("N").Substring(0, 6);
@@ -372,6 +372,14 @@ public sealed class Worktrees {
     }
 
     /// Shared helper: git status + stat summary + diff in a working directory (empty string if not a repo or clean).
+    internal string RecoverySnapshot(string folder) {
+        var files = RunGit(folder, "-c core.quotePath=false status --porcelain --untracked-files=all", 1500, readOnly: true);
+        if (files.Code != 0) return "检查点未创建，当前目录没有可用的 Git 仓库。";
+        if (String.IsNullOrWhiteSpace(files.Out)) return "检查点未创建，没有未提交的文件。";
+        var paths = String.Join("\n", files.Out.Split('\n').Take(100).Select(p => LimitRecovery.Clean(p, 180)));
+        var cp = CaptureAutoCheckpoint(folder, "额度用尽", force: true);
+        return (cp == null ? "检查点未创建，请核对工作区。" : "检查点 " + cp["ref"]) + "\n改动文件：\n" + paths;
+    }
     public static string ChangesIn(string folder) {
         if (String.IsNullOrEmpty(folder) || !Directory.Exists(folder)) return "";
         var files = RunGit(folder, "status --porcelain --untracked-files=all", 15000, readOnly: true);

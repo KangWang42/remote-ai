@@ -145,7 +145,7 @@
               value: going('model:' + item.id) || (item.isDefault ? '默认' : ''),
               checked: activeCheck(item.id), disabled: !!state.going, act: () => pick(item.id)
             })),
-            ui.row({ icon: 'sliders', tint: 'muted', label: '思考深度与权限', go: () => {
+            conv.limit ? null : ui.row({ icon: 'sliders', tint: 'muted', label: '思考深度与权限', go: () => {
               if (whyModel) return work.toast(whyModel);
               p.sheet.push(window.RemoteRestart.paramsPage(work, conv, reopen));
             } })), whyModel && !state.going ? whyModel : ''));
@@ -163,7 +163,7 @@
         }
 
         const whySwitch = whyBusy || (!conv.terminal && !work.has('handover') ? '电脑端版本较旧，请更新后再切换 AI' : '');
-        const note = whySwitch || (conv.empty ? '切换后会保留草稿和附件' : '下一条消息将由 ' + (TOOLS[activeTool] || activeTool) + ' 在当前对话里继续');
+        const note = whySwitch || (conv.limit ? '' : conv.empty ? '切换后会保留草稿和附件' : '下一条消息将由 ' + (TOOLS[activeTool] || activeTool) + ' 在当前对话里继续');
         const pickOther = model => {
           if (whySwitch) return work.toast(whySwitch);
           go('to:' + activeTool, async () => {

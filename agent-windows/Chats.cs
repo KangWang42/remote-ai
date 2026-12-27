@@ -94,8 +94,8 @@ public abstract class Chat : IRunning {
         if (opened.TrySetResult(ok) && ok && IsEmpty)
             Event(new Dictionary<string, object> { { "t", "ready" } });
     }
-    internal bool ReadyForReplacement() {
-        return opened.Task.Wait(15000) && opened.Task.Result && !Closed && Status == "idle";
+    internal bool ReadyForReplacement(CancellationToken cancel) {
+        return opened.Task.Wait(15000, cancel) && opened.Task.Result && !Closed && Status == "idle";
     }
     readonly List<Dictionary<string, object>> recent = new List<Dictionary<string, object>>();
     void Remember(string role, string text) {
@@ -116,6 +116,27 @@ public abstract class Chat : IRunning {
     public string Said { get; private set; }
     // Some tools have no readable transcript. Keep the last accepted request for an in-place collaboration.
     internal string LastRequest { get; private set; }
+    internal string FirstRequest = "", LastOutput = "";
+    internal int RequestNumber;
+    internal volatile bool HandoverEnded, LimitFailure;
+    // Only provisional drivers wait. Protocol traffic renews the silence deadline but cannot commit.
+    readonly TaskCompletionSource<bool> firstOutput = new TaskCompletionSource<bool>();
+    protected volatile int lastEvent;
+    string thoughtId, thoughtPrefix = "";
+    internal bool WaitForHandover(int silenceMs, CancellationToken cancel) {
+        lastEvent = Environment.TickCount;
+        while (!firstOutput.Task.IsCompleted) {
+            int remaining = silenceMs - unchecked(Environment.TickCount - lastEvent);
+            if (remaining <= 0) throw new TimeoutException();
+            firstOutput.Task.Wait(remaining, cancel);
+        }
+        return firstOutput.Task.Result;
+    }
+    protected void Progress(string text, bool complete = false) {
+        if (firstOutput.Task.IsCompleted || String.IsNullOrWhiteSpace(text)) return;
+        if (complete ? !LimitRecovery.Exhausted("done", text) : LimitRecovery.BodyStarted(text))
+            firstOutput.TrySetResult(true);
+    }
     /// What went wrong in the last failed turn, or "" when it did not fail.
     public string LastError { get; private set; }
     /// What it asks now, for the lists: its words, or "" when it asks nothing.
@@ -251,6 +272,9 @@ public abstract class Chat : IRunning {
             string files = attachments == null ? "" : String.Join("\n", attachments.Select(a => a.RelativePath));
             string request = (files + "\n" + text).Trim();
             LastRequest = ProcessText.FoldHeadTail(request, 1400);
+            RequestNumber++;
+            LimitFailure = false;
+            if (FirstRequest.Length == 0) FirstRequest = Handovers.StripAsk(request);
             Remember("user", Handovers.StripAsk(request));
         }
     }
@@ -385,7 +409,7 @@ public abstract class Chat : IRunning {
         catch (InvalidOperationException) { try { lock (gate) OnMalformedLine(line); } catch { } return; }
         if (message == null) return;
         // a message of a shape not known here is passed over, not the end of the conversation
-        try { lock (gate) Received(message); }
+        try { lock (gate) { lastEvent = Environment.TickCount; Received(message); } }
         catch (InvalidCastException) { } catch (KeyNotFoundException) { } catch (NullReferenceException) { } catch (FormatException) { } catch (OverflowException) { }
     }
     /// One message of the tool, under the gate.
@@ -418,6 +442,8 @@ public abstract class Chat : IRunning {
             }
             if (midTurn) {
                 notify = Turned;
+                var observed = TurnObserved;
+                if (observed != null) notify += (how, said) => observed(how, said, RequestNumber, false);
                 crashNote = !String.IsNullOrEmpty(LastError) ? LastError : !String.IsNullOrEmpty(lastErrors) ? lastErrors : "工具进程意外退出";
                 string partial = words.ToString().Trim();
                 if (partial.Length > 0 && partial.IndexOf(crashNote, StringComparison.OrdinalIgnoreCase) < 0) crashNote = partial + "\n" + crashNote;
@@ -438,6 +464,7 @@ public abstract class Chat : IRunning {
         lock (gate) {
             if (disposed) return;
             disposed = true;
+            firstOutput.TrySetResult(false);
             closingProcess = process != null && !process.HasExited;
             Flush();
         }
@@ -460,7 +487,7 @@ public abstract class Chat : IRunning {
         string nextMode = now == "busy" ? (workingMode ?? "") : "";
         if (Status == now && WorkingMode == nextMode) return;
         Status = now;
-        if (now == "ended") Opened(false);
+        if (now == "ended") { Opened(false); firstOutput.TrySetResult(false); }
         WorkingMode = nextMode;
         var ev = new Dictionary<string, object> { { "t", "state" }, { "state", now }, { "at", Now() }, { "empty", IsEmpty && now == "idle" } };
         if (nextMode.Length > 0) ev["working_mode"] = nextMode;
@@ -484,6 +511,13 @@ public abstract class Chat : IRunning {
         return extra;
     }
     protected void Item(string id, string kind, string text, Dictionary<string, object> more = null) {
+        if (kind == "text") Progress(text);
+        if (kind == "step") firstOutput.TrySetResult(true);
+        if (kind == "thought" && !firstOutput.Task.IsCompleted) {
+            thoughtId = id;
+            thoughtPrefix = text ?? "";
+            Progress(thoughtPrefix);
+        }
         if (kind == "text") { wordsId = id; words.Clear().Append(text ?? ""); }
         else if (kind == "user") { wordsId = ""; words.Clear(); }
         var item = new Dictionary<string, object> { { "t", "item" }, { "id", id }, { "kind", kind }, { "text", text ?? "" }, { "at", Now() } };
@@ -495,12 +529,19 @@ public abstract class Chat : IRunning {
     protected void Append(string kind, string id, string text) {
         if (String.IsNullOrEmpty(text)) return;
         if (kind == "out") {
+            LastOutput = ProcessText.FoldHeadTail(text, 800);
             int had; printed.TryGetValue(id, out had);
             if (had >= OutputMost) return;
             if (had + text.Length > OutputMost) text = ProcessText.SliceSafeChars(text, OutputMost - had) + "\n…";
             printed[id] = had + text.Length;
         }
-        if (kind == "more" && id == wordsId) words.Append(text);
+        if (kind == "more" && id == wordsId) {
+            words.Append(text);
+            if (!firstOutput.Task.IsCompleted) Progress(words.ToString());
+        } else if (kind == "more" && id == thoughtId && !firstOutput.Task.IsCompleted) {
+            thoughtPrefix += text;
+            Progress(thoughtPrefix);
+        }
         if (gathered.Length > 0 && (gatherKind != kind || gatherId != id)) Flush();
         gatherKind = kind; gatherId = id; gathered.Append(text);
         if (gathered.Length > 8000) Flush();
@@ -508,12 +549,14 @@ public abstract class Chat : IRunning {
     }
     protected bool Printed(string id) { return printed.ContainsKey(id); }
     protected void Done(string id, bool ok, string result) {
+        if (!String.IsNullOrWhiteSpace(result)) LastOutput = ProcessText.FoldHeadTail(result, 800);
         var done = new Dictionary<string, object> { { "t", "done" }, { "id", id }, { "ok", ok } };
         if (!Printed(id) && !String.IsNullOrEmpty(result)) done["result"] = Shown(result);
         Event(done);
     }
     /// The whole of a text once it is written, where the tool says it: it replaces what came in pieces.
     protected void Settled(string id, string text) {
+        Progress(text, true);
         if (id == wordsId || !String.IsNullOrEmpty(text)) { wordsId = id; words.Clear().Append(text ?? ""); }
         Event(new Dictionary<string, object> { { "t", "set" }, { "id", id }, { "text", text } }); Spoken(text);
     }
@@ -526,6 +569,7 @@ public abstract class Chat : IRunning {
     /// itself when they end, and what it says at the end of that is the turn's outcome ("I am running the tests,
     /// I will report" is not).
     public event Action<string, string> Turned;
+    internal event Action<string, string, int, bool> TurnObserved;
     /// A permission request arrived (id, kind, title, text); told on a thread of its own outside the lock so an
     /// automated listener (such as a read-only peer consultant) can call Answer immediately.
     public event Action<string, string, string, string> AskedFor;
@@ -549,18 +593,30 @@ public abstract class Chat : IRunning {
         stopping = false;
     }
     protected void TurnEnded(string how, string error) {
+        if (how == "done") Progress(words.ToString(), true);
         Remember("assistant", words.ToString());
+        bool exhausted = LimitFailure = LimitRecovery.Exhausted(how, how == "failed" ? error : words.ToString());
+        if (exhausted && how == "done") { how = "failed"; error = "额度已用完"; }
         TurnEndedQuiet(how, error);
+        HandoverEnded = true;
+        firstOutput.TrySetResult(false);
         var server = mcp;
         if (how == "stopped" && server != null) server.Stopped();
         var turned = Turned;
-        if (turned != null) {
+        var observed = TurnObserved;
+        int number = RequestNumber;
+        if (turned != null || observed != null) {
             string said = words.ToString();
             if (how == "failed" && !String.IsNullOrEmpty(error)) {
                 if (String.IsNullOrWhiteSpace(said)) said = error;
                 else if (said.IndexOf(error, StringComparison.OrdinalIgnoreCase) < 0) said = said + "\n" + error;
             }
-            ThreadPool.QueueUserWorkItem(_ => { try { turned(how, said); } catch (Exception) { } });
+            ThreadPool.QueueUserWorkItem(_ => {
+                try {
+                    if (turned != null) turned(how, said);
+                    if (observed != null) observed(how, said, number, exhausted);
+                } catch (Exception) { }
+            });
         }
     }
     protected string Ask(object request, string kind, string title, string text, bool always, IList<string> choices = null, Action<string> onReply = null) {
@@ -587,6 +643,7 @@ public abstract class Chat : IRunning {
         if (!String.IsNullOrEmpty(detail.Preview)) ev["preview"] = detail.Preview;
         Event(ev);
         State("confirm");
+        firstOutput.TrySetResult(true);
         var askedFor = AskedFor;
         if (askedFor != null) { string aid = asked.Id, ak = kind ?? "", at = title ?? "", ax = body ?? ""; ThreadPool.QueueUserWorkItem(_ => { try { askedFor(aid, ak, at, ax); } catch (Exception) { } }); }
         return asked.Id;
@@ -815,6 +872,8 @@ public sealed class ClaudeChat : Chat {
                     else if (toolName == "Edit" || toolName == "Write" || toolName == "MultiEdit") more["detail"] = Text(input, "file_path");
                 }
                 Item(item, "step", title, more);
+            } else if (kind == "thinking") {
+                Progress(Text(part, "thinking"), true);
             } else if (kind == "text" && !streamed.Contains(id) && Text(part, "text").Trim().Length > 0) {
                 Item(id + ":t" + Guid.NewGuid().ToString("N").Substring(0, 6), "text", Text(part, "text"));
             }
@@ -933,6 +992,7 @@ public abstract class JsonRpcChat : Chat {
         sharedListener = msg => {
             lock (gate) {
                 if (Closed) return;
+                lastEvent = Environment.TickCount;
                 Received(msg);
             }
         };

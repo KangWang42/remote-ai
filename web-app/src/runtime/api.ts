@@ -216,6 +216,13 @@ export async function fetchRoutesInfo(): Promise<{ environment_id: string; route
   });
 }
 
+export async function setLimitAuto(value: boolean) {
+  const result = await requestJson<{ limit_auto?: boolean }>('/api/computer', {
+    method: 'POST', body: JSON.stringify({ id: opId(), action: 'settings_change', name: 'limit_auto', value }),
+  });
+  if (result.limit_auto !== value) throw new Error('设置未保存，请更新电脑端和中转');
+}
+
 export async function setToolMode(tool: string, value: ToolMode) {
   const result = await requestJson<{ tool_policy?: ToolPolicy }>('/api/computer', {
     method: 'POST',

@@ -16,7 +16,9 @@ What a tool said is written to `quotas/<tool>.json` (0600) in the data folder; a
 it from there. A window whose time is over is left out — it has started anew, and how much of
 it is used is not known.
 """
+import datetime
 import json
+import re
 import math
 import os
 import secrets
@@ -48,6 +50,30 @@ def _seconds(value):
 
 def _clamp(used):
     return round(max(0.0, min(100.0, used)), 1)
+
+
+def from_claude_usage(reply, now):
+    """Read only the local /usage response, in the machine's local time (Quotas.FromClaudeUsage)."""
+    if _at(reply, "local_command") != "usage" or reply.get("is_error"):
+        return []
+    pattern = (r"^(Current session|Current week(?: \(all models\))?):\s*([0-9.]+)% used\s*·\s*resets\s+"
+               r"([A-Za-z]{3}) (\d+), (\d+)(?::(\d+))?([aApP][mM])")
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    today = datetime.datetime.fromtimestamp(now)
+    windows = []
+    for window, used, month, day, hour, minute, period in re.findall(pattern, str(reply.get("result")), re.M):
+        try:
+            month = months.index(month) + 1
+            year = today.year + int(month + 6 < today.month)
+            hour = int(hour) % 12 + (12 if period.lower() == "pm" else 0)
+            reset = datetime.datetime(year, month, int(day), hour, int(minute or 0)).timestamp()
+            used = float(used)
+        except (ValueError, OverflowError):
+            continue
+        session = window == "Current session"
+        if 0 <= used <= 100 and now < reset <= now + (1 if session else 8) * 86400:
+            windows.append(dict(name="five_hour" if session else "seven_day", used=used, resets=int(reset)))
+    return windows
 
 
 def from_claude_event(info):
@@ -176,6 +202,7 @@ class Quotas:
     def __init__(self, data_folder):
         self.folder = os.path.join(data_folder, "quotas")
         self.lock = threading.Lock()
+        self.claude_probe = threading.Lock()
 
     def _file_of(self, tool):
         return os.path.join(self.folder, tool + ".json")
@@ -236,6 +263,23 @@ class Quotas:
             return []
         return [{"name": one["name"], "used": float(one.get("used", 0)),
                  "resets": int(one.get("resets", 0))} for one in windows if not one.get("group")]
+
+    def ask_claude(self, launcher):
+        if not self.claude_probe.acquire(blocking=False):
+            return
+        try:
+            os.makedirs(self.folder, mode=0o700, exist_ok=True)
+            env = {k: v for k, v in os.environ.items() if k not in
+                   ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")}
+            result = subprocess.run([launcher, "--print", "--output-format", "json", "--no-session-persistence",
+                                     "--setting-sources", "user", "--strict-mcp-config", "/usage"],
+                                    cwd=self.folder, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, env=env)
+            if result.returncode == 0:
+                self.note("claude", from_claude_usage(json.loads(result.stdout), time.time()))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            self.claude_probe.release()
 
     def ask_agy(self, launcher):
         """Runs the Antigravity CLI's usage command and keeps what it answers (at most once in

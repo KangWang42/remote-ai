@@ -37,6 +37,8 @@ interface Props {
   blocked: boolean;
   /** Staged in-place AI switch for the next message, or null. */
   pending: PendingSwitch | null;
+  limitPanel?: number;
+  onLimitSwitch?: (tool: string, model: string, effort: string) => Promise<void>;
   onStageSwitch: (next: PendingSwitch | null) => void;
   onChanged: (replacement?: string) => void;
   /** Opens the collaboration member hand-off dialog when switching AI inside a team task. */
@@ -45,7 +47,7 @@ interface Props {
 
 /** The button at the end of the composer: a row of available AIs across the top of the popover,
  *  and only the selected AI's models listed below. */
-export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, onChanged, onHandOff }: Props) {
+export function ToolSwitch({ thread, device, blocked, pending, limitPanel, onLimitSwitch, onStageSwitch, onChanged, onHandOff }: Props) {
   const [open, setOpen] = useState(false);
   const [allModels, setAllModels] = useState<Record<string, ToolModelOption[]> | null>(() => lastCatalog);
   const [viewTool, setViewTool] = useState(pending?.tool || thread.tool);
@@ -61,6 +63,13 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
   const features = device?.features || [];
   const current = thread.terminal?.model || '';
 
+  useEffect(() => {
+    if (limitPanel && onLimitSwitch) {
+      setProblem('');
+      setViewTool(thread.tool);
+      setOpen(true);
+    }
+  }, [limitPanel]);
   const wanted = open || ((!!current || !!pending?.model) && features.includes('teams-models'));
   useEffect(() => {
     if (!wanted || !features.includes('teams-models')) return;
@@ -141,10 +150,12 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
       return setOpen(false);
     }
     if (modelReason) return setProblem(modelReason);
+    if (onLimitSwitch && (!id || id === current)) return setProblem('请选择其他 AI 或模型');
     const effort = thread.terminal?.effort || '';
     run(`m:${id}`, async () => {
       if (pending) onStageSwitch(null);
       const target = level ?? (list?.find((m) => m.id === id)?.efforts?.includes(effort) ? effort : '');
+      if (onLimitSwitch) return onLimitSwitch(thread.tool, id, target);
       const replacement = await act.replaceDraft(thread, thread.tool, id, target, modern, confirm) || await act.changeModel(thread, id, target);
       onChanged(replacement);
     });
@@ -158,6 +169,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
     }
     if (blocked) return setProblem('这一轮结束、待发送消息处理完后再换 AI');
     run(`m:${id}`, async () => {
+      if (onLimitSwitch) return onLimitSwitch(activeTool, id, effort);
       const replacement = await act.replaceDraft(thread, activeTool, id, effort, modern, confirm);
       if (replacement) return onChanged(replacement);
       if (!features.includes('handover') || !thread.session) throw new Error('请更新电脑端和中转后再交接对话');
@@ -292,7 +304,7 @@ export function ToolSwitch({ thread, device, blocked, pending, onStageSwitch, on
               </select>
             </label>
           )}
-          {!isCurrentTool && !thread.team && list !== null && (
+          {!onLimitSwitch && !isCurrentTool && !thread.team && list !== null && (
             <div class="tsp-note">
               {empty
                 ? '切换后会保留草稿和附件'

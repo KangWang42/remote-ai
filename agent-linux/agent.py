@@ -62,6 +62,7 @@ import peers as peers_mod
 import quotas as quotas_store
 import teams
 import tool_policy
+import limit_recovery as limits
 import worktrees
 
 VERSION = "0.8.0"
@@ -3342,13 +3343,24 @@ class Chat(Live):
         self.model, self.effort, self.mode = model, effort, mode
         self.empty, self.recent, self.opened = not resume, [], threading.Event()
         self.replaces = self.replacement_op = ""
+        self.first_request = self.limit_from = self.last_output = ""
+        self.auto_hop = self.progress = self.limit_failure = False
+        self.handover_ready = threading.Event()
+        self.last_event = time.monotonic()
+        self.thought_id, self.thought_prefix = None, ""
+        self.transfer = None
+        self.request_number = self.ended_number = 0
         self.start(launcher, session, resume, mode)
 
     def say(self, text, op_id="", attachments=None):
         with self.gate:
             self.send_turn(text, op_id, attachments)
             self.empty = False
-            self.remember("user", strip_handover_ask(attachment_text(text, attachments or [])))
+            self.request_number += 1
+            self.limit_failure = False
+            request = strip_handover_ask(attachment_text(text, attachments or []))
+            self.first_request = self.first_request or request
+            self.remember("user", request)
 
     def remember(self, role, text):
         if text:
@@ -3391,6 +3403,7 @@ class Chat(Live):
                 if isinstance(message, dict):
                     with self.gate:
                         try:
+                            self.last_event = time.monotonic()
                             self.received(message)
                         except (KeyError, TypeError, ValueError, AttributeError, IndexError):
                             pass            # a message of a shape not known here is passed over
@@ -3460,6 +3473,7 @@ class Chat(Live):
         if not text:
             return
         if kind == "out":
+            self.last_output = text[-800:]
             had = self.printed.get(item, 0)
             if had >= CHAT_OUTPUT_MOST:
                 return
@@ -3468,6 +3482,10 @@ class Chat(Live):
             self.printed[item] = had + len(text)
         if kind == "more" and item == self.turn_words_id:
             self.turn_words = (self.turn_words + text)[-120000:]
+            self.record_progress(self.turn_words)
+        elif kind == "more" and item == self.thought_id and not self.progress:
+            self.thought_prefix += text
+            self.record_progress(self.thought_prefix)
         if self.gather[2] and (self.gather[0], self.gather[1]) != (kind, item):
             self.flush()
         self.gather = [kind, item, self.gather[2] + text]
@@ -3490,6 +3508,7 @@ class Chat(Live):
         self.event(t="state", state=now, empty=self.empty and now == "idle", at=int(time.time() * 1000), **more)
         if now == "ended":
             self.opened.set()
+            self.handover_ready.set()
 
     def ready(self):
         if self.empty:
@@ -3506,7 +3525,33 @@ class Chat(Live):
                 except Exception:
                     pass
 
+    def connected(self):
+        self.progress = True
+        self.handover_ready.set()
+
+    def record_progress(self, text, complete=False):
+        if self.progress or not text or not text.strip():
+            return
+        if limits.body_started(text) or complete and not limits.exhausted("done", text):
+            self.connected()
+
+    def await_handover(self, silence, cancel):
+        self.last_event = time.monotonic()
+        while not self.handover_ready.is_set() and not cancel.is_set():
+            remaining = self.last_event + silence - time.monotonic()
+            if remaining <= 0:
+                raise OpError("长时间没有输出，请重试")
+            self.handover_ready.wait(min(.1, remaining))
+        if not self.progress:
+            raise OpError("接手的 AI 额度也已用完" if self.limit_failure else "接手前对话已停止")
+
     def item(self, item, kind, text, **more):
+        if kind == "thought" and not self.progress:
+            self.thought_id, self.thought_prefix = item, text or ""
+        if kind in ("text", "thought"):
+            self.record_progress(text)
+        if kind == "step":
+            self.connected()
         if kind == "text":
             self.turn_words_id = item
             self.turn_words = (text or "")[-120000:]
@@ -3518,6 +3563,8 @@ class Chat(Live):
             self.spoken(text)
 
     def done(self, item, ok, result):
+        if result:
+            self.last_output = str(result)[-800:]
         more = {"result": chat_shown(result)} if result and item not in self.printed else {}
         self.event(t="done", id=item, ok=ok, **more)
 
@@ -3531,6 +3578,13 @@ class Chat(Live):
     def turn_ended(self, how, error="", exit_code=None):
         """The turn is over, as `how`: what the phone keeps as its outcome, an error stripped of
         escapes and credentials, and of a failed turn why it failed (failure_kind, when known)."""
+        if how == "done":
+            self.record_progress(self.turn_words, complete=True)
+        self.ended_number = self.request_number
+        self.limit_failure = limits.exhausted(how, error or self.turn_words)
+        if self.limit_failure and how == 'done':
+            how, error = 'failed', '额度已用完'
+        self.handover_ready.set()
         self.outcome = how
         self.policy.observe(self.tool, how, error)
         kind, shown = "", error
@@ -3583,6 +3637,7 @@ class Chat(Live):
             more["preview"] = detail["preview"]
         self.event(t="ask", id=ask, kind=kind, title=title, text=detail["full"][:4000], options=options, **more)
         self.state("confirm")
+        self.connected()
         heard = self.on_ask
         if heard:
             threading.Thread(target=heard, args=(ask, kind, title, detail["full"], list(choices or [])), daemon=True).start()
@@ -3784,6 +3839,8 @@ class ClaudeChat(Chat):
                     elif isinstance(given, dict) and name in ("Edit", "Write", "MultiEdit"):
                         more["detail"] = str(given.get("file_path") or "")
                 self.item(item, "step", title, **more)
+            elif part.get("type") == "thinking":
+                self.record_progress(part.get("thinking"), complete=True)
             elif part.get("type") == "text" and message.get("id") not in self.streamed and (part.get("text") or "").strip():
                 self.item("%s:t%s" % (message.get("id"), secrets.token_hex(3)), "text", part["text"])
 
@@ -3864,6 +3921,7 @@ class CodexChat(Chat):
     def start(self, launcher, session, resume, mode):
         if resume and not session_id_ok("codex", session):
             raise OpError("对话编号无效")
+        self.quota_request = None
         self.next, self.waiting, self.turn, self.early, self.thoughts = 0, {}, "", [], set()
         argv = [launcher, "app-server"]
         if self.mcp and self.mcp.command:
@@ -3924,9 +3982,17 @@ class CodexChat(Chat):
             self.begin_turn(text, op_id, attachments)
 
     def ask_rate_limits(self):
-        self.call("account/rateLimits/read", {}, lambda answer: self.note_quota(
-            "codex", quotas_store.from_codex((answer.get("result") or {}).get("rateLimits") or
-                                             (answer.get("result") or {}))))
+        def received(answer):
+            self.quota_request = None
+            result = answer.get("result") or {}
+            self.note_quota("codex", quotas_store.from_codex(result.get("rateLimits") or result))
+            self.wake()
+
+        with self.gate:
+            if self.quota_request is not None and time.monotonic() - self.quota_request < 20:
+                return
+            self.quota_request = time.monotonic()
+            self.call("account/rateLimits/read", {}, received)
 
     def begin_turn(self, text, op_id, attachments=None):
         with self.gate:
@@ -4071,6 +4137,7 @@ class CodexChat(Chat):
             if key == self.turn_words_id or text:
                 self.turn_words_id = key
                 self.turn_words = text[-120000:]
+            self.record_progress(text, complete=True)
             self.event(t="set", id=key, text=text)
             self.said_last = ""
             self.spoken(text)
@@ -4811,6 +4878,7 @@ class Agent:
         self.stats = Stats(self.sessions.claude_home, lambda: os.environ.get("CODEX_HOME") or os.path.join(self.sessions.home, ".codex"))
         self.schedules = Schedules(os.path.join(data, "schedules.json"))
         self.chains = Chains(os.path.join(data, "chains.json"))
+        self.limits = limits.Journal(data)
         self.policy = tool_policy.Policy(data, find_tool)
         self.quotas = quotas_store.Quotas(data)
         self.next_codex_ask = self.next_agy_ask = 0.0
@@ -4845,6 +4913,7 @@ class Agent:
         self.terminals = {}
         self.completed = {}
         self.replacing = {}
+        self.handover_silence = 90
         self.reported = set()
         self.work = threading.RLock()
         self.wakeup = threading.Event()
@@ -4972,6 +5041,7 @@ class Agent:
                 self.next_asking = now + 15
                 self.ask(now)
             if enabled:
+                self.recover_limits(cfg, dirs, now)
                 for due, source in self.chains.step(self.sessions.found, now):
                     try:
                         read = self.sessions.read(source["id"], source["tool"], source["dir"], dirs)
@@ -4982,8 +5052,7 @@ class Agent:
                 codex_chats = [one for one in self.terminals.values() if isinstance(one, CodexChat) and not one.closed]
                 if codex_chats and now >= self.next_codex_ask and self.policy.allows("codex", True):
                     self.next_codex_ask = now + 600
-                    for one in codex_chats:
-                        one.ask_rate_limits()
+                    codex_chats[0].ask_rate_limits()
                 if now >= self.next_agy_ask:
                     self.next_agy_ask = now + 600
                     agy = find_tool("agy")
@@ -5001,7 +5070,8 @@ class Agent:
             team_features = [one for one in TEAM_FEATURES if one[:-5] in self.tools[0]]
             payload = {
                 "info": {"instance": self.instance, "enabled": enabled, "tools": self.tools[0],
-                         "features": FEATURES + team_features + ["tool-policy"],
+                         "features": FEATURES + team_features + ["tool-policy", "limit-handover"],
+                         "limit_auto": self.limits.automatic,
                          "tool_policy": self.policy.report(self.installed_tools),
                          "superseded": self.marks.kept["replaced"][-MAX_TERMINALS:],
                          "quotas": self.quotas.report() if enabled else [],
@@ -5015,6 +5085,8 @@ class Agent:
                                "state": "closed" if live.closed else "running",
                                "cols": live.cols, "rows": live.rows, "session": live.session,
                                "team": self.teams.team_of(live.id, live.tool, live.session),
+                               "limit": self.limits.view(live) if isinstance(live, Chat) else None,
+                               "limit_from": live.limit_from if isinstance(live, Chat) else "",
                                "parent": self.task_of(live.id, "parent"), "task": self.task_of(live.id, "id"),
                                "status": "" if live.closed or live.status == "ended" else live.status, "exit_code": live.exit_code,
                                "stale": (not isinstance(live, Chat)) and bool(getattr(live, "status_stale", False)),
@@ -5113,15 +5185,21 @@ class Agent:
             if cfg.get("RemoteEnabled") is not True:
                 raise OpError("电脑远控已关闭")
             action = str(op.get("action") or "")
-            if action == "settings_change" and str(op.get("name") or "").startswith("tool_"):
+            if action == "settings_change" and op.get("name") == "limit_auto":
+                if type(op.get("value")) is not bool:
+                    raise OpError("请选择是否自动转交")
+                self.limits.automatic = op['value']
+                self.limits.save()
+                result = {"tool_policy": self.policy.report(), "limit_auto": self.limits.automatic}
+            elif action == "settings_change" and str(op.get("name") or "").startswith("tool_"):
                 try:
                     self.policy.change(op["name"][5:], op.get("value"))
                 except OSError as exc:
                     raise OpError("设置未保存，请检查电脑端的数据目录") from exc
                 self.tools = ([], 0.0)
-                result = {"tool_policy": self.policy.report()}
+                result = {"tool_policy": self.policy.report(), "limit_auto": self.limits.automatic}
             elif action == "settings_read":
-                result = {"tool_policy": self.policy.report()}
+                result = {"tool_policy": self.policy.report(), "limit_auto": self.limits.automatic}
             elif action in PROJECT_ACTIONS:
                 self.projects.change(op, action, cfg, self.terminals)
             elif action in FILE_ACTIONS:
@@ -5185,12 +5263,28 @@ class Agent:
                 if isinstance(live, Chat):
                     # a conversation: told something, stopped, answered or ended; it has no screen to type into
                     self.last_input = time.time()
-                    if action == "say":
+                    if action == "stop" and "run" in op:
+                        switching = self.limits.get(live)
+                        if not live.transfer or not switching or op["run"] != switching["run"]:
+                            raise OpError("转交已结束，请刷新对话")
+                    if action == "limit":
+                        self.choose_limit(live, op, cfg, dirs)
+                    elif live.transfer and (action == "stop" or action == "close" and "if_empty" not in op):
+                        live.transfer.set()
+                        if action == "close":
+                            self.limits.clear(live)
+                            live.begin_close()
+                            self.teams.closed(live.id)
+                    elif live.dir in self.limits.folders:
+                        raise OpError('正在转交，请稍候')
+                    elif action == "say":
                         text = str(op.get("text") or "").strip()
                         attachments = read_attachments(live.dir, op.get("attachments"))
                         if (not text and not attachments) or len(text) > 8000:
                             raise OpError("请输入文字或添加图片，文字最多 8000 字")
                         live.say(text, op_id, attachments)
+                        live.auto_hop = False
+                        self.limits.clear(live)
                     elif action == "stop":
                         live.stop_turn()
                     elif action == "answer":
@@ -5202,6 +5296,7 @@ class Agent:
                         self.retire_draft(live)
                         threading.Thread(target=self.dispose_draft, args=(live,), daemon=True).start()
                     elif action == "close":
+                        self.limits.clear(live)
                         live.begin_close()
                         self.teams.closed(live.id)
                     else:
@@ -5264,8 +5359,11 @@ class Agent:
         live = next((one for one in self.terminals.values() if not one.closed and one.tool == tool and one.session.lower() == session.lower()), None)
         if live is None:
             raise OpError("这段对话没有在手机打开的终端里运行，这台电脑只能把消息发到那里")
+        self.require_free_folder(live.dir)
         if isinstance(live, Chat):
             live.say(text.strip())
+            self.limits.clear(live)
+            live.auto_hop = False
             self.last_input = time.time()
             return "已发到手机上的对话"
         live.write("\x1b[200~" + text.replace("\r\n", "\n").replace("\r", "\n").strip() + "\x1b[201~\r")
@@ -5379,10 +5477,198 @@ class Agent:
         return chat
 
     # ---- the tasks a conversation gives out (delegations.py Hands): conversations the phone runs, begun here
+    def individual(self, chat):
+        return (isinstance(chat, Chat) and chat.project and chat.session and not chat.closed
+                and self.terminals.get(chat.id) is chat and not self.teams.team_of(chat.id, chat.tool, chat.session)
+                and not self.task_of(chat.id, "id") and not self.task_of(chat.id, "parent"))
+
+    def ended_chat(self, chat, how, said):
+        if not isinstance(chat, Chat) or not chat.limit_failure:
+            return self.heard(chat.id, how, said)
+        with self.work:
+            if not self.individual(chat):
+                return self.heard(chat.id, how, said)
+            number = chat.ended_number
+            if number != chat.request_number:
+                return
+            messages = [dict(m, text=limits.clean(m["text"])) for m in chat.recent]
+            if not messages:
+                return
+            if chat.first_request and messages[0]["text"] != limits.clean(chat.first_request):
+                messages.insert(0, dict(role="user", text=limits.clean(chat.first_request)))
+        now = time.time()
+        if self.policy.allows(chat.tool):
+            if isinstance(chat, CodexChat):
+                try:
+                    chat.ask_rate_limits()
+                    self.next_codex_ask = now + 600
+                except OpError:
+                    pass
+            elif isinstance(chat, ClaudeChat):
+                launcher = find_tool("claude")
+                if launcher:
+                    def refresh():
+                        self.quotas.ask_claude(launcher)
+                        self.wake()
+                    threading.Thread(target=refresh, daemon=True).start()
+        request = next((m["text"] for m in reversed(messages) if m["role"] == "user"), "")
+        source = dict(tool=chat.tool, id=chat.session, title="", dir=limits.clean(chat.project, 100))
+        summary = handover(source, messages, "").split("\n")
+        summary[2:2] = [limits.INSTRUCTION, limits.snapshot(chat.dir), "最近对话："] + [m["text"][:600] for m in messages[-6:]]
+        summary.extend(["最后的输出或错误：" + limits.clean(chat.last_output + " " + said, 800), "", HANDOVER_ASK, request])
+        reset = limits.reset_at(self.quotas, chat.tool, now)
+        suggested, remaining = limits.best(self.policy, self.quotas, CHAT_TOOLS, chat.tool)
+        with self.work:
+            if self.individual(chat) and number == chat.request_number:
+                self.limits.put(chat, dict(tool=chat.tool, at=now, run=uuid.uuid4().hex, state="paused", resets=reset,
+                                           error="", target="", tried=chat.auto_hop or not self.limits.automatic or bool(chat.asking),
+                                           suggest=suggested, remaining=remaining,
+                                           prompt="\n".join(summary)))
+                self.soon = True
+                self.wake()
+
+    def recover_limits(self, cfg, dirs, now):
+        for chat in self.terminals.values():
+            if not isinstance(chat, Chat):
+                continue
+            row = self.limits.get(chat)
+            if not row or not self.individual(chat) or chat.status != "idle" or chat.asking:
+                continue
+            if row["state"] == "switching":
+                continue
+            suggested, remaining = limits.best(self.policy, self.quotas, CHAT_TOOLS, chat.tool)
+            reset = limits.reset_at(self.quotas, chat.tool, now) or row["resets"]
+            if (row.get("suggest"), row.get("remaining"), row["resets"]) != (suggested, remaining, reset):
+                row.update(suggest=suggested, remaining=remaining, resets=reset)
+                self.limits.save()
+                self.soon = True
+            if row["state"] == "waiting" and row["resets"] <= now:
+                due = row["resets"]
+                row.update(state="paused", resets=0, tried=True)
+                self.limits.save()
+                if (now - due <= limits.DAY and self.policy.allows(chat.tool) and chat.dir in dirs.values()
+                        and chat.dir not in self.limits.folders):
+                    try:
+                        chat.say("继续", row["run"])
+                        self.limits.clear(chat)
+                    except (OpError, OSError):
+                        row.update(state="failed", error="没有发出，请手动继续")
+                        self.limits.save()
+            elif (self.limits.automatic and row["state"] == "paused" and not row["tried"]
+                  and 0 <= now - row["at"] <= limits.DAY):
+                row["tried"] = True
+                self.limits.save()
+                if suggested:
+                    try:
+                        self.choose_limit(chat, dict(choice="switch", tool=suggested, run=row["run"]), cfg, dirs, True)
+                    except (OpError, tool_policy.Refused):
+                        pass  # The original session is still available to its owner.
+
+    def choose_limit(self, source, op, cfg, dirs, automatic=False, legacy=None):
+        row = self.limits.get(source)
+        if (not row or row["run"] != op.get("run") or not self.individual(source) or source.status != "idle"
+                or source.asking or source.id in self.replacing or source.dir in self.limits.folders):
+            raise OpError("对话已变更，请刷新后重试")
+        choice = op.get("choice")
+        if choice == "wait" or choice == "cancel" and row["state"] == "waiting":
+            if choice == "wait" and row["resets"] <= time.time():
+                raise OpError("没有可用的重置时间，请手动继续")
+            row.update(state="waiting" if choice == "wait" else "paused", tried=True)
+            self.limits.save()
+            return
+        tool = op.get("tool")
+        if (choice != "switch" or tool not in CHAT_TOOLS or "mode" in op
+                or tool == source.tool and (automatic or not op.get("model") or op["model"] == source.model)):
+            raise OpError("请选择其他可用的 AI")
+        if (dirs.get(source.project) != source.dir or any(t is not source and not t.closed and t.dir == source.dir
+                and (not isinstance(t, Chat) or t.status != "idle") for t in self.terminals.values())):
+            raise OpError("请等这个目录中的任务结束后再转交")
+        launcher = self.policy.require(tool, automatic)
+        model, effort, mode = chat_options(op, source, cfg.get("RemoteMaxMode"))
+        target_id = legacy["terminal"] if legacy else source.id
+        if legacy:
+            mode = chat_options(legacy, source, mode)[2]
+        row.update(state="switching", target=tool, error="", tried=True)
+        self.limits.save()
+        self.replacing[source.id] = legacy["id"] if legacy else row["run"]
+        self.limits.folders.add(source.dir)
+        cancel = source.transfer = threading.Event()
+        committed = False
+
+        def launch():
+            mcp = None if mode == "read" else self.peers.offer(tool, source.dir, target_id)
+            chat = open_chat(target_id, source.project, source.dir, tool, launcher, self.wake, "", False, mode,
+                             self.policy, mcp=mcp, model=model, effort=effort)
+            chat.quotas_note = self.quotas.note
+            chat.auto_hop = automatic
+            return chat
+
+        def accept(chat):
+            nonlocal committed
+            with self.work:
+                current = read_config(self.data)
+                if (cancel.is_set() or self.stop.is_set() or current.get("RemoteEnabled") is not True or not self.individual(source)
+                        or source.status != "idle" or source.asking or self.limits.get(source) is not row
+                        or self.projects.all(current).get(source.project) != source.dir or not self.policy.allows(tool, automatic)
+                        or chat_options({"mode": mode}, source, current.get("RemoteMaxMode"))[2] != mode
+                        or automatic and limits.best(self.policy, self.quotas, CHAT_TOOLS, source.tool)[0] != tool):
+                    raise OpError("对话已变更，请刷新后重试")
+            if legacy:
+                chat.before(source.recent, False)
+                chat.say(row["prompt"] + "\n" + limits.clean(legacy["text"]), legacy["id"])
+            else:
+                chat.say(row["prompt"], row["run"])
+            chat.await_handover(self.handover_silence, cancel)
+            with self.work, chat.gate:
+                if cancel.is_set() or self.stop.is_set() or not self.individual(source) or self.limits.get(source) is not row:
+                    raise OpError("原对话已变更")
+                if legacy:
+                    self.terminals.pop(source.id)
+                else:
+                    seal(source)
+                    chat.seq, chat.output, chat.out_bytes = source.seq, source.output, source.out_bytes
+                    chat.limit_from = source.tool
+                self.terminals[target_id] = chat
+                committed = True
+                self.limits.folders.discard(source.dir)
+                self.hear(chat)
+                self.limits.clear(source)
+                self.handovers.add(tool, chat.session, source.tool, source.session, "")
+                self.scan_wake.set()
+                if chat.limit_failure:
+                    threading.Thread(target=self.ended_chat, args=(chat, chat.outcome, chat.said_last), daemon=True).start()
+
+        def transfer():
+            try:
+                self.replace_driver(source, launch, accept, cancel)
+            except Exception as exc:
+                with self.work:
+                    if self.limits.get(source) is row:
+                        if cancel.is_set():
+                            row.update(state="paused", target="", error="")
+                        else:
+                            row.update(state="failed", error=str(exc) if isinstance(exc, OpError) else "启动失败，请检查工具后重试")
+                        self.limits.save()
+            finally:
+                with self.work:
+                    source.transfer = None
+                    self.replacing.pop(source.id, None)
+                    if not committed:
+                        self.limits.folders.discard(source.dir)
+                    if legacy:
+                        error = "已取消转交" if cancel.is_set() else row["error"]
+                        self.completed[legacy["id"]] = dict(id=legacy["id"], error=error)
+                        self.reported.discard(legacy["id"])
+                    self.soon = True
+                self.wake()
+
+        threading.Thread(target=transfer, daemon=False).start()
+
+
     def hear(self, chat):
         """A conversation the phone runs tells the teams and the tasks what its turns and questions are."""
         one = chat.id
-        chat.turned = lambda how, said: self.heard(one, how, said)
+        chat.turned = lambda how, said: self.ended_chat(chat, how, said)
         chat.on_ask = lambda ask, kind, title, text, choices: self.delegations.asked(one, ask, kind, title, text, choices)
 
     def heard(self, terminal, how, said):
@@ -5439,9 +5725,14 @@ class Agent:
         self.wake()
         return {"terminal": terminal, "worktree": worktree, "branch": branch}
 
+    def require_free_folder(self, folder):
+        if folder in self.limits.folders:
+            raise OpError('正在转交，请稍候')
+
     def open_member(self, terminal, project, cwd, tool, launcher, session, resume, mode, mcp, words):
         """Begins (or, `resume`, goes on with) a conversation of a team's or of a task, and says its words: run through
         its tool's structured mode where it has one, else in a terminal (called with self.work held)."""
+        self.require_free_folder(cwd)
         if not session and tool in ("claude", "opencode", "qoder", "pi"):
             # named by us, so the terminal knows its conversation at once (as start_terminal does)
             session = "ses_" + secrets.token_hex(13) if tool == "opencode" else str(uuid.uuid4())
@@ -5575,9 +5866,11 @@ class Agent:
 
     def say_to_member_with_attachments(self, terminal, words, attachments=None):
         live = self.member(terminal)
+        self.require_free_folder(live.dir)
         attachments = list(attachments or [])
         if isinstance(live, Chat):
             live.say(words.strip(), attachments=attachments)
+            self.limits.clear(live)
             return
         baseline = self._pty_updated_now(live)
         with self.team_seen_lock:
@@ -5759,6 +6052,9 @@ class Agent:
 
     def retire_draft(self, source):
         self.terminals.pop(source.id)
+        self.hide_replaced(source)
+
+    def hide_replaced(self, source):
         if source.session:
             try:
                 self.marks.set("replaced", source.tool, source.session, True)
@@ -5768,42 +6064,61 @@ class Agent:
             self.sessions.version += 1
             self.scan_wake.set()
 
-    def replace_draft(self, op, source, root, launch):
-        """Keep the source in the registry while the new driver starts. Commit only under the report lock."""
-        receipt = {"id": op["id"], "error": ""}
+    def replace_driver(self, source, launch, accept, cancel=None):
+        """Until accept commits, the original driver owns the chat and can be resumed."""
         discard = None
         try:
+            if cancel and cancel.is_set():
+                raise OpError("已取消转交")
             chat = discard = launch()
-            if not chat.opened.wait(15) or chat.closed or chat.status != "idle":
-                raise OpError("新 AI 启动失败，原对话已保留，请重试")
+            deadline = time.monotonic() + 15
+            while not chat.opened.wait(.1):
+                if time.monotonic() >= deadline or cancel and cancel.is_set():
+                    raise OpError("新 AI 未就绪，请重试")
+            if chat.closed or chat.status != "idle":
+                raise OpError('新 AI 启动失败，原对话已保留，请重试')
+            accept(chat)
+            discard = source
+        finally:
+            if discard is not None:
+                with self.work:
+                    if self.terminals.get(chat.id) is chat:
+                        discard = source
+                self.dispose_draft(discard)
+                if cancel is not None and discard is chat:
+                    with self.work:
+                        self.hide_replaced(chat)
+
+    def replace_draft(self, op, source, root, launch):
+        receipt = {'id': op['id'], 'error': ''}
+
+        def accept(chat):
             with self.work:
                 cfg = read_config(self.data)
                 if (self.stop.is_set() or cfg.get("RemoteEnabled") is not True
                         or self.projects.all(cfg).get(chat.project) != root or not os.path.isdir(chat.dir)
                         or chat_options(op, source, cfg.get("RemoteMaxMode"))[2] != chat.mode
-                        or chat.closed or chat.status != "idle" or chat.id in self.terminals
+                        or not self.policy.allows(chat.tool) or chat.closed or chat.status != "idle" or chat.id in self.terminals
                         or self.reopening(op, chat.tool, chat.project) is not source):
                     raise OpError("原对话已变更，请刷新后重试")
                 chat.replaces, chat.replacement_op = source.id, op["id"]
                 self.retire_draft(source)
                 self.terminals[chat.id] = chat
-                discard = source
-                receipt["result"] = {"replaced_empty": True}
+
+        try:
+            self.replace_driver(source, launch, accept)
+            receipt['result'] = {'replaced_empty': True}
         except OpError as exc:
-            receipt["error"] = str(exc)
-        except Exception as exc:
-            receipt["error"] = "终端操作失败：" + type(exc).__name__
+            receipt['error'] = str(exc)
+        except Exception:
+            receipt['error'] = '新 AI 启动失败，请重试'
         finally:
-            try:
-                if discard is not None:
-                    self.dispose_draft(discard)
-            finally:
-                with self.work:
-                    self.replacing.pop(source.id)
-                    self.completed[op["id"]] = receipt
-                    self.reported.discard(op["id"])
-                    self.last_activity, self.soon = time.time(), True
-                self.wake()
+            with self.work:
+                self.replacing.pop(source.id)
+                self.completed[op['id']] = receipt
+                self.reported.discard(op['id'])
+                self.last_activity, self.soon = time.time(), True
+            self.wake()
 
     def start_terminal(self, op, dirs, terminal, op_id=""):
         if terminal in self.terminals:
@@ -5819,6 +6134,7 @@ class Agent:
         if name not in dirs:
             raise OpError("目录未获允许")
         cwd = dirs[name]
+        self.require_free_folder(cwd)
         if not os.path.isdir(cwd):
             raise OpError("电脑上没有这个文件夹")
         # the same conversation shown the other way: the terminal it leaves is ended below, once all else is certain
@@ -5832,6 +6148,13 @@ class Agent:
         if sum(1 for live in self.terminals.values() if not live.closed) - (1 if (source or handed_runs) else 0) >= MAX_TERMINALS:
             raise OpError("最多同时运行 %d 个终端，请先结束一个" % MAX_TERMINALS)
         cfg = read_config(self.data)
+        if isinstance(handed_runs, Chat) and (handed_runs.limit_failure or self.limits.get(handed_runs)):
+            row = self.limits.get(handed_runs)
+            if not row:
+                raise OpError('正在保存检查点，请稍后重试')
+            choice = dict(choice='switch', run=row['run'], tool=tool, model=op.get('model', ''), effort=op.get('effort', ''))
+            self.choose_limit(handed_runs, choice, cfg, dirs, legacy=op)
+            return
         session = ""
         if tool == "shell":
             argv = [self.shell(cfg)]
@@ -5921,6 +6244,7 @@ class Agent:
                     return
                 chat = launch()
                 if handed_runs is not None:
+                    self.limits.clear(handed_runs)
                     handed_runs.kill()
                     self.terminals.pop(handed_runs.id, None)
                 if handed is not None:

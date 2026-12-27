@@ -248,13 +248,13 @@ internal sealed class TranscriptDirectories : IDisposable {
     }
 }
 
-public sealed class TerminalAgent {
+public sealed partial class TerminalAgent {
     string Origin = "";
     readonly string dataDir;
     public readonly string EnvironmentId;
     public Func<List<RouteInfo>> RoutesProvider;
     public readonly SharedServerPool SharedServers = new SharedServerPool(120000);
-    public readonly LimitRecovery LimitRecovery = new LimitRecovery();
+    public readonly LimitRecovery LimitRecovery;
     public readonly BotMemory BotMemory;
     public TerminalAgent(string dataFolder = null, Func<IDesktopConversation> desktopConversation = null, AntigravityDesktopClient agyDesktopClient = null) {
         dataDir = dataFolder ?? DefaultData;
@@ -269,8 +269,10 @@ public sealed class TerminalAgent {
         OpenDesktopConversation = desktopConversation ?? (() => CodexDesktopControl.Connect());
         NativeDesktop = new CodexDesktopSessions(OpenDesktopConversation);
         NativeDesktop.Changed += () => { sessionsDirty = true; Wake(); };
+        LimitRecovery = new LimitRecovery(dataDir);
         Policy = new ToolPolicy(dataDir, FindTool);
         Quotas = new Quotas(dataDir, Policy);
+        Quotas.Changed = Wake;
         Models = new Models(Policy, (tool, launcher, ms) => {
             string scratch = Path.Combine(dataDir, "models");
             Directory.CreateDirectory(scratch);
@@ -379,7 +381,7 @@ public sealed class TerminalAgent {
                 id = t.Id, tool = t.Tool, dir = t.Dir, folder = t.Folder, session = t.Chat != null ? t.Chat.Session : t.Session,
                 seq = t.Seq, cols = t.Pty.Cols, rows = t.Pty.Rows, form = t.Chat != null ? "chat" : "",
                 model = t.Model, effort = t.Effort, mode = t.Mode, worktree = t.WorktreeId, branch = t.Branch,
-                empty = t.Chat != null && t.Chat.IsEmpty, replaces = t.Replaces, replacementOp = t.ReplacementOp
+                limitFrom = t.LimitFrom, autoHop = t.AutomaticHop, empty = t.Chat != null && t.Chat.IsEmpty, replaces = t.Replaces, replacementOp = t.ReplacementOp
             }).ToArray();
             try { File.WriteAllText(RestartFile, json.Serialize(new Dictionary<string, object> { { "instance", instance }, { "at", DateTime.UtcNow.ToString("o") }, { "terminals", open } }), new UTF8Encoding(false)); } catch { }
         }
@@ -412,6 +414,8 @@ public sealed class TerminalAgent {
                 live.Session = session = kind.NamedAtStart ? Guid.NewGuid().ToString() : "";
             }
             live.Mode = ClampMode(Get(kept, "mode"), Get(prefs, "RemoteMaxMode"));
+            live.LimitFrom = Get(kept, "limitFrom");
+            live.AutomaticHop = Get(kept, "autoHop") == "True";
             live.Replaces = Get(kept, "replaces");
             live.ReplacementOp = Get(kept, "replacementOp");
             string model = Get(kept, "model");
@@ -633,7 +637,9 @@ public sealed class TerminalAgent {
     readonly HashSet<string> relaying = new HashSet<string>();       // messages on their way into an idle conversation (ClaudeRelay)
     readonly object gate = new object();
     public sealed class LiveTerminal {
-        public string Replaces = "", ReplacementOp = "";
+        public string Replaces = "", ReplacementOp = "", LimitFrom = "";
+        internal bool AutomaticHop;
+        internal CancellationTokenSource Transfer;
         internal string ListedSession, ListedStatus;
         internal bool ListedClosed, ListedStale;
         public string Id, Tool, Dir, Session = "", Status = "", Title = ""; public IRunning Pty; public long Seq, BaseSeq;
@@ -831,6 +837,8 @@ public sealed class TerminalAgent {
             string file = ConversationFile(s.Tool, s.Id, root);
             if (file == null) continue;
             string firstUser = ReadFirstUserMessage(file, s.Tool);
+            // Provisional limit handovers are linked only after the target makes progress.
+            if ((firstUser ?? "").Contains(LimitRecovery.Instruction)) continue;
             string fromTool, fromId, fromTitle;
             if (!RemoteCli.Handovers.ParseHandoverSource(firstUser, out fromTool, out fromId, out fromTitle)) continue;
             if (fromTool == s.Tool && String.Equals(fromId, s.Id, StringComparison.OrdinalIgnoreCase)) continue;
@@ -1027,6 +1035,7 @@ public sealed class TerminalAgent {
             } else { live.WorktreeId = parent.WorktreeId; live.WorktreePath = parent.WorktreePath; live.Branch = parent.Branch; }
             string place = Place(live, dirs);
             if (place == null || !Directory.Exists(place)) throw new InvalidOperationException("原对话的文件夹已不存在");
+            RequireFreeFolder(place);
             live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : Peers.Offer(one.Tool, place, live.Id, live.Dir, true), one.Model, one.Effort);
             live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
@@ -1082,6 +1091,7 @@ public sealed class TerminalAgent {
             bool resume = one.Session.Length > 0;
             var live = new LiveTerminal { Id = Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = one.Project, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = first.Length > 60 ? first.Substring(0, 59) + "…" : first };
             string place = one.Folder.Length > 0 ? one.Folder : Place(live, dirs);
+            RequireFreeFolder(place);
             live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : one.Leader ? Peers.Offer(one.Tool, place, live.Id, live.Dir) : Peers.Offer(one.Tool, place), one.Model, one.Effort, SharedServers);
             Heard(live);
             terminals[live.Id] = live;
@@ -1110,8 +1120,15 @@ public sealed class TerminalAgent {
         lock (work) if (!terminals.TryGetValue(terminal, out live) || live.Pty.Closed || live.Chat == null) throw new InvalidOperationException("这个成员的对话已经结束");
         return live.Chat;
     }
-    void SayToMember(string terminal, string words) { Member(terminal).Say(words, null); }
-    void SayToMember(string terminal, string words, IList<Attachment> attachments) { Member(terminal).Say(words, null, attachments); }
+    void SayToMember(string terminal, string words) { SayToMember(terminal, words, null); }
+    void SayToMember(string terminal, string words, IList<Attachment> attachments) {
+        lock (work) {
+            var chat = Member(terminal);
+            RequireFreeFolder(chat.Folder);
+            chat.Say(words, null, attachments);
+            LimitRecovery.Clear(terminal);
+        }
+    }
     void StopMember(string terminal) { try { Member(terminal).Stop(); } catch (InvalidOperationException) { } }
     /// Starts the program of a conversation the phone runs anew in the same terminal, going on with the same
     /// conversation: an account signed in or a quota renewed since is what it works with then. `model`/`effort`: null
@@ -1182,9 +1199,10 @@ public sealed class TerminalAgent {
         if (chat != null) chat.AskedFor += (ask, kind, title, text) => {
             if (live.Chat == chat) Delegations.Asked(live.Id, ask, kind, title, text, chat.ChoicesOf(ask));
         };
-        if (chat != null) chat.Turned += (how, words) => {
+        if (chat != null) chat.TurnObserved += (how, words, number, exhausted) => {
             if (live.Chat == chat) {
                 if (how == "failed" || how == "done") toolsAt = DateTime.MinValue;
+                if (exhausted && PauseLimit(live, chat, words, number)) return;
                 Teams.Turned(live.Id, how, words);
                 Delegations.Turned(live.Id, how, words);
                 if ((how == "done" || how == "idle") && live.Mode != "read" && !String.IsNullOrWhiteSpace(live.Folder))
@@ -1325,9 +1343,12 @@ public sealed class TerminalAgent {
     /// where it could not be said.
     string Tell(SessionInfo to, string text, Dictionary<string, object> prefs, out bool ok) {
         LiveTerminal own = OwnTerminal(to.Tool, to.Id);
+        if (own != null) RequireFreeFolder(Place(own, AllDirs(prefs)));
         if (own != null && own.Chat != null) {
             // a conversation run through its tool's structured mode is told through it, at work or not
             own.Chat.Say(text.Trim(), null);
+            LimitRecovery.Clear(own.Id);
+            own.AutomaticHop = false;
             lastInput = DateTime.UtcNow;
             ok = true;
             return "已发到手机上的对话";
@@ -2779,8 +2800,12 @@ public sealed class TerminalAgent {
             }
             else if (computer) {
                 string name = Get(op, "name");
-                bool policyChange = action == "settings_change" && name.StartsWith("tool_", StringComparison.Ordinal);
-                if (policyChange) {
+                bool policyChange = action == "settings_change" && (name == "limit_auto" || name.StartsWith("tool_", StringComparison.Ordinal));
+                if (policyChange && name == "limit_auto") {
+                    if (!op.ContainsKey("value") || !(op["value"] is bool)) throw new ArgumentException("请选择是否自动转交");
+                    LimitRecovery.Automatic = (bool)op["value"];
+                    soon = true;
+                } else if (policyChange) {
                     Policy.Change(name.Substring(5), Get(op, "value"));
                     toolsAt = DateTime.MinValue;
                     soon = true;
@@ -2788,7 +2813,10 @@ public sealed class TerminalAgent {
                 if (Computer != null) result = Computer(policyChange ? new Dictionary<string, object> { { "action", "settings_read" } } : op);
                 else if (action == "settings_read" || policyChange) result = new Dictionary<string, object>();
                 else throw new InvalidOperationException("这台电脑运行的后台程序没有可在手机上更改的设置");
-                if (action == "settings_read" || action == "settings_change") result["tool_policy"] = Policy.Report();
+                if (action == "settings_read" || action == "settings_change") {
+                    result["tool_policy"] = Policy.Report();
+                    result["limit_auto"] = LimitRecovery.Automatic;
+                }
             }
             else if (desktop) {
                 string tool = Get(op, "tool"), folder, draft = Get(op, "draft");
@@ -3048,6 +3076,7 @@ public sealed class TerminalAgent {
                 // Another AI goes on with a conversation in-place: its source, and the phone's terminal running it if any.
                 LiveTerminal handedRuns = null;
                 SessionInfo handed = (op.ContainsKey("from") || op.ContainsKey("from_tool")) ? Handed(op, dir, session, out handedRuns) : null;
+                if (handedRuns != null && replacingDrafts.Contains(handedRuns.Id)) throw new ArgumentException("正在转交，请稍候");
                 if (left == null && handedRuns == null) RequireTerminalSlot();
                 Tool kind = Tool.Named(tool);
                 if (Get(op, "history") == "True" && session.Length == 0 && previous.Length == 0) throw new ArgumentException("请选择具体历史对话，或重新新建对话");
@@ -3058,6 +3087,13 @@ public sealed class TerminalAgent {
                 // folder (the relay says which, from what this computer listed).
                 string folder = left != null ? left.Folder : dir.Length == 0 && (session.Length > 0 || previous.Length > 0) && kind.Converses ? NormalFolder(Get(op, "folder")) : "";
                 if (dir.Length == 0 ? folder.Length == 0 || !Directory.Exists(folder) : !dirs.ContainsKey(dir)) throw new ArgumentException("目录未获允许");
+                RequireFreeFolder(left != null ? Place(left, dirs) : dir.Length > 0 ? dirs[dir] : folder);
+                if (handedRuns != null && handedRuns.Chat != null && (handedRuns.Chat.LimitFailure || LimitRecovery.Get(handedRuns.Id) != null)) {
+                    var paused = LimitRecovery.Get(handedRuns.Id);
+                    if (paused == null) throw new ArgumentException("正在保存检查点，请稍后重试");
+                    StartLimitSwitch(handedRuns, paused, prefs, tool, Get(op, "model"), Get(op, "effort"), false, op);
+                    return;
+                }
                 string launcher = Policy.Require(tool);
                 bool coldRestart = left != null && Get(op, "restart") == "True";
                 bool replaceEmpty = tune && !coldRestart && left.Chat.IsEmpty;
@@ -3168,7 +3204,7 @@ public sealed class TerminalAgent {
                         return;
                     }
                     open();
-                    if (handedRuns != null) { handedRuns.Pty.Dispose(); terminals.Remove(handedRuns.Id); }
+                    if (handedRuns != null) { LimitRecovery.Clear(handedRuns.Id); handedRuns.Pty.Dispose(); terminals.Remove(handedRuns.Id); }
                     if (handed != null) {
                         foreach (string stale in terminals.Where(kv => kv.Key != terminal && kv.Value.Pty.Closed && kv.Value.Tool == handed.Tool && String.Equals(kv.Value.Session, handed.Id, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToArray()) {
                             terminals[stale].Pty.Dispose();
@@ -3232,7 +3268,19 @@ public sealed class TerminalAgent {
                 if (live.Chat != null) {
                     // a conversation: told something, stopped, answered, or ended; it has no screen to type into
                     lastInput = DateTime.UtcNow;
-                    if (action == "say") {
+                    if (action == "stop" && op.ContainsKey("run")) {
+                        var switching = LimitRecovery.Get(live.Id);
+                        if (live.Transfer == null || switching == null || Get(op, "run") != switching.RunId)
+                            throw new ArgumentException("转交已结束，请刷新对话");
+                    }
+                    if (action == "limit") {
+                        ChooseLimit(live, op, prefs);
+                    } else if (live.Transfer != null && (action == "stop" || action == "close" && !op.ContainsKey("if_empty"))) {
+                        live.Transfer.Cancel();
+                        if (action == "close") { LimitRecovery.Clear(live.Id); live.Pty.Dispose(); Teams.Closed(live.Id); }
+                    } else if (limitFolders.Contains(Place(live, AllDirs(prefs)))) {
+                        throw new ArgumentException("这个目录正在转交，请稍候");
+                    } else if (action == "say") {
                         string text = Get(op, "text").Trim();
                         object paths;
                         IList<Attachment> attachments = null;
@@ -3244,6 +3292,8 @@ public sealed class TerminalAgent {
                         if ((text.Length == 0 && (attachments == null || attachments.Count == 0)) || text.Length > 8000)
                             throw new ArgumentException("请输入文字或添加图片，文字最多 8000 字");
                         live.Chat.Say(text, id, attachments);
+                        live.AutomaticHop = false;
+                        LimitRecovery.Clear(live.Id);
                         Teams.OwnerSpoke(live.Id);
                     }
                     else if (action == "stop") live.Chat.Stop();
@@ -3255,10 +3305,10 @@ public sealed class TerminalAgent {
                         RetireDraft(live);
                         Task.Run(() => live.Pty.Dispose());
                     }
-                    else if (action == "close") { live.Pty.Dispose(); Teams.Closed(live.Id); }
+                    else if (action == "close") { LimitRecovery.Clear(live.Id); live.Pty.Dispose(); Teams.Closed(live.Id); }
                     else throw new ArgumentException("对话不接受这个操作");
                 }
-                else if (action == "input") { lastInput = DateTime.UtcNow; string text = TuiAdaptation.SanitizeInput(live.Tool, Get(op, "data")); if (text.Length == 0 || text.Length > 16000) throw new ArgumentException("输入无效"); live.Pty.Write(text); }
+                else if (action == "input") { RequireFreeFolder(Place(live, AllDirs(prefs))); lastInput = DateTime.UtcNow; string text = TuiAdaptation.SanitizeInput(live.Tool, Get(op, "data")); if (text.Length == 0 || text.Length > 16000) throw new ArgumentException("输入无效"); live.Pty.Write(text); }
                 else if (action == "resize") { int cols = Convert.ToInt32(op["cols"]), rows = Convert.ToInt32(op["rows"]); if (cols < 20 || cols > 240 || rows < 6 || rows > 100) throw new ArgumentException("尺寸无效"); live.Pty.Resize(cols, rows); }
                 else if (action == "close") live.Pty.Dispose();
                 else throw new ArgumentException("操作无效");
@@ -3277,32 +3327,47 @@ public sealed class TerminalAgent {
     // The old terminal owns the slot and workspace until the driver is ready. Never wait for
     // a driver (including shutdown) on the report or operation delivery thread.
     Dictionary<string, object> ReplaceDraft(Dictionary<string, object> op, LiveTerminal left, LiveTerminal live, string place, Action open) {
-        LiveTerminal discard = live;
-        try {
-            open();
+        ReplaceDriver(left, live, open, () => {
             lock (work) {
-                if (restarting) throw new InvalidOperationException("电脑后台正在重启，请稍后重试");
-                replacementCandidates.Add(live);
-            }
-            if (!live.Chat.ReadyForReplacement()) throw new InvalidOperationException("新 AI 启动失败，原对话已保留，请重试");
-            lock (work) {
-                var prefs = Preferences();
-                var dirs = AllDirs(prefs);
-                if (restarting || Get(prefs, "RemoteEnabled") != "True" || (live.Dir.Length > 0 && !dirs.ContainsKey(live.Dir))
-                    || !SamePath(Place(left, dirs), place) || ClampMode(live.Mode, Get(prefs, "RemoteMaxMode")) != live.Mode
-                    || terminals.ContainsKey(live.Id) || live.Pty.Closed || live.Chat.Status != "idle"
-                    || left.Chat.Closing || !left.Chat.IsEmpty || Reopening(op, live.Tool, live.Dir) != left)
+                ValidateReplacement(left, live, place);
+                if (terminals.ContainsKey(live.Id) || !left.Chat.IsEmpty || Reopening(op, live.Tool, live.Dir) != left)
                     throw new InvalidOperationException("原对话已变更，请刷新后重试");
                 live.Session = live.Chat.Session;
                 live.Replaces = left.Id;
                 live.ReplacementOp = Get(op, "id");
                 RetireDraft(left);
                 terminals[live.Id] = live;
-                replacementCandidates.Remove(live);
-                discard = left;
             }
-            return ReplacedEmpty();
+        });
+        return ReplacedEmpty();
+    }
+    void ValidateReplacement(LiveTerminal left, LiveTerminal live, string place) {
+        var prefs = Preferences();
+        var dirs = AllDirs(prefs);
+        LiveTerminal found;
+        if (restarting || Get(prefs, "RemoteEnabled") != "True" || (live.Dir.Length > 0 && !dirs.ContainsKey(live.Dir))
+            || !SamePath(Place(left, dirs), place) || ClampMode(live.Mode, Get(prefs, "RemoteMaxMode")) != live.Mode
+            || !terminals.TryGetValue(left.Id, out found) || found != left || left.Chat.Closing
+            || live.Pty.Closed || live.Chat.Status != "idle" || !Policy.Allows(live.Tool))
+            throw new InvalidOperationException("原对话已变更，请刷新后重试");
+    }
+    void ReplaceDriver(LiveTerminal left, LiveTerminal live, Action open, Action commit, CancellationToken cancel = default(CancellationToken)) {
+        LiveTerminal discard = live;
+        try {
+            cancel.ThrowIfCancellationRequested();
+            open();
+            lock (work) {
+                if (restarting) throw new InvalidOperationException("电脑后台正在重启，请稍后重试");
+                replacementCandidates.Add(live);
+            }
+            if (!live.Chat.ReadyForReplacement(cancel)) throw new InvalidOperationException("新 AI 启动失败，原对话已保留，请重试");
+            commit();
+            discard = left;
         } finally {
+            lock (work) {
+                LiveTerminal owner;
+                if (terminals.TryGetValue(live.Id, out owner) && owner == live) discard = left;
+            }
             try { if (discard.Pty != null) discard.Pty.Dispose(); }
             finally {
                 lock (work) {
@@ -3314,6 +3379,9 @@ public sealed class TerminalAgent {
     }
     void RetireDraft(LiveTerminal left) {
         terminals.Remove(left.Id);
+        HideReplaced(left);
+    }
+    void HideReplaced(LiveTerminal left) {
         string session = left.Chat.Session;
         if (session.Length == 0) return;
         // A failed preferences write must not roll back a successful driver switch.
@@ -3468,6 +3536,7 @@ public sealed class TerminalAgent {
         lock (work) {
             if (returning != null) { var back = returning; returning = null; foreach (var kept in back) { try { Return(kept, prefs); } catch { } } nextScan = DateTime.UtcNow.AddSeconds(3); }
             bool enabled = Get(prefs, "RemoteEnabled") == "True";
+            if (enabled) RecoverLimits(prefs, Milliseconds(DateTime.UtcNow));
             try { Ask(prefs); } catch (Exception) { }       // what was set to be asked at this time
             if (!enabled) foreach (var t in terminals.Values.Where(t => !t.Pty.Closed)) t.Pty.Dispose();
             var settings = Dirs(prefs);
@@ -3554,11 +3623,11 @@ public sealed class TerminalAgent {
             var teamCards = enabled ? Teams.Cards(term => { LiveTerminal one; return terminals.TryGetValue(term, out one) && one.Status == "confirm"; }) : new Dictionary<string, object>[0];
             teamsRunning = teamCards.Any(card => Equals(card["state"], "running"));
             info = new {
-                instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools, tool_policy = toolPolicy,
+                instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools, tool_policy = toolPolicy, limit_auto = LimitRecovery.Automatic,
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "tool-policy" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "tool-policy", "limit-handover" }
                     .Concat(Tool.All.Where(t => t.Chats && tools.Contains(t.Name)).Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Where(t => Policy.Mode(t) != "off").Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])
@@ -3581,6 +3650,7 @@ public sealed class TerminalAgent {
                 tool = t.Tool, dir = t.Dir, folder = t.Folder, created = Milliseconds(t.Started), title = t.Title, completion = CompletionOf(t.Tool, t.Session, t.Status),
                 form = t.Chat != null ? "chat" : "", said = t.Chat != null ? t.Chat.Said : "", ask = t.Chat != null ? t.Chat.Asking : (t.StatusScanner != null ? t.StatusScanner.Ask : ""),
                 empty = t.Chat != null && t.Chat.IsEmpty, replaces = t.Replaces,
+                limit = LimitRecovery.View(t.Id), limit_from = t.LimitFrom,
                 approval = t.Chat != null ? t.Chat.QuickApproval : null,
                 outcome = t.Chat != null ? t.Chat.LastOutcome : "",
                 working_mode = t.Chat != null ? t.Chat.WorkingMode : "",

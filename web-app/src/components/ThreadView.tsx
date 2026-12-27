@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
-import { terminalEmbedUrl } from '../runtime/api';
+import { terminalEmbedUrl, terminalOp } from '../runtime/api';
 import { canSteer, chatOutbox, usePending } from '../runtime/chatOutbox';
 import { buildConversationOutline } from '../runtime/composerHelpers';
 import { isQuotaErrorText, pickHealthyPeerTool, remainingLabel, summarizeToolQuota } from '../runtime/quota';
@@ -9,7 +9,7 @@ import { canAutoTakeOver, canReopen, canRestart, canSay, canStop, canTakeOver, t
 import { useConversation } from '../runtime/useConversation';
 import { modalOpen } from '../runtime/useModal';
 import { useStableCallback } from '../runtime/uiPrimitives';
-import { toolBadgeStyle, toolLabel, toolMeta, type ChatMessageItem, type DeviceInfo } from '../runtime/types';
+import { toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type ChatMessageItem, type DeviceInfo } from '../runtime/types';
 import { BranchMenu } from './BranchMenu';
 import { Composer } from './Composer';
 import { PagedGrid } from './PagedGrid';
@@ -106,6 +106,8 @@ export function ThreadView(p: Props) {
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const [jump, setJump] = useState<{ index: number; nonce: number } | null>(null);
+  const [limitPanel, setLimitPanel] = useState(0);
+  const [limitBusy, setLimitBusy] = useState(false);
   const [switching, setSwitching] = useState('');
   const [restarting, setRestarting] = useState(false);
   const [problem, setProblem] = useState('');
@@ -289,6 +291,25 @@ export function ThreadView(p: Props) {
     }
     return null;
   }, [conv.messages]);
+  const modernLimit = p.features.includes('limit-handover');
+  const individual = t.runtime === 'chat' && t.project && !t.team && !t.terminal?.parent && !t.terminal?.task;
+  const limit = modernLimit && individual ? t.terminal?.limit : undefined;
+  const limitAction = async (choice: string, tool = '', model = '', effort = '') => {
+    if (!limit || limitBusy) return;
+    setLimitBusy(true);
+    setProblem('');
+    try {
+      await terminalOp(choice === 'stop' ? { action: 'stop', run: limit.run, terminal: t.terminal!.id }
+        : { action: 'limit', run: limit.run, terminal: t.terminal!.id, choice,
+        ...(choice === 'switch' ? { tool, model, effort } : {}) });
+      setPendingSwitch(null);
+      p.onChanged();
+    } catch (err: any) {
+      setProblem(err?.message || '没有完成，请重试');
+    } finally {
+      setLimitBusy(false);
+    }
+  };
   const quotaHit = useMemo(() => {
     if (!latestError || !isQuotaErrorText(latestError.text, latestError.failureKind)) return null;
     const raw = (p.device?.quotas || []).find((q) => q.tool === t.tool);
@@ -338,7 +359,7 @@ export function ThreadView(p: Props) {
       </div>
     ) : null;
 
-  const composerDisabled = !say.ok && !autoTakeOver ? say.why : '';
+  const composerDisabled = limit?.state === 'switching' ? '正在转交，请稍候' : !say.ok && !autoTakeOver ? say.why : '';
   const canStopChat = stop.ok || t.runtime === 'chat';
   const queueMode = t.runtime === 'chat' && (phase === 'starting' || (working && !canSteer(t)));
 
@@ -792,7 +813,23 @@ export function ThreadView(p: Props) {
               )}
             </div>
           )}
-          {quotaHit && !pendingSwitch && (
+          {limit && <div class="quota-recovery-banner limit-notice" data-limit={limit.state} role="status">
+            <strong>{toolPolicy.limitText(limit, toolLabel)}</strong>
+            <div class="limit-actions">
+            {limit.state === 'switching' ? <button class="btn quiet small" data-choice="stop" disabled={limitBusy}
+              onClick={() => limitAction('stop')}>停止转交</button> : limit.state === 'waiting' ? <button class="btn quiet small" data-choice="cancel" disabled={limitBusy}
+              onClick={() => limitAction('cancel')}>取消</button> : <>
+              {limit.suggest && toolPolicy.automatic(p.device, limit.suggest) && <button class="btn primary small" data-choice="switch"
+                disabled={limitBusy || working} onClick={() => limitAction('switch', limit.suggest)}>
+                交给 {toolLabel(limit.suggest)}（剩 {remainingLabel(limit.remaining)}）</button>}
+              <button class="btn quiet small" data-choice="other" disabled={limitBusy || working}
+                onClick={() => setLimitPanel(n => n + 1)}>选其他 AI 或模型</button>
+              {limit.resets * 1000 > Date.now() && <button class="btn quiet small" data-choice="wait" disabled={limitBusy || working}
+                onClick={() => limitAction('wait')}>重置后继续</button>}
+            </>}
+            </div>
+          </div>}
+          {!modernLimit && !t.team && t.project && !t.terminal?.parent && !t.terminal?.task && quotaHit && !pendingSwitch && (
             <div class="quota-recovery-banner" role="status">
               <span class="qrb-text">
                 <strong>{toolLabel(t.tool)} 额度受限</strong>
@@ -981,7 +1018,9 @@ export function ThreadView(p: Props) {
               <ToolSwitch
                 thread={t}
                 device={p.device}
-                blocked={sending || working || phase === 'confirm' || (phase === 'starting' && t.terminal?.empty === false) || pending.length > 0 || queued.length > 0}
+                limitPanel={limitPanel}
+                onLimitSwitch={limit && limit.state !== 'switching' ? (tool, model, effort) => limitAction('switch', tool, model, effort) : undefined}
+                blocked={limit?.state === 'switching' || sending || working || phase === 'confirm' || (phase === 'starting' && t.terminal?.empty === false) || pending.length > 0 || queued.length > 0}
                 pending={pendingSwitch}
                 onStageSwitch={setPendingSwitch}
                 onChanged={replacement => replacement ? p.onModelReplacement(replacement) : p.onChanged()}

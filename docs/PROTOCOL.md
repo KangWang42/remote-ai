@@ -1704,15 +1704,24 @@ An answer that takes longer than one call waits (240 seconds) is fetched with `a
 
 The tool is handed a config file that launches this same agent as `agent.py --mcp <socket> <token>` — a stdio MCP bridge that forwards `initialize`, `tools/list` and `tools/call` to the agent's Unix-domain socket (one length-prefixed frame per call, the same framing the Windows named pipe uses). The socket's file name is derived from the data folder's path, and the socket is owner-only. The tool list the caller sees names the machine's other chat-capable tools with the same quota hints the leader prompts use.
 
+## 额度用尽后的转交
+
+带 `limit-handover` 能力的电脑端在单聊额度用尽时上报终端字段 `limit`。协作成员、子任务和短时限流 `rate_limit` 不进入这个流程。未声明能力时沿用原界面。
+
+- `tool` 为原工具，`run` 标识这次暂停，`state` 取 `paused`、`waiting`、`switching` 或 `failed`。`resets` 为 Unix 秒，0 表示未知。`suggest` 和 `remaining` 是推荐工具与剩余百分比。`target` 和 `error` 用于显示转交目标及失败原因。`auto` 表示自动转交设置。检查点和交接内容只保留在电脑端。
+- `action=limit` 携带 `id`、`terminal`、`run` 和 `choice`。`switch` 需提供 `tool`，可选 `model` 和 `effort`，不能提高权限。`wait` 要求已知重置时间。`cancel` 取消已安排的继续。电脑端拒绝过期的 `run`。
+- `switching` 期间，`action=stop` 携带 `terminal`、`id` 和当前 `run` 可取消本次转交，`close` 同时关闭原对话。接手后保留终端编号，电脑端用 `limit_from` 标记来源，更新工具和会话。若首个事件是审批请求，客户端仍用 `answer` 回答。
+- `settings_read`、设备上报和 `settings_change` 使用布尔字段 `limit_auto`，默认关闭。自动转交仅选 `auto`、`ready` 且已知有余量的工具，每次最多一次。
+
 ## Usage limits as the tools tell them (agent 0.7.1 on Linux)
 
 The Linux agent reads the same three quota sources the Windows program does, and keeps what each said in `quotas/<tool>.json` (0600) in its data folder; a report carries `quotas` in its info, projected by the relay to per-tool windows (`name`, `used` 0..100, `resets`, and a `group` label for Antigravity CLI's secondary pools; a window whose time is over is left out). Only the share used and when it starts anew leave the machine, never anything of the account.
 
-- Claude Code: a `rate_limit_event` in the structured chat's stream-json (`rate_limit_info.unifiedWindows`, each with `utilization` 0..1 and `resetsAt`); heard by every conversation run in the chat mode.
-- Codex: `account/rateLimits/read` of its app-server, asked at most once in ten minutes, and the `account/rateLimits/updated` push; `primary` and `secondary` are named by their window length (`five_hour`, `seven_day`, or `<minutes>m`).
+- Claude Code: a `rate_limit_event` in the structured chat's stream-json (`rate_limit_info.unifiedWindows`, each with `utilization` 0..1 and `resetsAt`); heard by every conversation run in the chat mode. On exhaustion the agent requests a fresh `/usage` reading unless one is already in flight.
+- Codex: `account/rateLimits/read` of its app-server, polled every ten minutes and refreshed immediately on quota exhaustion, and the `account/rateLimits/updated` push; `primary` and `secondary` are named by their window length (`five_hour`, `seven_day`, or `<minutes>m`).
 - Antigravity CLI: `agy -p /usage --output-format json`, asked at most once in ten minutes where the CLI is installed; the primary Gemini/Neon pool's windows are named `five_hour`/`seven_day`, and every other model pool keeps a short group label so the phone folds them behind a toggle.
 
-The descriptions of the task tools carry these numbers, an AI whose windows are exhausted is not picked for work, and a failure that looks like a quota or rate-limit error fails over by the same patterns as on Windows. A tool that has said nothing is treated as unused.
+The descriptions of the task tools carry these numbers, an AI whose windows are exhausted is not picked for work, and a failure that looks like a quota or rate-limit error fails over by the same patterns as on Windows. Missing usage is unknown. Automatic handover requires a known positive balance.
 
 ## Teams on the Linux agent (agent 0.7.1)
 

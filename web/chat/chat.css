@@ -227,3 +227,9 @@ html[data-skin="dawn"] .task[data-state="failed"] .state { color: #9c3350; }
 .ask-risk-note { margin: 4px 0 0; font-size: .82rem; color: var(--bad); }
 .ask-more { margin-top: 6px; padding: 2px 0; font-size: .8rem; font-weight: 600; color: var(--accent); background: transparent; border: 0; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+#limit-bar:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; background: var(--accent-soft); font-size: .86rem; }
+#limit-bar strong { margin-right: auto; font-weight: 600; }
+#limit-bar button { padding: 0 11px; min-height: 40px; border-radius: 12px; color: var(--accent-ink); background: var(--panel); font-weight: 600; }
+#limit-bar [data-choice="switch"] { color: var(--on-accent); background: var(--accent); }
+@media (max-width: 600px) { #limit-bar strong { width: 100%; } }

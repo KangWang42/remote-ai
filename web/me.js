@@ -432,6 +432,23 @@
       });
       return el('div', { className: 'setting-row policy-row' }, el('b', { textContent: label }), choices);
     });
+    if (page.has('limit-handover')) {
+      const name = '额度用尽自动转交';
+      const toggle = seg(name, [[false, '关'], [true, '开']], !!page.data.device.limit_auto, async value => {
+        if (!page.usable()) return page.toast('请先连接电脑');
+        const buttons = toggle.querySelectorAll('button');
+        buttons.forEach(b => { b.disabled = true; });
+        try {
+          const result = await api('api/computer', { id: newId(), action: 'settings_change', name: 'limit_auto', value });
+          if (result.limit_auto !== value) return page.toast('设置未保存，请更新电脑端和中转');
+          page.data.device.limit_auto = value;
+          draw();
+          page.refresh().catch(() => {});
+        } catch { page.toast('设置未保存，请检查连接并更新电脑端和中转'); }
+        finally { buttons.forEach(b => { b.disabled = false; }); }
+      });
+      rows.unshift(el('div', { className: 'setting-row policy-row' }, el('b', { textContent: name }), toggle));
+    }
     return el('div', { className: 'settings-grid' }, group('偏好与设备', ...deviceRows),
       rows.length ? group('AI 工具使用方式', ...rows) : '', group('数据与版本', ...dataRows));
   }
@@ -440,7 +457,7 @@
     // asked anew when the tab is opened, and once a minute while it stays open; cached stats stay visible while refreshing
     const old = have ? (have.cached ? Infinity : Date.now() - have.at) : Infinity;
     if (expanded && supported && online && !asking && (old > 60000 || (wanted && old > 15000)) && Date.now() - tried > 8000) { load(span); return; }
-    const signature = JSON.stringify([expanded, Object.keys(expandedPools).filter(k => expandedPools[k]).sort(), span, metric, picked, pickedHour, have && have.at, have && have.cached, asking, failed, supported, online, data.device.version, data.device.newer, data.device.tools, data.device.tool_policy, data.device.quotas, Math.floor(Date.now() / 60000)]);
+    const signature = JSON.stringify([expanded, Object.keys(expandedPools).filter(k => expandedPools[k]).sort(), span, metric, picked, pickedHour, have && have.at, have && have.cached, asking, failed, supported, online, data.device.version, data.device.newer, data.device.tools, data.device.tool_policy, data.device.limit_auto, data.device.quotas, Math.floor(Date.now() / 60000)]);
     if (signature === drawn) return;
     drawn = signature;
     const parts = [quotas(), el('p', { className: 'settings-intro', textContent: '设备连接与个人偏好' }), settings()];

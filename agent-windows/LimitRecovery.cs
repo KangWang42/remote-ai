@@ -2,97 +2,142 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using JsonMap = System.Collections.Generic.Dictionary<string, object>;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
 
 namespace RemoteCli {
-/// Quota-aware automatic resume & cross-AI failover coordinator (multi-instance, no globals).
-/// Inspired by T3 Code's UsageLimitRecoveryWorker combined with Remote AI's local quota telemetry:
-/// 1) Arms a one-shot idempotent wake-up at `resetAtMs` when a turn fails due to `quota`/`rate_limit`
-///    (guarding against expired timestamps and >24h stale windows so retry loops never happen).
-/// 2) Recommends a headroom-available peer tool and builds a token-budgeted portable handoff prompt
-///    (preserving initial ask, recent turns, trailing command error output, and never truncating the new ask).
+/// Per-agent recovery journal. Only sanitized context is kept across an update.
 public sealed class LimitRecovery {
     public const long MaxOverdueArmMs = 24L * 60L * 60L * 1000L;
-    public const int DefaultHandoffBudgetChars = 16000;
-
     public sealed class Armed {
-        public string TerminalId = "";
-        public string Tool = "";
-        public string RunId = "";
-        public long ResetAtMs;
-        public long FailedAtMs;
-        public bool AutoResume;
-        public bool Fired;
-        public string DeliveryId = "";
+        public string TerminalId = "", Tool = "", RunId = "", Session = "", DeliveryId = "";
+        public string State = "paused", Error = "", Target = "", Suggest = "", Prompt = "";
+        public double Remaining;
+        public long ResetAtMs, FailedAtMs;
+        public bool Tried, Fired;
     }
-
     public sealed class FailoverCandidate {
         public string Tool = "";
         public double PrimaryUsedPercent;
         public string Reason = "";
     }
-
+    sealed class Journal {
+        public bool Automatic;
+        public Dictionary<string, Armed> Items = new Dictionary<string, Armed>();
+    }
     readonly object gate = new object();
-    readonly Dictionary<string, Armed> armedByTerminal = new Dictionary<string, Armed>(StringComparer.Ordinal);
-
-    /// Arms recovery for a terminal that failed with quota/rate_limit. Returns null if ineligible.
+    readonly string file;
+    readonly Journal journal = new Journal();
+    public LimitRecovery(string directory = null) {
+        if (directory == null) return;
+        file = Path.Combine(directory, "limit-recovery.json");
+        if (!File.Exists(file)) return;
+        try {
+            var saved = new JavaScriptSerializer().Deserialize<Journal>(File.ReadAllText(file));
+            if (saved == null || saved.Items == null) return;
+            journal.Automatic = saved.Automatic;
+            foreach (var pair in saved.Items) {
+                var row = pair.Value;
+                if (row == null || pair.Key != row.TerminalId || String.IsNullOrEmpty(row.RunId)) continue;
+                if (row.State == "switching") { row.State = "failed"; row.Error = "电脑端已重启，请重试"; row.Tried = true; }
+                journal.Items[pair.Key] = row;
+            }
+        } catch (ArgumentException) { } catch (IOException) { } catch (InvalidOperationException) { } catch (UnauthorizedAccessException) { }
+    }
+    void Save() {
+        if (file == null) return;
+        File.WriteAllText(file + ".tmp", new JavaScriptSerializer().Serialize(journal));
+        if (File.Exists(file)) File.Replace(file + ".tmp", file, null); else File.Move(file + ".tmp", file);
+    }
+    public bool Automatic {
+        get { lock (gate) return journal.Automatic; }
+        set { lock (gate) { journal.Automatic = value; Save(); } }
+    }
+    public Armed Get(string id) { lock (gate) { Armed row; return journal.Items.TryGetValue(id, out row) ? row : null; } }
+    public object View(string id) {
+        lock (gate) {
+            var row = Get(id);
+            if (row == null) return null;
+            return new { tool = row.Tool, state = row.State, run = row.RunId, resets = row.ResetAtMs / 1000,
+                suggest = row.Suggest, remaining = row.Remaining, auto = journal.Automatic, target = row.Target, error = row.Error };
+        }
+    }
+    public void Put(Armed row) {
+        lock (gate) { journal.Items[row.TerminalId] = row; Save(); }
+    }
+    public void Clear(string id) { lock (gate) { if (journal.Items.Remove(id)) Save(); } }
     public Armed Arm(string terminalId, string tool, string runId, long failedAtMs, long resetAtMs, bool autoResume, long nowMs) {
         if (String.IsNullOrEmpty(terminalId) || String.IsNullOrEmpty(runId)) return null;
-        // Reject already-expired windows reported alongside a fresh failure to prevent infinite retry loops.
-        if (resetAtMs <= failedAtMs) return null;
-        if (nowMs - resetAtMs > MaxOverdueArmMs) return null;
+        if (autoResume && (resetAtMs <= failedAtMs || nowMs - resetAtMs > MaxOverdueArmMs)) return null;
         lock (gate) {
-            Armed existing;
-            if (armedByTerminal.TryGetValue(terminalId, out existing)
-                && existing.RunId == runId
-                && existing.ResetAtMs == resetAtMs) {
-                return existing;
-            }
-            var item = new Armed {
-                TerminalId = terminalId,
-                Tool = tool ?? "",
-                RunId = runId,
-                ResetAtMs = resetAtMs,
-                FailedAtMs = failedAtMs,
-                AutoResume = autoResume,
-                Fired = false,
-                DeliveryId = "limit-resume:" + terminalId + ":" + runId + ":" + resetAtMs
-            };
-            armedByTerminal[terminalId] = item;
-            return item;
+            var row = Get(terminalId);
+            if (row == null || row.RunId != runId) row = new Armed { TerminalId = terminalId, Tool = tool, RunId = runId,
+                FailedAtMs = failedAtMs, ResetAtMs = resetAtMs, DeliveryId = "limit-resume:" + terminalId + ":" + runId + ":" + resetAtMs };
+            if (!row.Fired) row.State = autoResume ? "waiting" : "paused";
+            Put(row);
+            return row;
         }
     }
-
-    public void Clear(string terminalId) {
-        if (String.IsNullOrEmpty(terminalId)) return;
-        lock (gate) armedByTerminal.Remove(terminalId);
-    }
-
-    /// Returns all armed items whose reset window has now elapsed and marks them fired once.
     public List<Armed> TakeDue(long nowMs) {
-        var due = new List<Armed>();
         lock (gate) {
-            foreach (var item in armedByTerminal.Values) {
-                if (item.AutoResume && !item.Fired && item.ResetAtMs <= nowMs) {
-                    item.Fired = true;
-                    due.Add(item);
-                }
+            var due = new List<Armed>();
+            foreach (var row in journal.Items.Values.Where(x => x.State == "waiting" && !x.Fired && x.ResetAtMs <= nowMs).ToArray()) {
+                row.State = "paused";
+                row.Tried = row.Fired = true;
+                if (nowMs - row.ResetAtMs <= MaxOverdueArmMs) due.Add(row);
+                else row.ResetAtMs = 0;
+                Save();
             }
+            return due;
         }
-        return due;
     }
-
-    /// Earliest upcoming wake timestamp (ms since epoch), or 0 when idle (zero-polling hint).
     public long NextWakeAtMs() {
-        long earliest = 0;
-        lock (gate) {
-            foreach (var item in armedByTerminal.Values) {
-                if (!item.AutoResume || item.Fired) continue;
-                if (earliest == 0 || item.ResetAtMs < earliest) earliest = item.ResetAtMs;
-            }
-        }
-        return earliest;
+        lock (gate) return journal.Items.Values.Where(x => x.State == "waiting" && !x.Fired).Select(x => x.ResetAtMs).DefaultIfEmpty(0).Min();
     }
-
+    public static bool Exhausted(string how, string text) {
+        if (how != "failed" && how != "done" || String.IsNullOrWhiteSpace(text)) return false;
+        if (Regex.IsMatch(text, @"rate[ _-]?limit|too many requests|限流|请求过于频繁", RegexOptions.IgnoreCase)) return false;
+        return Teams.QuotaStop(text) || how == "failed" && TurnFailures.Classify(text).Kind == "quota";
+    }
+    // Defer ambiguous streaming prefixes until the complete message distinguishes a quota notice from prose.
+    static readonly string[] QuotaPrefixes = {
+        "quota reached", "quota exceeded", "quota exhausted", "usage limit reached", "usage limit exceeded",
+        "out of credits", "credit balance is too low", "upgrade your plan", "upgrade your subscription",
+        "hit your ", "额度已用完", "额度已用尽", "额度用完", "额度用尽", "已达上限", "已达到上限", "已达使用上限", "已达到使用上限"
+    };
+    internal static bool BodyStarted(string text) {
+        string part = text.TrimStart();
+        if (part.Length == 0 || Exhausted("done", part)) return false;
+        if (part.Length > 80) return true;
+        foreach (string lead in new[] { "individual ", "your ", "you've ", "you’ve ", "you have ", "you ", "您的", "你的" }) {
+            if (lead.StartsWith(part, StringComparison.OrdinalIgnoreCase)) return false;
+            if (part.StartsWith(lead, StringComparison.OrdinalIgnoreCase)) { part = part.Substring(lead.Length); break; }
+        }
+        return !part.StartsWith("hit your ", StringComparison.OrdinalIgnoreCase)
+            && !QuotaPrefixes.Any(p => p.StartsWith(part, StringComparison.OrdinalIgnoreCase));
+    }
+    internal static string Clean(string value, int size) {
+        string safe = Regex.Replace(value ?? "", @"(?is)-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)", "[已隐藏]");
+        safe = Regex.Replace(safe, @"(?i)\b(?:api[_-]?key|authorization|password|secret|[\w-]*token)\b[\x22']?\s*[:=]\s*[^\r\n]+", "[已隐藏]");
+        return TurnFailures.Redact(safe, size).Replace(Handovers.AskMarker, "原要求");
+    }
+    public const string Instruction = "先查看检查点和 git diff，核对已完成的工作，不要重做。";
+    public static string Prompt(TerminalAgent.SessionInfo source, List<Dictionary<string, object>> messages,
+                                string checkpoint, string last, string request) {
+        var rows = messages.Select(m => new Dictionary<string, object> {
+            {"role", m["role"]}, {"text", Clean(Convert.ToString(m["text"]), 8000)},
+            {"result", m.ContainsKey("result") ? Clean(Convert.ToString(m["result"]), 400) : ""} }).ToList();
+        string summary = TerminalAgent.Brief(source, new Dictionary<string, object> {{"messages", rows}}, "");
+        int header = summary.IndexOf('\n', summary.IndexOf('\n') + 1);
+        string details = "\n" + Instruction + "\n" + checkpoint + "\n最近对话：\n" + String.Join("\n",
+            rows.Skip(Math.Max(0, rows.Count - 6)).Select(m => Clean(Convert.ToString(m["text"]), 600)));
+        return summary.Insert(header < 0 ? summary.Length : header, details) + "\n最后的输出或错误：" + Clean(last, 800)
+            + "\n\n" + Handovers.AskMarker + "\n" + Clean(Handovers.StripAsk(request), 8000);
+    }
     /// Picks the best available peer chat tool with available primary quota.
     /// Ignores expired windows (`resets <= nowSeconds`) so already-reset limits never cause false blocks,
     /// and treats a missing current primary window as unknown, regardless of quota diagnostics.
@@ -154,7 +199,7 @@ public sealed class LimitRecovery {
                 if (bestUnknown == null) {
                     bestUnknown = new FailoverCandidate {
                         Tool = candidate,
-                        PrimaryUsedPercent = 0,
+                        PrimaryUsedPercent = Double.NaN,
                         Reason = "额度状态未知，作为备选"
                     };
                 }
@@ -171,51 +216,222 @@ public sealed class LimitRecovery {
         return bestKnown ?? bestUnknown;
     }
 
-    /// Builds a token-budgeted portable handoff prompt that preserves the original request,
-    /// recent turns, and trailing command outcomes without ever truncating `newUserPrompt`.
-    public static string BuildPortableHandoff(
-        string sourceTool,
-        IList<KeyValuePair<string, string>> turns,
-        string newUserPrompt,
-        int historyBudgetChars = DefaultHandoffBudgetChars) {
-        int budget = Math.Max(1024, Math.Min(64000, historyBudgetChars));
-        var selected = new List<string>();
-        int used = 0;
+}
 
-        if (turns != null && turns.Count > 0) {
-            // Always prioritize the first user turn so the overarching goal stays intact.
-            string first = FormatTurn(turns[0], 1200);
-            if (first.Length <= budget) {
-                selected.Add(first);
-                used += first.Length + 2;
-            }
-            var tail = new List<string>();
-            for (int i = turns.Count - 1; i >= 1; i--) {
-                string formatted = FormatTurn(turns[i], 2000);
-                if (used + formatted.Length + 2 > budget) break;
-                tail.Add(formatted);
-                used += formatted.Length + 2;
-            }
-            tail.Reverse();
-            if (turns.Count > 1 + tail.Count) {
-                selected.Add(String.Format("…（已按预算省略中间 {0} 条历史，必要时可检查当前工作区文件）…", turns.Count - 1 - tail.Count));
-            }
-            selected.AddRange(tail);
-        }
-
-        string header = "【对话交接 · 来自 " + (sourceTool ?? "AI") + "】\n" + String.Join("\n\n", selected);
-        string req = (newUserPrompt ?? "").Trim();
-        if (req.Length == 0) req = "请接手并继续完成上述未尽任务。";
-        return header + "\n\n【现在的要求】\n" + req;
+public sealed partial class TerminalAgent {
+    internal int HandoverSilenceMs = 90000;
+    readonly HashSet<string> limitFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    void RequireFreeFolder(string place) {
+        if (limitFolders.Contains(place)) throw new ArgumentException("这个目录正在转交，请稍候");
     }
-
-    static string FormatTurn(KeyValuePair<string, string> turn, int maxChars) {
-        string role = String.IsNullOrEmpty(turn.Key) ? "note" : turn.Key;
-        string body = (turn.Value ?? "").Trim();
-        if (body.Length > maxChars) {
-            body = ProcessText.FoldHeadTail(body, maxChars);
+    bool Individual(LiveTerminal live) {
+        return live.Chat != null && live.Dir.Length > 0 && live.Chat.Session.Length > 0
+            && Teams.TeamOf(live.Id, live.Tool, live.Chat.Session).Length == 0
+            && TaskOf(live.Id, "parent").Length == 0 && TaskOf(live.Id, "id").Length == 0;
+    }
+    LimitRecovery.FailoverCandidate SuggestLimit(string tool) {
+        var best = LimitRecovery.PickFailoverTool(tool, Policy.Chats(true), Quotas.Report().OfType<JsonMap>(), Policy);
+        return best != null && !Double.IsNaN(best.PrimaryUsedPercent) ? best : null;
+    }
+    long LimitReset(string tool, long now) {
+        var limits = Quotas.Of(tool).Where(w => w.Used >= 99.5).ToArray();
+        return limits.Length == 0 || limits.Any(w => w.Resets * 1000 <= now) ? 0 : limits.Max(w => w.Resets) * 1000;
+    }
+    bool PauseLimit(LiveTerminal live, Chat chat, string words, int request) {
+        LiveTerminal current;
+        string place;
+        lock (work) {
+            if (!terminals.TryGetValue(live.Id, out current) || current != live || !Individual(live)) return false;
+            if (chat.RequestNumber != request) return true;
+            place = Place(live, AllDirs(Preferences()));
+            if (place == null || chat.Closing) return false;
         }
-        return "[" + role + "] " + body;
+        long now = Milliseconds(DateTime.UtcNow);
+        if (Policy.Allows(live.Tool)) {
+            switch (live.Tool) {
+                case "claude": Quotas.AskClaude(FindTool("claude"), true); break;
+                case "codex": Quotas.AskCodex(FindTool("codex"), true); break;
+                case "agy": Quotas.AskAgy(FindTool("agy"), true); break;
+            }
+        }
+        var messages = chat.RecentMessages();
+        var last = messages.LastOrDefault(m => Get(m, "role") == "user");
+        if (last == null) return false;
+        if (chat.FirstRequest.Length > 0 && Get(messages[0], "text") != chat.FirstRequest)
+            messages.Insert(0, new JsonMap { {"role", "user"}, {"text", chat.FirstRequest} });
+        var source = new SessionInfo { Tool = live.Tool, Id = chat.Session, Dir = LimitRecovery.Clean(live.Dir, 100), Title = LimitRecovery.Clean(live.Title, 100) };
+        string snapshot = "检查点未创建，请核对工作区。";
+        try {
+            var taking = Task.Run(() => Worktrees.RecoverySnapshot(place));
+            if (taking.Wait(5000)) snapshot = taking.Result;
+        } catch (AggregateException) { }
+        string prompt = LimitRecovery.Prompt(source, messages, snapshot, chat.LastOutput + " " + words, Get(last, "text"));
+        long reset = LimitReset(live.Tool, now);
+        var best = SuggestLimit(live.Tool);
+        lock (work) {
+            if (!terminals.TryGetValue(live.Id, out current) || current != live || chat.Closing || chat.RequestNumber != request || !Individual(live)) return true;
+            var row = new LimitRecovery.Armed { TerminalId = live.Id, Tool = live.Tool, RunId = Guid.NewGuid().ToString("N"),
+                FailedAtMs = now, ResetAtMs = reset, Session = chat.Session, Prompt = prompt, Tried = live.AutomaticHop || !LimitRecovery.Automatic || chat.Asking.Length > 0,
+                Suggest = best == null ? "" : best.Tool, Remaining = best == null ? 0 : 100 - best.PrimaryUsedPercent };
+            row.DeliveryId = "limit-resume:" + live.Id + ":" + row.RunId + ":" + reset;
+            LimitRecovery.Put(row);
+            soon = true;
+        }
+        Wake();
+        return true;
+    }
+    void ChooseLimit(LiveTerminal live, JsonMap op, JsonMap prefs) {
+        var row = LimitRecovery.Get(live.Id);
+        if (row == null || row.RunId != Get(op, "run") || row.State == "switching" || !Individual(live)
+            || live.Chat.Session != row.Session || live.Chat.Status != "idle") throw new ArgumentException("对话已变更，请刷新后重试");
+        string choice = Get(op, "choice");
+        if (choice == "switch") {
+            StartLimitSwitch(live, row, prefs, Get(op, "tool"), Get(op, "model"), Get(op, "effort"), false);
+            return;
+        }
+        bool wait = choice == "wait";
+        if (!wait && (choice != "cancel" || row.State != "waiting")) throw new ArgumentException("请选择如何继续");
+        long now = Milliseconds(DateTime.UtcNow);
+        if (wait && (row.ResetAtMs <= now || row.Fired)) throw new ArgumentException("没有可用的重置时间，请手动继续");
+        row.Tried = true;
+        LimitRecovery.Arm(live.Id, row.Tool, row.RunId, row.FailedAtMs, row.ResetAtMs, wait, now);
+    }
+    void RecoverLimits(JsonMap prefs, long now) {
+        foreach (var row in LimitRecovery.TakeDue(now)) {
+            LiveTerminal live;
+            if (!terminals.TryGetValue(row.TerminalId, out live) || live.Pty.Closed || live.Chat == null || live.Chat.Session != row.Session) {
+                LimitRecovery.Clear(row.TerminalId); continue;
+            }
+            if (!Individual(live) || live.Chat.Status != "idle" || live.Chat.Asking.Length > 0 || !Policy.Allows(live.Tool)
+                || Place(live, AllDirs(prefs)) == null || limitFolders.Contains(Place(live, AllDirs(prefs)))) continue;
+            try { live.Chat.Say("继续", row.DeliveryId); LimitRecovery.Clear(live.Id); }
+            catch (Exception) { row.State = "failed"; row.Error = "没有发出，请手动继续"; LimitRecovery.Put(row); }
+        }
+        foreach (var live in terminals.Values) {
+            var row = LimitRecovery.Get(live.Id);
+            if (row == null || live.Chat == null || row.State == "switching" || row.Session != live.Chat.Session) continue;
+            var best = SuggestLimit(live.Tool);
+            string suggest = best == null ? "" : best.Tool;
+            double remaining = best == null ? 0 : 100 - best.PrimaryUsedPercent;
+            long reset = LimitReset(live.Tool, now);
+            if (row.Suggest != suggest || row.Remaining != remaining || reset > 0 && reset != row.ResetAtMs) {
+                row.Suggest = suggest;
+                row.Remaining = remaining;
+                if (reset > 0) row.ResetAtMs = reset;
+                LimitRecovery.Put(row);
+                soon = true;
+            }
+            if (!LimitRecovery.Automatic || row.State != "paused" || row.Tried || now - row.FailedAtMs > LimitRecovery.MaxOverdueArmMs
+                || live.Pty.Closed || !Individual(live) || live.Chat.Status != "idle" || live.Chat.Asking.Length > 0) continue;
+            row.Tried = true;
+            LimitRecovery.Put(row);
+            if (best == null) continue;
+            try { StartLimitSwitch(live, row, prefs, best.Tool, "", "", true); }
+            catch (ArgumentException) { }
+        }
+    }
+    void StartLimitSwitch(LiveTerminal left, LimitRecovery.Armed row, JsonMap prefs, string tool, string model, string effort, bool automatic, JsonMap legacy = null) {
+        var dirs = AllDirs(prefs);
+        string place = Place(left, dirs);
+        if (!Individual(left) || left.Chat.Asking.Length > 0 || place == null || row.Session != left.Chat.Session || !Directory.Exists(place) || replacingDrafts.Contains(left.Id)
+            || limitFolders.Contains(place) || terminals.Values.Any(t => t != left && !t.Pty.Closed && SamePath(Place(t, dirs), place)
+                && (t.Chat == null || t.Chat.Status != "idle"))) throw new ArgumentException("请等这个目录中的任务结束后再转交");
+        if (tool == left.Tool && (automatic || model.Length == 0 || model == left.Model) || Tool.Of(tool) == null || !Tool.Of(tool).Chats) throw new ArgumentException("请选择其他可用的 AI");
+        string launcher = Policy.Require(tool, automatic);
+        if (model.Length > 0 && !Models.Valid(model) || effort.Length > 0 && Models.CleanEffort(effort).Length == 0)
+            throw new ArgumentException("请重新选择模型和思考深度");
+        string targetId = legacy == null ? left.Id : Get(legacy, "terminal");
+        string mode = ClampMode(left.Mode, Get(prefs, "RemoteMaxMode"));
+        if (legacy != null) mode = ClampMode(Get(legacy, "mode"), mode);
+        var live = new LiveTerminal { Id = targetId, Tool = tool, Dir = left.Dir, Title = left.Title, LimitFrom = left.Tool,
+            Folder = left.Folder, WorktreeId = left.WorktreeId, WorktreePath = left.WorktreePath, Branch = left.Branch,
+            Model = model, Effort = Models.CleanEffort(effort), AutomaticHop = automatic,
+            Mode = mode };
+        row.State = "switching"; row.Target = tool; row.Tried = true; row.Error = "";
+        LimitRecovery.Put(row);
+        limitFolders.Add(place);
+        replacingDrafts.Add(left.Id);
+        var transferCancel = left.Transfer = new CancellationTokenSource();
+        bool committed = false;
+        Func<JsonMap> transfer = () => {
+            try {
+                ReplaceDriver(left, live, () => {
+                    string session = Tool.Named(tool).NamedAtStart ? Guid.NewGuid().ToString() : "";
+                    live.Pty = Chat.Open(tool, launcher, place, session, false, live.Mode, Emitted(live), Quotas,
+                        live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), model, live.Effort);
+                    live.Chat.ModelsObserved = Models.RecordLive;
+                }, () => {
+                    lock (work) {
+                        transferCancel.Token.ThrowIfCancellationRequested();
+                        ValidateReplacement(left, live, place);
+                        if (!Individual(left) || left.Chat.Status != "idle" || left.Chat.Asking.Length > 0 || LimitRecovery.Get(left.Id) != row
+                            || automatic && (!Policy.Allows(tool, true) || ToolPolicy.Rank(ToolPolicy.Usage(Quotas.Of(tool))) != 0))
+                            throw new InvalidOperationException("原对话已变更");
+                    }
+                    if (legacy != null) live.Chat.Before(left.Chat.RecentMessages(), false);
+                    string prompt = row.Prompt + (legacy == null ? "" : "\n" + LimitRecovery.Clean(Get(legacy, "text"), 8000));
+                    live.Chat.Say(prompt, legacy == null ? row.RunId : Get(legacy, "id"));
+                    if (!live.Chat.WaitForHandover(HandoverSilenceMs, transferCancel.Token))
+                        throw new InvalidOperationException("没有接上");
+                    lock (work) {
+                        transferCancel.Token.ThrowIfCancellationRequested();
+                        if (restarting || LimitRecovery.Get(left.Id) != row || left.Chat.Closing || !terminals.ContainsKey(left.Id)
+                            || terminals[left.Id] != left) throw new InvalidOperationException("原对话已变更");
+                        live.Session = live.Chat.Session;
+                        if (legacy != null) terminals.Remove(left.Id);
+                        else lock (gate) {
+                            left.Generation++;
+                            Seal(left);
+                            live.Seq = left.Seq; live.BaseSeq = left.BaseSeq; live.Output = left.Output;
+                            live.History = left.History; live.HistorySize = left.HistorySize;
+                            live.Pending.Insert(0, json.Serialize(new { t = "note", text = "已交给 " + Label(tool), at = Milliseconds(DateTime.UtcNow) }) + "\n");
+                        }
+                        terminals[live.Id] = live;
+                        committed = true;
+                        limitFolders.Remove(place);
+                        replacementCandidates.Remove(live);
+                        Heard(live);
+                        LimitRecovery.Clear(left.Id);
+                        if (live.Session.Length > 0) Handovers.Add(tool, live.Session, left.Tool, row.Session, left.Title, model);
+                        else live.HandedFrom = new SessionInfo {Tool = left.Tool, Id = row.Session, Title = left.Title, Dir = left.Dir};
+                        sessionsDirty = true;
+                        if (live.Chat.HandoverEnded && live.Chat.LimitFailure)
+                            Task.Run(() => PauseLimit(live, live.Chat, live.Chat.LastError, 1));
+                    }
+                }, transferCancel.Token);
+                return null;
+            } catch (Exception ex) {
+                lock (work) {
+                    if (committed) return null;
+                    if (live.Chat != null) HideReplaced(live);
+                    if (transferCancel.IsCancellationRequested) {
+                        if (LimitRecovery.Get(left.Id) == row) {
+                            row.State = "paused";
+                            row.Target = "";
+                            LimitRecovery.Put(row);
+                        }
+                        if (legacy != null) throw new InvalidOperationException("已取消转交");
+                    } else if (LimitRecovery.Get(left.Id) == row) {
+                        row.State = "failed";
+                        row.Error = ex is TimeoutException ? "长时间没有输出，请重试" : live.Chat == null ? "启动失败" : live.Chat.LimitFailure ? "接手的 AI 额度也已用完" :
+                            live.Chat.HandoverEnded ? "接手前对话已停止" : "未能就绪，请检查工具后重试";
+                        LimitRecovery.Put(row);
+                        if (legacy != null) throw new InvalidOperationException(row.Error + "，已保留原对话");
+                    }
+                }
+                return null;
+            } finally {
+                lock (work) {
+                    left.Transfer = null;
+                    transferCancel.Dispose();
+                    if (!committed) limitFolders.Remove(place);
+                    soon = true;
+                }
+                Wake();
+            }
+        };
+        if (legacy == null) Task.Run(transfer);
+        else RunAsync(Get(legacy, "id"), transfer, e => e.Message, rescan: true, markActivity: true, limited: false);
     }
 }
 }

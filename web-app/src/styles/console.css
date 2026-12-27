@@ -1450,6 +1450,15 @@ html[data-theme="dark"] .quota-bar:not(.high):not(.elevated) span { background: 
   background: color-mix(in srgb, var(--bad-soft) 45%, var(--panel));
   font-size: 12.5px; color: var(--ink);
 }
+.limit-notice { justify-content: flex-start; gap: 8px; }
+.limit-notice strong { margin-right: auto; font-weight: 600; word-break: keep-all; }
+.limit-notice[data-limit="waiting"], .limit-notice[data-limit="switching"] { background: var(--raised); border-color: var(--card-border); }
+.limit-actions { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
+.limit-actions button { min-height: 34px; white-space: nowrap; }
+@media (max-width: 600px) {
+  .limit-notice { margin-inline: 10px; }
+  .limit-actions button { min-height: 40px; }
+}
 .qrb-text { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .qrb-text strong { color: var(--bad); font-weight: 680; }
 

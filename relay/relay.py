@@ -651,13 +651,62 @@ ALLOWED_FEATURES = frozenset(
         "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control",
         "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped",
         "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote",
-        "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy",
+        "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy", "limit-handover",
     )
     + tuple(CHAT_FEATURES.values())
     + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS)
     + tuple(tool + "-team" for tool in TEAM_TOOLS)
 )
-CHAT_ACTIONS = ("say", "stop", "answer", "close", "rename")
+CHAT_ACTIONS = ("say", "stop", "answer", "close", "rename", "limit")
+
+
+def _limit(item, term, features):
+    raw = item.get('limit')
+    if ('limit-handover' not in features or not isinstance(raw, dict) or term.get('state') != 'running'
+            or not term.get('dir') or term.get('team') or term.get('parent') or term.get('task')
+            or raw.get('tool') != term.get('tool') or raw.get('state') not in ('paused', 'waiting', 'switching', 'failed')
+            or not isinstance(raw.get('run'), str) or not _terminal.fullmatch(raw['run'])):
+        return None
+    def name(key):
+        value = raw.get(key)
+        return value if isinstance(value, str) and value in CHAT_TOOLS else ''
+    def number(key, maximum):
+        value = raw.get(key)
+        return value if type(value) is int and 0 < value <= maximum else 0
+    remaining = raw.get('remaining')
+    if type(remaining) not in (int, float) or not 0 < remaining <= 100:
+        remaining = 0
+    return dict(tool=term['tool'], run=raw['run'], state=raw['state'], suggest=name('suggest') if remaining else '', target=name('target'),
+                resets=number('resets', 9999999999), remaining=remaining, auto=raw.get('auto') is True,
+                error=raw['error'][:120] if isinstance(raw.get('error'), str) else '')
+
+
+def _limit_choice(payload, term, device):
+    limit = term.get('limit') or {}
+    choice = payload.get('choice')
+    if ('limit-handover' not in device['features'] or limit.get('state') not in ('paused', 'waiting', 'failed')
+            or limit.get('run') != payload.get('run') or term.get('status') != 'idle'
+            or term.get('team') or term.get('task') or term.get('parent') or not term.get('dir')):
+        raise RemoteError('对话已变更，请刷新后重试')
+    keys = {'action', 'id', 'terminal', 'choice', 'run'}
+    if choice == 'switch':
+        keys.update(('tool', 'model', 'effort'))
+        tool = payload.get('tool')
+        if (not isinstance(tool, str) or tool not in CHAT_TOOLS or tool not in device['tools']
+                or tool == term['tool'] and (not payload.get('model') or payload['model'] == term.get('model'))
+                or CHAT_FEATURES.get(tool, 'chat') not in device['features']
+                or device.get('tool_policy', {}).get(tool, {}).get('mode') == 'off'):
+            raise RemoteError('请选择其他可用的 AI')
+        for key, pattern in (('model', _model), ('effort', _effort)):
+            value = payload.get(key, '')
+            if not isinstance(value, str) or value and not pattern.fullmatch(value):
+                raise RemoteError('请重新选择模型和思考深度')
+    elif choice == 'wait' and not limit.get('resets'):
+        raise RemoteError('重置时间未知，请手动继续')
+    elif choice not in ('wait', 'cancel') or choice == 'cancel' and limit['state'] != 'waiting':
+        raise RemoteError('请选择如何继续')
+    if set(payload) - keys:
+        raise RemoteError('转交选项无效')
 CHAT_DECISIONS = re.compile(r"^(allow|always|deny|choice:[0-9]{1,2})$")
 ATTACHMENT_PATH = re.compile(r'^\.remote-ai/attachments/[0-9]{8}-[0-9]{6}-[0-9a-f]{6}(?:\.(?:png|jpg|jpeg|webp|gif)|-[^<>:"/\\|?*\x00-\x1f\x7f-\x9f\u2028\u2029]{1,60}(?<![. ]))$')
 
@@ -1691,7 +1740,9 @@ class Relay:
                 if term.get("form") == "chat":
                     if action not in CHAT_ACTIONS:
                         raise RemoteError("这段对话不支持此操作")
-                    if action == "say":
+                    if action == "limit":
+                        _limit_choice(payload, term, self._device)
+                    elif action == "say":
                         attachments = _attachments(payload, self._device.get("features", []))
                         text = _words(payload.get("text"), allow_empty=bool(attachments))
                         if text is None:
@@ -1701,8 +1752,14 @@ class Relay:
                         asked, payload = payload, {"id": op_id, "action": "say", "terminal": terminal, "text": text}
                         if attachments is not None:
                             payload["attachments"] = attachments
-                    elif action == "stop" and term.get("phase") not in ("busy", "confirm"):
-                        raise RemoteError("它现在没有在执行")
+                    elif action == "stop":
+                        limit = term.get("limit") or {}
+                        if limit.get("state") == "switching":
+                            if payload.get("run", limit["run"]) != limit["run"]:
+                                raise RemoteError("转交已变更，请刷新后重试")
+                            payload = dict(action="stop", terminal=terminal, id=op_id, run=limit["run"])
+                        elif "run" in payload or term.get("phase") not in ("busy", "confirm"):
+                            raise RemoteError("它现在没有在执行")
                     elif action == "answer":
                         if not isinstance(payload.get("ask"), str) or not _ask.fullmatch(payload["ask"]) or not isinstance(payload.get("decision"), str) or not CHAT_DECISIONS.fullmatch(payload["decision"]):
                             raise RemoteError("回答无效")
@@ -1732,7 +1789,7 @@ class Relay:
                     if any(type(payload.get(k)) is not int for k in ("cols", "rows")) or not (20 <= payload["cols"] <= 240 and 6 <= payload["rows"] <= 100):
                         raise RemoteError("终端尺寸无效")
                     term["calm_until"] = max(term.get("calm_until", 0), now + REDRAW_SECONDS)
-                elif action not in ("close", "say", "stop", "answer") or term.get("form") != "chat" and action != "close":
+                elif action not in ("close", "say", "stop", "answer", "limit") or term.get("form") != "chat" and action != "close":
                     raise RemoteError("不支持此操作")
             op = {"id": op_id, "terminal": terminal, "state": "queued", "error": "", "at": now, "payload": copy.deepcopy(payload)}
             if asked is not None:
@@ -2199,7 +2256,9 @@ class Relay:
             if not self._view(now)["online"] or not self._device["enabled"]:
                 raise RemoteError("电脑未连接或远控已关闭，请等待电脑上线后重试")
             features = self._device.get("features", [])
-            policy_request = action == "settings_read" or question.get("name", "").startswith("tool_")
+            if question.get("name") == "limit_auto" and ("limit-handover" not in features or type(question.get("value")) is not bool):
+                raise RemoteError("请更新电脑端后再设置自动转交")
+            policy_request = action == "settings_read" or question.get("name", "").startswith("tool_") or question.get("name") == "limit_auto"
             if "settings" not in features and not (policy_request and "tool-policy" in features):
                 raise RemoteError("电脑端版本不支持在手机上设置，请更新电脑端")
             return self._held(question, now, wait)
@@ -2595,6 +2654,7 @@ class Relay:
                            features=[x for x in info.get("features", []) if x in ALLOWED_FEATURES],
                            tools=[x for x in info.get("tools", []) if isinstance(x, str) and x in LABELS],
                            tool_policy=_tool_policy(info.get("tool_policy")),
+                           limit_auto=info.get("limit_auto") is True and "limit-handover" in info.get("features", []),
                            agy_external=[x for x in info["agy_external"][:16] if type(x) is int and 0 < x < 8640000000000000]
                            if info.get("enabled") is True and isinstance(info.get("agy_external"), list) else [],
                            workspaces=[x for x in info.get("workspaces", []) if isinstance(x, str) and 0 < len(x) <= 60],
@@ -2739,6 +2799,15 @@ class Relay:
                         _trim(term)
                         dirty = True
                     session = item.get("session")
+                    # The agent only changes a chat's driver after the first productive event.
+                    target = item.get("tool")
+                    if ("limit-handover" in self._device["features"] and term.get("form") == "chat"
+                            and item.get("limit_from") == term["tool"] and target != term["tool"]
+                            and isinstance(target, str) and target in CHAT_TOOLS and not item.get("team")
+                            and not item.get("parent") and not item.get("task") and term.get("dir")
+                            and isinstance(session, str) and session_id_ok(target, session)):
+                        term.update(tool=target, session=session, error="", done=False)
+                        wrote = dirty = list_dirty = True
                     if isinstance(session, str) and session_id_ok(term["tool"], session) and session != term.get("session"):
                         term["session"] = session
                         dirty = True
@@ -2794,6 +2863,13 @@ class Relay:
                                 term[k] = val
                                 dirty = True
                     if term.get("form") == "chat":
+                        limit = _limit(item, term, self._device["features"])
+                        if term.get("limit") != limit:
+                            if limit:
+                                term["limit"] = limit
+                            else:
+                                term.pop("limit", None)
+                            wrote = dirty = list_dirty = True
                         old = item.get("replaces")
                         if ("chat-empty" in self._device["features"] and isinstance(old, str)
                                 and _terminal.fullmatch(old) and old != term["id"] and term.get("replaces") != old):

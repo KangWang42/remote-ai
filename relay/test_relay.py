@@ -129,6 +129,37 @@ class TerminalRelayTests(unittest.TestCase):
         self.assertFalse(view["device"]["at_desk"])
         self.assertNotIn("approval", view["terminals"][0])
 
+    def test_limit_validation_and_in_place_change(self):
+        self.info.update(features=['chat', 'limit-handover', 'tool-policy'], limit_auto=True)
+        self.relay.agent({'info': self.info}, now=1001)
+        start = dict(action='start', id='a' * 32, tool='claude', dir='demo', form='chat')
+        tid = self.relay.command(start, now=1002)['terminal']
+        limit = dict(tool='claude', resets=1050, state='paused', suggest='codex', remaining=82,
+                     auto=False, error='', target='', secret='drop', run='c' * 32)
+        term = dict(id=tid, tool='claude', state='running', form='chat', status='idle', dir='demo', limit=limit)
+        self.relay.agent(dict(info=self.info, acks=[dict(id=start['id'])], terminals=[term]), now=1003)
+        view = self.relay.overview(now=1004)
+        self.assertEqual(view['terminals'][0]['limit'], {k: v for k, v in limit.items() if k != 'secret'})
+        self.assertTrue(view['device']['limit_auto'])
+        op = dict(action='limit', id='d' * 32, terminal=tid, choice='switch', tool='codex', run=limit['run'])
+        for bad in (dict(tool='shell'), dict(choice='oops'), dict(mode='full'), dict(run='a'*32)):
+            with self.assertRaises(RemoteError):
+                self.relay.command(dict(op, **bad), now=1005)
+        self.relay.command(op, now=1006)
+        self.assertEqual(self.relay.pull({'instance': self.info['instance'], 'wait': 0})['operations'][0]['choice'], 'switch')
+        limit.update(state="switching", target="codex")
+        self.relay.agent(dict(info=self.info, acks=[dict(id=op["id"])], terminals=[term]), now=1006.1)
+        stop = dict(action="stop", id="e" * 32, terminal=tid)
+        with self.assertRaises(RemoteError):
+            self.relay.command(dict(stop, run="b" * 32), now=1006.2)
+        self.relay.command(stop, now=1006.3)
+        self.assertEqual(self.relay.pull({"instance": self.info["instance"], "wait": 0})["operations"][0]["run"], limit["run"])
+        term.update(tool='codex', limit=None, session='0199dddd-eeee-7fff-8000-000000000001', limit_from='claude')
+        self.relay.agent(dict(info=self.info, acks=[dict(id=stop['id'])], terminals=[term]), now=1007)
+        after = self.relay.overview(terminal=tid, now=1008)['terminal']
+        self.assertEqual(after['tool'], 'codex')
+        self.assertNotIn('limit', after)
+
     def test_a_chat_is_a_terminal_whose_output_is_its_events(self):
         start = {"action": "start", "id": "a" * 32, "tool": "claude", "dir": "demo", "history": False, "form": "chat", "text": "结算页的金额\n有时多一位小数"}
         with self.assertRaisesRegex(RemoteError, "不支持这种对话"):

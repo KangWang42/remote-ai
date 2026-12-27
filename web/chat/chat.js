@@ -558,9 +558,10 @@
       !!pendingSwitch || kind === 'starting' || kind === 'confirm' || kind === 'busy' || (ended && !lazy) ||
       terminal.mode === 'read' || !!terminal.worktree || work.data?.device?.max_mode === 'read';
     drawParams(ended && !lazy);
+    drawLimit();
     $('write').hidden = !!(ended && !lazy);
-    $('go').hidden = !(kind === 'idle' && (lastEnd === 'stopped' || lastEnd === 'failed') && !typed && !pendingSwitch);
-    $('send').disabled = kind === 'off' || handingOver || startingChat;
+    $('go').hidden = !!limitOf() || !(kind === 'idle' && (lastEnd === 'stopped' || lastEnd === 'failed') && !typed && !pendingSwitch);
+    $('send').disabled = kind === 'off' || handingOver || startingChat || limitOf()?.state === 'switching';
     $('send').classList.toggle('going', sendingPictures || handingOver || startingChat);
   }
   function idleLabel() {
@@ -572,6 +573,47 @@
     pendingSwitch = next && terminal && next.tool && next.tool !== terminal.tool ? next : null;
     stands();
     if (pendingSwitch) setTimeout(() => box.focus(), 60);
+  }
+  function limitOf() {
+    if (!terminal?.dir || terminal.team || terminal.task || terminal.parent || terminal.state !== 'running' || !work.has('limit-handover')) return null;
+    return terminal.limit;
+  }
+  async function chooseLimit(choice, tool = '', model = '', effort = '') {
+    const limit = limitOf();
+    if (!limit || (limit.state === 'switching') !== (choice === 'stop')) return;
+    const buttons = $('limit-bar').querySelectorAll('button');
+    buttons.forEach(b => { b.disabled = true; });
+    try {
+      await work.terminal(choice === 'stop' ? { action: 'stop', terminal: terminal.id, run: limit.run }
+        : { action: 'limit', terminal: terminal.id, run: limit.run, choice,
+        ...(choice === 'switch' ? { tool, model, effort } : {}) });
+      setPendingSwitch(null);
+    } finally { buttons.forEach(b => { b.disabled = false; }); }
+  }
+  function drawLimit() {
+    const bar = $('limit-bar'), limit = limitOf();
+    bar.hidden = !limit;
+    if (!limit) { delete bar.dataset.limit; return; }
+    const signature = JSON.stringify([limit, work.data?.device?.tool_policy, terminal.id, device.online, limit.resets * 1000 > Date.now()]);
+    if (bar.dataset.limit && bar.dataset.signature === signature) return;
+    bar.dataset.signature = signature;
+    bar.dataset.limit = limit.state;
+    const title = document.createElement('strong');
+    title.textContent = RemoteToolPolicy.limitText(limit, key => TOOLS[key] || 'AI');
+    bar.replaceChildren(title);
+    const add = (label, choice) => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.textContent = label; button.dataset.choice = choice;
+      button.disabled = !device.online;
+      button.onclick = () => choice === 'other' ? $('params-btn').click()
+        : chooseLimit(choice, limit.suggest).catch(err => toast(err.message || '没有完成，请重试'));
+      bar.append(button);
+    };
+    if (limit.state === 'waiting') return add('取消', 'cancel');
+    if (limit.state === 'switching') return add('停止转交', 'stop');
+    if (limit.suggest && RemoteToolPolicy.automatic(work.data?.device, limit.suggest)) add('交给 ' + (TOOLS[limit.suggest] || 'AI'), 'switch');
+    add('换其他', 'other');
+    if (limit.resets * 1000 > Date.now()) add('重置后继续', 'wait');
   }
   function drawParams(ended) {
     const button = $('params-btn'), bar = $('switch-bar');
@@ -1024,9 +1066,14 @@
   $('params-btn').onclick = () => {
     if (!terminal) return;
     if (!device.online) return toast('电脑离线');
+    if (limitOf()?.state === 'switching') return toast('正在转交，请稍候');
     work.ensure();
     RemoteSheet.open(RemoteSwitch.page(work, of(), {
       reopen: choice => {
+        if (limitOf()) {
+          if (!choice.tool && (!choice.model || choice.model === terminal.model)) throw new Error('请选择其他 AI 或模型');
+          return chooseLimit('switch', choice.tool || terminal.tool, choice.model, choice.effort);
+        }
         if (canLazyResume()) {
           if (choice.tool) return setPendingSwitch(choice);
           terminal.model = choice.model || '';
@@ -1121,7 +1168,7 @@
     readline: ['行距', [['tight', '紧凑'], ['normal', '标准'], ['loose', '宽松']], 'normal'],
     readfont: ['字体', [['sans', '默认'], ['serif', '衬线'], ['mono', '等宽']], 'sans'] };
   const STATE = { busy: ['正在执行', 'var(--busy)'], confirm: ['等你确认', 'var(--bad)'], starting: ['正在启动', 'var(--accent)'], idle: ['等你的消息', 'var(--good)'], ended: ['已结束', 'var(--muted)'] };
-  const of = () => ({ id: terminal.session || '', empty: terminal.empty, tool: terminal.tool, title: terminal.title || TOOLS[terminal.tool], dir: terminal.dir || '', terminal: terminal.id, model: terminal.model || '', effort: terminal.effort || '', mode: terminal.mode || '' });
+  const of = () => ({ limit: limitOf(), id: terminal.session || '', empty: terminal.empty, tool: terminal.tool, title: terminal.title || TOOLS[terminal.tool], dir: terminal.dir || '', terminal: terminal.id, model: terminal.model || '', effort: terminal.effort || '', mode: terminal.mode || '' });
   function promoteWhy() {
     if (!terminal.dir) return '这段对话不在项目里';
     if (terminal.worktree) return '独立工作区与项目文件不同，请先回到主项目';

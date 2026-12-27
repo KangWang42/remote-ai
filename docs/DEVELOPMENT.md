@@ -1,5 +1,13 @@
 # 组成、构建和测试
 
+## 额度转交实现与检查
+
+单聊暂停状态保存在数据目录的 `limit-recovery.json`。Windows 的 `LimitRecovery.cs` 和 Linux 的 `limit_recovery.py` 复用空对话替换流程。额度用尽时立即刷新本工具读数，限时约 5 秒保存检查点，并要求接手的 AI 先看检查点和 `git diff`。Linux 单独保留最近 25 个自动创建的 `limit-` 检查点。
+
+候选工具就绪后，收到思考、工具调用、普通正文或审批请求即可接手。会话编号和状态事件只更新计时。连续 90 秒无事件或接手前失败时，保留原对话并隐藏失败候选。替身测试将等待时间设为 600 毫秒，覆盖首步审批、分片额度提示、停止、关闭、额度刷新和重置后继续。
+
+Windows 运行 `python tests/limit_check.py`，另跑 `python tests/limit_check.py git`。Linux 在 `agent-linux` 下运行 `python -m unittest test_limit_recovery`。从无 `.git` 的快照测试时，用 `LIMIT_TEST_REPO` 指定可在本地克隆的 Git 样本。中转检查见 `relay/test_relay.py`。构建总控台后运行 `python tests/limit_ui_check.py <Chrome路径> <截图目录>`，检查 390 和 1280 像素下的状态、操作与旧端兼容。
+
 ## 总控台与长对话
 
 总控台的 `runtime/threads.ts` 按快照整理会话，首次搜索时建立索引。`SearchResults.tsx` 只渲染可见结果和相邻行，`PagedGrid.tsx` 负责卡片分页。`useModal.ts` 管理对话框焦点，`useAutomations.ts` 分别处理任务列表的加载、重试和断线恢复。
@@ -13,7 +21,7 @@
 - `python tests/console_new_check.py <chrome.exe> <输出目录>` 使用模拟设备和回执检查表单恢复、权限、设备信息晚到、旁白的项目和追问，以及 Git 刷新后的文件选择。
 - `python tests/console_delivery_check.py <chrome.exe> <输出目录>` 检查安全重试的回执和回显顺序、修改过的草稿和附件、两组待发消息的编辑焦点，以及切换面板和设置中的额度。
 - `python tests/tool_tabs_check.py <chrome.exe> <输出目录>` 在总控台和手机对话页逐一点击工具名称中央，同时检查文本边界、命中目标和选中状态。4、6、11 个工具各测 360、390、1280 和 1097 × 617（设备像素比 1.75）。
-- `node tests/console_quota_check.mjs` 检查余量、重置时间、不同周期并存和候选工具顺序。自动转交优先选择已知有余量的工具，其次才考虑额度未知的工具。
+- `node tests/console_quota_check.mjs` 检查余量、重置时间、不同周期并存和候选工具顺序。额度未知的工具排在已知有余量的工具之后，不参与额度用尽后的自动转交。
 
 ### 工具可用性与自动派工
 

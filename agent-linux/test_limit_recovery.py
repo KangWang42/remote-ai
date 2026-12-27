@@ -1,0 +1,254 @@
+"""Real Linux chat drivers with two local JSON-lines stand-ins and no PTY."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import uuid
+
+import agent
+
+
+class LimitChecks(unittest.TestCase):
+    def setUp(self):
+        self.root = self.enterContext(tempfile.TemporaryDirectory())
+        self.tid = uuid.uuid4().hex
+        self.project = os.path.join(self.root, "project")
+        os.mkdir(self.project)
+        self.log = Path(self.root, "turns.jsonl")
+        self.cfg = dict(RemoteEnabled=True, RemoteMaxMode="full")
+        self.dirs = {"demo": self.project}
+        self.enterContext(patch.dict(os.environ, LIMIT_CASE="hard", STANDIN_PROMPT_LOG=str(self.log),
+                                     GIT_CEILING_DIRECTORIES=self.root, PYTHONUTF8="1"))
+        self.enterContext(patch.object(agent, "read_config", return_value=self.cfg))
+        self.enterContext(patch.object(agent, "find_tool", return_value=sys.executable))
+        self.enterContext(patch.object(agent, "tool_tmpdir", return_value=(None, False)))
+        real_run = agent.Chat.run
+        launcher = str(Path(__file__).resolve().parents[1] / "tests/chat_standin.py")
+
+        def run(chat, argv):
+            real_run(chat, [sys.executable, "-B", launcher, chat.tool, *argv[1:]])
+            self.addCleanup(cleanup, chat)
+
+        def kill(chat):
+            if chat.proc.poll() is None:
+                chat.proc.terminate()
+            chat.proc.wait(timeout=3)
+
+        def cleanup(chat):
+            kill(chat)
+            chat.dispose()
+
+        self.enterContext(patch.object(agent.Chat, "run", run))
+        self.enterContext(patch.object(agent.Chat, "kill", kill))
+        self.bot = agent.Agent(self.root, "")
+        self.bot.handover_silence = .6
+        self.ask_claude = self.enterContext(patch.object(self.bot.quotas, "ask_claude"))
+        self.enterContext(patch.object(agent.Chat, "begin_close", kill))
+        self.addCleanup(self.bot.peers.dispose_all)
+        self.enterContext(patch.object(self.bot.projects, "all", return_value=self.dirs))
+        self.enterContext(patch.object(self.bot.peers, "offer", return_value=None))
+        self.reset = int(time.time()) + 60
+        for tool, used in (("claude", 100), ("codex", 18)):
+            self.bot.quotas.note(tool, [dict(name="five_hour", used=used, resets=self.reset)])
+        self.assertFalse(self.op("start", tool="claude", dir="demo", form="chat", mode="edit"))
+        self.old = self.bot.terminals[self.tid]
+
+    def op(self, action, **values):
+        key = uuid.uuid4().hex
+        with self.bot.work:
+            self.bot.execute(dict(values, action=action, id=key, terminal=self.tid, at=time.time()), self.cfg, self.dirs)
+            return self.bot.completed[key]["error"]
+
+    def wait(self, check):
+        until = time.monotonic() + 8
+        while not check() and time.monotonic() < until:
+            time.sleep(.02)
+        self.assertTrue(check())
+
+    def pause(self, how="hard"):
+        self.assertFalse(self.op("say", text="limit-test-" + how + " finish work sk-test-1234567890abcdef"))
+        self.wait(lambda: self.old.outcome)
+        self.wait(lambda: self.bot.limits.view(self.old).get("state") == "paused")
+        return self.bot.limits.view(self.old)["run"]
+
+    def switch(self, case):
+        os.environ["LIMIT_CASE"] = case
+        run = self.pause()
+        self.assertFalse(self.op("limit", choice="switch", run=run, tool="codex"))
+        self.wait(lambda: self.bot.limits.view(self.old).get("state") != "switching")
+        return self.bot.terminals[self.tid]
+
+    def test_thinking(self):
+        chat = self.switch("thinking")
+        self.assertIsNot(chat, self.old)
+        self.assertEqual(chat.status, "busy")
+        self.assertFalse(self.bot.marks.has("replaced", "codex", chat.session))
+        self.wait(lambda: chat.outcome == "done")
+        self.assertIn("接着处理", chat.said_last)
+
+    def test_read_first(self):
+        chat = self.switch("read-first")
+        self.assertIsNot(chat, self.old)
+        self.assertEqual(chat.status, "busy")
+        self.wait(lambda: chat.outcome == "done")
+
+    def test_ordinary_prose(self):
+        chat = self.switch("prose")
+        self.assertIsNot(chat, self.old)
+        self.assertEqual(chat.status, "busy")
+        self.wait(lambda: chat.outcome == "done")
+
+    def test_approval_first(self):
+        chat = self.switch("approve")
+        self.assertEqual(chat.status, "confirm")
+        self.assertIn("git diff", chat.asking)
+        self.assertFalse(self.op("answer", ask=next(iter(chat.asks)), decision="allow"))
+        self.wait(lambda: chat.outcome == "done")
+        self.assertIn("接着处理", chat.said_last)
+
+    def test_inactivity(self):
+        self.assertIs(self.switch("silent"), self.old)
+        self.assertIn("没有输出", self.bot.limits.view(self.old)["error"])
+        self.assertFalse(self.op("say", text="继续"))
+
+    def test_partial_notices(self):
+        self.assertIs(self.switch("split"), self.old)
+        session = json.loads(self.log.read_text("utf8").splitlines()[-1])["session"]
+        self.assertTrue(self.bot.marks.has("replaced", "codex", session))
+
+    def test_thought_limit(self):
+        self.assertIs(self.switch("thought-limit"), self.old)
+
+    def test_idle_clock(self):
+        self.assertIsNot(self.switch("activity"), self.old)
+
+    def test_stop(self):
+        self.cancel_transfer("stop")
+        self.assertEqual(self.bot.limits.view(self.old)["state"], "paused")
+        self.assertFalse(self.op("say", text="继续"))
+
+    def test_close(self):
+        self.cancel_transfer("close")
+        self.wait(lambda: self.old.closed)
+        self.assertIsNone(self.bot.limits.get(self.old))
+
+    def cancel_transfer(self, action):
+        os.environ["LIMIT_CASE"] = "silent"
+        self.assertFalse(self.op("limit", choice="switch", run=self.pause(), tool="codex"))
+        self.wait(lambda: Path(self.project, "waiting").exists())
+        self.assertFalse(self.op(action))
+        self.wait(lambda: not self.bot.replacing and not self.bot.limits.folders)
+        self.assertIs(self.bot.terminals[self.tid], self.old)
+
+    def test_refresh(self):
+        self.bot.quotas.note("claude", [dict(name="five_hour", used=95, resets=self.reset)])
+        self.pause()
+        self.wait(lambda: self.ask_claude.called)
+        self.assertEqual(self.bot.limits.view(self.old)["resets"], 0)
+        self.bot.quotas.note("claude", [dict(name="five_hour", used=100, resets=self.reset)])
+        self.bot.quotas.note("codex", [dict(name="five_hour", used=30, resets=self.reset)])
+        with self.bot.work:
+            for _ in range(2):
+                self.bot.recover_limits(self.cfg, self.dirs, time.time())
+        row = self.bot.limits.view(self.old)
+        self.assertEqual((row["resets"], row["remaining"]), (self.reset, 70))
+        self.ask_claude.assert_called_once()
+
+    def test_codex_refresh(self):
+        self.bot.next_codex_ask = self.reset
+        chat = self.switch("auto-second")
+        self.wait(lambda: self.bot.limits.view(chat).get("resets", 0) > self.reset)
+        self.assertEqual(chat.tool, "codex")
+        self.assertEqual(self.bot.limits.view(chat)["state"], "paused")
+
+    def test_save_failure(self):
+        with tempfile.TemporaryDirectory() as data:
+            journal = agent.limits.Journal(data)
+            for point in ("json.dump", "os.replace"):
+                with patch(point, side_effect=OSError), self.assertRaises(OSError):
+                    journal.save()
+                self.assertEqual(os.listdir(data), [])
+
+    def test_soft_switch(self):
+        run = self.pause("soft")
+        self.assertEqual(self.bot.limits.view(self.old)["remaining"], 82)
+        self.assertFalse(self.op("limit", choice="switch", run=run, tool="codex"))
+        self.assertTrue(self.op("limit", choice="switch", run=run, tool="codex"))
+        self.wait(lambda: self.bot.terminals[self.tid] is not self.old)
+        self.assertEqual(self.bot.terminals[self.tid].mode, "edit")
+        prompt = json.loads(self.log.read_text("utf8").splitlines()[-1])["text"]
+        self.assertTrue(agent.is_handover_message(prompt))
+        self.assertIn("git diff", prompt)
+        self.assertIn("未创建", prompt)
+        self.assertNotIn("1234567890abcdef", prompt)
+
+    def test_second_limit_returns(self):
+        os.environ["LIMIT_CASE"] = "second"
+        run = self.pause()
+        self.assertFalse(self.op("limit", choice="switch", run=run, tool="codex"))
+        self.wait(lambda: self.bot.limits.view(self.old).get("state") == "failed")
+        self.assertIs(self.bot.terminals[self.tid], self.old)
+        self.assertFalse(self.op("say", text="继续"))
+        self.wait(lambda: self.old.outcome == "done")
+        self.assertFalse(self.bot.limits.view(self.old))
+
+    def test_wait_once(self):
+        run = self.pause()
+        self.assertFalse(self.op("limit", choice="wait", run=run))
+        journal = type(self.bot.limits)(self.root)
+        self.assertEqual(journal.view(self.old)["state"], "waiting")
+        with self.bot.work:
+            for _ in range(2):
+                self.bot.recover_limits(self.cfg, self.dirs, self.reset)
+        self.wait(lambda: self.old.outcome == "done")
+        self.assertEqual(sum(json.loads(r)["text"] == "继续" for r in self.log.read_text("utf8").splitlines()), 1)
+
+    def test_auto(self):
+        self.assertFalse(self.op("settings_change", name="limit_auto", value=True))
+        self.pause()
+        with self.bot.work:
+            self.bot.recover_limits(self.cfg, self.dirs, time.time())
+        self.wait(lambda: self.bot.terminals[self.tid].tool == "codex")
+
+    def test_team_not_individual(self):
+        with patch.object(self.bot.teams, "team_of", return_value="team"), patch.object(self.bot.teams, "turned") as called:
+            self.assertFalse(self.op("say", text="limit-test-hard"))
+            self.wait(lambda: called.called)
+            self.assertFalse(self.bot.limits.view(self.old))
+
+    def test_rate_limit(self):
+        self.assertFalse(self.op("say", text="limit-test-rate-only"))
+        self.wait(lambda: self.old.outcome)
+        time.sleep(.25)
+        self.assertFalse(self.bot.limits.view(self.old))
+
+
+class CheckpointTests(unittest.TestCase):
+    def test_prune_only_owned_refs(self):
+        repo = os.environ.get("LIMIT_TEST_REPO", str(Path(__file__).resolve().parents[1]))
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "clone", "--shared", "--local", "--no-checkout", repo, tmp], check=True)
+
+            def git(*args, commands=None):
+                return subprocess.check_output(["git", "-C", tmp, *args], input=commands, text=True).strip()
+
+            git("-c", "core.hooksPath=" + os.devnull, "checkout", "--detach", "HEAD")
+            Path(tmp, "pending.txt").write_text("pending edit", encoding="utf-8")
+            root = "refs/remote-ai/checkpoints/"
+            refs = [root + "limit-%032x" % i for i in range(26)]
+            other = [root + "manual", root + "auto-1", root + "limit-foreign"]
+            head = git("rev-parse", "HEAD")
+            for ref in refs + other:
+                subprocess.run(["git", "-C", tmp, "update-ref", ref, head], check=True)
+            result = agent.limits.snapshot(tmp)
+            self.assertIn("pending.txt", result)
+            newest = result.split()[1]
+            self.assertEqual(git("show", newest + ":pending.txt"), "pending edit")
+            self.assertEqual(set(git("for-each-ref", "--format=%(refname)", root).splitlines()),
+                             set(refs[2:] + other + [newest]))
+            self.assertFalse(git("diff", "--cached", "--name-only"))

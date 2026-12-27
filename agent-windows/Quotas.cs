@@ -60,6 +60,7 @@ public sealed class Quotas {
         return TimeSpan.FromMinutes(Math.Min(mins, normalMinutes));
     }
 
+    internal Action Changed;
     internal readonly ToolPolicy Policy;
     public Quotas(string dataFolder, ToolPolicy policy) { Policy = policy; folder = Path.Combine(dataFolder, "quotas"); }
     string FileOf(string tool) { return Path.Combine(folder, tool + ".json"); }
@@ -86,6 +87,7 @@ public sealed class Quotas {
             if (File.Exists(target)) File.Replace(fresh, target, null); else File.Move(fresh, target);
             fresh = null;
             lock (readings) readings.Remove(tool);
+            if (Changed != null) Changed();
         } catch (IOException) { } catch (UnauthorizedAccessException) { }
         finally {
             if (fresh != null) try { if (File.Exists(fresh)) File.Delete(fresh); } catch { }
@@ -119,6 +121,10 @@ public sealed class Quotas {
             if (windows != null && windows.Length > 0 &&
                 Int64.TryParse(Convert.ToString(At(subscription, "at")), out captured) &&
                 captured >= Milliseconds(DateTime.UtcNow.AddMinutes(-15))) {
+                // A later stream event may already report exhaustion while /usage still shows headroom.
+                var stream = ReadKept(tool);
+                if (stream != null && Convert.ToInt64(stream["at"]) >= captured &&
+                    ((Dictionary<string, object>[])stream["windows"]).Any(w => Convert.ToDouble(w["used"]) >= 99.5)) return stream;
                 subscription["tool"] = tool;
                 return subscription;
             }
@@ -400,10 +406,10 @@ public sealed class Quotas {
     }
 
     // ---- Account usage is refreshed beside the report without running a model.
-    public void AskClaude(string launcher) {
+    public void AskClaude(string launcher, bool force = false) {
         if (String.IsNullOrEmpty(launcher)) return;
         lock (gate) {
-            if (askingClaude || DateTime.UtcNow < nextClaude) return;
+            if (askingClaude || !force && DateTime.UtcNow < nextClaude) return;
             askingClaude = true;
             nextClaude = DateTime.UtcNow.AddMinutes(5);
         }
@@ -451,9 +457,9 @@ public sealed class Quotas {
             }
         }
     }
-    public void AskCodex(string launcher) {
+    public void AskCodex(string launcher, bool force = false) {
         if (String.IsNullOrEmpty(launcher)) return;
-        lock (gate) { if (askingCodex || DateTime.UtcNow < nextCodex) return; askingCodex = true; nextCodex = DateTime.UtcNow.AddMinutes(10); }
+        lock (gate) { if (askingCodex || !force && DateTime.UtcNow < nextCodex) return; askingCodex = true; nextCodex = DateTime.UtcNow.AddMinutes(10); }
         Task.Run(() => {
             bool ok = false;
             try { ok = AskCodexNow(launcher); }
@@ -467,9 +473,9 @@ public sealed class Quotas {
             }
         });
     }
-    public void AskAgy(string launcher) {
+    public void AskAgy(string launcher, bool force = false) {
         if (String.IsNullOrEmpty(launcher)) return;
-        lock (gate) { if (askingAgy || DateTime.UtcNow < nextAgy) return; askingAgy = true; nextAgy = DateTime.UtcNow.AddMinutes(10); }
+        lock (gate) { if (askingAgy || !force && DateTime.UtcNow < nextAgy) return; askingAgy = true; nextAgy = DateTime.UtcNow.AddMinutes(10); }
         Task.Run(() => {
             bool ok = false;
             try { ok = AskAgyNow(launcher); }

@@ -99,6 +99,13 @@ def give_out(args, task):
 
 
 def claude(args):
+    if "/usage" in args:
+        if os.getenv("LIMIT_CASE") == "refresh":
+            record_standin("STANDIN_USAGE_LOG", {"tool": "claude"})
+            time.sleep(.35)
+            reset = time.strftime("%b %d, %I:%M%p", time.localtime(time.time() + 3600))
+            put({"local_command": "usage", "result": "Current session: 100% used · resets " + reset})
+        return
     record_standin("STANDIN_MODEL_LOG", args)
     session = args[args.index("--session-id") + 1] if "--session-id" in args else args[args.index("--resume") + 1]
     transcript = claude_transcript_path(session, os.getcwd())
@@ -191,6 +198,19 @@ def claude(args):
         append_transcript(transcript, {"type": "user", "message": {"role": "user", "content": text}, "sessionId": session, "cwd": os.getcwd()})
         put({"type": "system", "subtype": "init", "session_id": session, "cwd": ".", "tools": ["Bash"]})
         put({"type": "user", "message": {"role": "user", "content": text}, "session_id": session, "uuid": str(uuid.uuid4())})
+        if os.getenv('LIMIT_CASE') and text.startswith('【对话交接】'):
+            said('已接手')
+            put({'type': 'result', 'subtype': 'success', 'result': '已接手', 'session_id': session})
+            return
+        if text.startswith("limit-test-") or text == "继续" and os.getenv("LIMIT_CASE"):
+            soft = text.startswith("limit-test-soft")
+            why = "rate_limit: too many requests" if "rate-only" in text else "Individual quota reached for today"
+            if soft or text == "继续":
+                said(why if soft else "continued once")
+            ok = soft or text == "继续"
+            put({"type": "result", "subtype": "success" if ok else "error_during_execution", "is_error": not ok,
+                 "result": "continued once" if text == "继续" else why, "session_id": session})
+            return
         if "只读请教" in text or "继续请教" in text:
             return peer_reply(text)
         if in_team(text):
@@ -308,6 +328,58 @@ def codex(args):
             note("item/completed", threadId=state["thread"], turnId=turn_id, item=compact)
         note("item/started", threadId=state["thread"], turnId=turn_id, item={"type": "userMessage", "id": "u-" + uuid.uuid4().hex[:8], "clientId": client, "content": [{"type": "text", "text": text}]})
         record_standin("STANDIN_PROMPT_LOG", {"tool": "codex", "session": state["thread"], "method": state["mode"], "text": text})
+        case = os.getenv("LIMIT_CASE")
+        if case:
+            context = dict(threadId=state["thread"], turnId=turn_id)
+            if case in ("silent", "stop-transfer", "close-transfer"):
+                Path("waiting").touch()
+                return
+            if case == "prose":
+                note("item/started", item=dict(type="agentMessage", id="first", text="You can keep the changes."), **context)
+                time.sleep(.9)
+            if case in ("thinking", "read-first"):
+                if case == "thinking":
+                    note("item/reasoning/summaryTextDelta", itemId="reason", delta="先检查当前改动", **context)
+                    time.sleep(.4)
+                for index, command in enumerate(("cat README.md", "git diff", "git status")):
+                    action = dict(type="read" if not index else "unknown", command=command, path="README.md")
+                    step = dict(type="commandExecution", id=str(index), command=command, commandActions=[action])
+                    note("item/started", item=step, **context)
+                    time.sleep(.32)
+                    note("item/completed", item=dict(step, status="completed", exitCode=0), **context)
+            if case == "approve":
+                state["next"] += 1
+                number, answered = state["next"], threading.Event()
+                waiting[number] = [answered, None]
+                put(dict(id=number, method="item/commandExecution/requestApproval",
+                         params=dict(context, itemId="review", command="git diff")))
+                if not answered.wait(6) or waiting.pop(number)[1].get("decision") != "accept":
+                    return ended("failed", None)
+            if case in ("split", "thought-limit", "activity"):
+                if case == "thought-limit":
+                    for part in ("Individual ", "quota reached"):
+                        note("item/reasoning/summaryTextDelta", itemId="thought", delta=part, **context)
+                        time.sleep(.1)
+                note("item/started", item=dict(type="agentMessage", id="first", text="Individual "), **context)
+                for part in ("quo", "ta ", "reached" if case != "activity" else "review"):
+                    time.sleep(.26)
+                    note("item/agentMessage/delta", itemId="first", delta=part, **context)
+                if case != "activity":
+                    return ended("completed", None)
+            if case == 'race':
+                time.sleep(.5)
+            if case == 'after':
+                note('item/started', threadId=state['thread'], turnId=turn_id,
+                     item={'type': 'fileChange', 'id': 'edit', 'changes': [{'path': 'new.txt'}]})
+                Path('new.txt').write_text('kept', encoding='utf-8')
+            elif case != 'second':
+                note('item/completed', threadId=state['thread'], turnId=turn_id,
+                     item={'type': 'agentMessage', 'id': 'first', 'text': 'Individual quota reached' if case == 'soft-second' else '接着处理'})
+            failed = case in ('after', 'second', 'auto-second')
+            error = {'message': 'quota exceeded' if case != 'after' else 'network offline'} if failed else None
+            note('turn/completed', threadId=state['thread'], turn={'id': turn_id, 'status': 'failed' if failed else 'completed', 'error': error, 'items': []})
+            state['turn'] = ''
+            return
         append_transcript(state["transcript"], {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}})
         if "只读请教" in text or "继续请教" in text:
             state["peer_turns"] += 1
@@ -426,7 +498,15 @@ def codex(args):
             override = os.environ.get("STANDIN_CODEX_CONFIG_FILE")
             cfg = json.loads(Path(override).read_text(encoding="utf-8")) if override and Path(override).exists() else {}
             put({"id": number, "result": {"config": cfg}})
+        elif method == "account/read" and os.getenv("LIMIT_CASE"):
+            put({"id": number, "result": {"account": {"type": "chatgpt"}}})
+        elif method == "account/rateLimits/read" and os.getenv("LIMIT_CASE"):
+            primary = dict(usedPercent=100 if os.getenv("LIMIT_CASE") == "auto-second" else 18,
+                           windowDurationMins=300, resetsAt=int(time.time()) + 3600)
+            put({"id": number, "result": {"rateLimits": {"primary": primary}}})
         elif method in ("thread/start", "thread/resume"):
+            if os.getenv("LIMIT_CASE") == "exit":
+                os._exit(2)
             if params.get("model") == "test-slow" and os.environ.get("STANDIN_WAITING"):
                 Path(os.environ["STANDIN_WAITING"]).touch()
                 time.sleep(10)

@@ -47,8 +47,12 @@ def main():
     homes.claude_saved(shop, SAVED, "修复结算页的金额显示", 1, said=("结算页的金额有时多出一位小数", "问题在 formatPrice，已经改好。"))
     claude_log = Path(temp.name) / "claude.jsonl"
     environment = homes.environment(RCLI_PASSWORD=password, STANDIN_CLAUDE_LOG=str(claude_log))
+    if "limit" in sys.argv[2:]:
+        environment["LIMIT_CASE"] = "hard"
+        environment["STANDIN_PROMPT_LOG"] = str(data / "turns.log")
     compact_gate = data / "finish-compaction"
-    environment["STANDIN_COMPACT_GATE"] = str(compact_gate)
+    if "limit" not in sys.argv[2:]:
+        environment["STANDIN_COMPACT_GATE"] = str(compact_gate)
     waiting = data / "waiting"
     environment["STANDIN_WAITING"] = str(waiting)
     tools = homes.stand_ins(temp.name)
@@ -125,6 +129,38 @@ def main():
                 break
             time.sleep(0.25)
         assert "chat" in device["features"], device
+
+        if "limit" in sys.argv[2:]:
+            assert 'limit-handover' in device['features']
+            tid = op(action='start', tool='claude', dir='web-shop', form='chat', mode='edit')['terminal']
+            events = Read(tid)
+            events.until(lambda e: e.get('state') == 'idle', 'ready')
+            for _ in range(50):
+                if listed(tid)['state'] == 'running':
+                    break
+                time.sleep(.1)
+            assert listed(tid)['state'] == 'running', 'starter closed'
+            op(action='say', terminal=tid, text='limit-test-hard')
+            for _ in range(100):
+                pause = listed(tid).get('limit', {})
+                if pause.get('state') == 'paused':
+                    break
+                time.sleep(.1)
+            assert pause.get('state') == 'paused', 'missing pause'
+            op(action='limit', terminal=tid, choice='switch', tool='codex', run=pause['run'])
+            for _ in range(250):
+                term = listed(tid)
+                if term['tool'] == 'codex' or (term.get('limit') or {}).get('state') == 'failed':
+                    break
+                time.sleep(.1)
+            print('deliveries', [json.loads(line)['tool'] for line in (data / 'turns.log').read_text('utf8').splitlines()])
+            assert term['tool'] == 'codex' and not term.get('limit') and term['mode'] == 'edit', {k: term.get(k) for k in ('tool','state','status','mode','limit')}
+            events.until(lambda e: e.get('t') in ('item', 'set') and e.get('text') == '接着处理', 'receiver')
+            op(action='say', terminal=tid, text='核对结果')
+            events.until(lambda e: '核对结果' in e.get('text', ''), 'follow-up')
+            op(action='close', terminal=tid)
+            print('local relay: quota pause, switch, same terminal stream and follow-up passed')
+            return
 
         if "slow" in sys.argv[2:]:
             old, other = [op(action="start", tool=t, dir="web-shop", form="chat")["terminal"]

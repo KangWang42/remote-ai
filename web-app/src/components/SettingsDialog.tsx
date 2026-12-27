@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { API_BASE, setToolMode, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
+import { API_BASE, setLimitAuto, setToolMode, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
 import { chatOutbox } from '../runtime/chatOutbox';
 import { getMarkdownCacheStats } from '../runtime/markdown';
 import { formatQuotaBilling, primaryQuotaWindows, quotaWindowName, remainingLabel, summarizeToolQuota } from '../runtime/quota';
@@ -61,6 +61,8 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onRe
   const [loadingRoutes, setLoadingRoutes] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [updating, setUpdating] = useState(false);
+  const [auto, setAuto] = useState<boolean | null>(null);
+  useEffect(() => setAuto(null), [device?.limit_auto, device?.environment_id]);
   const [, setDiagTick] = useState(0);
   const desktop = typeof (window as any).chrome?.webview?.postMessage === 'function';
   const canRemoteUpdate = Boolean(device?.features?.includes('update'));
@@ -197,6 +199,16 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onRe
         <h3>{Object.keys(policy).length ? 'AI 工具使用方式' : 'AI 工具'}</h3>
         {Object.keys(policy).length ? (
           <div class="settings-tool-policy">
+            {device?.features?.includes('limit-handover') && <label class="kv">
+              <span>额度用尽自动转交</span>
+              <input type="checkbox" aria-label="额度用尽自动转交" checked={auto ?? !!device.limit_auto}
+                onChange={async e => {
+                  const value = e.currentTarget.checked;
+                  setAuto(value);
+                  try { await setLimitAuto(value); onRefresh(); }
+                  catch { setAuto(null); onToast?.('设置未保存，请检查连接并更新电脑端和中转', true); }
+                }} />
+            </label>}
             {Object.entries(policy).map(([name, value]) => {
               return <div class="kv" key={name}>
                 <span>{toolLabel(name)} · {toolPolicy.states[value.state]}</span>

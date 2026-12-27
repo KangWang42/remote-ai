@@ -93,12 +93,25 @@ export interface ChainEntry {
   last?: { at: number; ok: boolean; note?: string } | null;
 }
 
+export interface LimitStatus {
+  tool: string;
+  state: 'paused' | 'waiting' | 'switching' | 'failed';
+  run: string;
+  resets: number;
+  suggest: string;
+  remaining: number;
+  auto: boolean;
+  target: string;
+  error: string;
+}
+
 export type ToolMode = 'auto' | 'manual' | 'off';
 export type ToolState = 'missing' | 'signed_out' | 'ready';
 export type ToolPolicy = Record<string, { mode: ToolMode; state: ToolState }>;
 
 declare global {
   var RemoteToolPolicy: {
+    limitText(limit: LimitStatus, label: (tool: string) => string): string;
     modes: Record<ToolMode, string>;
     states: Record<ToolState, string>;
     visible(device: DeviceInfo | null, tool: string): boolean;
@@ -110,6 +123,7 @@ declare global {
 export const toolPolicy = globalThis.RemoteToolPolicy;
 
 export interface DeviceInfo {
+  limit_auto?: boolean;
   tool_policy?: ToolPolicy;
   online: boolean;
   enabled: boolean;
@@ -129,6 +143,7 @@ export interface DeviceInfo {
 }
 
 export interface TerminalEntry {
+  limit?: LimitStatus;
   empty?: boolean;
   replaces?: string;
   id: string;

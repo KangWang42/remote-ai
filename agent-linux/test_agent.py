@@ -3025,6 +3025,7 @@ class LeadWiring(unittest.TestCase):
             self.id, self.project, self.dir, self.tool, self.session, self.status = terminal_id, project, cwd, tool, session, "idle"
             self.mode, self.mcp, self.resume, self.words, self.cards = mode, mcp, resume, [], []
             self.gate, self.closed, self.closing_at, self.created = threading.RLock(), False, None, 0
+            self.limit_failure = False
             self.turned = self.on_ask = self.on_session = self.on_close = None
 
         def say(self, text, attachments=None):

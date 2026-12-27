@@ -109,6 +109,14 @@ class StoreTest(unittest.TestCase):
                                  {"name": "image", "used": 90, "resets": 0, "group": "Specialist models"}])
         self.assertEqual([one["name"] for one in self.quotas.of("agy")], ["five_hour"])
 
+    def test_local_usage_reset(self):
+        now = time.mktime((2026, 12, 31, 23, 15, 0, 0, 0, -1))
+        response = dict(local_command="usage", result="Current session: 100% used · resets Jan 1, 1:15AM")
+        self.assertEqual(quotas.from_claude_usage(response, now),
+                         [dict(name="five_hour", used=100, resets=now + 7200)])
+        self.assertEqual(quotas.from_claude_usage(dict(response, local_command=None), now), [])
+        self.assertEqual(quotas.from_claude_usage(dict(response, is_error=True), now), [])
+
     def test_ask_agy_disables_auto_update_and_stores_windows(self):
         seen_env = {}
 

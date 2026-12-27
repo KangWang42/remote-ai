@@ -65,7 +65,10 @@ public static class V2BackendHarness {
             new KeyValuePair<string, string>("assistant", new string('A', 3000)),
             new KeyValuePair<string, string>("assistant", "RECENT RESULT: middleware done")
         };
-        string handoff = LimitRecovery.BuildPortableHandoff("claude", turns, "Finish unit tests now", 2400);
+        var rows = turns.ConvertAll(t => new Dictionary<string, object> {{"role", t.Key}, {"text", t.Value}});
+        string handoff = LimitRecovery.Prompt(new TerminalAgent.SessionInfo { Tool="claude", Id="abcde", Dir="demo", Title="demo" },
+            rows, "检查点未创建", "quota exceeded", "Finish unit tests now");
+        Assert(Handovers.IsHandoverMessage(handoff), "must be recognized as handover");
         Assert(handoff.Contains("INITIAL GOAL: refactor auth"), "handoff must preserve initial ask");
         Assert(handoff.Contains("RECENT RESULT: middleware done"), "handoff must preserve recent turn");
         Assert(handoff.Contains("Finish unit tests now"), "handoff must never truncate new prompt");
