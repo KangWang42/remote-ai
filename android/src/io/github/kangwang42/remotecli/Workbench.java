@@ -683,30 +683,24 @@ final class Workbench {
             JSONObject project = projects.optJSONObject(i);
             if (project != null) names.add(project.optString("name"));
         }
-        // A task another conversation gave out is found in that conversation's card, unless it waits for the user.
-        Set<String> terminalIds = new HashSet<>(), givenOut = new HashSet<>(), childSessions = new HashSet<>();
-        JSONArray running = data.optJSONArray("terminals");
-        for (int i = 0; running != null && i < running.length(); i++) { JSONObject one = running.optJSONObject(i); if (one != null) terminalIds.add(one.optString("id")); }
-        for (int i = 0; running != null && i < running.length(); i++) {
-            JSONObject one = running.optJSONObject(i);
-            if (one != null && terminalIds.contains(one.optString("parent")) && !"confirm".equals(one.optString("status"))) {
-                givenOut.add(one.optString("id"));
-                if (!one.optString("session").isEmpty()) childSessions.add(one.optString("tool") + ":" + one.optString("session"));
-            }
-        }
         for (boolean terminal : new boolean[]{true, false}) {
             JSONArray source = data.optJSONArray(terminal ? "terminals" : "sessions");
             for (int i = 0; source != null && i < source.length(); i++) {
                 JSONObject entry = source.optJSONObject(i);
                 if (entry == null) continue;
                 if (terminal) alive.add(entry.optString("id"));
-                if (givenOut.contains(entry.optString(terminal ? "id" : "terminal"))) continue;
-                if (!terminal && childSessions.contains(entry.optString("tool") + ":" + entry.optString("id"))) continue;
                 AggregateSessions.Entry made = new AggregateSessions.Entry(terminal, entry.optString("id"), entry.optString("dir"),
                     entry.optString("title"), entry.optString("tool"), entry.optString("state"),
                     entry.optString("phase"), entry.optString("status"), entry.optBoolean("live"),
                     entry.optString("host"), entry.optString("terminal"), entry.optString("session"),
                     entry.optBoolean("done"), entry.optLong("phase_at"));
+                JSONObject link = entry.optJSONObject("child");
+                made.ownerTerminal = entry.optString("parent");
+                made.child = link != null || !made.ownerTerminal.isEmpty() || !entry.optString("task").isEmpty() || "子任务".equals(entry.optString("kind"));
+                if (link != null) {
+                    made.ownerSession = link.optString("parent_tool") + ":" + link.optString("parent_session");
+                    made.result = link.optString("said");
+                }
                 made.seenAt = terminal ? entry.optLong("seen_at") : 0L;
                 made.said = entry.optString(terminal ? "said" : "last");
                 JSONObject organized = entry.optJSONObject("organize");
@@ -786,6 +780,15 @@ final class Workbench {
         for (AggregateSessions.Entry entry : entries) if (entry.terminal && !entry.session.isEmpty()) {
             AggregateSessions.Entry original = saved.get(entry.tool + ':' + entry.session);
             if (original == null) continue;
+            if (original.child) {
+                entry.child = true;
+                if (entry.ownerSession.isEmpty()) entry.ownerSession = original.ownerSession;
+                if (entry.result.isEmpty()) entry.result = original.result;
+            } else if (entry.child) {
+                original.child = true;
+                original.ownerTerminal = entry.ownerTerminal;
+                original.ownerSession = entry.ownerSession;
+            }
             entry.pinned = original.pinned;
             entry.organizedTitle = original.organizedTitle;
             entry.originalTitle = original.originalTitle;
@@ -872,6 +875,7 @@ final class Workbench {
             for (int k = 0; k < 4; k++) total[k] += counts[k];
             if (attention == null) continue;
             for (AggregateSessions.Project project : snapshot.projects) {
+                for (AggregateSessions.Entry entry : project.children) things.add(new AggregateSessions.Thing(url, name, entry, entry.kind(looked)));
                 for (AggregateSessions.Entry entry : project.active) things.add(new AggregateSessions.Thing(url, name, entry, entry.kind(looked)));
                 for (AggregateSessions.Entry entry : project.ended) things.add(new AggregateSessions.Thing(url, name, entry, "ended"));
                 for (AggregateSessions.Entry entry : project.history) if (!entry.live) things.add(new AggregateSessions.Thing(url, name, entry, entry.team ? entry.kind(looked) : "history"));
@@ -966,12 +970,13 @@ final class Workbench {
             if (showOpened && !folded("opened")) visible.addAll(board.opened.subList(0, Math.min(board.opened.size(), TASKS)));
             if (focusState.isEmpty()) {
                 visible.addAll(board.pinned);
+                if (!folded("orphans")) visible.addAll(board.orphans);
                 if (!folded("recent")) visible.addAll(board.recent.subList(0, shown));
             }
         }
         long now = System.currentTimeMillis();
         StringBuilder mark = new StringBuilder();
-        for (List<AggregateSessions.Thing> part : java.util.Arrays.asList(board.needs, board.replies, board.unseen, board.pinned, board.active, board.opened, board.recent, board.found)) {
+        for (List<AggregateSessions.Thing> part : java.util.Arrays.asList(board.needs, board.replies, board.unseen, board.pinned, board.active, board.opened, board.recent, board.orphans, board.found)) {
             mark.append(part.size()).append('|');
         }
         taskPreviews.clear();
@@ -979,7 +984,7 @@ final class Workbench {
             AggregateSessions.Entry entry = task.entry;
             String preview = board.preview(entry);
             taskPreviews.put(task, preview);
-            mark.append(taskKey(task)).append('\n').append(entry.id).append('\n').append(task.kind).append('\n').append(entry.shownTitle()).append('\n').append(task.computer).append('\n')
+            mark.append(taskKey(task)).append('\n').append(entry.id).append('\n').append(task.kind).append('\n').append(entry.shownTitle()).append('\n').append(entry.taskDetail()).append('\n').append(task.computer).append('\n')
                 .append(AggregateSessions.where(entry)).append('\n').append(entry.pinned).append(entry.hidden).append(canEnd(task.url, entry)).append(ending.contains(task.url + '\n' + entry.id))
                 .append(entry.team ? "\nT:" + entry.teamPhase + ":" + entry.teamNote + ":" + entry.teamConfirm : "")
                 .append(preview).append('\n').append(entry.organizeSummary).append(entry.organizeTags).append(entry.followUp).append('\n')
@@ -987,7 +992,7 @@ final class Workbench {
             if ("done".equals(task.kind)) mark.append(entry.at).append('\n');
             if (!task.running()) mark.append(AggregateSessions.ago(AggregateSessions.recent(entry), now)).append('\n');
         }
-        mark.append(recentOpen).append(folded("active")).append(folded("opened")).append(folded("recent")).append(board.searched)
+        mark.append(folded("orphans")).append(recentOpen).append(folded("active")).append(folded("opened")).append(folded("recent")).append(board.searched)
             .append(page).append(followOnly).append(query.trim().isEmpty()).append(several).append(tool).append('|').append(source).append('|').append(focusState).append(onlineCount).append('/').append(knownCount).append('/').append(computerCount);
         if (mark.toString().equals(attentionMark)) {
             for (AggregateSessions.Thing task : visible) {
@@ -1056,6 +1061,7 @@ final class Workbench {
             return;
         }
         groupedSection(attention, "置顶记录", board.pinned.size() + " 个", board.pinned, board.pinned.size(), several, null, null);
+        groupedSection(recent, "历史子任务", board.orphans.size() + " 个", board.orphans, board.orphans.size(), several, "orphans", null);
         Runnable moreRecent = board.recent.size() > RECENT ? () -> { recentOpen = !recentOpen; drawTasks(); } : null;
         String moreLabel = recentOpen ? "只显示前 " + RECENT + " 个" : "显示前 " + Math.min(RECENT_ALL, board.recent.size()) + " 个";
         groupedSection(recent, "最近", board.recent.size() + " 个", board.recent, shown, several, "recent", moreRecent != null ? new Object[]{moreLabel, moreRecent} : null);
@@ -1269,7 +1275,7 @@ final class Workbench {
         ((LinearLayout.LayoutParams) dot.getLayoutParams()).rightMargin = kit.dp(8);
         Motion.pulse(dot, 0.32f, 1.28f, 1500);
         stripTop.addView(dot);
-        stripTop.addView(kit.semibold(closing ? "正在结束" : AggregateSessions.label(task.kind), 13, stripFg), new LinearLayout.LayoutParams(0, -2, 1));
+        stripTop.addView(kit.semibold(closing ? "正在结束" : !entry.taskDetail().isEmpty() ? entry.taskDetail() : AggregateSessions.label(task.kind), 13, stripFg), new LinearLayout.LayoutParams(0, -2, 1));
         String when = AggregateSessions.ago(AggregateSessions.recent(entry), System.currentTimeMillis());
         if (!when.isEmpty()) stripTop.addView(kit.mono(when, 12, stripFg));
         strip.addView(stripTop);
@@ -1295,7 +1301,7 @@ final class Workbench {
 
         // Bottom action bar: inline Allow/Deny for confirm tasks when supported, or primary open/say/stop controls
         LinearLayout actions = kit.row();
-        boolean inlineApprove = confirm && !entry.team && entry.canAnswer && !entry.askId.isEmpty();
+        boolean inlineApprove = confirm && entry.confirmChild == null && !entry.team && entry.canAnswer && !entry.askId.isEmpty();
         if (inlineApprove) {
             TextView allowBtn = kit.semibold("允许一次", 14, kit.onSolidInk());
             allowBtn.setGravity(Gravity.CENTER);
@@ -1385,6 +1391,7 @@ final class Workbench {
         texts.setPadding(kit.dp(12), 0, kit.dp(8), 0);
         texts.addView(kit.title(entry.shownTitle(), 15, kit.INK, false));
         List<String> metaParts = new ArrayList<>();
+        if (!entry.taskDetail().isEmpty()) metaParts.add(entry.taskDetail());
         if (!entry.place().isEmpty()) metaParts.add(entry.place() + (entry.apart() ? " · 未加入项目" : ""));
         metaParts.add(entry.team ? AggregateSessions.teamWho(entry) : entry.toolName());
         if (several) metaParts.add(task.computer);
@@ -1462,6 +1469,10 @@ final class Workbench {
 
     private void openTask(AggregateSessions.Thing task) {
         AggregateSessions.Entry entry = task.entry;
+        if (entry.confirmChild != null) {
+            openTask(new AggregateSessions.Thing(task.url, task.computer, entry.confirmChild, "confirm"));
+            return;
+        }
         if (entry.team) { activity.together(task.url, "team", entry.id); return; }
         if (!entry.terminal) {
             Snapshot snapshot = snapshots.get(task.url);

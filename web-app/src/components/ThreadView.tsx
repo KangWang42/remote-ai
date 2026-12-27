@@ -5,6 +5,7 @@ import { canSteer, chatOutbox, usePending } from '../runtime/chatOutbox';
 import { buildConversationOutline } from '../runtime/composerHelpers';
 import { isQuotaErrorText, pickHealthyPeerTool, remainingLabel, summarizeToolQuota } from '../runtime/quota';
 import { normalizeMs } from '../runtime/time';
+import { taskMessages } from '../runtime/taskMessages';
 import { canAutoTakeOver, canReopen, canRestart, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
 import { modalOpen } from '../runtime/useModal';
@@ -220,8 +221,8 @@ export function ThreadView(p: Props) {
 
   const displayLevel = searching && query.trim() ? 'all' : activityLevel;
   const displayedMessages = useMemo(
-    () => filterByActivity(conv.messages, displayLevel),
-    [conv.messages, displayLevel],
+    () => filterByActivity(taskMessages(conv.messages, p.childTasks || []), displayLevel),
+    [conv.messages, displayLevel, p.childTasks],
   );
   const hasFilterableSteps = useMemo(
     () => conv.messages.some((m) => m.role === 'tool' || m.role === 'thought' || m.role === 'note'),
@@ -671,13 +672,17 @@ export function ThreadView(p: Props) {
         </div>
       </header>
 
-      {waitingChildConfirm && waitingChildConfirm.terminal && (
+      {t.child && <div class="banner">
+        <span>{t.parentThread ? `属于：${t.parentThread.title}` : '历史子任务'}</span>
+        {t.parentThread && <button type="button" class="link-btn" onClick={() => p.onOpenTerminal(t.parentThread!.key)}>返回主对话</button>}
+      </div>}
+      {waitingChildConfirm && (
         <div class="banner bad security-surface" data-security-surface="1">
           <span>子任务“{waitingChildConfirm.title}”正在等待确认</span>
           <button
             type="button"
             class="primary-btn compact"
-            onClick={() => p.onOpenTerminal(waitingChildConfirm.terminal!.id)}
+            onClick={() => p.onOpenTerminal(waitingChildConfirm.key)}
           >
             前往确认
           </button>
@@ -797,7 +802,7 @@ export function ThreadView(p: Props) {
                       key={ct.key}
                       type="button"
                       class="worker-dock-item"
-                      onClick={() => ct.terminal && p.onOpenTerminal(ct.terminal.id)}
+                      onClick={() => p.onOpenTerminal(ct.key)}
                     >
                       <span class="tool-mark tiny" style={toolBadgeStyle(ct.tool)}>
                         {toolMeta(ct.tool).mono}

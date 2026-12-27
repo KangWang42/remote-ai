@@ -62,6 +62,8 @@ const DAY_NAMES: Record<number, string> = { 1: '周一', 2: '周二', 3: '周三
 
 /** What a conversation is doing; nothing for one that only lies saved, whose time says the rest. */
 function threadStatus(t: Thread): { label: string; cls: string; pulse?: boolean } | null {
+  if (t.waitingTask) return { label: '子任务等待确认', cls: NEED_STATUS.confirm.cls };
+  if (t.activeTasks) return { label: `${t.activeTasks} 个子任务进行中`, cls: 'st-busy', pulse: true };
   if (t.needs && NEED_STATUS[t.needs]) return NEED_STATUS[t.needs];
   if (t.busy) return { label: '正在执行', cls: 'st-busy', pulse: true };
   if (t.runtime !== 'idle') return { label: runtimeLabel(t) || '已打开', cls: 'st-open' };
@@ -308,14 +310,14 @@ export function Home({
         class={`home-card ${accentCls}${isPicked ? ' is-picked' : ''}${pickingActive ? ' is-selecting' : ''}`}
         onClick={(e) => {
           if (pickingActive || e.ctrlKey || e.metaKey || e.shiftKey) onPick(t, e.shiftKey);
-          else onOpen(t);
+          else onOpen(model.byKey.get(t.waitingTask || '') || t);
         }}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget || e.isComposing) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             if (pickingActive || e.ctrlKey || e.metaKey || e.shiftKey) onPick(t, e.shiftKey);
-            else onOpen(t);
+            else onOpen(model.byKey.get(t.waitingTask || '') || t);
           }
         }}
         onContextMenu={(e) => {
@@ -381,14 +383,14 @@ export function Home({
         class={`home-list-row${isPicked ? ' is-picked' : ''}${pickingActive ? ' is-selecting' : ''}`}
         onClick={(e) => {
           if (pickingActive || e.ctrlKey || e.metaKey || e.shiftKey) onPick(t, e.shiftKey);
-          else onOpen(t);
+          else onOpen(model.byKey.get(t.waitingTask || '') || t);
         }}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget || e.isComposing) return;
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             if (pickingActive || e.ctrlKey || e.metaKey || e.shiftKey) onPick(t, e.shiftKey);
-            else onOpen(t);
+            else onOpen(model.byKey.get(t.waitingTask || '') || t);
           }
         }}
         onContextMenu={(e) => {
@@ -716,14 +718,14 @@ export function Home({
             )}
 
             {view === 'all' && nextThread && !pickingActive && (
-              <button type="button" class="resume-thread" onClick={() => onOpen(nextThread)}>
+              <button type="button" class="resume-thread" onClick={() => onOpen(model.byKey.get(nextThread.waitingTask || '') || nextThread)}>
                 <span class="resume-icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M5 6l6 6-6 6M13 18h6" />
                   </svg>
                 </span>
                 <span class="resume-info">
-                  <span>{nextThread.needs === 'confirm' ? '等待你确认' : nextThread.needs === 'failed' ? '查看错误' : nextThread.needs === 'done' ? '查看回复' : nextThread.busy ? '查看进度' : '继续对话'} · {toolLabel(nextThread.tool)}{nextThread.project && ` / ${nextThread.project}`}</span>
+                  <span>{nextThread.waitingTask ? '子任务等待确认' : nextThread.needs === 'confirm' ? '等待你确认' : nextThread.needs === 'failed' ? '查看错误' : nextThread.needs === 'done' ? '查看回复' : nextThread.busy ? '查看进度' : '继续对话'} · {toolLabel(nextThread.tool)}{nextThread.project && ` / ${nextThread.project}`}</span>
                   <strong>{nextThread.title}</strong>
                 </span>
                 <span class="resume-go">打开 <span aria-hidden="true">→</span></span>

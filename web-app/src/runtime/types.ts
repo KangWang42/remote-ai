@@ -142,7 +142,19 @@ export interface DeviceInfo {
   routes?: RouteEntry[];
 }
 
+export interface TaskLink {
+  parent_tool?: string;
+  parent_session?: string;
+  task_id: string;
+  title?: string;
+  state: string;
+  said?: string;
+  started?: number;
+  ended?: number;
+}
+
 export interface TerminalEntry {
+  child?: TaskLink;
   limit?: LimitStatus;
   empty?: boolean;
   replaces?: string;
@@ -192,6 +204,7 @@ export interface SessionAsk {
 }
 
 export interface SessionEntry {
+  child?: TaskLink;
   id: string;
   tool: string;
   dir: string;
@@ -262,6 +275,8 @@ export interface ChatMessageItem {
 }
 
 export interface TaskCard {
+  record?: { key: string; session: string; project: string; folder: string };
+  result?: string;
   kind?: string;
   task_id: string;
   tool: string;

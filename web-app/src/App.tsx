@@ -1085,9 +1085,7 @@ export function App() {
   const handoffThread = handoff ? model.byKey.get(handoff) || null : null;
   const promotionThread = promote && findThread(promote.key, promote.terminal);
   const threadView = (t: Thread, isSplit: boolean) => {
-    const childTasks = t.terminal
-      ? [...model.byKey.values()].filter((x) => x.terminal?.parent === t.terminal!.id)
-      : [];
+    const childTasks = [...model.byKey.values()].filter((x) => x.parentThread === t);
     return (
       <ThreadView
         key={isSplit ? `split:${t.key}` : t.key}
@@ -1113,7 +1111,11 @@ export function App() {
           openTerminal(terminal);
           say('已切换 AI 继续');
         }}
-        onOpenTerminal={openTerminal}
+        onOpenTerminal={(id) => {
+          const target = model.byKey.get(id) || model.byTerminal.get(id);
+          if (target) open(target);
+          else openTerminal(id);
+        }}
         onOpenFiles={() => showInspector('files', isSplit ? t.project : '')}
         onToggleInspector={toggleInspector}
         onToggleTerminal={() => setTermOpen((v) => !v)}
@@ -1329,7 +1331,7 @@ export function App() {
                       <button
                         type="button"
                         class="as-tab-btn"
-                        onClick={() => open(t)}
+                        onClick={() => open(model.byKey.get(t.waitingTask || '') || t)}
                         onAuxClick={(e) => {
                           if ((e as MouseEvent).button === 1) {
                             e.preventDefault();

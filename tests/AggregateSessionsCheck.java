@@ -62,7 +62,25 @@ public final class AggregateSessionsCheck {
         AggregateSessions.Board computers = new AggregateSessions.BoardIndex(items).filter("手机终端", "", "", false);
         require(computers.found.size() == 1 && computers.found.get(0).url.equals("other"), "Only deduplicate a saved session on the same computer");
     }
+    private static void delegated() {
+        AggregateSessions.Entry parent = terminal("项目", "idle", "running", "owner");
+        AggregateSessions.Entry task = new AggregateSessions.Entry(true, "worker", "项目", "检查", "claude", "running", "confirm", "confirm", false, "", "", "worker-session");
+        task.child = true;
+        task.ownerSession = "codex:owner";
+        AggregateSessions.Entry orphan = saved("项目", "lost", "", false, "");
+        orphan.child = true;
+        List<AggregateSessions.Project> groups = AggregateSessions.projects(Arrays.asList("项目"), Arrays.asList(parent, task, orphan));
+        require(groups.get(0).active.size() == 1 && groups.get(0).history.isEmpty(), "children outside project counts");
+        require(parent.confirmChild == task && AggregateSessions.counts(groups, null)[0] == 1, "only the owner needs attention");
+        List<AggregateSessions.Thing> rows = new java.util.ArrayList<>();
+        for (AggregateSessions.Entry e : Arrays.asList(parent, task, orphan)) rows.add(new AggregateSessions.Thing("url", "电脑", e, e.kind(null)));
+        AggregateSessions.Board board = AggregateSessions.board(rows, "", "", "");
+        require(board.needs.size() == 1 && board.orphans.size() == 1 && board.recent.isEmpty(), "orphans only in folded group");
+        require(AggregateSessions.board(rows, "检查", "", "").found.get(0).entry.ownerTitle.equals(parent.shownTitle()), "search with owner");
+    }
+
     public static void main(String[] args) {
+        delegated();
         checkBoardIndex();
         for (String name : new String[]{"agy", "opencode", "qoder", "cline", "pi"}) {
             AggregateSessions.Entry entry = new AggregateSessions.Entry(false, "session", "project", "", name, "", "", "", false, "", "", "", false, 1L);

@@ -42,7 +42,10 @@ public static class Transcripts {
         return title;
     }
 
-    // The name the tool itself shows for a conversation; without one, what the owner last asked.
+    internal static bool InternalMessage(string text) {
+        return Regex.IsMatch(text ?? "", @"^\s*【(?:子任务结果|子任务提问|派工方补充|用户补充|只读请教)】");
+    }
+    // Keep the user's title stable when a worker sends a new question or result.
     public static string ClaudeTitleOf(string path) { string same; return ClaudeTitleOf(path, out same); }
     internal static string ClaudeTitleOf(string path, out bool named) { string same; return ClaudeTitleOf(path, out same, out named); }
     // same tells copies of one conversation apart from others: Claude Code writes a branch or a second run of the
@@ -53,15 +56,14 @@ public static class Transcripts {
         string tail = ReadPart(path, true, 256 * 1024);
         string title = JsonText(tail, @"""customTitle"":", true);
         named = title.Length > 0;
-        if (title.Length == 0) title = JsonText(tail, @"""aiTitle"":", true);
+        if (!named) title = JsonText(tail, @"""aiTitle"":", true);
+        if (!named && InternalMessage(title)) title = "";
         same = Tidy(title);
         if (title.Length > 0) return same;
-        title = JsonText(tail, @"""lastPrompt"":", true);
-        string head = ReadPart(path, false, 768 * 1024);
-        string began = JsonText(head, @"""role"":""user"",""content"":", false);
-        if (began.Length == 0) began = JsonText(head, @"""operation"":""enqueue"",[^\n]{0,200}?""content"":", false);
+        string began = FirstRequest(ReadPart(path, false, 768 * 1024), "claude");
+        if (began.StartsWith(Consultations.FirstPrompt, StringComparison.Ordinal)) return "";
         same = began.Length > 0 ? "began " + Tidy(began) : "";
-        return Tidy(title.Length > 0 ? title : began);
+        return Tidy(began);
     }
 
     public static string CompletedTurn(string record) {
@@ -312,27 +314,56 @@ public static class Transcripts {
     }
 
     // Only the first real request identifies a read-only peer. A later quotation in an ordinary chat does not.
-    internal static bool? ConsultationHead(string head, string tool) {
+    internal static string LastReply(string path, string tool) {
         var reader = new JavaScriptSerializer();
-        var c = new Collector();
+        foreach (string line in ReadPart(path, true, 256 * 1024).Split('\n').Reverse()) {
+            if (!line.Contains("\"assistant\"") && !line.Contains("\"PLANNER_RESPONSE\"")) continue;
+            try {
+                var row = reader.Deserialize<Dictionary<string, object>>(line);
+                string type = Get(row, "type");
+                var c = new Collector();
+                if (tool == "agy") ParseAgy(c, row, type);
+                else if (tool == "codex") ParseCodex(c, row, type, false);
+                else ParseClaude(c, row, type);
+                var last = c.Messages.LastOrDefault(m => Get(m, "role") == "assistant");
+                if (last != null) return Tidy(Get(last, "text"));
+            } catch (Exception) { }
+        }
+        return "";
+    }
+    internal static string FirstRequest(string head, string tool) {
+        var reader = new JavaScriptSerializer();
         foreach (string line in head.Split('\n')) {
-            if (line.IndexOf(tool == "agy" ? "\"USER_INPUT\"" : "\"user\"", StringComparison.Ordinal) < 0) continue;
+            if (!line.Contains(tool == "agy" ? "\"USER_INPUT\"" : "\"user\"") && !line.Contains("\"enqueue\"")) continue;
             Dictionary<string, object> row;
             try { row = reader.Deserialize<Dictionary<string, object>>(line); }
-            catch (ArgumentException) { return null; }
-            catch (InvalidOperationException) { return null; }
+            catch (ArgumentException) { continue; }
+            catch (InvalidOperationException) { continue; }
+            var c = new Collector();
             string type = Get(row, "type");
             if (tool == "agy") ParseAgy(c, row, type);
-            else {
+            else if (tool == "codex") {
                 // Codex records AGENTS.md and environment context under "user" before the numbered input.
                 var metadata = At(row, "metadata") as Dictionary<string, object>;
                 if (metadata != null && metadata.ContainsKey("history_sequence") && !metadata.ContainsKey("user_input_order")) continue;
                 ParseCodex(c, row, type, false);
+            } else if (tool == "pi") ParsePi(c, row, type);
+            else if (tool == "copilot") ParseCopilot(c, row, type);
+            else if (tool == "cursor") ParseClaude(c, row, type ?? Get(row, "role"));
+            else if (tool == "gemini") ParseGeminiMessage(c, row);
+            else if (Get(row, "operation") == "enqueue") c.Add("user", Get(row, "content"));
+            else if (type == "user" && !true.Equals(At(row, "isMeta"))) ParseClaude(c, row, type);
+            foreach (var msg in c.Messages.Where(x => Get(x, "role") == "user")) {
+                string text = Handovers.StripAsk(Get(msg, "text")).Trim();
+                if (text.StartsWith(Consultations.FirstPrompt, StringComparison.Ordinal)) return text;
+                if (text.Length > 0 && !InternalMessage(text) && !text.StartsWith("# AGENTS.md")) return text;
             }
-            var first = c.Messages.FirstOrDefault(m => Get(m, "role") == "user");
-            if (first != null) return Get(first, "text").StartsWith(Consultations.FirstPrompt, StringComparison.Ordinal);
         }
-        return null;
+        return "";
+    }
+    internal static bool? ConsultationHead(string head, string tool) {
+        string first = FirstRequest(head, tool);
+        return first.Length == 0 ? (bool?)null : first.StartsWith(Consultations.FirstPrompt, StringComparison.Ordinal);
     }
 
     // The last things said in a saved conversation, oldest first, for the phone to look at before anything is done to

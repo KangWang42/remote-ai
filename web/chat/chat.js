@@ -233,35 +233,105 @@
     };
     const node = el('div', { className: 'relayed shut' }, head, body);
     node.findText = text;
+    if (kind === '结果') {
+      const parts = text.split(/^## 子任务 ([a-f0-9]{8})（/gm);
+      node.results = parts.filter((_, i) => i % 2).map((id, i) => ({ id, text: parts[2*i+2].split('\n').slice(1).join('\n').trim() }));
+    }
     node.showMatch = active => show(active || expanded);
     head.onclick = () => { expanded = body.hidden; show(expanded); };
     return node;
   }
-  // ---- the tasks this conversation gave out (`task` events): one card each, brought up to date in place; a tap opens
-  // the task's own conversation.
+  // Live events and saved links share the same card. Merge only complete sets of returned results.
+  function joinResults() {
+    for (const node of said.querySelectorAll('.relayed')) {
+      if (!node.results?.length || !node.results.every(r => tasks.has(r.id))) continue;
+      for (const result of node.results) {
+        const card = tasks.get(result.id);
+        card.result = result.text;
+        if (!card.event.said) card.line.textContent = result.text.split('\n')[0];
+        if (card.open) showResult(card);
+      }
+      node.remove();
+    }
+  }
+  function visitTask(record, id) {
+    const query = id ? { id } : { session: record.id, tool: record.tool, dir: record.dir, title: record.title };
+    location.href = '?' + new URLSearchParams({ ...query, from: 'task' });
+  }
+  async function showResult(card) {
+    const e = card.event;
+    const body = card.body;
+    const read = e.record && (!card.result || card.result.includes('task_status'));
+    setText(body, read ? '正在读取…' : card.result || e.said || e.error || '暂无结果', false);
+    if (read) {
+      try {
+        const reply = await work.api('api/conversation', { id: newId(), session: e.record.id });
+        const last = reply.messages?.slice().reverse().find(m => m.role === 'assistant' && m.text);
+        if (card.event !== e) return;
+        setText(body, last?.text || card.result || e.said || '暂无结果', false);
+      } catch (_) { setText(body, card.result || e.said || '暂时读不到结果', false); }
+    }
+  }
+  function restoreTasks(data) {
+    if (!terminal || !data) return;
+    const records = data.sessions || [], live = data.terminals || [];
+    const own = records.find(s => s.id === terminal.session && s.tool === terminal.tool);
+    const link = terminal.child || own?.child;
+    if (link || terminal.parent || own?.kind === '子任务') {
+      const parent = records.find(s => s.id === link?.parent_session && s.tool === link?.parent_tool);
+      const t = live.find(t => t.id === terminal.parent || (t.session && t.session === link?.parent_session && t.tool === link.parent_tool));
+      if (!said.querySelector('.task-parent')) said.prepend(el('button', { type: 'button', className: 'task-parent',
+        textContent: t || parent ? '返回主对话 · ' + (t?.title || parent.title) : '历史子任务', disabled: !t && !parent,
+        onclick: () => visitTask(parent, t?.id) }));
+    }
+    if (!terminal.session) return;
+    for (const s of records) {
+      const c = s.child;
+      if (!c || c.parent_session !== terminal.session || c.parent_tool !== terminal.tool) continue;
+      const prior = tasks.get(c.task_id)?.event;
+      taskCard({ id: 'task-' + c.task_id, ...c, tool: s.tool, title: s.title, ...prior, record: s });
+    }
+    joinResults();
+  }
   const tasks = new Map();
-  const TASK_STATES = { queued: '排队', running: '进行中', waiting: '等回答', completed: '已完成', failed: '未完成', cancelled: '已停止' };
+  const TASK_STATES = { history: '历史记录', interrupted: '已中断', queued: '排队', running: '进行中', waiting: '等回答', completed: '已完成', failed: '未完成', cancelled: '已停止' };
   function taskTime(card) {
     const e = card.event;
     const end = e.ended || (['running', 'queued', 'waiting'].includes(e.state) && Date.now());
     card.state.textContent = (TASK_STATES[e.state] || e.state) + (end && e.started ? ' · ' + worked(end - e.started) : '');
   }
   function taskCard(e) {
-    let card = tasks.get(e.id);
+    const key = e.task_id || e.id;
+    let card = tasks.get(key);
     if (!card) {
       card = { node: el('button', { type: 'button', className: 'task' }), mark: el('span', { ariaHidden: 'true' }),
         title: el('b'), line: el('span', { className: 'line' }), state: el('span', { className: 'state' }) };
       card.node.append(card.mark, el('span', { className: 'body' }, card.title, card.line), card.state, chev());
-      tasks.set(e.id, card);
+      tasks.set(key, card);
       // the card takes the place of the step that gave the task out: it says the same, and more
       const step = e.kind !== 'consult' && Array.from(said.querySelectorAll('.step:not([data-task])')).reverse().find(n => /^(派给 |派出子任务)/.test((n.querySelector('.what') || {}).textContent || ''));
       if (step) { step.dataset.task = e.id; step.after(card.node); step.hidden = true; }
       else intoSteps(said, card.node);
     }
+    if (card.event?.record && !e.record) e = { ...e, record: card.event.record };
     card.event = e;
+    card.node.dataset.kind = e.kind || 'task';
+    if (e.kind !== 'consult' && !card.body) {
+      card.body = el('div', { className: 'text md' });
+      const jump = el('button', { type: 'button', className: 'task-jump', textContent: '打开子任务记录',
+        onclick: () => visitTask(card.event.record, card.event.record?.terminal || (!card.event.record && card.event.terminal)) });
+      card.details = el('div', { className: 'task-details', hidden: true }, card.body, jump);
+      card.node.after(card.details);
+      card.jump = jump;
+    }
+    if (card.jump) card.jump.hidden = !e.record && !e.terminal;
+    card.node.setAttribute('aria-expanded', String(!!card.open));
     card.node.onclick = () => {
-      if (e.terminal) location.href = '?id=' + encodeURIComponent(e.terminal) + '&from=task';
-      else if (e.kind === 'consult') { card.open = !card.open; taskCard(e); }
+      card.open = !card.open;
+      if (e.kind === 'consult') return taskCard(e);
+      card.node.setAttribute('aria-expanded', String(card.open));
+      card.details.hidden = !card.open;
+      if (card.open) showResult(card);
     };
     if (card.tool !== e.tool) {       // (another AI may take the task over)
       card.tool = e.tool;
@@ -270,7 +340,7 @@
     }
     card.node.dataset.state = e.state;
     card.title.textContent = (TOOLS[e.tool] || e.tool) + ' · ' + (e.title || '子任务');
-    card.line.textContent = e.state === 'completed' ? (e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.note || (e.worktree ? '在独立工作树里进行' : '正在进行')) : (e.note || e.error || '');
+    card.line.textContent = e.state === 'completed' ? (e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.note || (e.worktree ? '在独立工作树里进行' : '正在进行')) : (e.said || e.note || e.error || '展开查看结果');
     if (e.kind === 'consult') {
       card.node.setAttribute('aria-expanded', String(!!card.open));
       if (card.open) card.line.textContent = e.question + '\n\n' + card.line.textContent;
@@ -755,6 +825,7 @@
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) markSeen(); });
 
+  let restoredSession;
   function receive(item) {
     reader.change(() => {
     if (item.device) device = item.device;
@@ -774,6 +845,11 @@
     redraw();
     mine.forEach(p => { if (!p.node) { p.node = bubble(p); said.append(p.node); } });
     header(); stands(); markSeen();
+    joinResults();
+    if (!drawn || item.reset || (terminal?.session && terminal.session !== restoredSession)) {
+      restoredSession = terminal?.session;
+      work.ensure().then(restoreTasks, () => {});
+    }
     if (!drawn && !said.children.length) said.append(el('p', { className: 'empty', textContent: '发一句话开始' }));
     else if (said.children.length > 1) said.querySelectorAll('.empty').forEach(node => node.remove());
     drawn = true;
@@ -999,6 +1075,7 @@
       header(); stands();
     }, () => {});
     await Promise.all([syncMeta, renderHistory()]);
+    restoreTasks(work.data);
   }
   async function handoverSend(words, target) {
     if (!words || !terminal || terminal.state === 'closed') return;

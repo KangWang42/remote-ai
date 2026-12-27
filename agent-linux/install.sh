@@ -249,6 +249,7 @@ install() {
     cp "$repo/agent-linux/claude_permissions.py" "$share/claude_permissions.py"
     cp "$repo/agent-linux/crew.py" "$share/crew.py"
     cp "$repo/agent-linux/tool_policy.py" "$share/tool_policy.py"
+    cp "$repo/agent-linux/task_links.py" "$share/task_links.py"
     cp "$repo/agent-linux/limit_recovery.py" "$share/limit_recovery.py"
     cp "$repo/agent-linux/delegations.py" "$share/delegations.py"
     cp "$repo/agent-linux/ownership.py" "$share/ownership.py"

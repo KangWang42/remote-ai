@@ -447,9 +447,26 @@ final class ComputerStore: ObservableObject {
             let sess = json["sessions"] as? [[String: Any]] ?? []
             let runningTerms = terms.filter { ($0["state"] as? String) == "running" || ($0["state"] as? String) == "starting" }
             let confirmTerms = runningTerms.filter { ($0["phase"] as? String) == "confirm" || ($0["status"] as? String) == "confirm" }
-            let confirmSess = sess.filter { ($0["live"] as? Bool) == true && (($0["status"] as? String) == "confirm" || $0["ask"] != nil) }
-            state.runningCount = runningTerms.count
-            state.confirmCount = confirmTerms.count + confirmSess.count
+            let confirmSess = sess.filter { ($0["live"] as? Bool) == true && (($0["status"] as? String) == "confirm" || $0["ask"] is [String: Any]) }
+            func sessionKey(_ item: [String: Any]) -> String {
+                let session = item["session"] as? String ?? ""
+                let id = session.isEmpty ? (item["id"] as? String ?? "") : session
+                return (item["tool"] as? String ?? "") + ":" + id
+            }
+            let workers = Set(sess.filter { $0["child"] is [String: Any] || $0["kind"] as? String == "子任务" }.map(sessionKey))
+            let owners = Dictionary(terms.compactMap { t -> (String, String)? in
+                guard let id = t["id"] as? String else { return nil }
+                return (id, sessionKey(t))
+            }, uniquingKeysWith: { first, _ in first })
+            state.runningCount = runningTerms.filter { t in
+                !(t["child"] is [String: Any]) && (t["parent"] as? String ?? "").isEmpty && !workers.contains(sessionKey(t))
+            }.count
+            state.confirmCount = Set((confirmTerms + confirmSess).map { t -> String in
+                if let link = t["child"] as? [String: Any], let tool = link["parent_tool"] as? String,
+                   let id = link["parent_session"] as? String, !id.isEmpty { return tool + ":" + id }
+                if let parent = t["parent"] as? String, let key = owners[parent] { return key }
+                return sessionKey(t)
+            }).count
             states[record.id] = state
 
             // Learn environment_id and multi-route table from device snapshot

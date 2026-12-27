@@ -27,6 +27,31 @@ const device = {
   tools: ['claude', 'codex'],
 };
 
+{
+  const parent = {tool:'claude',id:'a',title:'报告',dir:'alpha',updated:NOW};
+  const child = {tool:'codex',id:'b',title:'核对数字',dir:'alpha',updated:NOW,
+    child:{parent_tool:'claude',parent_session:'a',task_id:'abcd1234',state:'completed',said:'总计无误'}};
+  const orphan = {...child,id:'c',child:{...child.child,parent_session:'missing'}};
+  const m = buildThreads(device, [], [parent,child,orphan], {}, {}, NOW);
+  assert.equal(m.all.length,1,'history must not promote delegated tasks');
+  assert.equal(m.orphans.length,1);
+  assert.equal(m.search('核对数字')[0].parentThread?.title,'报告');
+  assert.equal(m.search('总计无误').length,2);
+  const t = {id:'parent',state:'running',status:'idle',session:'a',tool:'claude',dir:'alpha',form:'chat'};
+  const task = {...t,id:'child',parent:t.id,task:'abcd1234',status:'confirm',tool:'codex',session:'b'};
+  const live = buildThreads(device, [t,task], [parent,child], {}, {}, NOW);
+  assert.equal(live.all.length,1);
+  assert.equal(live.urgent[0].terminal.id,'parent');
+  assert.equal(live.byTerminal.get('child').parentThread,live.urgent[0]);
+  assert.equal(live.urgent[0].waitingTask,live.byTerminal.get('child').key);
+  const oldRelay = buildThreads(device, [], [parent,{...child,child:undefined,kind:'子任务'}], {}, {}, NOW);
+  assert.equal(oldRelay.orphans.length,1);
+  assert.equal(oldRelay.search('').length,1);
+  const oldComputer = buildThreads(device, [t,task], [parent], {}, {}, NOW);
+  assert.equal(oldComputer.all.length,1);
+  assert.equal(oldComputer.urgent[0].waitingTask,oldComputer.byTerminal.get('child').key);
+}
+
 // 1. Retained idle Codex Desktop sessions (now: false, status: 'waiting') must never flood "已完成" on fresh login.
 {
   const records = Array.from({ length: 12 }, (_, i) => ({

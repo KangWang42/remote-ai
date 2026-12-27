@@ -260,7 +260,7 @@ export function Sidebar(p: Props) {
           onClick={(e) => {
             if (pickingActive || e.ctrlKey || e.metaKey || e.shiftKey) {
               p.onPick(t, e.shiftKey, e.shiftKey ? selectionOrder() : undefined);
-            } else p.onOpen(t);
+            } else p.onOpen(p.model.byKey.get(t.waitingTask || '') || t);
           }}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -290,6 +290,9 @@ export function Sidebar(p: Props) {
                 {formatRelativeTime(t.at, now)}
               </span>
             </span>
+            {t.child ? <span class="th-sub">{t.parentThread ? `属于：${t.parentThread.title}` : '历史子任务'}</span>
+              : t.waitingTask ? <span class="th-sub th-need need-confirm">子任务等待确认</span>
+              : t.activeTasks ? <span class="th-sub">{t.activeTasks} 个子任务进行中</span> : null}
             {showSub && (statusWord || t.preview || (showProject && projLabel)) ? (
               <span class="th-sub">
                 {t.needs ? (
@@ -1084,6 +1087,12 @@ export function Sidebar(p: Props) {
               )}
             </section>
 
+            {p.model.orphans.length > 0 && filter === 'all' && (
+              <details class="side-sec orphan-tasks">
+                <summary>历史子任务（{p.model.orphans.length}）</summary>
+                {rows(p.model.orphans, { showProject: true })}
+              </details>
+            )}
             {p.groupMode === 'project' && filteredLoose.length > 0 && (
               <section class="side-sec">
                 <div class="side-label">

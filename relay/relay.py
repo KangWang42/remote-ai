@@ -651,13 +651,35 @@ ALLOWED_FEATURES = frozenset(
         "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control",
         "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped",
         "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote",
-        "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy", "limit-handover",
+        "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy", "limit-handover", "task-links",
     )
     + tuple(CHAT_FEATURES.values())
     + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS)
     + tuple(tool + "-team" for tool in TEAM_TOOLS)
 )
 CHAT_ACTIONS = ("say", "stop", "answer", "close", "rename", "limit")
+
+
+def _child(raw, tool, features):
+    if 'task-links' not in features or not isinstance(raw, dict):
+        return None
+    task = raw.get('task_id')
+    state = raw.get('state')
+    if not isinstance(task, str) or not (_TASK_RE.fullmatch(task) or session_id_ok(tool, task)):
+        return None
+    if state not in ('running', 'queued', 'waiting', 'completed', 'failed', 'cancelled', 'history', 'interrupted'):
+        return None
+    link = dict(task_id=task, state=state)
+    parent = raw.get('parent_tool')
+    if isinstance(parent, str) and parent in SESSION_TOOLS_SET and session_id_ok(parent, raw.get('parent_session')):
+        link.update(parent_tool=parent, parent_session=raw['parent_session'])
+    for field, length in (('title', 80), ('said', 200)):
+        if isinstance(raw.get(field), str):
+            link[field] = raw[field][:length]
+    for field in ('started', 'ended'):
+        if type(raw.get(field)) in (float, int) and 0 <= raw[field] < 10**15:
+            link[field] = int(raw[field])
+    return link
 
 
 def _limit(item, term, features):
@@ -1338,6 +1360,8 @@ class Relay:
                 shown["title"] = session_titles.get(sid, term["title"])
             else:
                 shown["title"] = next((s["title"] for s in self._sessions if s["id"] == sid), term["title"])
+            if shown["title"].startswith(("【子任务结果】", "【子任务提问】", "【派工方补充】")):
+                shown["title"] = term["title"]
         return shown
 
     def _expire(self, now):
@@ -2595,7 +2619,8 @@ class Relay:
             dirty = wrote = answered = list_dirty = False
             if isinstance(payload.get("sessions"), list):
                 parsed_sessions = []
-                for s in payload["sessions"][:120]:
+                budgets = {True: 200, False: 200}
+                for s in payload["sessions"][:800]:
                     if not isinstance(s, dict):
                         continue
                     sid = s.get("id")
@@ -2610,6 +2635,10 @@ class Relay:
                     placed = _placed(s)
                     if not placed:
                         continue
+                    child = _child(s.get('child'), stool, info.get('features', []))
+                    if not budgets[bool(child)]:
+                        continue
+                    budgets[bool(child)] -= 1
                     live = s.get("live") is True
                     status_val = s.get("status")
                     host_val = s.get("host")
@@ -2627,6 +2656,8 @@ class Relay:
                         "takeover_reason": str(s.get("takeover_reason") or "")[:200],
                         "team": _team(s.get("team")),
                     }
+                    if child:
+                        entry['child'] = child
                     tid_val = _thread_id(s.get("thread_id"))
                     if tid_val:
                         entry["thread_id"] = tid_val
@@ -2834,6 +2865,10 @@ class Relay:
                         term["session_boundary"] = item.get("session_boundary") is True
                     term["completion"] = str(item.get("completion") or "")[:200]
                     # the collaboration task the computer lists it under; kept with the terminal for its history
+                    child = _child(item.get('child'), term['tool'], self._device['features'])
+                    if child and child != term.get('child'):
+                        term['child'] = child
+                        dirty = list_dirty = True
                     team = _team(item.get("team"))
                     if team != term.get("team", ""):
                         term["team"] = team

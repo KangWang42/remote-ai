@@ -263,7 +263,7 @@ public sealed class Handovers {
     public string Title(string tool, string session) {
         lock (gate) {
             var th = FindThreadLocked(tool, session);
-            return th == null ? "" : th.Title;
+            return th == null || Transcripts.InternalMessage(th.Title) ? "" : th.Title;
         }
     }
 

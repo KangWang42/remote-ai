@@ -163,6 +163,8 @@ public sealed class ProcessSnapshot {
 /// double-checked process takeover for all non-Claude/Codex/Agy CLI tools.
 /// Holds per-instance state (isolated ForeignSqlite client) with no mutable global state.
 public sealed class ExternalSessions {
+    // The agent filters worker records before counting ordinary conversations.
+    internal int ProjectLimit = 15;
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
     static readonly Regex SharedServerRe = new Regex(
         @"(?:^|\s)(?:acp|app-server|mcp-server|serve|daemon|web|headless|server)(?:\s|$)|--acp\b|--mcp\b|--mode\s+rpc\b",
@@ -728,7 +730,7 @@ public sealed class ExternalSessions {
                 var folder = new DirectoryInfo(Path.Combine(QoderHome, "projects", TerminalAgent.ProjectFolder(dir.Value)));
                 if (!folder.Exists) continue;
                 var recent = folder.GetFiles("*.jsonl").OrderByDescending(f => f.LastWriteTimeUtc).ToArray();
-                var recentNames = new HashSet<string>(recent.Take(15).Select(f => f.Name));
+                var recentNames = new HashSet<string>(recent.Take(ProjectLimit).Select(f => f.Name));
                 foreach (FileInfo file in recent.Where(f => recentNames.Contains(f.Name) || openById.ContainsKey(Path.GetFileNameWithoutExtension(f.Name)))) {
                     string id = Path.GetFileNameWithoutExtension(file.Name);
                     if (!Tool.Qoder.ValidSession(id)) continue;
@@ -815,7 +817,7 @@ public sealed class ExternalSessions {
             if (matchedProject == null && !owner.Live) continue;
             if (matchedProject != null && !owner.Live) {
                 int count; countsByProject.TryGetValue(matchedProject, out count);
-                if (count >= 15) continue;
+                if (count >= ProjectLimit) continue;
                 countsByProject[matchedProject] = count + 1;
             }
             long createdMs = GetLong(row, "time_created");
@@ -935,7 +937,7 @@ public sealed class ExternalSessions {
                     string id = ExtractPiSessionId(head, file.Name);
                     if (!Tool.Pi.ValidSession(id)) continue;
                     var owner = Inspect("pi", id, file.FullName, parents, snap);
-                    if (!owner.Live && count >= 15) continue;
+                    if (!owner.Live && count >= ProjectLimit) continue;
                     if (!owner.Live) count++;
                     string title = ExtractPiTitle(head);
                     bool named = title.Length > 0;
@@ -1049,7 +1051,7 @@ public sealed class ExternalSessions {
                 if (matchedProject == null && !owner.Live) continue;
                 if (matchedProject != null && !owner.Live) {
                     int count; countsByProject.TryGetValue(matchedProject, out count);
-                    if (count >= 15) continue;
+                    if (count >= ProjectLimit) continue;
                     countsByProject[matchedProject] = count + 1;
                 }
                 bool named = title.Length > 0;
@@ -1118,7 +1120,7 @@ public sealed class ExternalSessions {
                     if (effectiveProject == null && !owner.Live) continue;
                     if (effectiveProject != null && !owner.Live) {
                         int count; countsByProject.TryGetValue(effectiveProject, out count);
-                        if (count >= 15) continue;
+                        if (count >= ProjectLimit) continue;
                         countsByProject[effectiveProject] = count + 1;
                     }
                     bool named = title.Length > 0;
@@ -1222,7 +1224,7 @@ public sealed class ExternalSessions {
                 if (matchedProject == null && !owner.Live) continue;
                 if (matchedProject != null && !owner.Live) {
                     int count; countsByProject.TryGetValue(matchedProject, out count);
-                    if (count >= 15) continue;
+                    if (count >= ProjectLimit) continue;
                     countsByProject[matchedProject] = count + 1;
                 }
                 string prompt = Transcripts.Tidy(GetStr(meta, "prompt"));
@@ -1274,7 +1276,7 @@ public sealed class ExternalSessions {
                 if (matchedProject == null && !owner.Live) continue;
                 if (matchedProject != null && !owner.Live) {
                     int count; countsByProject.TryGetValue(matchedProject, out count);
-                    if (count >= 15) continue;
+                    if (count >= ProjectLimit) continue;
                     countsByProject[matchedProject] = count + 1;
                 }
                 string rawTitle = GetStr(meta, "title");
@@ -1314,7 +1316,7 @@ public sealed class ExternalSessions {
                     string id = Path.GetFileNameWithoutExtension(file.Name);
                     if (!Tool.Cursor.ValidSession(id)) continue;
                     var owner = Inspect("cursor", id, file.FullName, parents, snap);
-                    if (!owner.Live && count >= 15) continue;
+                    if (!owner.Live && count >= ProjectLimit) continue;
                     if (!owner.Live) count++;
                     string head = "";
                     try { head = Transcripts.ReadPart(file.FullName, false, 32 * 1024); } catch { }

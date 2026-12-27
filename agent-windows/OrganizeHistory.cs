@@ -109,7 +109,11 @@ internal static class OrganizeHistory {
 
     static void Add(List<Organizer.Source> found, FileInfo file, string tool, string id, string dir, string folder, string title, bool named = false) {
         try {
-            if (tool == "codex") named = title.Length > 0;
+            if (tool == "codex") named = title.Length > 0 && !Transcripts.InternalMessage(title);
+            if (tool != "claude" && (!named || Transcripts.InternalMessage(title))) {
+                string request = Transcripts.FirstRequest(Transcripts.ReadPart(file.FullName, false, 768 * 1024), tool);
+                if (request.Length > 0 || Transcripts.InternalMessage(title)) title = Transcripts.Tidy(request);
+            }
             if (tool == "claude") title = Transcripts.ClaudeTitleOf(file.FullName, out named);
             if (title.Length == 0) title = Tool.Named(tool).Label + " 对话 " + file.CreationTime.ToString("MM-dd HH:mm");
             found.Add(new Organizer.Source { Tool = tool, Id = id, Dir = dir, Folder = folder, File = file.FullName,
@@ -160,7 +164,9 @@ internal static class OrganizeHistory {
         return ((List<Dictionary<string, object>>)Transcripts.Said(source.File, source.Tool)["messages"])
             .Where(m => {
                 string role = Organizer.Text(m, "role");
-                return (role == "user" || role == "assistant") && !String.IsNullOrWhiteSpace(Organizer.Text(m, "text"));
+                if (role == "user") m["text"] = Handovers.StripAsk(Organizer.Text(m, "text"));
+                string text = Organizer.Text(m, "text");
+                return (role == "assistant" || role == "user" && !Transcripts.InternalMessage(text)) && !String.IsNullOrWhiteSpace(text);
             }).ToArray();
     }
 }

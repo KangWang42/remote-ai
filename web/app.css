@@ -895,3 +895,6 @@ body.selecting #tabs { visibility: hidden; }
 #select-bar button.danger { background: var(--bad-soft, var(--raised)); color: var(--bad); }
 #select-bar button:disabled { opacity: .4; }
 body.selecting main, body.selecting #home { padding-bottom: 76px; }
+
+#orphan-label { padding: 14px 4px; color: var(--muted); font-weight: 600; }
+.task-owner { display: block; font-size: .82rem; color: var(--accent); overflow-wrap: anywhere; }

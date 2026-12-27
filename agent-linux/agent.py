@@ -63,6 +63,7 @@ import quotas as quotas_store
 import teams
 import tool_policy
 import limit_recovery as limits
+from task_links import TaskLinks, first_request, internal
 import worktrees
 
 VERSION = "0.8.0"
@@ -1014,26 +1015,20 @@ def rows(text):
                 yield row
 
 
-def claude_title(path):
-    """The name Claude Code shows for a conversation; without one, what was asked last,
-    else what it began with."""
-    custom = named = last = ""
+def claude_name(path):
+    custom = named = ""
     for row in rows(read_part(path, True, 256 * 1024)):
         custom = row.get("customTitle") if isinstance(row.get("customTitle"), str) else custom
         named = row.get("aiTitle") if isinstance(row.get("aiTitle"), str) else named
-        last = row.get("lastPrompt") if isinstance(row.get("lastPrompt"), str) else last
-    if tidy(custom or named or last):
-        return tidy(custom or named or last)
-    for row in rows(read_part(path, False, 768 * 1024)):
-        message = row.get("message")
-        if row.get("type") != "user" or row.get("isSidechain") or row.get("isMeta") or not isinstance(message, dict):
-            continue
-        content = message.get("content")
-        if isinstance(content, list):
-            content = next((p.get("text") for p in content if isinstance(p, dict) and p.get("type") == "text"), "")
-        if isinstance(content, str) and tidy(content):
-            return tidy(content)
-    return ""
+    return tidy(custom or ("" if internal(named) else named)), bool(custom)
+
+
+def opening(path):
+    return first_request(rows(read_part(path, False, 256 * 1024)), strip_handover_ask)
+
+
+def claude_title(path):
+    return claude_name(path)[0] or tidy(opening(path))
 
 
 def said(path, tool):
@@ -1511,7 +1506,8 @@ class Handovers:
         tool, session = str(tool or ""), str(session or "")
         with self.lock:
             idx = self._find_thread_idx(tool, session)
-            return self.threads[idx]["title"] if idx >= 0 else ""
+            title = self.threads[idx]["title"] if idx >= 0 else ""
+            return "" if internal(title) else title
 
 
 def trash(path):
@@ -1545,11 +1541,13 @@ class Sessions:
     program has open in a folder that is no project is listed too, without a project
     (dir "") and with its folder: the phone can look at it, and make the folder a project."""
 
-    def __init__(self, marks=None, handovers=None):
+    def __init__(self, marks=None, handovers=None, links=None):
+        self.links = links or TaskLinks(chains=handovers)
+        self.named = set()
         self.marks = marks
         self.handovers = handovers
         self.home = os.path.expanduser("~")
-        self.titles = {}                # path -> (mtime, size, title)
+        self.titles = {}                # path -> (mtime_ns, size, title, names_stamp)
         self.folders = {}               # codex rollout path -> the folder it worked in
         self.used = {}                  # the same path, or a folder of Claude Code's -> by what it is used
         self.spoken = {}                # a folder of Claude Code's conversations -> the folder they were held in
@@ -1901,7 +1899,7 @@ class Sessions:
         if self.handovers:
             for entry in found:
                 first_title = self.handovers.title(entry["tool"], entry["id"])
-                if first_title:
+                if first_title and (entry["tool"], entry["id"]) not in self.named:
                     entry["title"] = first_title
             found = [entry for entry in found if not self.handovers.gone_on(entry["tool"], entry["id"])]
         if self.marks:
@@ -1911,6 +1909,7 @@ class Sessions:
                 entry[kind] = bool(self.marks and self.marks.has(kind, entry["tool"], entry["id"]))
         # the ones a program has open and the ones their owner pinned are listed whatever their age
         found.sort(key=lambda entry: (not (entry["live"] or entry["pinned"]), -entry["updated"]))
+        found = ([s for s in found if 'child' not in s][:200] + [s for s in found if 'child' in s][:200])
         if found != self.found:
             self.found = found
             self.version += 1
@@ -1934,17 +1933,36 @@ class Sessions:
             self.used[path] = self.used_by(found.group(1) if found else "")
         return self.used[path]
 
-    def _title(self, path, info):
+    def _title(self, path, info, session, tool="claude"):
         cached = self.titles.get(path)
-        if cached and cached[:2] == (info.st_mtime, info.st_size):
+        names_stamp = self.names[0] if tool == 'codex' else None
+        if cached and cached[:2] == (info.st_mtime_ns, info.st_size) and cached[3] == names_stamp:
+            self.links.inspect(tool, session, None, path, info)
             return cached[2]
         try:
-            title = claude_title(path)
+            first = opening(path)
+            if first.startswith("【只读请教】"):
+                return ""
+            child = self.links.inspect(tool, session, first, path, info)
+            if tool == 'claude':
+                title, named = claude_name(path)
+            else:
+                title = tidy(str(self.names[1].get(session) or ""))
+                if internal(title) or title.startswith(('【子任务】', '【对话交接】')):
+                    title = ''
+                named = bool(title)
+            if named:
+                self.named.add((tool, session))
+            else:
+                self.named.discard((tool, session))
+                if child:
+                    title = child['title']
+            title = title or tidy(first) or ("Codex 对话 " + time.strftime("%m-%d %H:%M", time.localtime(info.st_mtime)) if tool == 'codex' else '')
         except OSError:
             return cached[2] if cached else ""
         if len(self.titles) > 2000:
             self.titles.clear()
-        self.titles[path] = (info.st_mtime, info.st_size, title)
+        self.titles[path] = (info.st_mtime_ns, info.st_size, title, names_stamp)
         return title
 
     def _claude_open(self, terminals):
@@ -1990,12 +2008,17 @@ class Sessions:
                 except OSError:
                     pass
             recent.sort(key=lambda item: item[0].st_mtime, reverse=True)
+            listed = 0
             for at, (info, path) in enumerate(recent):
                 session = os.path.basename(path)[:-6]
-                if not UUID_RE.match(session) or (at >= 15 and session not in taken):
+                if not UUID_RE.match(session) or (at >= 215 and listed >= 15 and session not in taken):
                     continue
-                title = self._title(path, info)
+                title = self._title(path, info, session)
                 held = taken.get(session)
+                if title and held is None and not self.links.of('claude', session):
+                    listed += 1
+                    if listed > 15:
+                        continue
                 if title:
                     found.append(self._entry(session, "claude", name, title, info, held is not None,
                                              kind=self._claude_kind(path), owner=self._owner(held, "record")))
@@ -2011,7 +2034,7 @@ class Sessions:
                 info = os.stat(path)
             except OSError:
                 continue                # nothing has been said in it yet
-            title = self._title(path, info)
+            title = self._title(path, info, session)
             if title:
                 found.append(self._entry(session, "claude", "", title, info, True, folder,
                                          kind=self._claude_kind(path), owner=self._owner(held, "record")))
@@ -2037,7 +2060,7 @@ class Sessions:
                 pass
         recent.sort(key=lambda item: item[0].st_mtime, reverse=True)
         found, counts = [], {}
-        for info, path in recent[:150]:
+        for info, path in recent[:350]:
             session = os.path.basename(path)[:-6][-36:]
             if not UUID_RE.match(session):
                 continue
@@ -2057,7 +2080,7 @@ class Sessions:
                 self.folders[path] = "" if '"parent_thread_id"' in head else str(told["cwd"] or "")
                 self.used[path] = self.used_by(told["source"], told["originator"])
             folder = self.folders[path]
-            name = next((n for n, p in dirs.items() if folder and os.path.normpath(folder) == p), None)
+            name = next((n for n, p in dirs.items() if folder and os.path.normpath(folder) == os.path.normpath(p)), None)
             pids = open_now.get(path) or []
             outside = [p for p in pids if owner_of(p, terminals) is None]
             live = bool(outside)
@@ -2065,22 +2088,22 @@ class Sessions:
             held = self._owner({"pid": outside[0], "holders": pids, "path": path} if live else None, "fd", folder)
             if folder:
                 self._offer(offers, dirs, folder, "codex", info.st_mtime, live, self.used.get(path, "终端"))
+            if name is not None or live:
+                title = self._title(path, info, session, 'codex')
+                if not title:
+                    continue
             if name is None:
                 # one that a program has open in a folder that is no project is listed with its folder
                 if live and elsewhere(os.path.normpath(folder) if folder else ""):
-                    title = tidy(str(self.names[1].get(session) or "")) \
-                        or "Codex 对话 " + time.strftime("%m-%d %H:%M", time.localtime(info.st_mtime))
                     found.append(self._entry(session, "codex", "", title, info, True, os.path.normpath(folder),
                                              kind=self.used.get(path, "终端"), owner=held))
                 continue
             if owner is not None and owner.tool == "codex" and not owner.session:
                 owner.session = session
-            if not live and counts.get(name, 0) >= 15:
-                continue
-            if not live:
+            if not live and not self.links.of('codex', session):
                 counts[name] = counts.get(name, 0) + 1
-            title = tidy(str(self.names[1].get(session) or "")) \
-                or "Codex 对话 " + time.strftime("%m-%d %H:%M", time.localtime(info.st_mtime))
+                if counts[name] > 15:
+                    continue
             found.append(self._entry(session, "codex", name, title, info, live,
                                      kind=self.used.get(path, "终端"), owner=held))
         return found
@@ -2146,7 +2169,7 @@ class Sessions:
             if not session_id_ok("opencode", session):
                 continue
             folder = directory or worktree or ""
-            name = next((n for n, p in dirs.items() if folder and os.path.normpath(folder) == p), None)
+            name = next((n for n, p in dirs.items() if folder and os.path.normpath(folder) == os.path.normpath(p)), None)
             if name is None:
                 continue
             pids = held.get(session) or []
@@ -2155,12 +2178,10 @@ class Sessions:
             if owner is not None and owner.tool == "opencode" and not owner.session:
                 owner.session = session
             live = bool(outside)
-            if not live and counts.get(name, 0) >= 15:
-                continue
-            if not live:
-                counts[name] = counts.get(name, 0) + 1
             title = tidy(str(title or "")) \
                 or "Opencode 对话 " + time.strftime("%m-%d %H:%M", time.localtime((updated or 0) / 1000))
+            if not self._list_external(counts, name, "opencode", session, title, live):
+                continue
             found.append(self._entry(session, "opencode", name, title,
                                      SimpleNamespace(st_mtime=(updated or 0) / 1000.0), live, folder,
                                      owner=self._owner({"pid": outside[0], "holders": pids} if live else None, "arg", folder)))
@@ -2210,7 +2231,7 @@ class Sessions:
                 except (OSError, ValueError):
                     continue
             recent.sort(key=lambda item: item[0].st_mtime, reverse=True)
-            for info, path, kind in recent[:60]:
+            for info, path, kind in recent[:215]:
                 if kind == "jsonl":
                     session = os.path.basename(path)[:-6]
                     title = self._qoder_title(path) \
@@ -2226,10 +2247,8 @@ class Sessions:
                 if owner is not None and owner.tool == "qoder" and not owner.session:
                     owner.session = session
                 live = bool(outside)
-                if not live and counts.get(name, 0) >= 15:
+                if not self._list_external(counts, name, "qoder", session, title, live):
                     continue
-                if not live:
-                    counts[name] = counts.get(name, 0) + 1
                 found.append(self._entry(session, "qoder", name, title, info, live, folder,
                                          owner=self._owner({"pid": outside[0], "holders": pids} if live else None, "arg", folder)))
         return found
@@ -2317,12 +2336,10 @@ class Sessions:
                 if owner is not None and owner.tool == "pi" and not owner.session:
                     owner.session = session
                 live = bool(outside)
-                if not live and counts.get(name, 0) >= 15:
-                    continue
-                if not live:
-                    counts[name] = counts.get(name, 0) + 1
                 title = self._pi_title(path) \
                     or "Pi 对话 " + time.strftime("%m-%d %H:%M", time.localtime(info.st_mtime))
+                if not self._list_external(counts, name, "pi", session, title, live):
+                    continue
                 found.append(self._entry(session, "pi", name, title, info, live, folder,
                                          owner=self._owner({"pid": outside[0], "holders": pids} if live else None,
                                                            evidence, folder)))
@@ -2407,16 +2424,14 @@ class Sessions:
             owner = owner_of(holders[0], terminals) if holders else None
             if owner is not None and owner.tool == "cline" and not owner.session:
                 owner.session = session
-            name = next((n for n, p in dirs.items() if folder and os.path.normpath(folder) == p), None)
+            name = next((n for n, p in dirs.items() if folder and os.path.normpath(folder) == os.path.normpath(p)), None)
             if name is None:
                 continue
             live = bool(outside)
-            if not live and counts.get(name, 0) >= 15:
-                continue
-            if not live:
-                counts[name] = counts.get(name, 0) + 1
             title = tidy(str(title or "")) \
                 or "Cline 对话 " + time.strftime("%m-%d %H:%M", time.localtime(iso_ms(started) / 1000))
+            if not self._list_external(counts, name, "cline", session, title, live):
+                continue
             found.append(self._entry(session, "cline", name, title,
                                      SimpleNamespace(st_mtime=iso_ms(started) / 1000.0), live, folder,
                                      owner=self._owner({"pid": outside[0], "holders": holders} if live else None,
@@ -2438,13 +2453,28 @@ class Sessions:
                 "path": str(held.get("path") or ""),
                 "holders": [one for one in (held.get("holders") or [pid]) if isinstance(one, int)] or [pid]}
 
+    def _list_external(self, counts, name, tool, session, title, live):
+        if title.startswith('【只读请教】'):
+            return False
+        if title.startswith('【子任务】'):
+            self.links.inspect(tool, session, title)
+        if live or self.links.of(tool, session):
+            return True
+        counts[name] = counts.get(name, 0) + 1
+        return counts[name] <= 15
+
     def _entry(self, session, tool, name, title, info, live, folder="", kind="", owner=None):
+        if internal(title):
+            title = tool + ' 对话'
         entry = {"id": session, "tool": tool, "dir": name, "folder": folder, "kind": kind, "title": title,
                  "updated": int(info.st_mtime * 1000),
                  "live": live, "now": live,      # what a program has open here is a command line: open is in use
                  "host": "cli" if live else "", "status": "",
                  "can_takeover": False, "ownership_known": True, "takeover_reason": "",
                  "ways": None, "why": None}
+        child = self.links.of(tool, session)
+        if child:
+            entry.update(child=child, kind='子任务')
         if not live:
             return entry
         seen = ownership.verdict(self.procs, tool, session, owner["folder"] if owner else folder,
@@ -4874,7 +4904,7 @@ class Agent:
         self.projects = Projects(data)
         self.marks = Marks(data)
         self.handovers = Handovers(data)
-        self.sessions = Sessions(self.marks, self.handovers)
+        self.sessions = Sessions(self.marks, self.handovers, TaskLinks(data, self.handovers))
         self.uploads = Uploads()
         # the owner's work: in numbers, and the questions asked at a set time
         self.stats = Stats(self.sessions.claude_home, lambda: os.environ.get("CODEX_HOME") or os.path.join(self.sessions.home, ".codex"))
@@ -5062,6 +5092,7 @@ class Agent:
                         threading.Thread(target=self.quotas.ask_agy, args=(agy,), daemon=True).start()
             for live in self.terminals.values():
                 if live.session:
+                    self.sessions.links.bind(live, self.terminals)
                     self.teams.learn(live.id, live.tool, live.session)
                     hf = getattr(live, "handed_from", None)
                     if hf is not None:
@@ -5072,7 +5103,7 @@ class Agent:
             team_features = [one for one in TEAM_FEATURES if one[:-5] in self.tools[0]]
             payload = {
                 "info": {"instance": self.instance, "enabled": enabled, "tools": self.tools[0],
-                         "features": FEATURES + team_features + ["tool-policy", "limit-handover"],
+                         "features": FEATURES + team_features + ["tool-policy", "limit-handover", "task-links"],
                          "limit_auto": self.limits.automatic,
                          "tool_policy": self.policy.report(self.installed_tools),
                          "superseded": self.marks.kept["replaced"][-MAX_TERMINALS:],
@@ -5089,6 +5120,7 @@ class Agent:
                                "team": self.teams.team_of(live.id, live.tool, live.session),
                                "limit": self.limits.view(live) if isinstance(live, Chat) else None,
                                "limit_from": live.limit_from if isinstance(live, Chat) else "",
+                               "child": self.sessions.links.of(live.tool, live.session),
                                "parent": self.task_of(live.id, "parent"), "task": self.task_of(live.id, "id"),
                                "status": "" if live.closed or live.status == "ended" else live.status, "exit_code": live.exit_code,
                                "stale": (not isinstance(live, Chat)) and bool(getattr(live, "status_stale", False)),
@@ -5818,6 +5850,11 @@ class Agent:
 
     def card_in(self, terminal, card):
         with self.work:
+            self.sessions.links.card(terminal, card)
+            child = self.terminals.get(card.get('terminal'))
+            if child:
+                self.sessions.links.bind(child, self.terminals)
+                self.scan_wake.set()
             live = self.terminals.get(terminal)
         if isinstance(live, Chat) and not live.closed:
             with live.gate:
@@ -6336,6 +6373,7 @@ class Agent:
             dirs, terminals = self.scan_want
             if dirs:
                 self.sessions.scan(dirs, terminals)
+                self.sessions.links.backfill(self.scan_wake.set)
         except Exception as exc:            # a store that cannot be read is never fatal
             say("对话列表读取失败：%s" % type(exc).__name__)
         finally:

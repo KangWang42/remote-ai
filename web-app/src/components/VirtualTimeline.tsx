@@ -1,4 +1,6 @@
 import { memo } from 'preact/compat';
+import type { TaskCard } from '../runtime/types';
+import { readConversation } from '../runtime/api';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { API_BASE } from '../runtime/api';
 import { approvalDetailPreview } from '../runtime/composerHelpers';
@@ -51,8 +53,23 @@ function selectedText(row: HTMLElement | null): string {
   return selection.toString().trim();
 }
 
+function TaskResult({ card }: { card: TaskCard }) {
+  const [text, setText] = useState('');
+  useEffect(() => {
+    const r = card.record;
+    if (!r?.session || (card.result && !card.result.includes('task_status'))) return;
+    const stop = new AbortController();
+    readConversation(card.tool, r.session, r.project, r.folder, '', stop.signal).then((reply) => {
+      const last = reply.messages?.slice().reverse().find((m: any) => m.role === 'assistant' && m.text);
+      if (!stop.signal.aborted) setText(last?.text || card.result || card.said || '暂无结果');
+    }, () => { if (!stop.signal.aborted) setText(card.result || card.said || '暂时读不到结果'); });
+    return () => stop.abort();
+  }, [card.result, card.record?.session, card.ended]);
+  return <MarkdownView text={text || card.result || (card.record?.session ? '正在读取…' : card.said || card.error || '暂无结果')} />;
+}
+
 const TASK_STATES: Record<string, string> = {
-  queued: '排队',
+  history: '历史记录', interrupted: '已中断', queued: '排队',
   running: '进行中',
   waiting: '等回答',
   completed: '已完成',
@@ -307,10 +324,10 @@ const TimelineRow = memo(function TimelineRow({
           ? `在等回答：${c.question || ''}`
           : c.state === 'running'
             ? c.note || (c.worktree ? '在独立工作树里进行' : '正在进行')
-            : c.note || c.error || '';
+            : c.said || c.note || c.error || '展开查看结果';
     content = (
-      <button type="button" class={`task-card state-${c.state}`} aria-expanded={consult ? expanded : undefined}
-        onClick={() => consult ? onToggleTool(item.id, !expanded) : c.terminal && onOpenTask?.(c.terminal)}>
+      <><button type="button" class={`task-card state-${c.state}`} aria-expanded={!!expanded}
+        onClick={() => onToggleTool(item.id, !expanded)}>
         <span class="tool-mark" style={toolBadgeStyle(c.tool)}>
           {m.mono}
         </span>
@@ -323,8 +340,12 @@ const TimelineRow = memo(function TimelineRow({
         </span>
         <span class="task-card-state">{(TASK_STATES[c.state] || c.state) + (took ? ` · ${took}` : '')}
           {ticking ? <> · <Elapsed since={c.started!} /></> : null}</span>
-        <span class="caret">{consult && expanded ? '▾' : '▸'}</span>
+        <span class="caret">{expanded ? '▾' : '▸'}</span>
       </button>
+      {!consult && expanded && <div class="relayed-body">
+        <TaskResult card={c} />
+        {(c.record || c.terminal) && <button class="link-btn" type="button" onClick={() => onOpenTask?.(c.record?.key || c.terminal)}>打开子任务记录</button>}
+      </div>}</>
     );
   } else if (item.role === 'relayed') {
     content = (

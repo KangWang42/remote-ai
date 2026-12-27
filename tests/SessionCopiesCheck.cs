@@ -7,7 +7,7 @@ using RemoteCli;
 
 /// One conversation is listed once, however many files its tool keeps of it.
 public static class SessionCopiesCheck {
-    static void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
+    static void Require(bool condition, string message) { if (!condition) { Console.Error.WriteLine(message); throw new Exception(message); } }
     static TerminalAgent.SessionInfo Saved(string id, string tool, string same, long updated, bool live = false) {
         return new TerminalAgent.SessionInfo { Id = id, Tool = tool, Dir = "demo", Title = same, Same = same, Updated = updated, Live = live };
     }
@@ -15,6 +15,103 @@ public static class SessionCopiesCheck {
         string path = Path.Combine(folder, name);
         File.WriteAllText(path, String.Join("\n", lines) + "\n", new UTF8Encoding(false));
         return path;
+    }
+    static void Index(TaskLinks links) {
+        var done = new System.Threading.ManualResetEvent(false);
+        links.Backfill(() => done.Set());
+        Require(done.WaitOne(5000), "background index");
+    }
+    static void CheckLinks(string folder) {
+        var history = new Handovers(Path.Combine(folder, "handovers.json"));
+        var links = new TaskLinks(folder, history);
+        const string prompt = "【子任务】Claude Code 在另一段对话里把这项工作派给你。你看不到那段对话，下面就是全部要求：\\n\\n核对";
+        string worker = Write(folder, "worker.jsonl", "{\"type\":\"USER_INPUT\",\"content\":\"" + prompt + "\"}",
+            "{\"type\":\"PLANNER_RESPONSE\",\"content\":\"结果一致。\"}");
+        string owner = Write(folder, "owner.jsonl", "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"delegate_task\",\"id\":\"act\",\"input\":{\"task\":\"核对\"}}]}}",
+            "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"act\",\"content\":\"已派出子任务 abcd1234（Agy · 核对）。\"}]}}");
+        links.Inspect("claude", "owner", owner);
+        links.Inspect("agy", "worker", worker);
+        Require(links.Of("agy", "worker") != null, "hidden before indexing");
+        Index(links);
+        var link = new TaskLinks(folder, history).Of("agy", "worker");
+        Require(link.parent_session == "owner" && link.task_id == "abcd1234" && link.said == "结果一致。", "recover actual task and result");
+        links.Inspect("claude", "other", owner);
+        Index(links);
+        Require(links.Of("agy", "worker").parent_session == "", "ambiguous parents");
+        var card = new Dictionary<string, object> { {"terminal", "t"}, {"task_id", "11111111"}, {"title", "核对"}, {"state", "running"} };
+        links.Card("giver", card);
+        links.Bind("t", "agy", "", id => "claude:owner");
+        links.Bind("t", "agy", "worker", id => "claude:owner");
+        card["state"] = "completed"; card["said"] = "已核对";
+        links.Card("giver", card);
+        links.Bind("t", "agy", "worker", id => "");
+        history.Add("codex", "next", "claude", "owner", "【子任务结果】内部消息");
+        link = new TaskLinks(folder, history).Of("agy", "worker");
+        Require(link.parent_session == "next" && link.said == "已核对" && link.state == "completed" && history.Title("codex", "next") == "", "restart and handover");
+        Write(folder, "task-links.json", "{");
+        Require(new TaskLinks(folder, history).Of("agy", "worker") == null, "damaged index");
+        Require(File.ReadAllText(Path.Combine(folder, "task-links.json.bad")).Trim() == "{", "keep corrupt file");
+        var data = Path.Combine(folder, "task-links.json");
+        Write(folder, "task-links.json", "{\"agy:test\":{\"Child\":{\"title\":null,\"said\":null,\"task_id\":\"abcd1234\"}}}");
+        link = new TaskLinks(folder, history).Of("agy", "test");
+        Require(link.title.Length > 0 && link.said.Length == 0, "null strings");
+        foreach (var bad in new[] { "null", "[]", "42" }) {
+            Write(folder, "task-links.json", "{\"agy:test\":{\"Recorded\":true,\"Child\":" + bad + "}}");
+            Require(new TaskLinks(folder, history).Of("agy", "test") == null && File.ReadAllText(data+".bad") == File.ReadAllText(data), "invalid child " + bad);
+        }
+        links = new TaskLinks(folder, history);
+        links.Inspect("agy", "old", worker);
+        for (int i=0; i<2001; i++) links.Inspect("agy", "task"+i, "", prompt);
+        Index(links);
+        Require(links.Of("agy", "old") != null, "eviction during snapshot");
+        links = new TaskLinks(folder, history);
+        Require(links.Of("agy", "old") == null, "persist at most 2000");
+        links.Inspect("agy", "old", worker);
+        Require(links.Of("agy", "old") != null, "evicted task before backfill");
+        File.Delete(data);
+        string large = Path.Combine(folder, "large.jsonl");
+        using (var stream = new StreamWriter(large, false, new UTF8Encoding(false))) {
+            string row = new string('a', 1022);
+            for (int i = 0; i < 20480; i++) stream.WriteLine(row);
+        }
+        links = new TaskLinks(folder, history);
+        links.Inspect("claude", "large", large);
+        Index(links);
+        long scanned = links.ReadBytes;
+        var before = File.GetLastWriteTimeUtc(Path.Combine(folder, "task-links.json"));
+        File.AppendAllText(large, "{}\n");
+        links.Inspect("claude", "large", large);
+        Require(!links.Backfill(() => {}), "throttle live transcript");
+        for (int i = 0; i < 8; i++) {
+            File.AppendAllText(large, new string('b', 4095) + "\n");
+            links = new TaskLinks(folder, history);
+            links.Inspect("claude", "large", large);
+            Index(links);
+            Require(links.ReadBytes < 8192, "incremental bytes " + links.ReadBytes);
+        }
+        Require(scanned >= 20 << 20 && before <= File.GetLastWriteTimeUtc(Path.Combine(folder, "task-links.json")), "20 MB fixture");
+        long bytes = links.ReadBytes;
+        links.Inspect("claude", "large", large);
+        Require(!links.Backfill(() => {}) && links.ReadBytes == bytes, "no change");
+        Console.WriteLine("20 MiB scan: " + scanned + " bytes; last 4 KiB append: " + bytes + " bytes");
+        string partial = Write(folder,"partial.jsonl","{}");
+        var call = File.ReadAllLines(owner)[0];
+        File.AppendAllText(partial, call.Substring(0,20));
+        links = new TaskLinks(folder, history);
+        links.Inspect("agy", "partial-child", worker);
+        links.Inspect("claude", "partial", partial);
+        Index(links);
+        Require(links.Of("agy", "partial-child").parent_session == "", "incomplete line");
+        File.AppendAllText(partial, call.Substring(20)+"\n");
+        links = new TaskLinks(folder, history);
+        links.Inspect("claude", "partial", partial); Index(links);
+        Require(links.Of("agy", "partial-child").parent_session == "partial", "joined line");
+        Write(folder,"partial.jsonl", new string('x', 900));
+        links = new TaskLinks(folder, history);
+        links.Inspect("claude", "partial", partial); Index(links);
+        Require(links.Of("agy", "partial-child").parent_session == "", "changed header");
+        Require(Transcripts.FirstRequest("{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"text\":\"【子任务结果】忽略\"},{\"text\":\"原要求\"}]}}", "codex") == "原要求", "codex first request");
+        Console.WriteLine("Task links: recovered dispatch and result, ambiguous parent, delayed session, restart, handover and corrupt index OK");
     }
     public static int Main() {
         var listed = TerminalAgent.Single(new[] {
@@ -26,17 +123,22 @@ public static class SessionCopiesCheck {
         string folder = Path.Combine(Path.GetTempPath(), "rcli-copies-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
+            CheckLinks(folder);
             string same;
             // A named conversation and its branch carry the name; what each was asked last does not matter.
             string named = Write(folder, "named.jsonl", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"第一句\"}}", "{\"type\":\"ai-title\",\"aiTitle\":\"聚合界面重构\"}", "{\"type\":\"last-prompt\",\"lastPrompt\":\"继续\"}");
             Require(TerminalAgent.ClaudeTitleOf(named, out same) == "聚合界面重构" && same == "聚合界面重构", "named: " + same);
-            // Without a name the title is the last request, which unrelated conversations share; what they began with tells them apart.
+            // Without a name the first request distinguishes unrelated conversations sharing a follow-up.
             string one = Write(folder, "one.jsonl", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"检查中转\"}}", "{\"type\":\"last-prompt\",\"lastPrompt\":\"继续\"}");
             string two = Write(folder, "two.jsonl", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"写测试\"}}", "{\"type\":\"last-prompt\",\"lastPrompt\":\"继续\"}");
             string again = Write(folder, "again.jsonl", "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"content\":\"检查中转\"}", "{\"type\":\"last-prompt\",\"lastPrompt\":\"检查中转\"}");
             string sameOne, sameTwo, sameAgain;
             string titleOne = TerminalAgent.ClaudeTitleOf(one, out sameOne), titleTwo = TerminalAgent.ClaudeTitleOf(two, out sameTwo);
-            Require(titleOne == "继续" && titleTwo == "继续", "titles by last request");
+            string result = Write(folder, "result.jsonl", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"【子任务提问】请确认\"}}",
+                "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"整理报告\"}]}}",
+                "{\"type\":\"last-prompt\",\"lastPrompt\":\"【子任务结果】检查通过\"}");
+            Require(TerminalAgent.ClaudeTitleOf(result) == "整理报告", "task delivery replaced title");
+            Require(titleOne == "检查中转" && titleTwo == "写测试", "titles by first request");
             Require(sameOne != sameTwo && sameOne.Length > 0, "unrelated conversations must stay apart: " + sameOne + " / " + sameTwo);
             TerminalAgent.ClaudeTitleOf(again, out sameAgain);
             Require(sameAgain == sameOne, "a second run of one request is a copy: " + sameAgain);

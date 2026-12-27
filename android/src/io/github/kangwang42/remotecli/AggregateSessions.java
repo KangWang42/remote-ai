@@ -25,6 +25,14 @@ final class AggregateSessions {
     }
 
     static final class Entry {
+        boolean child;
+        String ownerSession = "", ownerTerminal = "", ownerTitle = "", result = "";
+        Entry confirmChild;
+        int workers;
+        String taskDetail() {
+            if (child) return ownerTitle.isEmpty() ? "历史子任务" : "属于：" + ownerTitle;
+            return confirmChild != null ? "子任务等待确认" : workers > 0 ? workers + " 个子任务进行中" : "";
+        }
         final boolean terminal, live, done;
         /** A terminal of the phone's that runs a conversation through its tool's structured mode (form "chat"): a conversation, shown as one. */
         boolean chat;
@@ -127,6 +135,7 @@ final class AggregateSessions {
             return terminal ? "running".equals(state) || "starting".equals(state) : live && now && ("cli".equals(host) || reached);
         }
         boolean open() {
+            if (confirmChild != null) return true;
             if (team) return teamConfirm || "choose".equals(state) || "running".equals(state) || "paused".equals(state);
             return terminal ? running() : live;
         }
@@ -141,6 +150,7 @@ final class AggregateSessions {
             return kind(seen, System.currentTimeMillis());
         }
         String kind(Map<String, Long> seen, long now) {
+            if (confirmChild != null) return "confirm";
             if (team) return teamKind(state, teamPhase, teamConfirm);
             if (!terminal) {
                 if (!live) return "history";
@@ -307,7 +317,7 @@ final class AggregateSessions {
                 for (String t : entry.teamTools) sb.append('\n').append(toolName(t)).append('\n').append(t);
                 for (String m : entry.teamModels.values()) sb.append('\n').append(m);
             } else {
-                sb.append(entry.project).append('\n').append(entry.folder).append('\n').append(entry.said)
+                sb.append(entry.taskDetail()).append('\n').append(entry.result).append('\n').append(entry.project).append('\n').append(entry.folder).append('\n').append(entry.said)
                   .append('\n').append(entry.toolName()).append('\n').append(entry.origin).append('\n').append(entry.kind)
                   .append('\n').append(entry.organizeSummary);
                 for (String tag : entry.organizeTags) sb.append('\n').append(tag);
@@ -339,6 +349,7 @@ final class AggregateSessions {
         final List<Thing> needs = new ArrayList<>(), replies = new ArrayList<>(), unseen = new ArrayList<>(), pinned = new ArrayList<>(), active = new ArrayList<>(), opened = new ArrayList<>(), recent = new ArrayList<>(), found = new ArrayList<>();
         private final String[] words;
         boolean searched;
+        final List<Thing> orphans = new ArrayList<>();
         Board(String[] words) { this.words = words; searched = words.length > 0; }
         int followCount;
         final Set<String> tools = new java.util.LinkedHashSet<>(), sources = new java.util.LinkedHashSet<>();     // what there is to tell apart by, before narrowing
@@ -445,6 +456,10 @@ final class AggregateSessions {
                 Thing thing = items.get(i);
                 Entry entry = thing.entry;
                 if (!entry.matchesTool(tool) || !source.isEmpty() && !source.equals(entry.source())) continue;
+                if (entry.child && words.length == 0) {
+                    if (entry.ownerTitle.isEmpty() && !entry.hidden) board.orphans.add(thing);
+                    continue;
+                }
                 if (entry.followUp) board.followCount++;
                 else if (followOnly) continue;
                 if (board.searched) {
@@ -465,7 +480,7 @@ final class AggregateSessions {
                         if (!details[i].contains(word)) { match = false; break; }
                     }
                     if (match) (titleOnly ? board.found : secondary).add(thing);
-                } else if (thing.running() && needs(thing.kind)) board.needs.add(thing);
+                } else if (entry.confirmChild != null || thing.running() && needs(thing.kind)) board.needs.add(thing);
                 else if (entry.open() && "waiting".equals(thing.kind)) board.replies.add(thing);
                 else if (entry.open() && "done".equals(thing.kind)) board.unseen.add(thing);
                 else if (entry.open() && working(thing.kind)) board.active.add(thing);
@@ -492,6 +507,7 @@ final class AggregateSessions {
     static final class Project {
         final String name;
         // All open records; the view splits these into confirmation, execution and opened groups.
+        final List<Entry> children = new ArrayList<>();
         final List<Entry> active = new ArrayList<>(), ended = new ArrayList<>(), history = new ArrayList<>();
         /** With which tools and where its folder is used: as the computer says of the folder, and by what is in it now. */
         final Set<String> tools = new HashSet<>(), sources = new HashSet<>();
@@ -532,8 +548,35 @@ final class AggregateSessions {
             if (ownerTeam != null) continue;
             if (entry.terminal && entry.running() && !entry.session.isEmpty()) phoneSessions.add(entry.tool + ":" + entry.session);
         }
+        Map<String, Entry> owners = new LinkedHashMap<>();
+        Set<String> saved = new HashSet<>();
+        for (Entry entry : entries) {
+            if (entry.team || entry.child) continue;
+            entry.confirmChild = null;
+            entry.workers = 0;
+            if (entry.terminal) owners.put(entry.id, entry);
+            String ref = entry.tool + ":" + entry.conversation();
+            if (!entry.conversation().isEmpty() && (entry.running() || !owners.containsKey(ref) || !entry.terminal && !owners.get(ref).running())) owners.put(ref, entry);
+        }
+        for (Entry e : entries) if (e.child && !e.terminal) saved.add(e.tool + ":" + e.id);
+        Project apart = new Project("");
+        for (Entry e : entries) {
+            if (!e.child) continue;
+            String ref = e.tool + ":" + e.conversation();
+            if (e.terminal ? !e.running() && saved.contains(ref) : phoneSessions.contains(ref)) continue;
+            Entry parent = owners.get(e.ownerSession);
+            if (parent == null) parent = owners.get(e.ownerTerminal);
+            e.ownerTitle = parent == null || parent.hidden ? "" : parent.shownTitle();
+            if (!e.ownerTitle.isEmpty()) {
+                if ("confirm".equals(e.kind(null))) parent.confirmChild = e;
+                else if (working(e.kind(null))) parent.workers++;
+            }
+            Project home = groups.get(e.project);
+            (home == null ? apart : home).children.add(e);
+        }
         Set<String> addedTeams = new HashSet<>();
         for (Entry entry : entries) {
+            if (entry.child) continue;
             if (entry.team) {
                 if (entry.id.isEmpty() || !addedTeams.add(entry.id)) continue;
                 if (entry.project.isEmpty()) continue;
@@ -554,11 +597,11 @@ final class AggregateSessions {
             if (!entry.source().isEmpty()) groups.get(entry.project).sources.add(entry.source());
             if (!entry.terminal && (!entry.attached.isEmpty() || phoneSessions.contains(entry.tool + ":" + entry.id))) continue;
             Project group = groups.get(entry.project);
-            if (entry.terminal && !entry.running()) group.ended.add(entry);
+            if (entry.terminal && !entry.open()) group.ended.add(entry);
             else if (entry.open()) group.active.add(entry); else group.history.add(entry);
         }
-        Project apart = new Project("");
         for (Entry entry : entries) {
+            if (entry.child) continue;
             if (entry.team) {
                 if (entry.project.isEmpty() && !entry.id.isEmpty() && !addedTeams.contains(entry.id) && addedTeams.add(entry.id)) {
                     (entry.open() ? apart.active : apart.history).add(entry);
@@ -571,7 +614,7 @@ final class AggregateSessions {
             if (!entry.apart() || !entry.terminal && (!entry.live || !entry.attached.isEmpty() || phoneSessions.contains(entry.tool + ":" + entry.id))) continue;
             (entry.open() ? apart.active : entry.terminal ? apart.ended : apart.history).add(entry);
         }
-        if (!apart.active.isEmpty() || !apart.ended.isEmpty() || !apart.history.isEmpty()) groups.put("", apart);
+        if (!apart.children.isEmpty() || !apart.active.isEmpty() || !apart.ended.isEmpty() || !apart.history.isEmpty()) groups.put("", apart);
         for (Project group : groups.values()) {
             Collections.sort(group.active, (a, b) -> a.pinned != b.pinned ? (a.pinned ? -1 : 1) : Integer.compare(a.rank(), b.rank()));
             Collections.sort(group.ended, (a, b) -> Long.compare(recent(b), recent(a)));

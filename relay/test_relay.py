@@ -129,6 +129,25 @@ class TerminalRelayTests(unittest.TestCase):
         self.assertFalse(view["device"]["at_desk"])
         self.assertNotIn("approval", view["terminals"][0])
 
+    def test_child_session_budget_and_projection(self):
+        self.info.update(features=['chat', 'task-links'])
+        def saved(i):
+            return dict(tool="claude", id="11111111-1111-4111-8111-%012d" % i, dir="demo", title="任务", updated=1001)
+        link = dict(parent_tool='claude', parent_session=saved(0)['id'], task_id='c0ffee01',
+                    title='核对', state='completed', said='已核对', started=1000, ended=1001)
+        rows = [dict(saved(i+200), child=dict(link, prompt="omit")) for i in range(210)]
+        rows += [saved(i) for i in range(200)]
+        self.relay.agent(dict(info=self.info, sessions=rows), now=1001)
+        listed = self.relay.overview(now=1002)['sessions']
+        self.assertEqual(sum('child' not in s for s in listed), 200)
+        self.assertEqual(sum('child' in s for s in listed), 200)
+        self.assertEqual(next(s['child'] for s in listed if 'child' in s), link)
+        self.relay.agent(dict(info=self.info, sessions=[dict(saved(1), child=dict(link,parent_session="bad"))]), now=1003)
+        self.assertNotIn('parent_session', self.relay.overview(now=1004)['sessions'][0]['child'])
+        self.info.update(features=['chat'])
+        self.relay.agent(dict(info=self.info, sessions=[dict(saved(1), child=link)]), now=1005)
+        self.assertNotIn('child', self.relay.overview(now=1006)['sessions'][0])
+
     def test_limit_validation_and_in_place_change(self):
         self.info.update(features=['chat', 'limit-handover', 'tool-policy'], limit_auto=True,
                          tool_policy={'codex': {'mode': 'auto', 'state': 'ready'}})

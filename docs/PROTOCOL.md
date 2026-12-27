@@ -1192,13 +1192,21 @@ What the phone sees:
   "started", "ended"?, "kind"?, "note"? (why it waits, or who took it over), "after"?, "files"?, "read"?, "turns"? (how often it was given more), "model"?, "effort"? and "default_model"? (Windows, when the CLI default was requested and is known), "error"?, "worktree"?, "branch"?, "question"? and "choices"? (while waiting),
   "said"? (first line of the result)}`. The same `id` again updates the card in place.
 - The task's terminal in the list carries `parent` (the giver's terminal id) and `task` (the 8-hex id); the relay keeps
-  both. The pages leave a task out of the lists while its giver is listed, unless it waits for a confirmation.
-- The conversation pages show the card in place of the `派给 …` step of the call, open the task's conversation from it
-  (`chat/?id=<terminal>&from=task`, whose back arrow returns), and fold user items that begin with `【子任务结果】` or
-  `【子任务提问】`.
-
-Tasks are kept in memory: the program restarts for an update only when every conversation is quiet, so no task is
-running then.
+  both. With `task-links`, terminal and session entries can also carry `child`. Its `task_id` is the 8-hex id or,
+  for historical work without a receipt, the worker session id. `state` accepts the event states above plus `history`
+  and `interrupted`. Optional fields are `parent_tool` and `parent_session` together (current handover segment),
+  `title` (80 characters), `said` (200), `started` and `ended` (Unix milliseconds). The outer tool identifies the worker.
+  The relay validates the fields and keeps separate budgets of 200 main and 200 worker records. A worker does not
+  consume a project's allowance of 15 saved conversations.
+- Lists, tabs and counts include main conversations only. The parent shows running tasks and links directly to a
+  pending confirmation. Search includes workers and their parent titles. Unresolved tasks stay under 历史子任务.
+  An initially collapsed task card combines events with `【子任务结果】` from the transcript, expands to the result
+  and links to the original conversation. A `【子任务提问】` remains folded. Internal messages never supply a title.
+- The computer atomically saves up to 2,000 local index entries in `task-links.json`. It recognizes a dispatched
+  prompt before listing, then matches the request against unique `delegate_task` calls in the background. It resumes
+  from complete lines and preserves corrupt files as `.bad`. Deleting a parent does not delete child transcripts.
+  An older computer ignores the file and only reports live parent ids. An older relay can drop `child` and retain
+  `kind: "子任务"`, so a new page groups those records without claiming an owner. Old pages may still list workers.
 
 Claude permission suggestions are validated by the computer before offering `always`, both for chats
 (Windows and Python Linux) and Windows `PermissionRequest` hooks. Only a complete `addRules` / `allow`

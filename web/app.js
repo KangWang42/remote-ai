@@ -1207,7 +1207,7 @@
     if (c.state === 'failed') return ['failed', '没有开始'];
     return ['ended', c.state || '已结束'];
   };
-  function things() {
+  function things(children = []) {
     const sessions = data.sessions || [], saved = {};
     sessions.forEach(s => { saved[s.tool + ':' + s.id] = s; });
     const rawCards = Array.isArray(data.device && data.device.team_cards) ? data.device.team_cards : [];
@@ -1228,7 +1228,6 @@
       }
     });
     const out = [];
-    const terminalIds = new Set((data.terminals || []).map(t => t.id));
     const seenLogical = new Set();
     const logicalOf = (tool, session, threadId, fallbackId) => {
       if (threadId) return String(threadId).toLowerCase();
@@ -1240,11 +1239,6 @@
       const s = t.session ? saved[t.tool + ':' + t.session] || null : null;
       const belongs = (t.team && teamIds.has(t.team)) || (s && s.team && teamIds.has(s.team));
       if (belongs) return;
-      // a task another conversation gave out is found in that conversation's card, unless it waits for the user
-      if (t.parent && terminalIds.has(t.parent) && phaseOf(t) !== 'confirm') {
-        if (t.session) seenLogical.add(logicalOf(t.tool, t.session));
-        return;
-      }
       const threadId = t.thread_id || (s && s.thread_id) || '';
       const lkey = logicalOf(t.tool, t.session, threadId, t.id);
       const skey = t.session ? (t.tool + ':' + String(t.session).toLowerCase()) : '';
@@ -1296,9 +1290,29 @@
       x.originalTitle = x.organize?.original_title || x.s.title || x.title;
       if (x.organize?.title) x.title = x.organize.title;
     }
-    return out;
+    const owners = new Map(), main = [];
+    for (const x of out) {
+      x.child = x.t?.child || x.s?.child || (x.t?.parent || x.t?.task || x.s?.kind === '子任务' ? {} : null);
+      if (x.child) {
+        if (!x.twice) children.push(x);
+      } else {
+        main.push(x);
+        if (x.t) owners.set(x.t.id, x);
+        if (!x.twice && (x.s || x.t?.session)) owners.set(x.tool + ':' + (x.s?.id || x.t.session), x);
+      }
+    }
+    for (const x of children) {
+      const parent = owners.get(x.child.parent_tool + ':' + x.child.parent_session) || owners.get(x.t?.parent);
+      if (!parent || parent.twice || parent.hidden) continue;
+      x.belongs = parent.title;
+      if (needsYou(x)) {
+        parent.confirmChild = x;
+        parent.rank = PHASE.confirm[1];
+      } else if (working(x) || (x.live && x.child.state === 'running')) parent.workers = (parent.workers || 0) + 1;
+    }
+    return main;
   }
-  const needsYou = x => x.live && x.phase === 'confirm';
+  const needsYou = x => !!x.confirmChild || x.live && x.phase === 'confirm';
   const working = x => x.live && (x.phase === 'busy' || x.phase === 'starting');
   const byRank = (a, b) => a.rank - b.rank || b.at - a.at, byTime = (a, b) => b.at - a.at;
   const byOpen = (a, b) => (b.pinned - a.pinned) || byRank(a, b);
@@ -1323,7 +1337,7 @@
       const rosterModels = Array.isArray(c.roster) ? c.roster.map(r => [r && r.model, r && r.effort].filter(Boolean).join('\n')).filter(Boolean).join('\n') : '';
       return [x.title, x.place, '协作任务', TEAM_MODES[c.mode] || c.mode || '', c.auto_roster ? '自动组队' : '', label, c.note || '', x.teamConfirmText || '', (x.teamTools || []).map(t => TOOLS[t] || t).join('\n'), models, rosterModels, SOURCE.app].join('\n').toLowerCase();
     }
-    return [x.title, x.originalTitle, x.organize?.summary, ...(x.organize?.tags || []), x.place, TOOLS[x.tool], SOURCE[x.source] || '', x.t && x.live ? (x.t.form === 'chat' ? PHONE_CHAT : PHONE) : '', x.s && x.s.origin || '', x.s && x.s.kind || '', x.apart ? '未加入项目' : '', x.pinned ? '置顶' : '', x.hidden ? '已隐藏' : ''].join('\n').toLowerCase();
+    return [x.title, x.originalTitle, x.child?.said, x.child?.title, x.belongs, x.organize?.summary, ...(x.organize?.tags || []), x.place, TOOLS[x.tool], SOURCE[x.source] || '', x.t && x.live ? (x.t.form === 'chat' ? PHONE_CHAT : PHONE) : '', x.s && x.s.origin || '', x.s && x.s.kind || '', x.apart ? '未加入项目' : '', x.pinned ? '置顶' : '', x.hidden ? '已隐藏' : ''].join('\n').toLowerCase();
   };
   // what a card shows: it is built again when any of this changes
   const signed = x => x.team ? ['team', x.team.id, x.team.state, x.team.phase, !!x.team.last, x.team.goal, x.team.dir, x.team.note, x.team.updated, x.teamConfirm, x.teamConfirmText, x.teamTools, x.team.models || null, x.team.roster || null, !!x.team.auto_roster, x.team.awaited || null]
@@ -1552,6 +1566,12 @@
     const made = x.team ? teamCard(x) : x.t ? terminalCard(x) : sessionCard(x);
     made.dataset.listKey = listKey(x);
     if (x.team) return made;
+    const detail = x.child ? (x.belongs ? '属于：' + x.belongs : '历史子任务') : x.confirmChild ? '子任务等待确认' : x.workers ? x.workers + ' 个子任务进行中' : '';
+    if (detail) made.querySelector('.open .text')?.append(el('span', { className: 'task-owner', textContent: detail }));
+    if (x.confirmChild) {
+      const c = x.confirmChild;
+      made.querySelector('.open').onclick = () => c.t ? open(c.t.id, c.t.form) : takeOver(c.s);
+    }
     const summary = x.organize?.summary;
     const query = taskWords();
     const matched = x.organize?.tags?.filter(tag => query.some(word => tag.toLowerCase().includes(word))) || [];
@@ -1666,7 +1686,7 @@
   }
   function toggleProjectFold(key) { projectFolds[key] = !projectFolds[key]; applyProjectFold(key); }
   // one list of things: its cards, and what they are known by
-  const show = (list, shown, more) => fill(list, shown.map(card), JSON.stringify([shown.map(signed), more, data.device.features, usable()]));
+  const show = (list, shown, more) => fill(list, shown.map(card), JSON.stringify([shown.map(x => [signed(x), x.belongs, x.workers, x.confirmChild?.t?.id, x.confirmChild?.s?.id]), more, data.device.features, usable()]));
   const stamp = minutes => Math.floor(Date.now() / (minutes * 60000));
   function peeks() {
     const said = {};
@@ -1687,7 +1707,7 @@
     if (!ready) offline.replaceChildren(el('b', { textContent: device.online ? '电脑端暂停了手机访问' : '电脑离线' }),
       el('span', { textContent: device.online ? '在电脑上的 Remote AI“设置”里打开“允许手机访问”。' : '请确认电脑已开机且 Remote AI 正在运行。使用公网隧道时，退出程序或重启电脑后地址会变更，需要重新扫码。' }));
     if (project && !names.includes(project)) { project = ''; }
-    const everything = things(), mine = everything.filter(x => x.live), lists = tab === 'tasks' || tab === 'projects';
+    const children = [], everything = things(children), mine = everything.filter(x => x.live), lists = tab === 'tasks' || tab === 'projects';
     $('overview').hidden = !!project || !lists; $('project').hidden = !project;
     $('together').hidden = tab !== 'together'; $('me').hidden = tab !== 'me';
     $('home').dataset.tab = tab;
@@ -1726,23 +1746,23 @@
     if (!project) {
       const tasks = tab === 'tasks', all = everything.filter(tasks ? passTasks : pass), asked = taskWords();
       const searching = asked.length > 0 || tasks && filter.follow, tick = [stamp(1), ready];
-      $('find').hidden = tasks ? !everything.length : names.length < 2;
+      $('find').hidden = tasks ? !everything.length && !children.length : names.length < 2;
       $('query').placeholder = tasks && pageHost.has('organize') ? '搜索标题、主题或项目' : tasks ? '搜索对话、终端和项目' : '搜索项目';
       drawFilters(everything);
       $('results').hidden = !searching || !tasks; $('sections').hidden = searching || !tasks;
-      $('tasks-empty').hidden = everything.length > 0; $('first-task').hidden = !ready;
+      $('tasks-empty').hidden = everything.length + children.length > 0; $('first-task').hidden = !ready;
       if (!tasks) { /* the projects only */ } else if (searching) {
         // everything is looked through, what is hidden too; what is open comes first
         const titleMatch = x => asked.every(word => [x.title, x.originalTitle].join('\n').toLowerCase().includes(word));
-        const found = all.filter(x => !x.twice && matchesTask(x, asked)).sort((a, b) => (titleMatch(b) - titleMatch(a)) || (b.live - a.live) || (b.pinned - a.pinned) || (a.live ? byRank(a, b) : byTime(a, b)));
+        const found = all.concat(children.filter(passTasks)).filter(x => !x.twice && matchesTask(x, asked)).sort((a, b) => (titleMatch(b) - titleMatch(a)) || (b.live - a.live) || (b.pinned - a.pinned) || (a.live ? byRank(a, b) : byTime(a, b)));
         $('results').querySelector('h2').textContent = !asked.length && filter.follow ? '待跟进' : '搜索结果';
         show($('results-list'), found.slice(0, resultsShown), tick.concat(asked));
         $('results-summary').textContent = found.length ? found.length + ' 个' : '没有找到';
         $('more-results').hidden = found.length <= resultsShown;
       } else {
         const listed = all.filter(x => !x.twice), needs = listed.filter(needsYou).sort(byOpen);
-        const replies = listed.filter(x => x.live && x.phase === 'waiting' && !x.team).sort(byOpen);
-        const unseen = listed.filter(x => x.live && x.phase === 'done' && !x.team).sort(byOpen);
+        const replies = listed.filter(x => !x.confirmChild && x.live && x.phase === 'waiting' && !x.team).sort(byOpen);
+        const unseen = listed.filter(x => !x.confirmChild && x.live && x.phase === 'done' && !x.team).sort(byOpen);
         const rest = listed.filter(x => !needsYou(x) && !replies.includes(x) && !unseen.includes(x));
         const pinned = rest.filter(x => x.pinned && !x.live).sort(byTime), free = rest.filter(x => !x.pinned || x.live);
         const active = free.filter(working).sort(byOpen);
@@ -1769,6 +1789,10 @@
         $('opened').hidden = !opened.length;
         show($('opened-list'), opened, tick);
         $('opened-summary').textContent = opened.length + ' 个 · 等待输入或已闲置';
+        const orphans = children.filter(x => !x.belongs && !x.hidden && passTasks(x)).sort(byRank);
+        $('orphan-tasks').hidden = !orphans.length;
+        $('orphan-label').textContent = '历史子任务（' + orphans.length + '）' + (orphans.some(needsYou) ? ' · 有待确认' : '');
+        show($('orphan-list'), orphans, tick);
         $('recent').hidden = !recent.length;
         show($('recent-list'), recent.slice(0, recentShown), [stamp(5), ready]);
         $('recent-summary').textContent = recent.length + ' 个';

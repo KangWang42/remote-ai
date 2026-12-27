@@ -76,6 +76,10 @@ export function isOpenIdleThread(t: Thread): boolean {
 }
 
 export interface Thread {
+  child?: SessionEntry['child'];
+  parentThread?: Thread;
+  waitingTask?: string;
+  activeTasks?: number;
   key: string;
   /** Canonical logical thread id when linked across AI/model switches (empty when standalone). */
   threadId?: string;
@@ -116,6 +120,7 @@ export interface ProjectGroup {
 
 export interface ThreadModel {
   all: Thread[];
+  orphans: Thread[];
   byKey: Map<string, Thread>;
   byTerminal: Map<string, Thread>;
   search: ReturnType<typeof threadSearchIndex>;
@@ -178,7 +183,7 @@ export function threadSearchIndex(threads: Thread[]) {
       }
       const fields =
         text[i] ??
-        (text[i] = [titleLower[i] ?? (titleLower[i] = t.title.toLowerCase()), t.project, t.folder, t.preview, t.tool, toolLabel(t.tool)]
+        (text[i] = [titleLower[i] ?? (titleLower[i] = t.title.toLowerCase()), t.project, t.folder, t.preview, t.child?.said, t.child?.title, t.parentThread?.title, t.tool, toolLabel(t.tool)]
           .join('\n')
           .toLowerCase());
       if (single ? fields.includes(first) : terms.every((term) => fields.includes(term))) found.push(t);
@@ -208,9 +213,6 @@ export function buildThreads(
 
   // Terminals first: a running one is how its conversation runs now; of ended ones the relay keeps the last.
   const ordered = [...terminals].sort((a, b) => Number(LIVE(b)) - Number(LIVE(a)) || b.created - a.created);
-  // A task another conversation gave out is found in that conversation's card, unless it waits for the user.
-  const ids = new Set(terminals.map((t) => t.id));
-  const givenOut = new Set(terminals.filter((t) => t.parent && ids.has(t.parent) && t.status !== 'confirm').map((t) => t.id));
   for (const t of ordered) {
     if (t.tool === 'shell') {
       if (LIVE(t)) shells.push(t);
@@ -274,8 +276,32 @@ export function buildThreads(
     bySessionKey.set(skey, thread);
   }
 
-  // (opened from the card; not listed)
-  const all = [...byKey.values()].filter((t) => !(t.terminal && givenOut.has(t.terminal.id))).sort(order);
+  // Resolve the durable edge after merging records and terminals. Keep children addressable by key.
+  const tasks: Thread[] = [];
+  for (const t of byKey.values()) {
+    const live = t.terminal;
+    t.child = live?.child || t.record?.child;
+    if (!t.child && (live?.parent || live?.task || t.record?.kind === '子任务')) {
+      t.child = { task_id: live?.task || t.session || t.key, state: t.busy ? 'running' : 'history' };
+    }
+    if (t.child) tasks.push(t);
+  }
+  for (const task of tasks) {
+    const link = task.child!;
+    const parent = bySessionKey.get(`${link.parent_tool}:${link.parent_session?.toLowerCase()}`) || byTerminal.get(task.terminal?.parent || '');
+    if (!parent || parent.child) continue;
+    task.parentThread = parent;
+    if (task.needs === 'confirm') {
+      parent.needs = 'confirm';
+      parent.waitingTask = task.key;
+    }
+    if (task.busy || task.needs === 'confirm' || (task.runtime === 'chat' && link.state === 'running')) {
+      parent.activeTasks = (parent.activeTasks || 0) + 1;
+    }
+  }
+  const all = [...byKey.values()].filter((t) => !t.child).sort(order);
+  const orphans = tasks.filter((t) => !t.parentThread).sort(order);
+  const search = threadSearchIndex([...all, ...tasks]);
   const urgent: Thread[] = [];
   const running: Thread[] = [];
   const done: Thread[] = [];
@@ -332,7 +358,7 @@ export function buildThreads(
   );
 
   return {
-    all, byKey, byTerminal, search: threadSearchIndex(all), urgent, done, attention: [...urgent, ...done],
+    all, orphans, byKey, byTerminal, search: (q, limit) => q.trim() ? search(q, limit) : all.slice(0, limit), urgent, done, attention: [...urgent, ...done],
     running, open, saved, projects, loose, shells,
   };
 }

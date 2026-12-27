@@ -281,7 +281,7 @@ public sealed partial class TerminalAgent {
         Delegations = new Delegations(new Delegations.Hands(Policy) {
             Models = Models, Begin = BeginTask, StateOf = StateOf, Stop = StopMember, Close = CloseMember, SessionOf = SessionOf, Answer = AnswerIn,
             Say = (terminal, words) => { SayToMember(terminal, words); Teams.Told(terminal); },
-            Card = (terminal, card) => { CardIn(terminal, card); Teams.Board(terminal, card); },
+            Card = (terminal, card) => { TrackTask(terminal, card); CardIn(terminal, card); Teams.Board(terminal, card); },
             CrewOf = terminal => Teams.CrewOf(terminal), Available = AutomaticChatTools, Limits = Quotas.Of });
         Delegations.Changed += () => { soon = true; Wake(); };
         Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), Policy, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
@@ -302,6 +302,7 @@ public sealed partial class TerminalAgent {
         Reach.Finished += (tool, session) => { lock (rested) rested.Enqueue(new[] { tool, session }); Wake(); };
         Marks = new Marks(Path.Combine(dataDir, "conversation-marks.json"));
         Handovers = new Handovers(Path.Combine(dataDir, "handovers.json"));
+        taskLinks = new TaskLinks(dataDir, Handovers);
         AppDomain.CurrentDomain.ProcessExit += (_, __) => DisposeReplacementCandidates();
         string organizing = Path.Combine(dataDir, "organize");
         Organizer = new Organizer(Path.Combine(dataDir, "conversation-organize.json"),
@@ -785,6 +786,7 @@ public sealed partial class TerminalAgent {
     public readonly Marks Marks;
     /// Which conversation another AI continues from which (Handovers.cs): shown as one conversation.
     public readonly Handovers Handovers;
+    readonly TaskLinks taskLinks;
     readonly HashSet<string> legacyHandoverProbed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     string ThreadIdOf(string tool, string session, SessionInfo handedFrom = null) {
@@ -911,7 +913,8 @@ public sealed partial class TerminalAgent {
         var ways = Ways.Of(s, known, native, agy);
         bool asks = ways.Status == "confirm";
         var organize = Organizer.ForList(s.Tool, s.Id, s.Title, s.Named);
-        return new { id = s.Id, tool = s.Tool, dir = s.Dir, folder = s.Folder, kind = s.Kind, pinned = Marks.Is("pinned", s.Tool, s.Id), hidden = Marks.Is("hidden", s.Tool, s.Id), now = ways.Now, title = s.Title, organize = organize, updated = s.Updated, live = s.Live, host = s.Host, origin = s.Origin, status = ways.Status, can_takeover = s.CanTakeover, ownership_known = s.OwnershipKnown, takeover_reason = s.TakeoverReason,
+        var child = taskLinks.Of(s.Tool, s.Id);
+        return new { id = s.Id, tool = s.Tool, dir = s.Dir, folder = s.Folder, kind = child == null ? s.Kind : "子任务", pinned = Marks.Is("pinned", s.Tool, s.Id), hidden = Marks.Is("hidden", s.Tool, s.Id), now = ways.Now, title = s.Title, organize = organize, updated = s.Updated, live = s.Live, host = s.Host, origin = s.Origin, status = ways.Status, can_takeover = s.CanTakeover, ownership_known = s.OwnershipKnown, takeover_reason = s.TakeoverReason,
             reach = ways.Reach, ways = s.Live ? ways.Named : null,
             // (only what is of use now: why it cannot be told or ended, why it cannot be stopped while it works, why it cannot be answered while it asks)
             why = s.Live ? ways.Why.Where(one => one.Key == "say" || one.Key == "end" || (one.Key == "stop" && ways.Status == "busy") || (one.Key == "answer" && asks)).ToDictionary(one => one.Key, one => one.Value) : null,
@@ -922,7 +925,7 @@ public sealed partial class TerminalAgent {
             queued = Reach.Outbox.Of(s.Tool, s.Id).Select(item => new { id = item.Id, text = item.Text.Length > 200 ? item.Text.Substring(0, 199) + "…" : item.Text, state = item.State, at = Milliseconds(item.At) }).ToArray(),
             ask = agy != null ? AgyAsk(agy) : known != null && known.Status == "confirm" ? new { id = known.AskId, text = known.AskText, options = known.AskOptions } : null, last = known != null ? known.Last : "",
             // the collaboration task it is or was a member of, while the task is kept ("" for none)
-            team = Teams.TeamOf(s.Tool, s.Id),
+            team = Teams.TeamOf(s.Tool, s.Id), child = child,
             thread_id = ThreadIdOf(s.Tool, s.Id),
             chain = ChainOf(s.Tool, s.Id) };
     }
@@ -1071,6 +1074,21 @@ public sealed partial class TerminalAgent {
     bool AnswerIn(string terminal, string ask, string decision) {
         try { Member(terminal).Answer(ask, decision); return true; }
         catch (InvalidOperationException) { return false; }
+    }
+    void TrackTask(string parent, Dictionary<string, object> card) {
+        lock (work) {
+            taskLinks.Card(parent, card);
+            LiveTerminal child;
+            if (terminals.TryGetValue(Get(card, "terminal"), out child)) BindTask(child);
+            sessionsDirty = true;
+        }
+    }
+    void BindTask(LiveTerminal child) {
+        taskLinks.Bind(child.Id, child.Tool, SessionOf(child.Id), id => {
+            LiveTerminal parent;
+            string session = SessionOf(id);
+            return session.Length > 0 && terminals.TryGetValue(id, out parent) ? parent.Tool + ":" + session : "";
+        });
     }
     void CardIn(string terminal, Dictionary<string, object> card) {
         Chat chat = null;
@@ -1593,28 +1611,8 @@ public sealed partial class TerminalAgent {
     readonly CodexSessions codexSessions = new CodexSessions();
     readonly AgySessions agySessions = new AgySessions();
     readonly Antigravity.SummaryCache agySummaries = new Antigravity.SummaryCache();
-    readonly ExternalSessions externalSessions = new ExternalSessions();
-    sealed class FolderSource { internal string Path, Kind, Origin; internal bool RemoteAi; }
-    readonly RecentEntries<bool> consultationHeads = new RecentEntries<bool>(500);
-    bool ConsultationHistory(string tool, string file) {
-        if (String.IsNullOrEmpty(file)) return false;
-        bool peer;
-        if (consultationHeads.TryGetValue(file, out peer)) return peer;
-        try {
-            int limit = tool == "agy" ? 64 * 1024 : 256 * 1024;
-            string head = ReadPart(file, false, limit);
-            if (head.IndexOf(Consultations.FirstPrompt, StringComparison.Ordinal) < 0 &&
-                (head.IndexOf(tool == "agy" ? "\"USER_INPUT\"" : "\"user_input_order\"", StringComparison.Ordinal) >= 0 ||
-                 Encoding.UTF8.GetByteCount(head) >= limit)) {
-                consultationHeads[file] = false;
-                return false;
-            }
-            var found = Transcripts.ConsultationHead(head, tool);
-            // A just-created history may not contain the prompt yet.
-            if (found.HasValue) consultationHeads[file] = found.Value;
-            return found == true;
-        } catch (IOException) { return false; } catch (UnauthorizedAccessException) { return false; }
-    }
+    readonly ExternalSessions externalSessions = new ExternalSessions { ProjectLimit = 215 };
+    sealed class FolderSource { internal string Path, Kind, Origin; }
     readonly RecentEntries<FolderSource> codexFolders = new RecentEntries<FolderSource>(3000);
     Dictionary<string, string> codexNames = new Dictionary<string, string>();
     long codexNamesStamp;
@@ -1807,14 +1805,19 @@ public sealed partial class TerminalAgent {
                 pendingHanded.Add(turn.Tool + ":" + turn.Session);
         }
         // A line of conversations handed from one AI to another is listed once: its latest, under its first name.
-        foreach (var s in found) { string first = Handovers.Title(s.Tool, s.Id); if (first.Length > 0) s.Title = first; }
+        taskLinks.Backfill(RequestScan);
+        foreach (var s in found) {
+            string first = Handovers.Title(s.Tool, s.Id);
+            if (!s.Named && first.Length > 0) s.Title = first;
+        }
         var replaced = new HashSet<string>(Marks.Replaced(), StringComparer.OrdinalIgnoreCase);
-        var others = Single(found.Where(s => !memberSessions.Contains(s.Tool + ":" + s.Id)
+        var visible = found.Where(s => !memberSessions.Contains(s.Tool + ":" + s.Id)
                 && !replaced.Contains(s.Tool + ":" + s.Id)
                 && !Handovers.GoneOn(s.Tool, s.Id)
-                && !pendingHanded.Contains(s.Tool + ":" + s.Id)))
+                && !pendingHanded.Contains(s.Tool + ":" + s.Id)).ToLookup(s => taskLinks.Of(s.Tool, s.Id) != null);
+        var others = Single(visible[false])
             .OrderByDescending(s => s.Live || Marks.Is("pinned", s.Tool, s.Id)).ThenByDescending(s => s.Updated);
-        sessions = members.Concat(others).Take(200).ToList();
+        sessions = members.Concat(others).Take(200).Concat(visible[true].OrderByDescending(s => s.Updated).Take(200)).ToList();
         foreach (var s in sessions) { string root; s.ControlFolder = dirs.TryGetValue(s.Dir, out root) ? root : s.Folder; }       // the folder it is in: its project's, or the one it was found open in
         var desktops = sessions.Where(s => s.Live && s.Tool == "codex" && s.Origin == Ways.CodexDesktop).ToArray();
         foreach (var s in desktops) s.DesktopQueue = codexApp.CanWake(codexSessions.Get(s.Id));
@@ -1850,15 +1853,18 @@ public sealed partial class TerminalAgent {
                 var folder = new DirectoryInfo(Path.Combine(ClaudeHome, "projects", ProjectFolder(dir.Value)));
                 if (!folder.Exists) continue;
                 var recent = claudeDirectories.Files(folder);
-                var listed = recent.Take(15).ToList();
-                var names = new HashSet<string>(listed.Select(f => Path.GetFileNameWithoutExtension(f.Name)));
-                foreach (var id in open.Keys.Where(id => !names.Contains(id))) {
-                    var held = new FileInfo(Path.Combine(folder.FullName, id + ".jsonl"));
-                    if (held.Exists) listed.Add(held);
-                }
-                foreach (FileInfo file in listed) {
+                int mainCount = 0, candidates = 0;
+                foreach (FileInfo file in recent) {
                     string id = Path.GetFileNameWithoutExtension(file.Name), title, same;
-                    if (!Regex.IsMatch(id, Uuid) || (title = ClaudeTitle(file, out same)).Length == 0) continue;
+                    if (!Regex.IsMatch(id, Uuid)) continue;
+                    if (++candidates > 215 && mainCount >= 15 && !open.ContainsKey(id)) continue;
+                    string first = taskLinks.Inspect("claude", id, file.FullName);
+                    if (first == null) continue;
+                    var child = taskLinks.Of("claude", id);
+                    if (child == null && mainCount >= 15 && !open.ContainsKey(id)) continue;
+                    if ((title = ClaudeTitle(file, out same)).Length == 0) continue;
+                    if (child == null) { if (!open.ContainsKey(id)) mainCount++; }
+                    else if (!ClaudeNamed(file)) title = child.title;
                     ClaudeSessions.Owner source; bool live = open.TryGetValue(id, out source);
                     string kind = live ? Folders.Held(source.Origin, ClaudeKind(file)) : ClaudeKind(file);
                     note(dir.Value, "claude", file.LastWriteTimeUtc, live, kind);
@@ -1873,6 +1879,7 @@ public sealed partial class TerminalAgent {
                 string project = dirs.FirstOrDefault(d => SamePath(d.Value, where)).Key;
                 if (project == null && !Elsewhere(where)) continue;
                 var file = new FileInfo(Path.Combine(ClaudeHome, "projects", ProjectFolder(where), held.Key + ".jsonl"));
+                if (file.Exists && taskLinks.Inspect("claude", held.Key, file.FullName) == null) continue;
                 string title = file.Exists ? ClaudeTitle(file, out same) : "";
                 var source = held.Value;
                 DateTime created = file.Exists ? file.CreationTimeUtc : DateTime.FromFileTimeUtc(source.Started);
@@ -1887,6 +1894,7 @@ public sealed partial class TerminalAgent {
             try {
                 string same;
                 var file = new FileInfo(Path.Combine(ClaudeHome, "projects", ProjectFolder(own.Folder), own.Session + ".jsonl"));
+                if (file.Exists && taskLinks.Inspect("claude", own.Session, file.FullName) == null) continue;
                 string title = file.Exists ? ClaudeTitle(file, out same) : "";
                 if (title.Length > 0) found.Add(new SessionInfo { Id = own.Session, Tool = "claude", Dir = "", Folder = own.Folder, Title = title, Named = ClaudeNamed(file), Updated = Milliseconds(file.LastWriteTimeUtc), Created = file.CreationTimeUtc, Live = false, OwnershipKnown = true, Same = "" });
             } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { }
@@ -1925,7 +1933,7 @@ public sealed partial class TerminalAgent {
             var counts = new Dictionary<string, int>();
             codexSessions.Refresh();
             bool queues = CanQueueCodex();
-            int listed = 0;
+            int listed = 0, candidates = 0;
             if (root.Exists) foreach (FileInfo file in codexDirectories.Recent(root, 1500)) {
                 string name = Path.GetFileNameWithoutExtension(file.Name), id = name.Length > 36 ? name.Substring(name.Length - 36) : "", folder, codexKind;
                 if (!Regex.IsMatch(id, Uuid)) continue;
@@ -1937,7 +1945,7 @@ public sealed partial class TerminalAgent {
                     // A helper that a conversation started for itself is part of that conversation, not one to continue.
                     string source = JsonText(head, @"""source"":", false), originator = JsonText(head, @"""originator"":", false);
                     metadata = new FolderSource { Path = Regex.IsMatch(head, @"""parent_thread_id""\s*:\s*""") ? "" : JsonText(head, @"""cwd"":", false),
-                        Kind = Folders.OfCodex(source, originator), Origin = Folders.CodexOrigin("", source, originator), RemoteAi = originator == "remote-ai" };
+                        Kind = Folders.OfCodex(source, originator), Origin = Folders.CodexOrigin("", source, originator) };
                     codexFolders[file.FullName] = metadata;
                 }
                 folder = metadata.Path;
@@ -1953,10 +1961,14 @@ public sealed partial class TerminalAgent {
                     origin = clientOrigin;
                 }
                 bool live = owner.Live;
-                if (++listed > 150 && !live) { note(folder, "codex", file.LastWriteTimeUtc, false, codexKind); continue; }
-                if (metadata.RemoteAi && ConsultationHistory("codex", file.FullName)) continue;
+                if (!live && ++candidates > 350 && listed >= 150) { note(folder, "codex", file.LastWriteTimeUtc, false, codexKind); continue; }
+                string first = dir != null || live ? taskLinks.Inspect("codex", id, file.FullName) : "";
+                if (first == null) continue;
+                var child = taskLinks.Of("codex", id);
+                if (child == null && !live && ++listed > 150) continue;
                 bool phone = owner.Pid > 0 && SessionOrigin.Descends(owner.Pid, running.Select(t => t.Pty.Id), parents);
                 string title; codexNames.TryGetValue(id, out title); title = Tidy(title);
+                if (Transcripts.InternalMessage(title) || title.StartsWith("【子任务】") || title.StartsWith("【对话交接】")) title = "";
                 if (live && !phone) codexKind = Folders.Held(origin, codexKind);
                 note(folder, "codex", file.LastWriteTimeUtc, live, codexKind);
                 if (dir == null) {
@@ -1969,9 +1981,11 @@ public sealed partial class TerminalAgent {
                     continue;
                 }
                 int count; counts.TryGetValue(dir, out count);
-                if (!live && count >= 15) continue;
-                if (!live) counts[dir] = count + 1;
-                found.Add(new SessionInfo { Id = id, Tool = "codex", Dir = dir, Kind = codexKind, Named = title.Length > 0, Title = title.Length > 0 ? title : "Codex 对话 " + file.CreationTime.ToString("MM-dd HH:mm"), Updated = Milliseconds(file.LastWriteTimeUtc), Created = file.CreationTimeUtc, Live = live, Wakes = live && !phone && queues, Host = live ? owner.Host : "", Origin = live ? origin : "", OwnershipKnown = owner.Known, CanTakeover = live && owner.CanTakeover && !phone, TakeoverReason = live ? owner.Reason : "", Same = title });
+                if (child == null && !live && count >= 15) continue;
+                if (child == null && !live) counts[dir] = count + 1;
+                bool named = title.Length > 0;
+                if (!named) title = child != null ? child.title : first;
+                found.Add(new SessionInfo { Id = id, Tool = "codex", Dir = dir, Kind = codexKind, Named = named, Title = title.Length > 0 ? title : "Codex 对话 " + file.CreationTime.ToString("MM-dd HH:mm"), Updated = Milliseconds(file.LastWriteTimeUtc), Created = file.CreationTimeUtc, Live = live, Wakes = live && !phone && queues, Host = live ? owner.Host : "", Origin = live ? origin : "", OwnershipKnown = owner.Known, CanTakeover = live && owner.CanTakeover && !phone, TakeoverReason = live ? owner.Reason : "", Same = named ? title : "" });
             }
         } catch { }
     }
@@ -1980,7 +1994,11 @@ public sealed partial class TerminalAgent {
             agySessions.Refresh();
             var agyCounts = new Dictionary<string, int>();
             foreach (var item in Antigravity.Summaries(agySummaries, null, agySessions.LiveIds())) {
-                if (ConsultationHistory("agy", Antigravity.TranscriptPath(item.Id))) continue;
+                string first = taskLinks.Inspect("agy", item.Id, Antigravity.TranscriptPath(item.Id), item.Title);
+                if (first == null) continue;
+                var child = taskLinks.Of("agy", item.Id);
+                if (Transcripts.InternalMessage(item.Title)) { item.Named = false; item.Title = "Agy 对话"; }
+                if (!item.Named && first.Length > 0) item.Title = child != null ? child.title : first;
                 var owner = agySessions.Get(item.Id);
                 bool live = owner.Live;
                 LiveTerminal phoneOwner = live && owner.Pid > 0
@@ -2002,8 +2020,8 @@ public sealed partial class TerminalAgent {
                     continue;
                 }
                 int count; agyCounts.TryGetValue(dir, out count);
-                if (!live && count >= 15) continue;
-                if (!live) agyCounts[dir] = count + 1;
+                if (!live && child == null && count >= 15) continue;
+                if (!live && child == null) agyCounts[dir] = count + 1;
                 found.Add(new SessionInfo { Id = item.Id, Tool = "agy", Dir = dir, Kind = agyKind, Title = item.Title, Named = item.Named, Updated = item.Updated, Created = item.Created, Live = external, Host = external ? owner.Host : "", Origin = origin, Status = external ? item.Status : "", OwnershipKnown = owner.Known, CanTakeover = external && owner.CanTakeover, TakeoverReason = external ? owner.Reason : "", Same = item.Title });
             }
         } catch { }
@@ -2034,7 +2052,12 @@ public sealed partial class TerminalAgent {
     }
     void ScanExternal(Dictionary<string, string> dirs, LiveTerminal[] running, Dictionary<int, int> parents, List<SessionInfo> found, Action<string, string, DateTime, bool, string> note, bool force) {
         try {
+            var counts = new Dictionary<string, int>();
             foreach (var item in externalSessions.Scan(dirs, parents, force: force)) {
+                string first = taskLinks.Inspect(item.Tool, item.Id, item.TranscriptPath, item.Title);
+                if (first == null) continue;
+                if (Transcripts.InternalMessage(item.Title) || item.Title.StartsWith("【子任务】"))
+                    item.Title = first.Length > 0 ? first : Tool.LabelOf(item.Tool) + " 对话";
                 var owner = item.Owner;
                 bool live = owner != null && owner.Live;
                 LiveTerminal phoneOwner = live && owner.Pid > 0
@@ -2063,6 +2086,12 @@ public sealed partial class TerminalAgent {
                         });
                     }
                     continue;
+                }
+                if (!external && phoneOwner == null && taskLinks.Of(item.Tool, item.Id) == null) {
+                    string key = item.Tool + ":" + dir;
+                    int count; counts.TryGetValue(key, out count);
+                    if (count >= 15) continue;
+                    counts[key] = count + 1;
                 }
                 found.Add(new SessionInfo {
                     Id = item.Id, Tool = item.Tool, Dir = dir, Kind = kind,
@@ -3591,6 +3620,7 @@ public sealed partial class TerminalAgent {
                     t.Status = t.Chat.Status == "ended" ? "" : t.Chat.Status;
                     t.StatusStale = false;
                     if (t.Chat.Session.Length > 0) t.Session = t.Chat.Session;
+                    BindTask(t);
                 } else if (!t.Pty.Closed && t.Adjudicator != null) {
                     StatusAdjudicator.Resolution res;
                     lock (t.OscGate) res = t.Adjudicator.Resolve(tickMs);
@@ -3630,7 +3660,7 @@ public sealed partial class TerminalAgent {
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "tool-policy", "limit-handover" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover" }
                     .Concat(Tool.All.Where(t => t.Chats && tools.Contains(t.Name)).Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Where(t => Policy.Mode(t) != "off").Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])
@@ -3653,7 +3683,7 @@ public sealed partial class TerminalAgent {
                 tool = t.Tool, dir = t.Dir, folder = t.Folder, created = Milliseconds(t.Started), title = t.Title, completion = CompletionOf(t.Tool, t.Session, t.Status),
                 form = t.Chat != null ? "chat" : "", said = t.Chat != null ? t.Chat.Said : "", ask = t.Chat != null ? t.Chat.Asking : (t.StatusScanner != null ? t.StatusScanner.Ask : ""),
                 empty = t.Chat != null && t.Chat.IsEmpty, replaces = t.Replaces,
-                limit = LimitRecovery.View(t.Id), limit_from = t.LimitFrom,
+                limit = LimitRecovery.View(t.Id), limit_from = t.LimitFrom, child = taskLinks.Of(t.Tool, t.Session),
                 approval = t.Chat != null ? t.Chat.QuickApproval : null,
                 outcome = t.Chat != null ? t.Chat.LastOutcome : "",
                 working_mode = t.Chat != null ? t.Chat.WorkingMode : "",
