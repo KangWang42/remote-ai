@@ -75,6 +75,12 @@ public final class AggregateSessionsCheck {
         List<AggregateSessions.Thing> rows = new java.util.ArrayList<>();
         for (AggregateSessions.Entry e : Arrays.asList(parent, task, orphan)) rows.add(new AggregateSessions.Thing("url", "电脑", e, e.kind(null)));
         AggregateSessions.Board board = AggregateSessions.board(rows, "", "", "");
+        require(Arrays.equals(AggregateSessions.counts(groups, null), new int[]{1,0,0,1}), "confirmation is counted once");
+        AggregateSessions.Entry busy = new AggregateSessions.Entry(true, "working", "项目", "核对", "claude", "running", "busy", "busy", false, "", "", "busy-session");
+        busy.child = true;
+        busy.ownerSession = "codex:owner";
+        List<AggregateSessions.Project> running = AggregateSessions.projects(Arrays.asList("项目"), Arrays.asList(parent, busy));
+        require(Arrays.equals(AggregateSessions.counts(running, null), new int[]{0,0,1,1}), "worker activity rolls up to idle parent");
         require(board.needs.size() == 1 && board.orphans.size() == 1 && board.recent.isEmpty(), "orphans only in folded group");
         require(AggregateSessions.board(rows, "检查", "", "").found.get(0).entry.ownerTitle.equals(parent.shownTitle()), "search with owner");
     }

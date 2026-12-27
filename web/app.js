@@ -1313,7 +1313,7 @@
     return main;
   }
   const needsYou = x => !!x.confirmChild || x.live && x.phase === 'confirm';
-  const working = x => x.live && (x.phase === 'busy' || x.phase === 'starting');
+  const working = x => !needsYou(x) && (!!x.workers || x.live && (x.phase === 'busy' || x.phase === 'starting'));
   const byRank = (a, b) => a.rank - b.rank || b.at - a.at, byTime = (a, b) => b.at - a.at;
   const byOpen = (a, b) => (b.pinned - a.pinned) || byRank(a, b);
   const byOpened = (a, b) => (b.pinned - a.pinned) || (Number(!!a.t) - Number(!!b.t)) || byTime(a, b);
@@ -1707,7 +1707,7 @@
     if (!ready) offline.replaceChildren(el('b', { textContent: device.online ? '电脑端暂停了手机访问' : '电脑离线' }),
       el('span', { textContent: device.online ? '在电脑上的 Remote AI“设置”里打开“允许手机访问”。' : '请确认电脑已开机且 Remote AI 正在运行。使用公网隧道时，退出程序或重启电脑后地址会变更，需要重新扫码。' }));
     if (project && !names.includes(project)) { project = ''; }
-    const children = [], everything = things(children), mine = everything.filter(x => x.live), lists = tab === 'tasks' || tab === 'projects';
+    const children = [], everything = things(children), mine = everything.filter(x => !x.twice && (x.live || needsYou(x) || working(x))), lists = tab === 'tasks' || tab === 'projects';
     $('overview').hidden = !!project || !lists; $('project').hidden = !project;
     $('together').hidden = tab !== 'together'; $('me').hidden = tab !== 'me';
     $('home').dataset.tab = tab;
@@ -1721,8 +1721,9 @@
     $('organize').disabled = !ready;
     document.querySelectorAll('#tabs button').forEach(button => { if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
     // conversations open on the computer are counted with the terminals, by how they stand
-    const stands = (list, ...phases) => list.filter(x => x.live && phases.includes(x.phase)).length;
-    const waiting = stands(everything, 'confirm'), busy = everything.filter(working).length, opened = everything.filter(x => x.live && !needsYou(x) && !working(x)).length;
+    const visible = everything.filter(x => !x.twice && passTasks(x));
+    const waiting = visible.filter(needsYou).length, busy = visible.filter(working).length;
+    const opened = visible.filter(x => x.live && !needsYou(x) && !working(x) && (x.team || !['waiting', 'done'].includes(x.phase))).length;
     // (inside the app, which lists several computers, the line says first which one this is)
     $('device-text').textContent = (computerName ? computerName + ' · ' : '') + (!ready ? (device.online ? '已暂停访问' : '电脑离线')
       : '电脑在线');
@@ -1761,13 +1762,13 @@
         $('more-results').hidden = found.length <= resultsShown;
       } else {
         const listed = all.filter(x => !x.twice), needs = listed.filter(needsYou).sort(byOpen);
-        const replies = listed.filter(x => !x.confirmChild && x.live && x.phase === 'waiting' && !x.team).sort(byOpen);
-        const unseen = listed.filter(x => !x.confirmChild && x.live && x.phase === 'done' && !x.team).sort(byOpen);
+        const replies = listed.filter(x => !needsYou(x) && !working(x) && x.live && x.phase === 'waiting' && !x.team).sort(byOpen);
+        const unseen = listed.filter(x => !needsYou(x) && !working(x) && x.live && x.phase === 'done' && !x.team).sort(byOpen);
         const rest = listed.filter(x => !needsYou(x) && !replies.includes(x) && !unseen.includes(x));
-        const pinned = rest.filter(x => x.pinned && !x.live).sort(byTime), free = rest.filter(x => !x.pinned || x.live);
+        const pinned = rest.filter(x => x.pinned && !x.live && !working(x)).sort(byTime), free = rest.filter(x => !x.pinned || x.live || working(x));
         const active = free.filter(working).sort(byOpen);
         const opened = free.filter(x => x.live && !working(x)).sort(byOpened);
-        const recent = free.filter(x => !x.live && ((x.state === 'history' && !x.hidden) || x.state === 'ended'))
+        const recent = free.filter(x => !x.live && !working(x) && ((x.state === 'history' && !x.hidden) || x.state === 'ended'))
           .sort((a, b) => (Number(!!b.organize?.follow_up) - Number(!!a.organize?.follow_up)) || byTime(a, b));
         $('needs').hidden = !needs.length;
         show($('needs-list'), needs, tick);
@@ -1849,7 +1850,7 @@
     applyProjectFold('live');
     show($('p-live').querySelector('ul'), open2, tick);
     // what was pinned comes first; what was hidden is left out until it is asked for
-    const saved = here.filter(x => !x.live && x.state === 'history').sort((a, b) => (b.pinned - a.pinned) || byTime(a, b)), put = saved.filter(x => x.hidden).length;
+    const saved = here.filter(x => !x.live && !working(x) && !needsYou(x) && x.state === 'history').sort((a, b) => (b.pinned - a.pinned) || byTime(a, b)), put = saved.filter(x => x.hidden).length;
     const all = saved.filter(x => hiddenShown || !x.hidden), wanted = $('search').value.trim().toLowerCase();
     const found = wanted ? all.filter(x => matchesTask(x, wanted.split(/\s+/))) : all;
     $('p-history').hidden = !saved.length;

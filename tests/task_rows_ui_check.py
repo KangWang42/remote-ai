@@ -11,15 +11,29 @@ const worker = {...owner, id:'00000000-0000-4000-8000-000000000002', tool:'codex
   child:{task_id:'c0ffee01', parent_tool:owner.tool, parent_session:owner.id, title:'比对数字', state:'completed', said:'三处数字一致。'}};
 const lost = {...worker, id:'00000000-0000-4000-8000-000000000003', title:'早期核对', child:{state:'history', task_id:'00000001'}};
 sessions.push(owner,worker,lost);
+if (location.search.includes('busy-worker')) {
+  terminals.push({ ...worker, id:'c'.repeat(32), session:worker.id, state:'running', phase:'busy',
+    form:'chat', task:'c0ffee01', status:'busy', created:now, phase_at:now });
+}
 if (location.search.includes('confirm-worker')) {
   terminals.push({ ...worker, id:'b'.repeat(32), session:worker.id, state:'running', phase:'confirm',
     form:'chat', task:'c0ffee01', status:'confirm', ask:'确认继续吗？', created:now, phase_at:now });
+}
+const many = location.search.includes('many-tasks');
+if (many) {
+  sessions.splice(1, sessions.length-1, ...Array.from({length:10}, (_,i) => ({...worker,
+    id: '00000000-0000-4000-8000-00000000001'+i, title:'任务'+i, child:{...worker.child,task_id:'a000000'+i,said:''}})));
 }
 const baseFetch = window.fetch;
 window.fetch = async (input, init) => {
   const url = new URL(input, location.href);
   if (url.pathname === '/api/conversation') {
     const task = JSON.parse(init.body).session !== owner.id;
+    if (many && !task) {
+      const result = (id, line) => ({role:'user',text:`【子任务结果】\n## 子任务 a000000${id}（Codex · 任务${id}）已完成\n${line}`});
+      return Response.json({more:true, messages:[result(0,'旧答复'),{role:'assistant',text:'中间内容'},
+        {role:'tool',text:'派给 Codex',result:'已派出子任务 a0000001（Codex）'},result(0,'更新答复'),{role:'assistant',text:'最后答复'}]});
+    }
     return Response.json({messages:task ? [{role:'user',text:'逐条比对数字'},{role:'assistant',text:'三处数字一致。已核对表格与正文。'}] :
       [{role:'user',text:'请核对发布说明。'},{role:'user',text:'【子任务结果】以下是你派出的子任务的结果。\n\n## 子任务 c0ffee01（Codex · 比对数字）已完成\n三处数字一致。已核对表格与正文。'},
        {role:'assistant',text:'核对完毕。'}], stamp:'test'});
@@ -66,6 +80,7 @@ def check(b, origin, out):
         wait(f"!!document.querySelector('{card}')", tag+' history card')
         wait("document.body.innerText.includes('核对完毕')", 'history read')
         assert v(f"document.querySelectorAll('{card}').length===1 && !document.querySelector('.relayed,.relayed-card')")
+        assert v(f"!!(document.querySelector('{card}').compareDocumentPosition(Array.from(document.querySelectorAll('*')).find(n=>n.children.length===0 && n.textContent.includes('核对完毕'))) & Node.DOCUMENT_POSITION_FOLLOWING)")
         picture('card')
         click(card)
         wait(f"document.querySelector('{body}')?.innerText.includes('已核对表格')", tag+' details')
@@ -82,8 +97,26 @@ def check(b, origin, out):
                width=390 if phone else 1280,height=844,deviceScaleFactor=1,mobile=phone)
         assert v("!document.body.innerText.includes('比对数字')")
         picture('confirm')
+        if phone:
+            assert v("['metric-needs','metric-active','metric-open','tab-count'].map(id=>document.getElementById(id).textContent).join()") == '1,0,0,1'
+        else:
+            assert v("document.querySelector('.th-row').innerText.split('等待确认').length") == 2
         click('#needs-list .open' if phone else '.th-row')
         wait("location.search.includes('b'.repeat(32))" if phone else "document.body.innerText.includes('返回主对话')", 'worker confirmation')
+        b.open(origin + path + '?busy-worker', "document.body.innerText.includes('1 个子任务进行中')", tag+' worker busy',
+               width=390 if phone else 1280,height=844,deviceScaleFactor=1,mobile=phone)
+        if phone:
+            assert v("['metric-needs','metric-active','metric-open','tab-count'].map(id=>document.getElementById(id).textContent).join()") == '0,1,0,0'
+        else:
+            click('.th-row')
+            wait("document.querySelectorAll('.as-tab').length===1", 'one active parent tab')
+        if phone:
+            b.open(origin + '/chat/?session=00000000-0000-4000-8000-000000000001&dir=文档&tool=claude&many-tasks',
+                   "!!document.querySelector('.past-tasks')", 'partial history',width=390,height=844,deviceScaleFactor=1,mobile=True)
+            assert v("document.querySelectorAll('.task').length===10 && document.querySelectorAll('.past-tasks .task').length===8")
+            assert v("document.body.innerText.indexOf('更新答复') < document.body.innerText.indexOf('中间内容') && !document.body.innerText.includes('旧答复')")
+            assert v("document.body.innerText.lastIndexOf('任务1') < document.body.innerText.indexOf('最后答复') && document.body.innerText.includes('任务1')")
+            picture('many')
         print(tag, 'main only, orphan group, ownership, merged result, details, source and return, reload passed')
 
 

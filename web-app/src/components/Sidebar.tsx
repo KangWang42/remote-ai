@@ -295,7 +295,7 @@ export function Sidebar(p: Props) {
               : t.activeTasks ? <span class="th-sub">{t.activeTasks} 个子任务进行中</span> : null}
             {showSub && (statusWord || t.preview || (showProject && projLabel)) ? (
               <span class="th-sub">
-                {t.needs ? (
+                {t.waitingTask ? null : t.needs ? (
                   <span class={`th-need need-${t.needs}`}>{NEED_WORD[t.needs]}</span>
                 ) : t.busy ? (
                   <span class="th-state st-busy">运行中</span>

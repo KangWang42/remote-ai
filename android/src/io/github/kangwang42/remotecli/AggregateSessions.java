@@ -135,7 +135,7 @@ final class AggregateSessions {
             return terminal ? "running".equals(state) || "starting".equals(state) : live && now && ("cli".equals(host) || reached);
         }
         boolean open() {
-            if (confirmChild != null) return true;
+            if (confirmChild != null || workers > 0) return true;
             if (team) return teamConfirm || "choose".equals(state) || "running".equals(state) || "paused".equals(state);
             return terminal ? running() : live;
         }
@@ -151,6 +151,7 @@ final class AggregateSessions {
         }
         String kind(Map<String, Long> seen, long now) {
             if (confirmChild != null) return "confirm";
+            if (workers > 0 && !"confirm".equals(phase) && !"confirm".equals(status)) return "busy";
             if (team) return teamKind(state, teamPhase, teamConfirm);
             if (!terminal) {
                 if (!live) return "history";

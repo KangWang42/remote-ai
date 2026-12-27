@@ -234,5 +234,6 @@ html[data-skin="dawn"] .task[data-state="failed"] .state { color: #9c3350; }
 #limit-bar [data-choice="switch"] { color: var(--on-accent); background: var(--accent); }
 @media (max-width: 600px) { #limit-bar strong { width: 100%; } }
 
+.past-tasks > summary { cursor: pointer; padding: 12px 0; font-size: 14px; }
 .task-details { min-width: 0; padding: 6px 4px; overflow-wrap: anywhere; }
 .task-jump, .task-parent { padding: 10px 2px; color: var(--accent); text-align: left; overflow-wrap: anywhere; }

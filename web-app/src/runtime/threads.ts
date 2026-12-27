@@ -61,18 +61,18 @@ export type ThreadBucket = 'attention' | 'running' | 'open' | 'saved';
 
 export function threadBucket(t: Thread): ThreadBucket {
   if (t.needs === 'confirm' || t.needs === 'failed') return 'attention';
-  if (t.busy) return 'running';
+  if (t.busy || t.activeTasks) return 'running';
   if (t.needs === 'done') return 'attention';
   if (t.runtime !== 'idle') return 'open';
   return 'saved';
 }
 
 export function isRunningThread(t: Thread): boolean {
-  return t.busy;
+  return !t.waitingTask && (t.busy || !!t.activeTasks);
 }
 
 export function isOpenIdleThread(t: Thread): boolean {
-  return t.runtime !== 'idle' && !t.busy;
+  return t.runtime !== 'idle' && !t.busy && !t.activeTasks;
 }
 
 export interface Thread {
@@ -323,7 +323,7 @@ export function buildThreads(
   for (const t of all) {
     t.preview = plain(t.preview);
     if (t.needs === 'confirm' || t.needs === 'failed') urgent.push(t);
-    else if (t.busy) running.push(t);
+    else if (t.busy || t.activeTasks) running.push(t);
     else if (t.needs === 'done') done.push(t);
     else if (t.runtime !== 'idle') open.push(t);
     else saved.push(t);
@@ -340,8 +340,8 @@ export function buildThreads(
       g.done++;
       g.attention++;
     }
-    if (t.busy) g.busy++;
-    else if (t.runtime !== 'idle') g.open++;
+    if (!t.waitingTask && (t.busy || t.activeTasks)) g.busy++;
+    else if (!t.waitingTask && t.runtime !== 'idle') g.open++;
     g.latestAt = Math.max(g.latestAt, t.at);
   }
   for (const card of device?.team_cards || []) {

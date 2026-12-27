@@ -241,17 +241,49 @@
     head.onclick = () => { expanded = body.hidden; show(expanded); };
     return node;
   }
-  // Live events and saved links share the same card. Merge only complete sets of returned results.
+  // Keep a small anchor at each delivery. A prepended history page may move the
+  // first anchor, while the latest delivery still supplies the displayed result.
   function joinResults() {
-    for (const node of said.querySelectorAll('.relayed')) {
+    if (!tasks.size) return;
+    const first = new Map(), latest = new Map();
+    for (const node of said.querySelectorAll('.relayed, [data-returned]')) {
       if (!node.results?.length || !node.results.every(r => tasks.has(r.id))) continue;
-      for (const result of node.results) {
-        const card = tasks.get(result.id);
-        card.result = result.text;
-        if (!card.event.said) card.line.textContent = result.text.split('\n')[0];
-        if (card.open) showResult(card);
+      let anchor = node;
+      if (!node.hasAttribute('data-returned')) {
+        anchor = el('span', { hidden: true });
+        anchor.dataset.returned = '1'; anchor.results = node.results;
+        node.replaceWith(anchor);
       }
-      node.remove();
+      for (const result of anchor.results) {
+        if (!first.has(result.id)) first.set(result.id, anchor);
+        latest.set(result.id, result.text);
+      }
+    }
+    for (const step of said.querySelectorAll('.step:not([data-task])')) {
+      if (!/^(派给 |派出子任务)/.test(step.querySelector('.what')?.textContent || '')) continue;
+      const words = step.textContent, id = words.match(/[a-f0-9]{8}/)?.[0];
+      const matches = id ? [id] : [...tasks].filter(([, c]) => c.event.title && words.includes(c.event.title)).map(([key]) => key);
+      if (matches.length !== 1 || !tasks.has(matches[0])) continue;
+      const card = tasks.get(matches[0]);
+      step.dataset.task = matches[0]; step.hidden = true;
+      if (!first.has(matches[0])) step.after(card.node, card.details);
+    }
+    for (const [id, anchor] of first) {
+      const card = tasks.get(id);
+      if (card.anchor !== anchor) {
+        anchor.before(card.node, card.details);
+        card.anchor = anchor;
+      }
+      const text = latest.get(id);
+      if (card.result !== text && card.open) { card.result = text; showResult(card); }
+      card.result = text;
+      if (text && !card.event.said) card.line.textContent = text.split('\n')[0];
+    }
+    const group = said.querySelector('.past-tasks');
+    if (group) {
+      const count = group.querySelectorAll('.task').length;
+      if (count) { group.firstChild.textContent = '较早的子任务 ' + count + ' 个'; if (group !== said.firstElementChild) said.prepend(group); }
+      else group.remove();
     }
   }
   function visitTask(record, id) {
@@ -309,9 +341,16 @@
       card.node.append(card.mark, el('span', { className: 'body' }, card.title, card.line), card.state, chev());
       tasks.set(key, card);
       // the card takes the place of the step that gave the task out: it says the same, and more
-      const step = e.kind !== 'consult' && Array.from(said.querySelectorAll('.step:not([data-task])')).reverse().find(n => /^(派给 |派出子任务)/.test((n.querySelector('.what') || {}).textContent || ''));
+      const step = !e.record && e.kind !== 'consult' && Array.from(said.querySelectorAll('.step:not([data-task])')).reverse().find(n => /^(派给 |派出子任务)/.test((n.querySelector('.what') || {}).textContent || ''));
       if (step) { step.dataset.task = e.id; step.after(card.node); step.hidden = true; }
-      else intoSteps(said, card.node);
+      else if (e.record && !['running', 'waiting', 'queued'].includes(e.state)) {
+        let group = said.querySelector('.past-tasks');
+        if (!group) {
+          group = el('details', { className: 'past-tasks' }, el('summary', {}));
+          said.prepend(group);
+        }
+        group.append(card.node);
+      } else intoSteps(said, card.node);
     }
     if (card.event?.record && !e.record) e = { ...e, record: card.event.record };
     card.event = e;

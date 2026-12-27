@@ -403,4 +403,20 @@ const device = {
   assert.equal(model.byTerminal.get(activeCodex.id), only);
 }
 
-console.log('console_threads_check: all 10 suites passed');
+const tasksBundle = await esbuild.build({entryPoints:[path.join(root,'web-app/src/runtime/taskMessages.ts')],bundle:true,format:'esm',write:false});
+const { taskMessages } = await import('data:text/javascript;base64,'+Buffer.from(tasksBundle.outputFiles[0].text).toString('base64'));
+const workers = Array.from({length:10}, (_,i) => ({tool:'claude',key:`w${i}`,title:`校验${i}`,child:{task_id:`0000000${i}`,state:'completed'}}));
+const returned = (i, text) => ({role:'relayed',id:`r${text}`,text:`【子任务结果】\n## 子任务 0000000${i}（Claude · 校验${i}）已完成\n${text}`});
+const last = {role:'assistant',id:'end',text:'最新回复'};
+const recent = [returned(0,'新结果'),last];
+const part = taskMessages(recent,workers);
+assert.equal(part.at(-1),last,'older workers should never follow the latest answer');
+assert.equal(part.length,2);
+const steps = [{role:'tool',id:'step',title:'派给 Claude',output:'已派出子任务 00000009（Claude）'}];
+const full = taskMessages([returned(0,'原结果'),...steps,...workers.slice(1,9).map((_,i)=>returned(i+1,String(i))),...recent],workers);
+assert.equal(full.length,11);
+assert.equal(full[0].task.result,'新结果');
+assert.equal(full[1].task.task_id,'00000009');
+assert.equal(full.at(-1),last);
+assert.equal(new Set(full.slice(0,10).map(x=>x.task.task_id)).size,10);
+console.log('console_threads_check: thread suites, 10 tasks, repeated returns and partial history passed');
