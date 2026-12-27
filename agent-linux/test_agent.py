@@ -1199,7 +1199,7 @@ class Pure(unittest.TestCase):
             closed, tool = False, "claude"
 
             def __init__(self):
-                self.got, self.session = [], session.upper()
+                self.got, self.session, self.dir = [], session.upper(), data
 
             def write(self, text):
                 self.got.append(text)
@@ -2001,22 +2001,28 @@ class ToolTmpdir(unittest.TestCase):
         self.assertTrue(path and path.startswith(base + os.sep), text)
         self.assertEqual(self.value(text, "MODE"), "700", text)
 
+    def chat_fixture(self):
+        with mock.patch.object(agent.Chat, "start", create=True):
+            return agent.Chat("d" * 32, "demo", self.sandbox, "codex", sys.executable, lambda: None,
+                              "", False, "read", fake_policy())
+
+    def test_failed_exit_event_still_reaps_and_cleans_the_chat(self):
+        chat = self.chat_fixture()
+        chat.tool_tmp, chat.tool_tmp_ours = tempfile.mkdtemp(dir=self.sandbox), True
+        chat.proc = mock.Mock(stdout=[])
+        chat.proc.wait.return_value = 0
+        with mock.patch.object(chat, "event", side_effect=RuntimeError("broken event")):
+            with self.assertRaisesRegex(RuntimeError, "broken event"):
+                chat._read()
+        chat.proc.wait.assert_called_once_with()
+        self.assertTrue(chat.closed and chat.drained)
+        self.assertTrue(chat.opened.is_set() and chat.handover_ready.is_set())
+        self.assertTrue(self.wait_gone(chat.tool_tmp))
+
     def test_a_chat_child_gets_a_tmpdir_too(self):
         with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.runtime}, clear=False):
             os.environ.pop("TMPDIR", None)
-            chat = object.__new__(agent.Chat)
-            chat.id, chat.tool = "d" * 32, "codex"
-            chat.policy = fake_policy()
-            chat.dir = tempfile.mkdtemp(prefix="rcli-chat-tmp-")
-            chat.lock, chat.gate = threading.Lock(), threading.RLock()
-            chat.pending, chat.gather = [], ["", "", ""]
-            chat.output, chat.out_bytes, chat.seq, chat.pending_bytes = [], 0, 0, 0
-            chat.status, chat.working_mode = "idle", ""
-            chat.asks, chat.errors = {}, []
-            chat.stopping, chat.closing_at, chat.drained, chat.on_close = False, None, False, None
-            chat.closed, chat.exit_code, chat.closed_at = False, None, None
-            chat.wake = lambda: None
-            chat.tool_tmp, chat.tool_tmp_ours = "", False
+            chat = self.chat_fixture()
             mark = os.path.join(chat.dir, "tmpdir.txt")
             code = "import os; open(%r, 'w').write(os.environ.get('TMPDIR', ''))" % mark
             try:
@@ -2030,7 +2036,6 @@ class ToolTmpdir(unittest.TestCase):
                 self.assertTrue(self.wait_gone(path), "the chat's TMPDIR was left behind")
             finally:
                 chat.dispose()
-                shutil.rmtree(chat.dir, ignore_errors=True)
 
 
 class Chats(unittest.TestCase):
@@ -2525,6 +2530,12 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
     """Integration checks for Agent.execute() team ops, lock re-entrancy, error propagation,
     Chat MCP/quota wiring, streamed turn_words collection, and read-only auto_ask."""
 
+    def patch_projects(self, bot, cfg, dirs):
+        for patcher in (mock.patch.object(agent, "read_config", return_value=cfg),
+                        mock.patch.object(bot.projects, "all", return_value=dirs)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_slow_replace_does_not_block_report_or_lose_say(self):
         began = threading.Event()
         opened = []
@@ -2549,8 +2560,7 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
                 mock.patch.object(agent, "ClaudeChat", Local):
             bot = agent.Agent(root, "")
             dirs, cfg = {"demo": root}, {"RemoteEnabled": True}
-            self.enterContext(mock.patch.object(agent, "read_config", return_value=cfg))
-            self.enterContext(mock.patch.object(bot.projects, "all", return_value=dirs))
+            self.patch_projects(bot, cfg, dirs)
             old, other, new = (uuid.uuid4().hex for _ in range(3))
             start = dict(tool="claude", dir="demo", form="chat", mode="read")
             for key in (old, other):
@@ -2624,8 +2634,7 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
             bot = agent.Agent(root, "")
             dirs = {"demo": root}
             cfg = {"RemoteEnabled": True}
-            self.enterContext(mock.patch.object(agent, "read_config", return_value=cfg))
-            self.enterContext(mock.patch.object(bot.projects, "all", return_value=dirs))
+            self.patch_projects(bot, cfg, dirs)
 
             def replace(request, terminal):
                 op = dict(request, id=uuid.uuid4().hex, terminal=terminal, action="start", at=time.time())

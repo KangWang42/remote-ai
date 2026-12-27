@@ -3424,6 +3424,31 @@ class Chat(Live):
     # ---- the tool's program
     def _read(self):
         try:
+            self._read_messages()
+        except BaseException:
+            # A failed reader cannot drain the pipes of a child still waiting for input.
+            if self.proc.poll() is None:
+                self.kill_leftovers()
+            raise
+        finally:
+            code = self.proc.wait()
+            try:
+                self._exit_events(code)
+            finally:
+                with self.lock:
+                    self.exit_code = code
+                    self.closed = self.drained = True
+                    self.closed_at = time.time()
+                self.opened.set()
+                self.handover_ready.set()
+                drop_tool_tmpdir(self.tool_tmp, self.tool_tmp_ours)
+                on_close = self.on_close
+                if on_close:
+                    threading.Thread(target=on_close, daemon=True).start()
+                self.wake()
+
+    def _read_messages(self):
+        try:
             for raw in self.proc.stdout:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("{"):
@@ -3441,7 +3466,8 @@ class Chat(Live):
                             pass            # a message of a shape not known here is passed over
         except (OSError, ValueError):
             pass
-        code = self.proc.wait()
+
+    def _exit_events(self, code):
         with self.gate:
             was_working = self.status in ("busy", "confirm")
             for ask in list(self.asks):
@@ -3455,15 +3481,6 @@ class Chat(Live):
                 self.turn_ended(how, "" if how == "stopped" else (tail or "对话已意外退出"), code)
             self.state("ended")
             self.flush()
-        with self.lock:
-            self.exit_code = code
-            self.closed = self.drained = True
-            self.closed_at = time.time()
-        on_close = self.on_close
-        if on_close:
-            threading.Thread(target=on_close, daemon=True).start()
-        self.wake()
-        drop_tool_tmpdir(self.tool_tmp, self.tool_tmp_ours)
 
     def _errors(self):
         try:

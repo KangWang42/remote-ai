@@ -14,19 +14,26 @@ import agent
 
 
 class LimitChecks(unittest.TestCase):
+    def start_patch(self, patcher):
+        value = patcher.start()
+        self.addCleanup(patcher.stop)
+        return value
+
     def setUp(self):
-        self.root = self.enterContext(tempfile.TemporaryDirectory())
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = folder.name
         self.tid = uuid.uuid4().hex
         self.project = os.path.join(self.root, "project")
         os.mkdir(self.project)
         self.log = Path(self.root, "turns.jsonl")
         self.cfg = dict(RemoteEnabled=True, RemoteMaxMode="full")
         self.dirs = {"demo": self.project}
-        self.enterContext(patch.dict(os.environ, LIMIT_CASE="hard", STANDIN_PROMPT_LOG=str(self.log),
-                                     GIT_CEILING_DIRECTORIES=self.root, PYTHONUTF8="1"))
-        self.enterContext(patch.object(agent, "read_config", return_value=self.cfg))
-        self.enterContext(patch.object(agent, "find_tool", return_value=sys.executable))
-        self.enterContext(patch.object(agent, "tool_tmpdir", return_value=(None, False)))
+        self.start_patch(patch.dict(os.environ, LIMIT_CASE="hard", STANDIN_PROMPT_LOG=str(self.log),
+                                    GIT_CEILING_DIRECTORIES=self.root, PYTHONUTF8="1"))
+        self.start_patch(patch.object(agent, "read_config", return_value=self.cfg))
+        self.start_patch(patch.object(agent, "find_tool", return_value=sys.executable))
+        self.start_patch(patch.object(agent, "tool_tmpdir", return_value=(None, False)))
         real_run = agent.Chat.run
         launcher = str(Path(__file__).resolve().parents[1] / "tests/chat_standin.py")
 
@@ -43,15 +50,15 @@ class LimitChecks(unittest.TestCase):
             kill(chat)
             chat.dispose()
 
-        self.enterContext(patch.object(agent.Chat, "run", run))
-        self.enterContext(patch.object(agent.Chat, "kill", kill))
+        self.start_patch(patch.object(agent.Chat, "run", run))
+        self.start_patch(patch.object(agent.Chat, "kill", kill))
         self.bot = agent.Agent(self.root, "")
         self.bot.handover_silence = .6
-        self.ask_claude = self.enterContext(patch.object(self.bot.quotas, "ask_claude"))
-        self.enterContext(patch.object(agent.Chat, "begin_close", kill))
+        self.ask_claude = self.start_patch(patch.object(self.bot.quotas, "ask_claude"))
+        self.start_patch(patch.object(agent.Chat, "begin_close", kill))
         self.addCleanup(self.bot.peers.dispose_all)
-        self.enterContext(patch.object(self.bot.projects, "all", return_value=self.dirs))
-        self.enterContext(patch.object(self.bot.peers, "offer", return_value=None))
+        self.start_patch(patch.object(self.bot.projects, "all", return_value=self.dirs))
+        self.start_patch(patch.object(self.bot.peers, "offer", return_value=None))
         self.reset = int(time.time()) + 60
         for tool, used in (("claude", 100), ("codex", 18)):
             self.bot.quotas.note(tool, [dict(name="five_hour", used=used, resets=self.reset)])
