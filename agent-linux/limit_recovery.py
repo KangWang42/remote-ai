@@ -140,7 +140,13 @@ class Journal:
     def get(self, chat):
         return self.rows.get(chat.tool + ":" + (chat.session or ""))
 
+    def waiting(self, chat):
+        # Keep the original key through the handshake so a new session cannot inherit the timer.
+        row = self.rows.get(chat.tool + ":" + chat.limit_session)
+        return row if row and row["state"] == "waiting" else None
+
     def put(self, chat, row):
+        chat.limit_session = chat.session
         self.rows[chat.tool + ":" + chat.session] = row
         self.save()
 

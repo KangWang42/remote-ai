@@ -208,6 +208,113 @@ class LimitChecks(unittest.TestCase):
         self.wait(lambda: self.old.outcome == "done")
         self.assertEqual(sum(json.loads(r)["text"] == "继续" for r in self.log.read_text("utf8").splitlines()), 1)
 
+    def arm(self):
+        self.assertFalse(self.op("limit", choice="wait", run=self.pause()))
+
+    def pump(self, delay=0):
+        with self.bot.work:
+            self.bot.recover_limits(self.cfg, self.dirs, self.reset + delay)
+
+    def test_wait_until_free(self):
+        self.arm()
+        self.bot.limits.folders.add(self.project)
+        self.pump()
+        self.bot.limits.folders.clear()
+        self.old.status = 'busy'
+        self.pump(1)
+        saved = agent.limits.Journal(self.root).view(self.old)
+        self.assertEqual((saved["state"], saved["resets"]), ("waiting", self.reset))
+        self.old.status = 'idle'
+        self.pump(2)
+        self.pump(3)
+        self.wait(lambda: self.old.outcome == 'done')
+        self.assertEqual(self.old.request_number, 2)
+
+    def test_wait_after_failed_transfer(self):
+        self.assertIs(self.switch("second"), self.old)
+        row = self.bot.limits.get(self.old)
+        self.assertFalse(self.op("limit", choice="wait", run=row["run"]))
+        self.assertEqual((row["target"], row["error"]), ("", ""))
+        with patch.object(self.old, "say", side_effect=agent.OpError("failed")) as send:
+            self.pump()
+            self.pump(1)
+        send.assert_called_once()
+        self.assertEqual((row["state"], row["target"]), ("failed", ""))
+        self.assertTrue(agent.limits.Journal(self.root).get(self.old)["fired"])
+
+    def test_wait_cancelled(self):
+        self.arm()
+        self.bot.policy.change("claude", "off")
+        self.pump()
+        row = self.bot.limits.get(self.old)
+        self.assertEqual(row["state"], "failed")
+        self.assertTrue(row["error"])
+
+    def test_idle_before_handshake(self):
+        self.arm()
+        self.old.opened.clear()
+        self.pump()
+        self.assertEqual(self.old.request_number, 1)
+        self.assertEqual(self.bot.limits.view(self.old)["state"], "waiting")
+        self.old.opened.set()
+        self.pump(1)
+        self.assertEqual(self.old.request_number, 2)
+
+    def test_wait_expired_while_busy(self):
+        self.arm()
+        self.old.status = "busy"
+        self.pump(agent.limits.DAY + 1)
+        self.assertIn("24", self.bot.limits.get(self.old)["error"])
+
+    def test_wait_changed_session(self):
+        self.arm()
+        row = self.bot.limits.get(self.old)
+        self.old.session, self.old.status = "", "starting"
+        self.pump()
+        self.assertEqual(row["state"], "waiting")
+        self.old.session, self.old.status = str(uuid.uuid4()), "idle"
+        self.pump(1)
+        self.assertEqual(row["state"], "failed")
+        self.assertTrue(row["error"])
+
+    def test_wait_in_worktree(self):
+        self.old.dir = os.path.join(self.bot.worktrees.root_dir, "independent")
+        os.makedirs(self.old.dir)
+        self.arm()
+        self.pump()
+        self.assertEqual(self.old.request_number, 2)
+
+    def test_switch_in_worktree(self):
+        self.old.dir = os.path.join(self.bot.worktrees.root_dir, "independent")
+        os.makedirs(self.old.dir)
+        chat = self.switch("hard")
+        self.assertIsNot(chat, self.old)
+        self.assertEqual(chat.dir, self.old.dir)
+
+    def test_handoff_note(self):
+        chat = self.switch("hard")
+        self.assertEqual(json.loads(chat.pending[0])["text"], "已交给 Codex")
+
+    def test_resume_with_first_text(self):
+        self.arm()
+        self.bot.terminals.pop(self.tid).kill()
+        self.tid = uuid.uuid4().hex
+        with patch.object(self.bot, 'known_now', return_value=dict(live=False)), \
+                patch.object(self.bot.sessions, 'line_messages', return_value=([], False)):
+            self.assertFalse(self.op("start", tool="claude", dir="demo", form="chat",
+                                     session=self.old.session, text="只处理新的要求"))
+        self.assertIsNone(self.bot.limits.get(self.bot.terminals[self.tid]))
+
+    def test_child_legacy_handoff(self):
+        self.pause()
+        self.bot.limits.clear(self.old)
+        self.tid = uuid.uuid4().hex
+        with patch.object(self.bot, 'task_of', return_value='task'), \
+                patch.object(self.bot.sessions, 'line_messages', return_value=([], False)):
+            self.assertFalse(self.op("start", tool="codex", dir="demo", form="chat", text="check",
+                                     from_tool="claude", **{"from": self.old.session}))
+        self.assertIn(self.tid, self.bot.terminals)
+
     def test_auto(self):
         self.assertFalse(self.op("settings_change", name="limit_auto", value=True))
         self.pause()
@@ -230,14 +337,13 @@ class LimitChecks(unittest.TestCase):
 
 class CheckpointTests(unittest.TestCase):
     def test_prune_only_owned_refs(self):
-        repo = os.environ.get("LIMIT_TEST_REPO", str(Path(__file__).resolve().parents[1]))
         with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(["git", "clone", "--shared", "--local", "--no-checkout", repo, tmp], check=True)
-
             def git(*args, commands=None):
                 return subprocess.check_output(["git", "-C", tmp, *args], input=commands, text=True).strip()
 
-            git("-c", "core.hooksPath=" + os.devnull, "checkout", "--detach", "HEAD")
+            git("init", "-q")
+            git("-c", "core.hooksPath=" + os.devnull, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "--allow-empty", "--no-gpg-sign", "-qm", "initial")
             Path(tmp, "pending.txt").write_text("pending edit", encoding="utf-8")
             root = "refs/remote-ai/checkpoints/"
             refs = [root + "limit-%032x" % i for i in range(26)]

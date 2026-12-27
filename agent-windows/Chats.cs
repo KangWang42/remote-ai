@@ -90,6 +90,7 @@ public abstract class Chat : IRunning {
     internal bool Closing { get { lock (gate) return disposed || Closed || Status == "ended"; } }
     // Starting a process is not enough to release an empty chat. Wait for the driver's handshake.
     readonly TaskCompletionSource<bool> opened = new TaskCompletionSource<bool>();
+    internal bool HandshakeComplete { get { return opened.Task.IsCompleted && opened.Task.Result; } }
     protected void Opened(bool ok) {
         if (opened.TrySetResult(ok) && ok && IsEmpty)
             Event(new Dictionary<string, object> { { "t", "ready" } });

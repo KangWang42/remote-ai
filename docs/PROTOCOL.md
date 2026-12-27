@@ -1710,6 +1710,8 @@ The tool is handed a config file that launches this same agent as `agent.py --mc
 
 - `tool` 为原工具，`run` 标识这次暂停，`state` 取 `paused`、`waiting`、`switching` 或 `failed`。`resets` 为 Unix 秒，0 表示未知。`suggest` 和 `remaining` 是推荐工具与剩余百分比。`target` 和 `error` 用于显示转交目标及失败原因。`auto` 表示自动转交设置。检查点和交接内容只保留在电脑端。
 - `action=limit` 携带 `id`、`terminal`、`run` 和 `choice`。`switch` 需提供 `tool`，可选 `model` 和 `effort`，不能提高权限。`wait` 要求已知重置时间。`cancel` 取消已安排的继续。电脑端拒绝过期的 `run`。
+- `waiting` 保留预约时的重置时间。会话握手中、目录正在转交或对话尚未空闲时，电脑端稍后再试。超过重置时间 24 小时、会话已更换、工具停用或缺失、对话加入协作时，电脑端取消预约并以 `failed` 和 `error` 说明原因。用户发言或关闭对话会清除预约。发送前先记录本次续发，重启后不重复发送。预约和续发失败时 `target` 为空。
+- 带 `limit` 的单终端查询和事件流同时返回 `device.tool_policy`，策略变化时即使没有新消息也更新。客户端仅推荐当前允许自动使用的工具，电脑离线时禁用额度操作。
 - `switching` 期间，`action=stop` 携带 `terminal`、`id` 和当前 `run` 可取消本次转交，`close` 同时关闭原对话。接手后保留终端编号，电脑端用 `limit_from` 标记来源，更新工具和会话。若首个事件是审批请求，客户端仍用 `answer` 回答。
 - `settings_read`、设备上报和 `settings_change` 使用布尔字段 `limit_auto`，默认关闭。自动转交仅选 `auto`、`ready` 且已知有余量的工具，每次最多一次。
 

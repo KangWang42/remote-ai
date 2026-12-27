@@ -639,6 +639,7 @@ public sealed partial class TerminalAgent {
     public sealed class LiveTerminal {
         public string Replaces = "", ReplacementOp = "", LimitFrom = "";
         internal bool AutomaticHop;
+        internal int? SavingLimit;
         internal CancellationTokenSource Transfer;
         internal string ListedSession, ListedStatus;
         internal bool ListedClosed, ListedStale;
@@ -3088,11 +3089,13 @@ public sealed partial class TerminalAgent {
                 string folder = left != null ? left.Folder : dir.Length == 0 && (session.Length > 0 || previous.Length > 0) && kind.Converses ? NormalFolder(Get(op, "folder")) : "";
                 if (dir.Length == 0 ? folder.Length == 0 || !Directory.Exists(folder) : !dirs.ContainsKey(dir)) throw new ArgumentException("目录未获允许");
                 RequireFreeFolder(left != null ? Place(left, dirs) : dir.Length > 0 ? dirs[dir] : folder);
-                if (handedRuns != null && handedRuns.Chat != null && (handedRuns.Chat.LimitFailure || LimitRecovery.Get(handedRuns.Id) != null)) {
+                if (handedRuns != null && Individual(handedRuns)) {
                     var paused = LimitRecovery.Get(handedRuns.Id);
-                    if (paused == null) throw new ArgumentException("正在保存检查点，请稍后重试");
-                    StartLimitSwitch(handedRuns, paused, prefs, tool, Get(op, "model"), Get(op, "effort"), false, op);
-                    return;
+                    if (paused != null) {
+                        StartLimitSwitch(handedRuns, paused, prefs, tool, Get(op, "model"), Get(op, "effort"), false, op);
+                        return;
+                    }
+                    if (handedRuns.SavingLimit == handedRuns.Chat.RequestNumber) throw new ArgumentException("正在保存检查点，请稍后重试");
                 }
                 string launcher = Policy.Require(tool);
                 bool coldRestart = left != null && Get(op, "restart") == "True";

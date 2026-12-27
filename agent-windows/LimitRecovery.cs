@@ -77,22 +77,28 @@ public sealed class LimitRecovery {
             var row = Get(terminalId);
             if (row == null || row.RunId != runId) row = new Armed { TerminalId = terminalId, Tool = tool, RunId = runId,
                 FailedAtMs = failedAtMs, ResetAtMs = resetAtMs, DeliveryId = "limit-resume:" + terminalId + ":" + runId + ":" + resetAtMs };
-            if (!row.Fired) row.State = autoResume ? "waiting" : "paused";
+            if (!row.Fired) {
+                row.State = autoResume ? "waiting" : "paused";
+                row.Target = row.Error = "";
+            }
             Put(row);
             return row;
         }
     }
-    public List<Armed> TakeDue(long nowMs) {
+    public Armed[] Waiting() {
+        lock (gate) return journal.Items.Values.Where(x => x.State == "waiting" && !x.Fired).ToArray();
+    }
+    public bool Fire(Armed row, long nowMs) {
         lock (gate) {
-            var due = new List<Armed>();
-            foreach (var row in journal.Items.Values.Where(x => x.State == "waiting" && !x.Fired && x.ResetAtMs <= nowMs).ToArray()) {
-                row.State = "paused";
-                row.Tried = row.Fired = true;
-                if (nowMs - row.ResetAtMs <= MaxOverdueArmMs) due.Add(row);
-                else row.ResetAtMs = 0;
-                Save();
-            }
-            return due;
+            if (Get(row.TerminalId) != row || row.State != "waiting" || row.Fired || row.ResetAtMs > nowMs
+                || nowMs - row.ResetAtMs > MaxOverdueArmMs) return false;
+            // Persist before dispatch. If the process exits between dispatch and acknowledgement, never replay it.
+            row.Tried = row.Fired = true;
+            row.State = "failed";
+            row.Target = "";
+            row.Error = "续发结果未知，请检查对话";
+            Save();
+            return true;
         }
     }
     public long NextWakeAtMs() {
@@ -245,7 +251,14 @@ public sealed partial class TerminalAgent {
             if (chat.RequestNumber != request) return true;
             place = Place(live, AllDirs(Preferences()));
             if (place == null || chat.Closing) return false;
+            live.SavingLimit = request;
         }
+        try { return SaveLimit(live, chat, words, request, place); }
+        finally {
+            lock (work) if (live.SavingLimit == request) live.SavingLimit = null;
+        }
+    }
+    bool SaveLimit(LiveTerminal live, Chat chat, string words, int request, string place) {
         long now = Milliseconds(DateTime.UtcNow);
         if (Policy.Allows(live.Tool)) {
             switch (live.Tool) {
@@ -269,6 +282,7 @@ public sealed partial class TerminalAgent {
         long reset = LimitReset(live.Tool, now);
         var best = SuggestLimit(live.Tool);
         lock (work) {
+            LiveTerminal current;
             if (!terminals.TryGetValue(live.Id, out current) || current != live || chat.Closing || chat.RequestNumber != request || !Individual(live)) return true;
             var row = new LimitRecovery.Armed { TerminalId = live.Id, Tool = live.Tool, RunId = Guid.NewGuid().ToString("N"),
                 FailedAtMs = now, ResetAtMs = reset, Session = chat.Session, Prompt = prompt, Tried = live.AutomaticHop || !LimitRecovery.Automatic || chat.Asking.Length > 0,
@@ -297,15 +311,30 @@ public sealed partial class TerminalAgent {
         LimitRecovery.Arm(live.Id, row.Tool, row.RunId, row.FailedAtMs, row.ResetAtMs, wait, now);
     }
     void RecoverLimits(JsonMap prefs, long now) {
-        foreach (var row in LimitRecovery.TakeDue(now)) {
+        foreach (var row in LimitRecovery.Waiting()) {
             LiveTerminal live;
-            if (!terminals.TryGetValue(row.TerminalId, out live) || live.Pty.Closed || live.Chat == null || live.Chat.Session != row.Session) {
-                LimitRecovery.Clear(row.TerminalId); continue;
+            string reason = "";
+            if (!terminals.TryGetValue(row.TerminalId, out live) || live.Pty.Closed || live.Chat == null || live.Chat.Closing)
+                reason = "原对话已关闭";
+            else if (now - row.ResetAtMs > LimitRecovery.MaxOverdueArmMs) reason = "已超过重置时间 24 小时";
+            else if (live.Tool != row.Tool || live.Chat.Session.Length > 0 && live.Chat.Session != row.Session) reason = "原会话已更换";
+            else if (!Policy.Allows(live.Tool)) reason = "工具已停用或未安装";
+            else if (live.Chat.Session.Length == 0) continue;
+            else if (!Individual(live)) reason = "对话已加入协作";
+            if (reason.Length > 0) {
+                row.State = "failed"; row.Target = ""; row.Error = reason; row.Tried = true; row.ResetAtMs = 0;
+                LimitRecovery.Put(row);
+                soon = true;
+                continue;
             }
-            if (!Individual(live) || live.Chat.Status != "idle" || live.Chat.Asking.Length > 0 || !Policy.Allows(live.Tool)
-                || Place(live, AllDirs(prefs)) == null || limitFolders.Contains(Place(live, AllDirs(prefs)))) continue;
-            try { live.Chat.Say("继续", row.DeliveryId); LimitRecovery.Clear(live.Id); }
-            catch (Exception) { row.State = "failed"; row.Error = "没有发出，请手动继续"; LimitRecovery.Put(row); }
+            if (now < row.ResetAtMs || !live.Chat.HandshakeComplete || live.Chat.Status != "idle"
+                || live.Chat.Asking.Length > 0 || replacingDrafts.Contains(live.Id)) continue;
+            string place = Place(live, AllDirs(prefs));
+            if (!Directory.Exists(place) || limitFolders.Contains(place) || !LimitRecovery.Fire(row, now)) continue;
+            soon = true;
+            try { live.Chat.Say("继续", row.DeliveryId); }
+            catch (Exception) { row.Error = "没有发出，请手动继续"; LimitRecovery.Put(row); continue; }
+            LimitRecovery.Clear(live.Id);
         }
         foreach (var live in terminals.Values) {
             var row = LimitRecovery.Get(live.Id);
@@ -313,7 +342,7 @@ public sealed partial class TerminalAgent {
             var best = SuggestLimit(live.Tool);
             string suggest = best == null ? "" : best.Tool;
             double remaining = best == null ? 0 : 100 - best.PrimaryUsedPercent;
-            long reset = LimitReset(live.Tool, now);
+            long reset = row.State == "waiting" || row.Fired ? 0 : LimitReset(live.Tool, now);
             if (row.Suggest != suggest || row.Remaining != remaining || reset > 0 && reset != row.ResetAtMs) {
                 row.Suggest = suggest;
                 row.Remaining = remaining;

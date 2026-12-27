@@ -29,17 +29,16 @@ public static class V2BackendHarness {
         string tmpDir = args[0];
 
         // 1. LimitRecovery tests
-        var lr = new LimitRecovery();
+        var lr = new LimitRecovery(tmpDir);
         // Expired reset window must be rejected (prevents retry loop)
         Assert(lr.Arm("t1", "claude", "r1", 10000, 9000, true, 10000) == null, "expired window must not arm");
         // Valid future reset arms cleanly and fires exactly once when due
         var armed = lr.Arm("t1", "claude", "r1", 10000, 20000, true, 10000);
         Assert(armed != null && armed.DeliveryId.StartsWith("limit-resume:t1:r1:"), "valid arm failed");
         Assert(lr.NextWakeAtMs() == 20000, "next wake hint mismatch");
-        Assert(lr.TakeDue(19999).Count == 0, "should not fire early");
-        var due = lr.TakeDue(20000);
-        Assert(due.Count == 1 && due[0].TerminalId == "t1", "should fire at resetAt");
-        Assert(lr.TakeDue(25000).Count == 0, "must not fire twice");
+        Assert(!lr.Fire(armed, 19999) && lr.Waiting().Length == 1, "should not fire early");
+        Assert(lr.Fire(armed, 20000), "should fire at resetAt");
+        Assert(!lr.Fire(armed, 25000) && new LimitRecovery(tmpDir).Waiting().Length == 0, "must not fire twice");
 
         // Failover selection picks lowest primary pool usage <90%
         var quotas = new List<Dictionary<string, object>> {

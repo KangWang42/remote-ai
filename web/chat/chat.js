@@ -580,7 +580,7 @@
   }
   async function chooseLimit(choice, tool = '', model = '', effort = '') {
     const limit = limitOf();
-    if (!limit || (limit.state === 'switching') !== (choice === 'stop')) return;
+    if (!limit || !device.online || (limit.state === 'switching') !== (choice === 'stop')) return;
     const buttons = $('limit-bar').querySelectorAll('button');
     buttons.forEach(b => { b.disabled = true; });
     try {
@@ -588,13 +588,13 @@
         : { action: 'limit', terminal: terminal.id, run: limit.run, choice,
         ...(choice === 'switch' ? { tool, model, effort } : {}) });
       setPendingSwitch(null);
-    } finally { buttons.forEach(b => { b.disabled = false; }); }
+    } finally { buttons.forEach(b => { b.disabled = !device.online; }); }
   }
   function drawLimit() {
     const bar = $('limit-bar'), limit = limitOf();
     bar.hidden = !limit;
     if (!limit) { delete bar.dataset.limit; return; }
-    const signature = JSON.stringify([limit, work.data?.device?.tool_policy, terminal.id, device.online, limit.resets * 1000 > Date.now()]);
+    const signature = JSON.stringify([limit, device.tool_policy, terminal.id, device.online, limit.resets * 1000 > Date.now()]);
     if (bar.dataset.limit && bar.dataset.signature === signature) return;
     bar.dataset.signature = signature;
     bar.dataset.limit = limit.state;
@@ -611,7 +611,7 @@
     };
     if (limit.state === 'waiting') return add('取消', 'cancel');
     if (limit.state === 'switching') return add('停止转交', 'stop');
-    if (limit.suggest && RemoteToolPolicy.automatic(work.data?.device, limit.suggest)) add('交给 ' + (TOOLS[limit.suggest] || 'AI'), 'switch');
+    if (limit.suggest && RemoteToolPolicy.automatic(device, limit.suggest)) add('交给 ' + (TOOLS[limit.suggest] || 'AI'), 'switch');
     add('换其他', 'other');
     if (limit.resets * 1000 > Date.now()) add('重置后继续', 'wait');
   }

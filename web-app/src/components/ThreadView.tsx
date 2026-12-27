@@ -294,8 +294,9 @@ export function ThreadView(p: Props) {
   const modernLimit = p.features.includes('limit-handover');
   const individual = t.runtime === 'chat' && t.project && !t.team && !t.terminal?.parent && !t.terminal?.task;
   const limit = modernLimit && individual ? t.terminal?.limit : undefined;
+  const limitDisabled = limitBusy || !p.device?.online;
   const limitAction = async (choice: string, tool = '', model = '', effort = '') => {
-    if (!limit || limitBusy) return;
+    if (!limit || limitDisabled) return;
     setLimitBusy(true);
     setProblem('');
     try {
@@ -816,15 +817,15 @@ export function ThreadView(p: Props) {
           {limit && <div class="quota-recovery-banner limit-notice" data-limit={limit.state} role="status">
             <strong>{toolPolicy.limitText(limit, toolLabel)}</strong>
             <div class="limit-actions">
-            {limit.state === 'switching' ? <button class="btn quiet small" data-choice="stop" disabled={limitBusy}
-              onClick={() => limitAction('stop')}>停止转交</button> : limit.state === 'waiting' ? <button class="btn quiet small" data-choice="cancel" disabled={limitBusy}
+            {limit.state === 'switching' ? <button class="btn quiet small" data-choice="stop" disabled={limitDisabled}
+              onClick={() => limitAction('stop')}>停止转交</button> : limit.state === 'waiting' ? <button class="btn quiet small" data-choice="cancel" disabled={limitDisabled}
               onClick={() => limitAction('cancel')}>取消</button> : <>
               {limit.suggest && toolPolicy.automatic(p.device, limit.suggest) && <button class="btn primary small" data-choice="switch"
-                disabled={limitBusy || working} onClick={() => limitAction('switch', limit.suggest)}>
+                disabled={limitDisabled || working} onClick={() => limitAction('switch', limit.suggest)}>
                 交给 {toolLabel(limit.suggest)}（剩 {remainingLabel(limit.remaining)}）</button>}
-              <button class="btn quiet small" data-choice="other" disabled={limitBusy || working}
+              <button class="btn quiet small" data-choice="other" disabled={limitDisabled || working}
                 onClick={() => setLimitPanel(n => n + 1)}>选其他 AI 或模型</button>
-              {limit.resets * 1000 > Date.now() && <button class="btn quiet small" data-choice="wait" disabled={limitBusy || working}
+              {limit.resets * 1000 > Date.now() && <button class="btn quiet small" data-choice="wait" disabled={limitDisabled || working}
                 onClick={() => limitAction('wait')}>重置后继续</button>}
             </>}
             </div>

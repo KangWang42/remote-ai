@@ -20,7 +20,8 @@ def main():
         for tool in ('claude', 'codex'):
             (tools / (tool + '.cmd')).write_text('@"%s" "%s" %s %%*\r\n' % (
                 sys.executable, ROOT / 'tests/chat_standin.py', tool), encoding='mbcs')
-        cases = sys.argv[1:] or 'thinking read-first prose approve silent split thought-limit activity stop-transfer close-transfer refresh hard soft rate team legacy legacy-ok model interrupt close refuse exit second soft-second race after wait cancel restart stale unknown auto auto-second auto-manual auto-off auto-unknown'.split()
+        cases = sys.argv[1:] or ('thinking read-first prose approve silent split thought-limit activity stop-transfer close-transfer refresh hard soft rate team legacy legacy-ok model interrupt close refuse exit second soft-second race after wait cancel restart stale unknown auto auto-second auto-manual auto-off auto-unknown '
+                               'child no-checkpoint due-folder due-start due-init due-busy due-target due-new due-off due-expired').split()
         for case in cases:
             data = base / case
             data.mkdir()
@@ -43,6 +44,8 @@ def main():
             env['PATH'] = str(tools) + os.pathsep + os.environ['PATH']
             subprocess.run([exe, case, data], cwd=data, env=env, check=True, timeout=35)
             rows = [json.loads(line) for line in log.read_text('utf-8').splitlines()]
+            if case.startswith('due-'):
+                assert sum(r['text'] == '继续' for r in rows) == int(case in ('due-folder', 'due-start', 'due-init', 'due-busy', 'due-target'))
             if case in ('wait', 'restart', 'cancel', 'stale', 'close', 'interrupt'):
                 assert sum(r['text'] == '继续' for r in rows) == int(case in ('wait', 'restart'))
             if case in ('race', 'auto-second'):

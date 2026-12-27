@@ -130,7 +130,8 @@ class TerminalRelayTests(unittest.TestCase):
         self.assertNotIn("approval", view["terminals"][0])
 
     def test_limit_validation_and_in_place_change(self):
-        self.info.update(features=['chat', 'limit-handover', 'tool-policy'], limit_auto=True)
+        self.info.update(features=['chat', 'limit-handover', 'tool-policy'], limit_auto=True,
+                         tool_policy={'codex': {'mode': 'auto', 'state': 'ready'}})
         self.relay.agent({'info': self.info}, now=1001)
         start = dict(action='start', id='a' * 32, tool='claude', dir='demo', form='chat')
         tid = self.relay.command(start, now=1002)['terminal']
@@ -141,6 +142,7 @@ class TerminalRelayTests(unittest.TestCase):
         view = self.relay.overview(now=1004)
         self.assertEqual(view['terminals'][0]['limit'], {k: v for k, v in limit.items() if k != 'secret'})
         self.assertTrue(view['device']['limit_auto'])
+        self.assertEqual(self.relay.overview(terminal=tid, now=1004)['device']['tool_policy'], self.info['tool_policy'])
         op = dict(action='limit', id='d' * 32, terminal=tid, choice='switch', tool='codex', run=limit['run'])
         for bad in (dict(tool='shell'), dict(choice='oops'), dict(mode='full'), dict(run='a'*32)):
             with self.assertRaises(RemoteError):

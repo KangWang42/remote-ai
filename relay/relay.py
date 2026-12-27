@@ -1387,7 +1387,7 @@ class Relay:
             if deadline <= time.monotonic():
                 result.pop("tick", None)
                 return result
-            mark = (result["terminal"], result["device"]["online"], result["device"]["enabled"])
+            mark = (result["terminal"], result["device"])
             first = mark if first is None else first
             remaining = deadline - time.monotonic()
             tick = result.pop("tick")
@@ -1425,7 +1425,7 @@ class Relay:
         while True:
             result = self._overview(terminal, after, time.time(), recent_turns)
             tick = result.pop("tick")
-            mark = (result["terminal"], result["device"]["online"], result["device"]["enabled"])
+            mark = (result["terminal"], result["device"])
             now = time.monotonic()
             if result["chunks"] or result["reset"] or mark != sent or now - last >= beat:
                 sent, last, after = mark, now, result["after"]
@@ -1516,8 +1516,10 @@ class Relay:
                     break
             if lead and out:
                 out[0]["data"] = lead + out[0]["data"]
-            # A terminal's page needs to know only whether the computer is there; the lists of folders stay with the list.
-            return {"device": {"online": now - self._device["seen"] < 15, "enabled": self._device["enabled"], "shell": self._device.get("shell", "")}, "terminal": self._public(term), "chunks": out, "reset": reset,
+            device = {"online": now - self._device["seen"] < 15, "enabled": self._device["enabled"], "shell": self._device.get("shell", "")}
+            if term.get("limit"):
+                device["tool_policy"] = self._device.get("tool_policy", {})
+            return {"device": device, "terminal": self._public(term), "chunks": out, "reset": reset,
                     "after": out[-1]["seq"] if out else term.get("seq", 0), "tick": self._tick[0],
                     **({"first_seq": chunks[0]["seq"]} if recent_turns and chunks else {})}
 

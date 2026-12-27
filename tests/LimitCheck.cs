@@ -77,6 +77,51 @@ class LimitCheck {
         Wait(() => Status() == "paused", "no paused state");
         var row = State();
         var change = new Row { {"choice", "switch"}, {"tool", "codex"}, {"run", row["run"]} };
+        if (scenario == "child" || scenario == "no-checkpoint") {
+            agent.LimitRecovery.Clear(tid);
+            if (scenario == "child") {
+                var tasks = (Dictionary<string, Delegations.Task>)typeof(Delegations).GetField("tasks", Hidden).GetValue(agent.Delegations);
+                tasks[tid] = new Delegations.Task {Id=Id(), Parent=Id(), Child=tid, State="failed"};
+            }
+            tid = Id();
+            string answer = Op("start", new Row { {"tool", "codex"}, {"form", "chat"}, {"dir", "demo"}, {"text", "check"},
+                {"from_tool", "claude"}, {"from", old.Chat.Session} });
+            Check(answer == "", "legacy handover: " + answer);
+            return;
+        }
+        if (scenario.StartsWith("due-")) {
+            var armed = agent.LimitRecovery.Get(tid);
+            if (scenario == "due-target") { armed.Target = "codex"; armed.Error = "启动失败"; }
+            Check(Op("limit", new Row { {"choice", "wait"}, {"run", row["run"]} }) == "", "arm");
+            Check(armed.Target == "" && armed.Error == "", "stale target");
+            var folders = Field<HashSet<string>>("limitFolders");
+            string session = old.Chat.Session;
+            var opening = new System.Threading.Tasks.TaskCompletionSource<bool>();
+            if (scenario == "due-init") typeof(Chat).GetField("opened", Hidden).SetValue(old.Chat, opening);
+            if (scenario == "due-folder") folders.Add(argsRoot());
+            if (scenario == "due-start") typeof(Chat).GetProperty("Session").SetValue(old.Chat, "", null);
+            if (scenario == "due-start" || scenario == "due-busy")
+                typeof(Chat).GetProperty("Status").SetValue(old.Chat, scenario == "due-start" ? "starting" : "busy", null);
+            if (scenario == "due-new") typeof(Chat).GetProperty("Session").SetValue(old.Chat, Id(), null);
+            if (scenario == "due-off") agent.Policy.Change("claude", "off");
+            if (scenario == "due-expired") reset += 90000;
+            Pump(reset);
+            var saved = new LimitRecovery(folder).Get(tid);
+            if (scenario == "due-new" || scenario == "due-off" || scenario == "due-expired") {
+                Check(saved != null && saved.State == "failed" && saved.Error != "" && !saved.Fired, "no cancellation reason");
+                return;
+            }
+            if (scenario != "due-target") {
+                Check(saved != null && saved.State == "waiting" && saved.ResetAtMs == reset * 1000 && !saved.Fired, "lost waiting");
+                folders.Clear();
+                opening.SetResult(true);
+                typeof(Chat).GetProperty("Session").SetValue(old.Chat, session, null);
+                typeof(Chat).GetProperty("Status").SetValue(old.Chat, "idle", null);
+            }
+            Pump(reset + 1); Pump(reset + 2);
+            Wait(() => old.Chat.Said.Contains("continued once"), "not resumed");
+            return;
+        }
         if (scenario == "refresh") {
             agent.Quotas.Note("codex", new[] {new Quotas.Window {Name="300m", Used=25, Resets=reset}});
             Check(SpinWait.SpinUntil(() => { Pump(Now()); return Convert.ToInt64(State()["resets"]) > reset &&
@@ -116,7 +161,7 @@ class LimitCheck {
                 agent.KeepForRestart(); old.Pty.Dispose(); agent.SharedServers.Dispose(); agent = new TerminalAgent(folder);
                 var saved = Field<List<Row>>("returning")[0];
                 typeof(TerminalAgent).GetMethod("Return", Hidden).Invoke(agent, new object[] {saved, prefs});
-                Wait(() => Live.Chat.Status == "idle", "restored chat");
+                Wait(() => Live.Chat.HandshakeComplete && Live.Chat.Status == "idle", "restored chat");
                 Check(Status() == "waiting", "restart lost waiting state");
             }
             if (scenario == "close") Check(Op("close", new Row()) == "", "close");

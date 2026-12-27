@@ -3,14 +3,17 @@ import time
 from console_new_check import run_browser
 from policy_ui_check import SCRIPT as POLICY
 
-SCRIPT = POLICY.replace("chunks:[], after:3", "chunks:chatChunks, after:3") + r"""
+SCRIPT = POLICY.replace("chunks:[], after:3", "chunks:chatChunks, after:3").replace(
+    "device:{online:true, enabled:true}", "device:{online:true, enabled:true,tool_policy:livePolicy}") + r"""
 const trial = new URLSearchParams(location.search).get('case') || 'paused';
+const livePolicy = trial==='policy' ? {...policy,codex:{mode:'off',state:'ready'}} : policy;
 const paused = terminals[1];
 const reset = new Date(); reset.setDate(reset.getDate()+1); reset.setHours(14,30,0,0);
 Object.assign(paused,{tool:'claude',title:'结算页金额校验',status:'idle',phase:'idle',outcome:'failed',empty:false,
   said:'已修复金额计算，剩余测试待运行。',limit:{tool:'claude',state:trial,run:'c'.repeat(32),resets:reset.getTime()/1000,
   target:'codex',suggest:'codex',remaining:82,auto:false,error:trial==='failed'?'启动失败':''}});
 if(trial==='unknown') Object.assign(paused.limit, {state:'paused',suggest:'',resets:0});
+if(trial==='offline'||trial==='policy') paused.limit.state='paused';
 if(trial==='team') Object.assign(paused,{team:'f'.repeat(24),limit:{...paused.limit,state:'paused'}});
 chatChunks[0].data=JSON.stringify({t:'item',kind:'user',id:'u1',text:'修复结算页的金额计算，补上测试。'})+'\n';
 chatChunks[1].data=JSON.stringify({t:'item',kind:'text',id:'a1',text:paused.said})+'\n';
@@ -23,6 +26,7 @@ window.fetch=async(input,init)=>{
  const res=await originalPolicyFetch(input,init);
  if(u.pathname!=='/api/terminal'||u.searchParams.has('terminal')) return res;
  const data=await res.json();
+ if(trial==='offline') data.device.online=false;
  if(trial!=='legacy') data.device.features.push('limit-handover');
  data.device.limit_auto=false;
  data.device.quotas=[{tool:'claude',windows:[{name:'five_hour',used:100,resets:paused.limit.resets}]},{tool:'codex',windows:[{name:'five_hour',used:18,resets:paused.limit.resets}]}];
@@ -33,9 +37,10 @@ window.fetch=async(input,init)=>{
 
 def check(browser, origin, out):
     value, until = browser.value, browser.until
+    failures = []
     for phone in (False, True):
         name = 'phone' if phone else 'console'
-        for case in ('paused', 'waiting', 'switching', 'failed', 'unknown', 'legacy', 'team'):
+        for case in ('policy' if phone else 'offline', 'paused', 'waiting', 'switching', 'failed', 'unknown', 'legacy', 'team'):
             if phone:
                 browser.open(origin + '/chat/?id=' + 'a'*30 + '02&case=' + case,
                              "!!document.querySelector('#params-btn:not([hidden])')", name)
@@ -52,6 +57,13 @@ def check(browser, origin, out):
             text = value("document.querySelector('[data-limit]').innerText")
             print(name, case, text.replace('\n', ' '), flush=True)
             assert 'undefined' not in text and 'limit_' not in text
+            if case in ('offline', 'policy'):
+                until("document.body.innerText.includes('已修复金额计算')", 'received current snapshot')
+                if case == 'policy' and value("!!document.querySelector('[data-choice=switch]')"):
+                    failures.append('phone offers disabled tool')
+                if case == 'offline' and value("!!document.querySelector('[data-limit] button:enabled')"):
+                    failures.append('console actions enabled offline')
+                continue
             if case == 'unknown':
                 assert '重置时间未知' in text and '重置后继续' not in text and '交给 Codex' not in text
                 continue
@@ -105,6 +117,7 @@ def check(browser, origin, out):
         value(select)
         until("requests.some(o=>o.name==='limit_auto'&&o.value===true)", 'turn on')
         assert not value('__ux.errors')
+    assert not failures, failures
 
 
 if __name__ == '__main__':

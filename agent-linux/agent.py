@@ -3350,6 +3350,8 @@ class Chat(Live):
         self.thought_id, self.thought_prefix = None, ""
         self.transfer = None
         self.request_number = self.ended_number = 0
+        self.saving_limit = None
+        self.limit_session = session if resume else ""
         self.start(launcher, session, resume, mode)
 
     def say(self, text, op_id="", attachments=None):
@@ -5257,8 +5259,7 @@ class Agent:
                 if "if_empty" in op and (action != "close" or not isinstance(live, Chat)):
                     raise OpError("对话选项无效")
                 # a terminal can always be ended; typing into it needs its folder (or compare worktree) still allowed
-                if action != "close" and live.dir not in dirs.values() \
-                        and not (live.project in dirs and self.worktrees.contains(live.dir)):
+                if action != "close" and not self.allowed_folder(live, dirs):
                     raise OpError("目录不再获允许")
                 if isinstance(live, Chat):
                     # a conversation: told something, stopped, answered or ended; it has no screen to type into
@@ -5477,6 +5478,9 @@ class Agent:
         return chat
 
     # ---- the tasks a conversation gives out (delegations.py Hands): conversations the phone runs, begun here
+    def allowed_folder(self, live, dirs):
+        return live.dir in dirs.values() or live.project in dirs and self.worktrees.contains(live.dir)
+
     def individual(self, chat):
         return (isinstance(chat, Chat) and chat.project and chat.session and not chat.closed
                 and self.terminals.get(chat.id) is chat and not self.teams.team_of(chat.id, chat.tool, chat.session)
@@ -5496,6 +5500,15 @@ class Agent:
                 return
             if chat.first_request and messages[0]["text"] != limits.clean(chat.first_request):
                 messages.insert(0, dict(role="user", text=limits.clean(chat.first_request)))
+            chat.saving_limit = number
+        try:
+            self.save_limit(chat, number, messages, said)
+        finally:
+            with self.work:
+                if chat.saving_limit == number:
+                    chat.saving_limit = None
+
+    def save_limit(self, chat, number, messages, said):
         now = time.time()
         if self.policy.allows(chat.tool):
             if isinstance(chat, CodexChat):
@@ -5527,9 +5540,47 @@ class Agent:
                 self.soon = True
                 self.wake()
 
+    def resume_limit(self, chat, row, dirs, now):
+        reason = ""
+        if chat.closed or chat.closing_at is not None:
+            reason = "原对话已关闭"
+        elif now - row["resets"] > limits.DAY:
+            reason = "已超过重置时间 24 小时"
+        elif chat.session and chat.limit_session != chat.session:
+            reason = "原会话已更换"
+        elif not self.policy.allows(chat.tool):
+            reason = "工具已停用或未安装"
+        elif not chat.session:
+            return
+        elif not self.individual(chat):
+            reason = "对话已加入协作"
+        if reason:
+            row.update(state="failed", resets=0, error=reason, target="", tried=True)
+            self.limits.save()
+            self.soon = True
+            return
+        if (now < row["resets"] or not chat.opened.is_set() or chat.status != "idle" or chat.asking or chat.id in self.replacing
+                or chat.dir in self.limits.folders or not self.allowed_folder(chat, dirs) or not os.path.isdir(chat.dir)):
+            return
+        # Record dispatch before sending. A restart cannot safely repeat an unacknowledged turn.
+        row.update(state="failed", resets=0, fired=True, tried=True, target="", error="续发结果未知，请检查对话")
+        self.limits.save()
+        self.soon = True
+        try:
+            chat.say("继续", row["run"])
+        except (OpError, OSError):
+            row["error"] = "没有发出，请手动继续"
+            self.limits.save()
+        else:
+            self.limits.clear(chat)
+
     def recover_limits(self, cfg, dirs, now):
         for chat in self.terminals.values():
             if not isinstance(chat, Chat):
+                continue
+            waiting = self.limits.waiting(chat)
+            if waiting:
+                self.resume_limit(chat, waiting, dirs, now)
                 continue
             row = self.limits.get(chat)
             if not row or not self.individual(chat) or chat.status != "idle" or chat.asking:
@@ -5537,25 +5588,13 @@ class Agent:
             if row["state"] == "switching":
                 continue
             suggested, remaining = limits.best(self.policy, self.quotas, CHAT_TOOLS, chat.tool)
-            reset = limits.reset_at(self.quotas, chat.tool, now) or row["resets"]
+            reset = 0 if row.get("fired") else limits.reset_at(self.quotas, chat.tool, now) or row["resets"]
             if (row.get("suggest"), row.get("remaining"), row["resets"]) != (suggested, remaining, reset):
                 row.update(suggest=suggested, remaining=remaining, resets=reset)
                 self.limits.save()
                 self.soon = True
-            if row["state"] == "waiting" and row["resets"] <= now:
-                due = row["resets"]
-                row.update(state="paused", resets=0, tried=True)
-                self.limits.save()
-                if (now - due <= limits.DAY and self.policy.allows(chat.tool) and chat.dir in dirs.values()
-                        and chat.dir not in self.limits.folders):
-                    try:
-                        chat.say("继续", row["run"])
-                        self.limits.clear(chat)
-                    except (OpError, OSError):
-                        row.update(state="failed", error="没有发出，请手动继续")
-                        self.limits.save()
-            elif (self.limits.automatic and row["state"] == "paused" and not row["tried"]
-                  and 0 <= now - row["at"] <= limits.DAY):
+            if (self.limits.automatic and row["state"] == "paused" and not row["tried"]
+                    and 0 <= now - row["at"] <= limits.DAY):
                 row["tried"] = True
                 self.limits.save()
                 if suggested:
@@ -5571,16 +5610,16 @@ class Agent:
             raise OpError("对话已变更，请刷新后重试")
         choice = op.get("choice")
         if choice == "wait" or choice == "cancel" and row["state"] == "waiting":
-            if choice == "wait" and row["resets"] <= time.time():
+            if choice == "wait" and (row["resets"] <= time.time() or row.get("fired")):
                 raise OpError("没有可用的重置时间，请手动继续")
-            row.update(state="waiting" if choice == "wait" else "paused", tried=True)
+            row.update(state="waiting" if choice == "wait" else "paused", tried=True, target="", error="")
             self.limits.save()
             return
         tool = op.get("tool")
         if (choice != "switch" or tool not in CHAT_TOOLS or "mode" in op
                 or tool == source.tool and (automatic or not op.get("model") or op["model"] == source.model)):
             raise OpError("请选择其他可用的 AI")
-        if (dirs.get(source.project) != source.dir or any(t is not source and not t.closed and t.dir == source.dir
+        if (not self.allowed_folder(source, dirs) or any(t is not source and not t.closed and t.dir == source.dir
                 and (not isinstance(t, Chat) or t.status != "idle") for t in self.terminals.values())):
             raise OpError("请等这个目录中的任务结束后再转交")
         launcher = self.policy.require(tool, automatic)
@@ -5609,7 +5648,7 @@ class Agent:
                 current = read_config(self.data)
                 if (cancel.is_set() or self.stop.is_set() or current.get("RemoteEnabled") is not True or not self.individual(source)
                         or source.status != "idle" or source.asking or self.limits.get(source) is not row
-                        or self.projects.all(current).get(source.project) != source.dir or not self.policy.allows(tool, automatic)
+                        or not self.allowed_folder(source, self.projects.all(current)) or not self.policy.allows(tool, automatic)
                         or chat_options({"mode": mode}, source, current.get("RemoteMaxMode"))[2] != mode
                         or automatic and limits.best(self.policy, self.quotas, CHAT_TOOLS, source.tool)[0] != tool):
                     raise OpError("对话已变更，请刷新后重试")
@@ -5628,6 +5667,9 @@ class Agent:
                     seal(source)
                     chat.seq, chat.output, chat.out_bytes = source.seq, source.output, source.out_bytes
                     chat.limit_from = source.tool
+                    with chat.lock:
+                        note = dict(t="note", text="已交给 " + TOOL_LABELS[tool], at=int(time.time() * 1000))
+                        chat.pending.insert(0, json.dumps(note, ensure_ascii=False) + "\n")
                 self.terminals[target_id] = chat
                 committed = True
                 self.limits.folders.discard(source.dir)
@@ -6148,13 +6190,14 @@ class Agent:
         if sum(1 for live in self.terminals.values() if not live.closed) - (1 if (source or handed_runs) else 0) >= MAX_TERMINALS:
             raise OpError("最多同时运行 %d 个终端，请先结束一个" % MAX_TERMINALS)
         cfg = read_config(self.data)
-        if isinstance(handed_runs, Chat) and (handed_runs.limit_failure or self.limits.get(handed_runs)):
+        if self.individual(handed_runs):
             row = self.limits.get(handed_runs)
-            if not row:
+            if row:
+                choice = dict(choice='switch', run=row['run'], tool=tool, model=op.get('model', ''), effort=op.get('effort', ''))
+                self.choose_limit(handed_runs, choice, cfg, dirs, legacy=op)
+                return
+            if handed_runs.saving_limit == handed_runs.request_number:
                 raise OpError('正在保存检查点，请稍后重试')
-            choice = dict(choice='switch', run=row['run'], tool=tool, model=op.get('model', ''), effort=op.get('effort', ''))
-            self.choose_limit(handed_runs, choice, cfg, dirs, legacy=op)
-            return
         session = ""
         if tool == "shell":
             argv = [self.shell(cfg)]
@@ -6272,6 +6315,7 @@ class Agent:
                         chat.before(earlier_msgs, earlier_more)
                 if first_text:
                     chat.say(first_text, op_id)
+                    self.limits.clear(chat)
                 return
             argv = tool_argv(tool, launcher, session, history, str(cfg.get("RemoteMaxMode") or ""), fresh)
         self.terminals[terminal] = Live(terminal, name, cwd, 80, 24, argv, self.wake, tool, session)
