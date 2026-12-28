@@ -1,4 +1,5 @@
 """Real Linux chat drivers with two local JSON-lines stand-ins and no PTY."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,18 @@ import uuid
 import agent
 
 
+def clean_folder(folder):
+    """A stand-in's last write can land while the temp folder is being removed."""
+    for attempt in range(25):
+        try:
+            folder.cleanup()
+            return
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY or attempt == 24:
+                raise
+            time.sleep(.02)
+
+
 class LimitChecks(unittest.TestCase):
     def start_patch(self, patcher):
         value = patcher.start()
@@ -21,7 +34,7 @@ class LimitChecks(unittest.TestCase):
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
+        self.addCleanup(clean_folder, folder)
         self.root = folder.name
         self.tid = uuid.uuid4().hex
         self.project = os.path.join(self.root, "project")
@@ -365,3 +378,27 @@ class CheckpointTests(unittest.TestCase):
             self.assertEqual(set(git("for-each-ref", "--format=%(refname)", root).splitlines()),
                              set(refs[2:] + other + [newest]))
             self.assertFalse(git("diff", "--cached", "--name-only"))
+
+
+class FolderCleanupChecks(unittest.TestCase):
+    def test_a_transient_writer_does_not_fail_teardown(self):
+        class Folder:
+            def __init__(self):
+                self.calls = 0
+
+            def cleanup(self):
+                self.calls += 1
+                if self.calls == 1:
+                    raise OSError(errno.ENOTEMPTY, "Directory not empty")
+
+        folder = Folder()
+        clean_folder(folder)
+        self.assertEqual(folder.calls, 2)
+
+    def test_a_persistent_error_is_not_swallowed(self):
+        class Folder:
+            def cleanup(self):
+                raise OSError(errno.ENOTEMPTY, "Directory not empty")
+
+        with self.assertRaises(OSError):
+            clean_folder(Folder())
