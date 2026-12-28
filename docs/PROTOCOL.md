@@ -1207,6 +1207,13 @@ What the phone sees:
   from complete lines and preserves corrupt files as `.bad`. Deleting a parent does not delete child transcripts.
   An older computer ignores the file and only reports live parent ids. An older relay can drop `child` and retain
   `kind: "子任务"`, so a new page groups those records without claiming an owner. Old pages may still list workers.
+- Windows and Python Linux also correlate a Claude Code `Bash` or `PowerShell` `tool_use` running `codex exec`
+  with its matching `tool_result` by call id. A `session id:` line or a JSON `thread.started` event names each
+  worker. Its local Codex `session_meta` must identify the same UUID, `source=exec`, `originator=codex_exec`,
+  and a start within the invocation interval. Ambiguous matches stay unlinked. Explicit delegation takes priority.
+  The existing `child` field carries the worker UUID as `task_id`. A live worker can report `running`, a
+  `task_complete` or `turn_aborted` event produces `completed` or `interrupted`, and an unconfirmed exit stays
+  `history`. This association confers no process control, cancellation or automatic delivery rights.
 
 Claude permission suggestions are validated by the computer before offering `always`, both for chats
 (Windows and Python Linux) and Windows `PermissionRequest` hooks. Only a complete `addRules` / `allow`

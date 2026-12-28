@@ -11,6 +11,23 @@ const worker = {...owner, id:'00000000-0000-4000-8000-000000000002', tool:'codex
   child:{task_id:'c0ffee01', parent_tool:owner.tool, parent_session:owner.id, title:'比对数字', state:'completed', said:'三处数字一致。'}};
 const lost = {...worker, id:'00000000-0000-4000-8000-000000000003', title:'早期核对', child:{state:'history', task_id:'00000001'}};
 sessions.push(owner,worker,lost);
+const execCase = location.search.includes('exec-worker');
+if (execCase) {
+  worker.title = 'garden';
+  worker.dir = '';
+  worker.folder = 'E:/work/garden';
+  worker.live = true;
+  worker.status = 'busy';
+  Object.assign(worker.child, {state:'running', task_id:worker.id, started:now-10000, said:''});
+  window.finishWorker = () => {
+    worker.live = false;
+    worker.status = '';
+    worker.updated += 1000;
+    Object.assign(worker.child, {state:'completed', ended:now, said:'页面已更新'});
+    const realNow = Date.now;
+    Date.now = () => realNow() + 16000; // expire the cached overview
+  };
+}
 if (location.search.includes('busy-worker')) {
   terminals.push({ ...worker, id:'c'.repeat(32), session:worker.id, state:'running', phase:'busy',
     form:'chat', task:'c0ffee01', status:'busy', created:now, phase_at:now });
@@ -29,6 +46,7 @@ window.fetch = async (input, init) => {
   const url = new URL(input, location.href);
   if (url.pathname === '/api/conversation') {
     const task = JSON.parse(init.body).session !== owner.id;
+    if (execCase) return Response.json({messages:[{role:'assistant',text:task ? '页面已更新' : '已启动命令行任务'}]});
     if (many && !task) {
       const result = (id, line) => ({role:'user',text:`【子任务结果】\n## 子任务 a000000${id}（Codex · 任务${id}）已完成\n${line}`});
       return Response.json({more:true, messages:[result(0,'旧答复'),{role:'assistant',text:'中间内容'},
@@ -117,6 +135,15 @@ def check(b, origin, out):
             assert v("document.body.innerText.indexOf('更新答复') < document.body.innerText.indexOf('中间内容') && !document.body.innerText.includes('旧答复')")
             assert v("document.body.innerText.lastIndexOf('任务1') < document.body.innerText.indexOf('最后答复') && document.body.innerText.includes('任务1')")
             picture('many')
+            b.open(origin + '/chat/?session=00000000-0000-4000-8000-000000000001&dir=文档&tool=claude&exec-worker',
+                   "document.querySelector('.task')?.innerText.includes('进行中')", 'exec running',
+                   width=390,height=844,deviceScaleFactor=1,mobile=True)
+            assert v("innerWidth===390 && document.documentElement.clientWidth===390 && document.body.scrollWidth<=390")
+            picture('exec-running')
+            v('window.finishWorker()')
+            wait("document.querySelector('.task')?.innerText.includes('页面已更新')", 'exec completion without reload')
+            assert v("document.querySelectorAll('.task').length===1 && document.querySelector('.task').innerText.includes('已完成')")
+            picture('exec-completed')
         print(tag, 'main only, orphan group, ownership, merged result, details, source and return, reload passed')
 
 

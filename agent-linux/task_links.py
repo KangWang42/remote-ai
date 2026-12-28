@@ -1,5 +1,6 @@
 """Durable links between delegated conversations, independent of the processes running them."""
 import hashlib
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -80,6 +81,66 @@ def last_reply(row):
     return ' '.join(text.split())[:200] if isinstance(text,str) else ''
 
 
+def event_time(row):
+    return int(datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp() * 1000)
+
+
+def exec_receipts(row, pending, launches):
+    """Use only the result of the shell call that ran Codex, never quoted transcripts."""
+    blocks = row['message']['content']
+    if not isinstance(blocks, list):
+        return
+    for block in blocks:
+        if row['type'] == 'assistant' and block.get('type') == 'tool_use' and block.get('name') in ('Bash', 'PowerShell'):
+            command = block['input']['command']
+            if re.search(r'(?:^|[;&|(\n])\s*(?:nohup\s+)?codex(?:\.exe|\.cmd)?\s+exec(?=\s|$)', command, re.I):
+                call = block['id']
+                if isinstance(call, str) and 0 < len(call) <= 160 and len(pending) < 100:
+                    pending[call] = event_time(row)
+        elif row['type'] == 'user' and block.get('type') == 'tool_result':
+            start = pending.pop(block.get('tool_use_id'), None)
+            if not start or block.get('is_error'):
+                continue
+            end = event_time(row)
+            output = block['content']
+            if isinstance(output, list):
+                output = '\n'.join(p.get('text', '') for p in output if isinstance(p, dict))
+            for line in output.splitlines():
+                line = line.strip()
+                if line.lower().startswith('session id:'):
+                    session = line[11:].strip()
+                elif line.startswith('{') and '"thread.started"' in line:
+                    try:
+                        item = json.loads(line)
+                    except ValueError:
+                        continue
+                    session = item.get('thread_id', '') if item.get('type') == 'thread.started' else ''
+                else:
+                    continue
+                if re.fullmatch(r'[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}', session, re.I):
+                    launches[session.lower()] = [start, end]
+                    if len(launches) > 100:
+                        del launches[next(iter(launches))]
+
+
+def exec_worker(row, key, worker):
+    p = row['payload']
+    if (row['type'] == 'session_meta' and p.get('source') == 'exec' and p.get('originator') == 'codex_exec'
+            and key == 'codex:' + p['id'] and 'parent_thread_id' not in p):
+        title = Path(p['cwd']).name[:60] or 'Codex 命令行任务'
+        worker.update(started=event_time(p if p.get('timestamp') else row), title=title,
+                      state='history', task_id=p['id'])
+    elif worker and row['type'] == 'event_msg':
+        if p.get('type') == 'task_started':
+            worker.update(ended=0, state='history')
+        elif p.get('type') in ('task_complete', 'turn_aborted'):
+            worker.update(ended=event_time(row), state='completed' if p['type'] == 'task_complete' else 'interrupted')
+    elif worker and row['type'] == 'response_item':
+        text = last_reply(row)
+        if text:
+            worker['said'] = text
+
+
 def valid(row):
     if not isinstance(row, dict) or type(row.get('at')) is not int:
         return False
@@ -91,6 +152,18 @@ def valid(row):
         values = row.get(key, {})
         if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
             return False
+    for name in ('shell', 'launches', 'exec'):
+        if not isinstance(row.get(name, {}), dict):
+            return False
+    if not all(type(v) is int for v in row.get('shell', {}).values()):
+        return False
+    if not all(isinstance(v, list) and len(v) == 2 and all(type(t) is int for t in v)
+               for v in row.get('launches', {}).values()):
+        return False
+    trace = row.get('exec')
+    if trace and (type(trace.get('started')) is not int or not isinstance(trace.get('title'), str)
+                  or not isinstance(trace.get('task_id'), str)):
+        return False
     link = row.get('child')
     if link is None:
         return not row.get('request') and not row.get('recorded')
@@ -110,6 +183,7 @@ class TaskLinks:
         self.chains = chains
         self.lock = threading.Lock()
         self.entries, self.pending, self.cards = {}, {}, {}
+        self.executions = {}
         self.worker = None
         self.checked = {}
         self.read_bytes = 0
@@ -136,6 +210,19 @@ class TaskLinks:
                     shutil.copyfile(self.path, str(self.path) + '.bad')
                 except OSError:
                     pass
+        self._match_exec()
+
+    def _match_exec(self):
+        matched = {}
+        for key, row in self.entries.items():
+            if not key.startswith('claude:'):
+                continue
+            for session, (start, end) in row.get('launches', {}).items():
+                child = 'codex:' + session
+                trace = self.entries.get(child, {}).get('exec')
+                if trace and start <= trace['started'] <= end:
+                    matched[child] = key.split(':', 1)[1] if child not in matched else None
+        self.executions = matched
 
     def _save(self):
         if not self.path:
@@ -182,7 +269,7 @@ class TaskLinks:
             row.update(at=time.time_ns(), recorded=True, child=link)
             self._save()
 
-    def of(self, tool, session):
+    def of(self, tool, session, live=False):
         if not session:
             return None
         turns = self.chains.turns_of(tool, session) if self.chains else [dict(tool=tool, session=session)]
@@ -192,19 +279,28 @@ class TaskLinks:
                 if link:
                     break
             else:
-                return None
+                key = tool + ':' + session
+                parent = self.executions.get(key)
+                trace = self.entries.get(key, {}).get('exec')
+                if not parent or not trace:
+                    return None
+                link = dict(trace, parent_tool='claude', parent_session=parent)
+                if live and not link.get('ended'):
+                    link['state'] = 'running'
         if self.chains and link.get('parent_session') and link.get('parent_tool'):
             last = self.chains.turns_of(link['parent_tool'], link['parent_session'])[-1]
             return dict(link, parent_tool=last['tool'], parent_session=last['session'])
         return link.copy()
 
-    def inspect(self, tool, session, first, path=None, info=None):
+    def inspect(self, tool, session, first, path=None, info=None, trace=True):
         key = tool + ':' + session
         task = assignment(first) if first else None
         with self.lock:
             row = self.entries.setdefault(key, dict(at=time.time_ns()))
             if path:
                 stamp = [info.st_mtime_ns, info.st_size]
+                if trace and tool in ('codex', 'claude'):
+                    stamp.append('exec1')
                 if row.get('stamp') != stamp and time.monotonic() >= self.checked.get(key, 0):
                     self.pending[key] = path, stamp
             if first and row.get('child') and not row.get('recorded') and (not task or row.get('request') != digest(task)):
@@ -232,11 +328,13 @@ class TaskLinks:
             head = stream.read(512)
             self.read_bytes += len(head)
             base = prior.get('size', 0)
-            resume = (type(base) is int and 0 <= base <= size and prior.get('offset', 0) <= size
+            resume = (isinstance(prior.get('stamp'), list) and prior['stamp'][2:] == stamp[2:]
+                      and type(base) is int and 0 <= base <= size and prior.get('offset', 0) <= size
                       and prior.get('head') == hashlib.sha256(head[:base]).hexdigest())
             found = set(prior.get('calls', [])) if resume else set()
             waiting = prior.get('waiting', {}).copy() if resume else {}
             receipts = prior.get('receipts', {}).copy() if resume else {}
+            shell, launches, trace = (prior.get(k, {}).copy() if resume else {} for k in ('shell', 'launches', 'exec'))
             worker = prior.get('child') and not prior.get('recorded')
             summary = (prior.get('child') or {}).get('said', '') if resume else ''
             offset = prior.get('offset', 0) if resume else 0
@@ -247,15 +345,24 @@ class TaskLinks:
                 if not line.endswith(b'\n'):
                     break
                 offset = stream.tell()
-                if len(line) > 2 << 20 or not (b'delegate_task' in line or waiting and (b'tool_result' in line or b'function_call_output' in line)
+                if len(line) > 2 << 20:
+                    continue
+                launch = key.startswith('claude:') and (b'"tool_use"' in line and b'codex' in line.lower() or shell and b'"tool_result"' in line)
+                execution = stamp[-1] == 'exec1' and key.startswith('codex:') and (b'"session_meta"' in line or trace and
+                             (b'"assistant"' in line or any(e in line for e in (b'"task_started"', b'"task_complete"', b'"turn_aborted"'))))
+                if not (launch or execution or b'delegate_task' in line or waiting and (b'tool_result' in line or b'function_call_output' in line)
                                               or worker and b'"assistant"' in line):
                     continue
                 try:
                     row = json.loads(line)
+                    if launch and row.get('type') in ('assistant', 'user'):
+                        exec_receipts(row, shell, launches)
+                    if execution:
+                        exec_worker(row, key, trace)
                     collect(row, found, waiting, receipts)
                     if worker:
                         summary = last_reply(row) or summary
-                except (AttributeError, KeyError, ValueError, TypeError, RecursionError):
+                except (AttributeError, KeyError, ValueError, TypeError, RecursionError, OverflowError, OSError):
                     continue
         with self.lock:
             row = self.entries.get(key)
@@ -268,6 +375,10 @@ class TaskLinks:
                        waiting=dict(list(waiting.items())[-100:]), receipts=dict(list(receipts.items())[-100:]))
             dirty = (not resume or row['calls'] != prior.get('calls') or row['waiting'] != prior.get('waiting')
                      or row['receipts'] != prior.get('receipts'))
+            for name, data in [('shell', shell), ('launches', launches), ('exec', trace)]:
+                if data != prior.get(name, {}):
+                    row[name] = data
+                    dirty = True
             if worker and not row.get('recorded'):
                 dirty |= row['child'].get('said') != summary
                 row['child']['said'] = summary
@@ -288,6 +399,7 @@ class TaskLinks:
             except OSError:
                 continue
         with self.lock:
+            self._match_exec()
             parents = {}
             for key, row in self.entries.items():
                 for h in row.get('calls', []):

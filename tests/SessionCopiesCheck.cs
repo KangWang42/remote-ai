@@ -21,6 +21,43 @@ public static class SessionCopiesCheck {
         links.Backfill(() => done.Set());
         Require(done.WaitOne(5000), "background index");
     }
+    static void CheckExec(string folder) {
+        var history = new Handovers(Path.Combine(folder, "handovers.json"));
+        const string a = "00000000-0000-4000-8000-000000000001", b = "00000000-0000-4000-8000-000000000002";
+        const string call = "{\"timestamp\":\"2026-12-28T09:23:25Z\",\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"id\":\"run\",\"input\":{\"command\":\"launch(){ ( codex exec -C $d & ); }\\nlaunch garden\\nlaunch mail\"}}]}}";
+        const string output = "{\"timestamp\":\"2026-12-28T09:23:55Z\",\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"run\",\"content\":\"session id: " + a + "\\n{\\\"type\\\":\\\"thread.started\\\",\\\"thread_id\\\":\\\"" + b + "\\\"}\"}]}}";
+        const string meta = "{\"timestamp\":\"2026-12-28T09:23:32Z\",\"type\":\"session_meta\",\"payload\":{\"timestamp\":\"2026-12-28T09:23:29Z\",\"source\":\"exec\",\"originator\":\"codex_exec\",\"cwd\":\"E:/项目/garden\",\"id\":\"" + a + "\"}}";
+        string first = Write(folder, "a.jsonl", meta);
+        string second = Write(folder, "b.jsonl", meta.Replace(a, b).Replace("garden","mail"),
+            "{\"timestamp\":\"2026-12-28T09:24:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}");
+        string owner = Write(folder, "parent.jsonl", call, output.Replace("\"run\"", "\"other\""));
+        var links = new TaskLinks(folder, history);
+        links.Inspect("claude", "owner", owner);
+        links.Inspect("codex", a, first);
+        links.Inspect("codex", b, second);
+        Index(links);
+        Require(links.Of("codex", a) == null, "ignore unrelated tool output");
+        File.AppendAllText(owner, output + "\n");
+        links = new TaskLinks(folder, history);
+        links.Inspect("claude", "owner", owner);
+        Index(links);
+        links = new TaskLinks(folder, history);
+        var worker = links.Of("codex", a, true);
+        Require(worker.parent_session == "owner" && worker.title == "garden" && worker.state == "running" &&
+            links.Of("codex", a).state == "history", "live only while held");
+        worker = links.Of("codex", b);
+        Require(worker.parent_session == "owner" && worker.title == "mail" && worker.state == "completed" &&
+            worker.ended - worker.started == 31000, "parallel exec with JSON receipt");
+        string fake = Write(folder, "fake.jsonl", call.Replace("codex exec","echo codex exec"), output);
+        links.Inspect("claude", "fake", fake);
+        links.Inspect("claude", "late", Write(folder, "late.jsonl", call.Replace("23:25","23:30"), output));
+        Index(links);
+        Require(links.Of("codex", a).parent_session == "owner", "ignore quoted or stale receipts");
+        links.Inspect("claude", "duplicate", owner);
+        Index(links);
+        Require(links.Of("codex", a) == null, "ambiguous exec stays independent");
+        Console.WriteLine("Codex exec: paired shell receipts, parallel sessions, timestamps, restart, ambiguity OK");
+    }
     static void CheckLinks(string folder) {
         var history = new Handovers(Path.Combine(folder, "handovers.json"));
         var links = new TaskLinks(folder, history);
@@ -123,6 +160,7 @@ public static class SessionCopiesCheck {
         string folder = Path.Combine(Path.GetTempPath(), "rcli-copies-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
+            CheckExec(Directory.CreateDirectory(Path.Combine(folder, "exec")).FullName);
             CheckLinks(folder);
             string same;
             // A named conversation and its branch carry the name; what each was asked last does not matter.

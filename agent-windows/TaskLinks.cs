@@ -12,7 +12,7 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace RemoteCli {
 /// The durable identity of a task is its transcript, never its short-lived terminal.
-internal sealed class TaskLinks {
+internal sealed partial class TaskLinks {
     internal sealed class Link {
         public string parent_tool = "", parent_session = "", task_id = "", title = "", state = "", said = "";
         public long started, ended;
@@ -28,6 +28,7 @@ internal sealed class TaskLinks {
         public string Head = "";
         public int HeadSize;
         public Dictionary<string, string> Waiting = new Dictionary<string, string>();
+        public ExecTrace Exec;
         [ScriptIgnore] public DateTime Checked;
     }
     sealed class Source {
@@ -54,7 +55,8 @@ internal sealed class TaskLinks {
             if (prior == null) throw new InvalidDataException();
             foreach (var pair in prior.Take(Max)) {
                 var e = pair.Value;
-                if (e == null || e.Head == null || e.Calls == null || e.Receipts == null || e.Waiting == null || e.Request == null
+                if (e == null || e.Stamp == null || e.Head == null || e.Calls == null || e.Receipts == null || e.Waiting == null || e.Request == null
+                        || e.Exec != null && !e.Exec.Valid()
                         || e.Calls.Any(String.IsNullOrEmpty) || e.Waiting.Values.Any(String.IsNullOrEmpty)
                         || e.Receipts.Values.Any(String.IsNullOrEmpty) || e.HeadSize < 0 || e.HeadSize > 512 || e.Offset < 0 || !pair.Key.Contains(":")) throw new InvalidDataException();
                 if (e.Child != null) {
@@ -69,8 +71,10 @@ internal sealed class TaskLinks {
                     e.Child.state = "interrupted";
                 entries[pair.Key] = e;
             }
+            MatchExecutions();
         } catch (Exception) {
             entries.Clear();
+            executions.Clear();
             try { File.Copy(file, file + ".bad", true); }
             catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
@@ -120,7 +124,7 @@ internal sealed class TaskLinks {
             Save();
         }
     }
-    internal Link Of(string tool, string session) {
+    internal Link Of(string tool, string session, bool live = false) {
         if (String.IsNullOrEmpty(session)) return null;
         var turns = chains.TurnsOf(tool, session);
         Link link = null;
@@ -129,6 +133,7 @@ internal sealed class TaskLinks {
             if (entries.TryGetValue(Key(tool, session), out e)) link = e.Child;
             if (link == null) foreach (var t in turns)
                 if (entries.TryGetValue(Key(t.Tool, t.Session), out e) && (link = e.Child) != null) break;
+            if (link == null && tool == "codex") link = Execution(Key(tool, session), live);
         }
         if (link == null || String.IsNullOrEmpty(link.parent_session)) return link;
         var last = chains.TurnsOf(link.parent_tool, link.parent_session).LastOrDefault();
@@ -147,11 +152,11 @@ internal sealed class TaskLinks {
         return Regex.Split(first.Substring(at + 3).Trim(), @"\r?\n\r?\n(?=## 前置工作的结果|你负责的文件：|## 同一文件夹|只做检查和建议|你在这个项目的独立|请自己完成，不要再派出)")[0].Trim();
     }
     /// Only the bounded opening is needed to keep workers out of the main list.
-    internal string Inspect(string tool, string id, string path, string fallback = "") {
+    internal string Inspect(string tool, string id, string path, string fallback = "", bool exec = true) {
         string key = Key(tool, id);
         var f = String.IsNullOrEmpty(path) ? null : new FileInfo(path);
         bool exists = f != null && f.Exists;
-        string stamp = exists ? f.LastWriteTimeUtc.Ticks + ":" + f.Length : "";
+        string stamp = exists ? (tool == "claude" || tool == "codex" && exec ? "exec1:" : "") + f.LastWriteTimeUtc.Ticks + ":" + f.Length : "";
         Entry e;
         lock (gate) {
             if (!entries.TryGetValue(key, out e)) entries[key] = e = new Entry();
@@ -235,7 +240,7 @@ internal sealed class TaskLinks {
         var hashes = new HashSet<string>();
         var ids = cursor.Waiting;
         var receipts = cursor.Receipts;
-        bool resumed = false;
+        bool resumed = false, traceExec = source.Stamp.StartsWith("exec1:", StringComparison.Ordinal);
         using (var stream = new FileStream(source.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
             cursor.Size = stream.Length;
             var head = new byte[Math.Min(512, cursor.Size)];
@@ -243,16 +248,19 @@ internal sealed class TaskLinks {
             ReadBytes += cursor.HeadSize;
             using (var hash = SHA256.Create()) {
                 cursor.Head = Convert.ToBase64String(hash.ComputeHash(head, 0, cursor.HeadSize));
-                if (cursor.Size >= e.Size && e.Offset <= cursor.Size && cursor.HeadSize >= e.HeadSize
+                if (traceExec == e.Stamp.StartsWith("exec1:", StringComparison.Ordinal) &&
+                        cursor.Size >= e.Size && e.Offset <= cursor.Size && cursor.HeadSize >= e.HeadSize
                         && e.Head == Convert.ToBase64String(hash.ComputeHash(head, 0, e.HeadSize))) {
                     resumed = true;
                     cursor.Offset = e.Offset;
                     hashes.UnionWith(e.Calls);
                     foreach (var pair in e.Waiting) ids[pair.Key] = pair.Value;
                     foreach (var pair in e.Receipts) receipts[pair.Key] = pair.Value;
+                    if (e.Exec != null) cursor.Exec = e.Exec.Copy();
                 }
             }
             foreach (string line in Lines(stream, cursor, cursor.Size)) {
+                if (traceExec) TraceExecution(source.Key, line, reader, cursor);
                 if (line.Contains("已派出子任务 ") || line.Contains("子任务已排队 ")) {
                     var match = Regex.Match(line, @"(?:已派出子任务|子任务已排队) ([0-9a-f]{8})（");
                     string hash;
@@ -270,18 +278,21 @@ internal sealed class TaskLinks {
                 if (!e.Recorded) { e.Child = null; e.Request = ""; }
             }
             var parts = source.Key.Split(new[] { ':' }, 2);
-            Inspect(parts[0], parts[1], source.Path);
+            Inspect(parts[0], parts[1], source.Path, exec: traceExec);
         }
         bool worker;
         lock (gate) worker = e.Child != null && !e.Recorded;
-        string summary = worker ? Transcripts.LastReply(source.Path, source.Key.Split(':')[0]) : "";
+        bool executed = cursor.Exec != null && cursor.Exec.Start > 0;
+        string summary = worker || executed ? Transcripts.LastReply(source.Path, source.Key.Split(':')[0]) : "";
+        if (executed) cursor.Exec.Said = summary;
         lock (gate) {
             // Write task changes immediately. Checkpoint ordinary appends at most once a minute.
-            bool dirty = !resumed || !hashes.SetEquals(e.Calls) || receipts.Count != e.Receipts.Count
+            bool dirty = !resumed || (cursor.Exec != null && cursor.Exec.Changed) || !hashes.SetEquals(e.Calls) || receipts.Count != e.Receipts.Count
                 || ids.Count != e.Waiting.Count || worker && !e.Recorded && e.Child.said != summary
                 || e.Offset != cursor.Offset && (DateTime.UtcNow - lastSaved).TotalMinutes >= 1;
             if (worker && !e.Recorded) e.Child.said = summary;
             e.Checked = DateTime.UtcNow;
+            e.Exec = cursor.Exec;
             if (e.Offset != cursor.Offset && !e.Recorded) e.Updated = File.GetLastWriteTimeUtc(source.Path).Ticks;
             e.Offset = cursor.Offset; e.Head = cursor.Head; e.HeadSize = cursor.HeadSize; e.Size = cursor.Size;
             e.Waiting = ids.Take(100).ToDictionary(p => p.Key, p => p.Value);
@@ -305,6 +316,7 @@ internal sealed class TaskLinks {
                     try { dirty |= Index(s); } catch (Exception) { }  // unreadable or malformed transcript
                 }
                 lock (gate) {
+                    MatchExecutions();
                     var parents = entries.SelectMany(p => p.Value.Calls.Select(c => new { hash=c, key=p.Key })).ToLookup(x => x.hash, x => x.key);
                     foreach (var p in entries.Where(p => !p.Value.Recorded && p.Value.Child != null)) {
                         var hits = parents[p.Value.Request].Where(key => key != p.Key).Distinct().Take(2).ToArray();

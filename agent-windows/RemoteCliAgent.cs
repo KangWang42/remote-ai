@@ -913,8 +913,9 @@ public sealed partial class TerminalAgent {
         var ways = Ways.Of(s, known, native, agy);
         bool asks = ways.Status == "confirm";
         var organize = Organizer.ForList(s.Tool, s.Id, s.Title, s.Named);
-        var child = taskLinks.Of(s.Tool, s.Id);
-        return new { id = s.Id, tool = s.Tool, dir = s.Dir, folder = s.Folder, kind = child == null ? s.Kind : "子任务", pinned = Marks.Is("pinned", s.Tool, s.Id), hidden = Marks.Is("hidden", s.Tool, s.Id), now = ways.Now, title = s.Title, organize = organize, updated = s.Updated, live = s.Live, host = s.Host, origin = s.Origin, status = ways.Status, can_takeover = s.CanTakeover, ownership_known = s.OwnershipKnown, takeover_reason = s.TakeoverReason,
+        var child = taskLinks.Of(s.Tool, s.Id, s.Live);
+        bool executing = child != null && child.task_id == s.Id && child.state == "running" && s.Live && !asks;
+        return new { id = s.Id, tool = s.Tool, dir = s.Dir, folder = s.Folder, kind = child == null ? s.Kind : "子任务", pinned = Marks.Is("pinned", s.Tool, s.Id), hidden = Marks.Is("hidden", s.Tool, s.Id), now = executing || ways.Now, title = s.Title, organize = organize, updated = s.Updated, live = s.Live, host = s.Host, origin = s.Origin, status = executing ? "busy" : ways.Status, can_takeover = s.CanTakeover, ownership_known = s.OwnershipKnown, takeover_reason = s.TakeoverReason,
             reach = ways.Reach, ways = s.Live ? ways.Named : null,
             // (only what is of use now: why it cannot be told or ended, why it cannot be stopped while it works, why it cannot be answered while it asks)
             why = s.Live ? ways.Why.Where(one => one.Key == "say" || one.Key == "end" || (one.Key == "stop" && ways.Status == "busy") || (one.Key == "answer" && asks)).ToDictionary(one => one.Key, one => one.Value) : null,
@@ -1612,7 +1613,7 @@ public sealed partial class TerminalAgent {
     readonly AgySessions agySessions = new AgySessions();
     readonly Antigravity.SummaryCache agySummaries = new Antigravity.SummaryCache();
     readonly ExternalSessions externalSessions = new ExternalSessions { ProjectLimit = 215 };
-    sealed class FolderSource { internal string Path, Kind, Origin; }
+    sealed class FolderSource { internal string Path, Kind, Origin; internal bool Exec; }
     readonly RecentEntries<FolderSource> codexFolders = new RecentEntries<FolderSource>(3000);
     Dictionary<string, string> codexNames = new Dictionary<string, string>();
     long codexNamesStamp;
@@ -1945,7 +1946,7 @@ public sealed partial class TerminalAgent {
                     // A helper that a conversation started for itself is part of that conversation, not one to continue.
                     string source = JsonText(head, @"""source"":", false), originator = JsonText(head, @"""originator"":", false);
                     metadata = new FolderSource { Path = Regex.IsMatch(head, @"""parent_thread_id""\s*:\s*""") ? "" : JsonText(head, @"""cwd"":", false),
-                        Kind = Folders.OfCodex(source, originator), Origin = Folders.CodexOrigin("", source, originator) };
+                        Exec = source == "exec" && originator == "codex_exec", Kind = Folders.OfCodex(source, originator), Origin = Folders.CodexOrigin("", source, originator) };
                     codexFolders[file.FullName] = metadata;
                 }
                 folder = metadata.Path;
@@ -1962,7 +1963,7 @@ public sealed partial class TerminalAgent {
                 }
                 bool live = owner.Live;
                 if (!live && ++candidates > 350 && listed >= 150) { note(folder, "codex", file.LastWriteTimeUtc, false, codexKind); continue; }
-                string first = dir != null || live ? taskLinks.Inspect("codex", id, file.FullName) : "";
+                string first = dir != null || live || metadata.Exec ? taskLinks.Inspect("codex", id, file.FullName, exec: metadata.Exec) : "";
                 if (first == null) continue;
                 var child = taskLinks.Of("codex", id);
                 if (child == null && !live && ++listed > 150) continue;
@@ -1976,8 +1977,9 @@ public sealed partial class TerminalAgent {
                     string where = folder;
                     // (one that a terminal of the phone's has taken on from there is listed too, as that terminal's)
                     bool taken = running.Any(t => t.Tool == "codex" && t.Session == id && t.Folder.Length > 0 && !t.Pty.Closed);
-                    bool used = live && !phone;
-                    if ((used || taken) && Elsewhere(where)) found.Add(new SessionInfo { Id = id, Tool = "codex", Dir = "", Folder = where, Kind = codexKind, Named = title.Length > 0, Title = title.Length > 0 ? title : "Codex 对话 " + file.CreationTime.ToString("MM-dd HH:mm"), Updated = Milliseconds(file.LastWriteTimeUtc), Created = file.CreationTimeUtc, Live = live && !phone, Wakes = live && !phone && queues, Host = live && !phone ? owner.Host : "", Origin = live && !phone ? origin : "", OwnershipKnown = owner.Known, CanTakeover = live && owner.CanTakeover && !phone, TakeoverReason = owner.Reason, Same = "" });
+                    bool linked = metadata.Exec && child != null && child.task_id == id;
+                    bool used = live && (!phone || linked);
+                    if ((used || taken || linked) && Elsewhere(where)) found.Add(new SessionInfo { Id = id, Tool = "codex", Dir = "", Folder = where, Kind = codexKind, Named = title.Length > 0, Title = title.Length > 0 ? title : child != null ? child.title : "Codex 对话 " + file.CreationTime.ToString("MM-dd HH:mm"), Updated = Milliseconds(file.LastWriteTimeUtc), Created = file.CreationTimeUtc, Live = used, Wakes = live && !phone && queues, Host = used ? owner.Host : "", Origin = used ? origin : "", OwnershipKnown = owner.Known, CanTakeover = live && owner.CanTakeover && !phone, TakeoverReason = owner.Reason, Same = "" });
                     continue;
                 }
                 int count; counts.TryGetValue(dir, out count);

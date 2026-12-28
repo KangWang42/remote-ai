@@ -44,6 +44,32 @@ class TaskHistory(unittest.TestCase):
         self.assertEqual(sum('child' in s for s in found), 25)
         self.assertEqual(len(found), 40)
 
+    def test_finished_exec_in_own_folder(self):
+        sid = str(uuid.uuid4())
+        owner = self.write('启动后台检查',
+            dict(type='assistant', timestamp='2026-12-28T09:23:25Z', message=dict(content=[
+                dict(type='tool_use', name='Bash', id='start', input=dict(command='codex exec "检查"'))])),
+            dict(type='user', timestamp='2026-12-28T09:23:55Z', message=dict(content=[
+                dict(type='tool_result', tool_use_id='start', content='session id: ' + sid)])))
+        path = Path(self.home, 'sessions', 'rollout-' + sid + '.jsonl')
+        path.parent.mkdir()
+        rows = [dict(type='session_meta', timestamp='2026-12-28T09:23:30Z', payload=dict(
+                    id=sid, cwd='/home/test/garden', source='exec', originator='codex_exec')),
+                dict(type='response_item', payload=dict(type='message', role='assistant',
+                     content=[dict(type='output_text', text='检查通过')])),
+                dict(type='event_msg', timestamp='2026-12-28T09:24:00Z', payload=dict(type='task_complete'))]
+        path.write_text(''.join(json.dumps(r) + '\n' for r in rows), 'utf8')
+        store = agent.Sessions(links=agent.TaskLinks(self.home))
+        with patch.dict(os.environ, CODEX_HOME=self.home), patch.object(store, '_codex_open', return_value={}):
+            store.links.inspect('claude', owner.stem, '启动后台检查', owner, owner.stat())
+            self.assertFalse(store._codex({}, [], {}))
+            store.links.backfill(lambda: None)
+            store.links.worker.join(3)
+            store.found = store._codex({}, [], {})
+            child, = store.found
+            self.assertEqual((child['title'], child['child']['state'], child['dir']), ('garden', 'completed', ''))
+            self.assertIn('检查通过', str(store.read(sid, 'codex', '', {})['messages']))
+
     def test_ownership(self):
         from types import SimpleNamespace
         owner = self.write('主对话', dict(type='assistant',message=dict(content=[dict(type='tool_use',name='delegate_task',id='act',input=dict(task='核对'))])),

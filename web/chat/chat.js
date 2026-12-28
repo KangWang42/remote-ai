@@ -306,6 +306,10 @@
   }
   function restoreTasks(data) {
     if (!terminal || !data) return;
+    if (terminal.session !== watchedParent) {
+      watchedParent = terminal.session;
+      watchTasksUntil = Date.now() + 30000;
+    }
     const records = data.sessions || [], live = data.terminals || [];
     const own = records.find(s => s.id === terminal.session && s.tool === terminal.tool);
     const link = terminal.child || own?.child;
@@ -320,8 +324,13 @@
     for (const s of records) {
       const c = s.child;
       if (!c || c.parent_session !== terminal.session || c.parent_tool !== terminal.tool) continue;
-      const prior = tasks.get(c.task_id)?.event;
-      taskCard({ id: 'task-' + c.task_id, ...c, tool: s.tool, title: s.title, ...prior, record: s });
+      const card = tasks.get(c.task_id);
+      const prior = card?.event;
+      if (prior?.record && prior.record.updated === s.updated && prior.state === c.state &&
+          prior.said === c.said && prior.title === s.title && prior.record.terminal === s.terminal) continue;
+      taskCard({ id: 'task-' + c.task_id, ...c, tool: s.tool, title: s.title,
+        ...(card?.streamed ? prior : null), record: s });
+      if (card?.open && !card.streamed) showResult(card);
     }
     joinResults();
   }
@@ -352,6 +361,7 @@
         group.append(card.node);
       } else intoSteps(said, card.node);
     }
+    if (!e.record) card.streamed = true;
     if (card.event?.record && !e.record) e = { ...e, record: card.event.record };
     card.event = e;
     card.node.dataset.kind = e.kind || 'task';
@@ -1423,8 +1433,20 @@
     },
     skins: () => [], spacings: () => [], screenText: () => said.innerText
   };
+  // External shell workers have no chat task event. Reuse the overview's cache and
+  // in-flight request, including a short grace period for a late index update.
+  let watchedParent, watchTasksUntil = 0, checkingTasks = false;
   setInterval(() => {
     if (document.hidden) return;
+    if (terminal?.session && terminal.tool === 'claude' && work.has('task-links')) {
+      if (state === 'busy' || [...tasks.values()].some(c => c.event.state === 'running' && !c.streamed))
+        watchTasksUntil = Date.now() + 30000;
+      if (watchTasksUntil > Date.now() && !checkingTasks) {
+        checkingTasks = true;
+        const previous = work.data;
+        work.ensure().then(data => { if (data !== previous) restoreTasks(data); }).finally(() => { checkingTasks = false; });
+      }
+    }
     if ($('stands').className === 'busy') $('clock').textContent = worked(Date.now() - (compactSince || since));
     mine.forEach(p => { if (p.node && p.sentAt && !p.node.classList.contains('failed')) p.node.querySelector('small').textContent = receiptLabel(p); });
     tasks.forEach(card => { if (!card.event.ended && card.node.isConnected) taskTime(card); });

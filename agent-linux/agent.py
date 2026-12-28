@@ -1549,6 +1549,7 @@ class Sessions:
         self.home = os.path.expanduser("~")
         self.titles = {}                # path -> (mtime_ns, size, title, names_stamp)
         self.folders = {}               # codex rollout path -> the folder it worked in
+        self.exec_files = set()
         self.used = {}                  # the same path, or a folder of Claude Code's -> by what it is used
         self.spoken = {}                # a folder of Claude Code's conversations -> the folder they were held in
         self.offers = {}                # every folder with conversations, as found by this look: by what it is used
@@ -1746,8 +1747,9 @@ class Sessions:
         that follows it says what it has (`since`): it is given the conversation anew only
         when its file has changed."""
         saved = self.known(session, tool, name) if session_id_ok(tool, session) else None
-        # one that is open in a folder that is no project is read where it is
-        folder = dirs.get(name) if name else saved and saved["live"] and saved["folder"]
+        # A linked exec worker can finish in its own unregistered working folder.
+        linked = saved and tool == 'codex' and (saved.get('child') or {}).get('task_id') == session
+        folder = dirs.get(name) if name else saved and (saved["live"] or linked) and saved["folder"]
         if saved is None or not folder:
             raise OpError("电脑上没有找到这个对话，请刷新后重试")
         turns = self.handovers.turns_of(tool, session) if self.handovers else []
@@ -1936,14 +1938,15 @@ class Sessions:
     def _title(self, path, info, session, tool="claude"):
         cached = self.titles.get(path)
         names_stamp = self.names[0] if tool == 'codex' else None
+        trace = tool == 'claude' or path in self.exec_files
         if cached and cached[:2] == (info.st_mtime_ns, info.st_size) and cached[3] == names_stamp:
-            self.links.inspect(tool, session, None, path, info)
+            self.links.inspect(tool, session, None, path, info, trace)
             return cached[2]
         try:
             first = opening(path)
             if first.startswith("【只读请教】"):
                 return ""
-            child = self.links.inspect(tool, session, first, path, info)
+            child = self.links.inspect(tool, session, first, path, info, trace)
             if tool == 'claude':
                 title, named = claude_name(path)
             else:
@@ -2078,6 +2081,8 @@ class Sessions:
                     continue
                 # a helper that a conversation started for itself is part of that conversation
                 self.folders[path] = "" if '"parent_thread_id"' in head else str(told["cwd"] or "")
+                if told['source'] == 'exec' and told['originator'] == 'codex_exec' and self.folders[path]:
+                    self.exec_files.add(path)
                 self.used[path] = self.used_by(told["source"], told["originator"])
             folder = self.folders[path]
             name = next((n for n, p in dirs.items() if folder and os.path.normpath(folder) == os.path.normpath(p)), None)
@@ -2088,19 +2093,24 @@ class Sessions:
             held = self._owner({"pid": outside[0], "holders": pids, "path": path} if live else None, "fd", folder)
             if folder:
                 self._offer(offers, dirs, folder, "codex", info.st_mtime, live, self.used.get(path, "终端"))
-            if name is not None or live:
-                title = self._title(path, info, session, 'codex')
-                if not title:
-                    continue
+            if name is None and not live and path not in self.exec_files:
+                continue
+            title = self._title(path, info, session, 'codex')
+            if not title:
+                continue
+            link = self.links.of('codex', session)
+            linked = path in self.exec_files and link and link.get('task_id') == session and link.get('parent_session')
+            if linked and ('codex', session) not in self.named:
+                title = link['title']
             if name is None:
-                # one that a program has open in a folder that is no project is listed with its folder
-                if live and elsewhere(os.path.normpath(folder) if folder else ""):
-                    found.append(self._entry(session, "codex", "", title, info, True, os.path.normpath(folder),
+                # Linked exec workers keep their own folder after the shell exits.
+                if (live or linked) and elsewhere(os.path.normpath(folder) if folder else ""):
+                    found.append(self._entry(session, "codex", "", title, info, live, os.path.normpath(folder),
                                              kind=self.used.get(path, "终端"), owner=held))
                 continue
             if owner is not None and owner.tool == "codex" and not owner.session:
                 owner.session = session
-            if not live and not self.links.of('codex', session):
+            if not live and not link:
                 counts[name] = counts.get(name, 0) + 1
                 if counts[name] > 15:
                     continue
@@ -2472,9 +2482,11 @@ class Sessions:
                  "host": "cli" if live else "", "status": "",
                  "can_takeover": False, "ownership_known": True, "takeover_reason": "",
                  "ways": None, "why": None}
-        child = self.links.of(tool, session)
+        child = self.links.of(tool, session, live)
         if child:
             entry.update(child=child, kind='子任务')
+            if live and child.get('state') == 'running' and child.get('task_id') == session:
+                entry['status'] = 'busy'
         if not live:
             return entry
         seen = ownership.verdict(self.procs, tool, session, owner["folder"] if owner else folder,
