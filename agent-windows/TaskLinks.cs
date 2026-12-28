@@ -156,7 +156,7 @@ internal sealed partial class TaskLinks {
         string key = Key(tool, id);
         var f = String.IsNullOrEmpty(path) ? null : new FileInfo(path);
         bool exists = f != null && f.Exists;
-        string stamp = exists ? (tool == "claude" || tool == "codex" && exec ? "exec1:" : "") + f.LastWriteTimeUtc.Ticks + ":" + f.Length : "";
+        string stamp = exists ? (tool == "claude" || tool == "codex" && exec ? "exec2:" : "") + f.LastWriteTimeUtc.Ticks + ":" + f.Length : "";
         Entry e;
         lock (gate) {
             if (!entries.TryGetValue(key, out e)) entries[key] = e = new Entry();
@@ -240,7 +240,7 @@ internal sealed partial class TaskLinks {
         var hashes = new HashSet<string>();
         var ids = cursor.Waiting;
         var receipts = cursor.Receipts;
-        bool resumed = false, traceExec = source.Stamp.StartsWith("exec1:", StringComparison.Ordinal);
+        bool resumed = false, traceExec = source.Stamp.StartsWith("exec2:", StringComparison.Ordinal);
         using (var stream = new FileStream(source.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
             cursor.Size = stream.Length;
             var head = new byte[Math.Min(512, cursor.Size)];
@@ -248,7 +248,7 @@ internal sealed partial class TaskLinks {
             ReadBytes += cursor.HeadSize;
             using (var hash = SHA256.Create()) {
                 cursor.Head = Convert.ToBase64String(hash.ComputeHash(head, 0, cursor.HeadSize));
-                if (traceExec == e.Stamp.StartsWith("exec1:", StringComparison.Ordinal) &&
+                if (traceExec == e.Stamp.StartsWith("exec2:", StringComparison.Ordinal) &&
                         cursor.Size >= e.Size && e.Offset <= cursor.Size && cursor.HeadSize >= e.HeadSize
                         && e.Head == Convert.ToBase64String(hash.ComputeHash(head, 0, e.HeadSize))) {
                     resumed = true;

@@ -140,7 +140,8 @@ class McpServer:
     """The MCP server a chat is offered: what the tool is told to launch, and what is undone
     when the conversation ends."""
 
-    def __init__(self, name, command, args, config_file, on_dispose=None, on_stopped=None):
+    def __init__(self, name, command, args, config_file, on_dispose=None, on_stopped=None, can_delegate=False):
+        self.can_delegate = can_delegate
         self.name, self.command, self.args = name, command, args
         self.config_file = config_file
         self.on_dispose, self.on_stopped = on_dispose, on_stopped
@@ -245,7 +246,7 @@ class Peers:
                 self._delete_quietly(config_file)
                 return None
             self.seats[token] = seat
-        return McpServer(SERVER_NAME, command, args, config_file,
+        return McpServer(SERVER_NAME, command, args, config_file, can_delegate=tasks,
                          on_dispose=lambda: self.withdraw(token), on_stopped=lambda: self._stop_all(seat, "原对话被停止"))
 
     def bridge_command(self, token):

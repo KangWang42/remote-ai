@@ -9,7 +9,7 @@ leading and <taker> its member, or with `auto` as <taker> the leader choosing fo
 given out, the task ended by itself as done and the code asked for is there and right. Costs a few turns of each tool's
 account; not in CI. REMOTECLI_BIN names another folder of the built program than agent-windows/bin.
 
-    python tests/delegations_live.py <giver> <taker> [simple|worktree|lead]     e.g.  claude codex lead
+    python tests/delegations_live.py <giver> <taker> [simple|worktree|lead|natural]     e.g.  claude codex natural
 """
 import http.client
 import json
@@ -180,6 +180,8 @@ def main():
         elif isolated:
             words = ("请用 delegate_task 把这件事派给 %s，isolation 设为 worktree：在 notes 文件夹里新建 done.txt，内容写 %s。"
                      "等子任务的结果送回后，告诉我它是在哪个工作树里做的。" % (taker, token))
+        elif kind == "natural":
+            words = ("请你指挥 %s 干活，让它读出项目里 notes/token.txt 的内容，原样告诉我。你自己不要读这个文件。" % taker)
         else:
             words = ("请用 delegate_task 把这件事派给 %s：读出项目里 notes/token.txt 的内容，原样交回。你自己不要读这个文件。"
                      "等子任务的结果送回后，把文件里的内容原样告诉我。" % taker)

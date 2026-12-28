@@ -334,6 +334,7 @@
       if (card?.open && !card.streamed) showResult(card);
     }
     joinResults();
+    stands();
   }
   const tasks = new Map();
   const TASK_STATES = { history: '历史记录', interrupted: '已中断', queued: '排队', running: '进行中', waiting: '等回答', completed: '已完成', failed: '未完成', cancelled: '已停止' };
@@ -390,7 +391,7 @@
     }
     card.node.dataset.state = e.state;
     card.title.textContent = (TOOLS[e.tool] || e.tool) + ' · ' + (e.title || '子任务');
-    card.line.textContent = e.state === 'completed' ? (e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.note || (e.worktree ? '在独立工作树里进行' : '正在进行')) : (e.said || e.note || e.error || '展开查看结果');
+    card.line.textContent = e.state === 'completed' ? (e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.note || e.said || (e.worktree ? '在独立工作树里进行' : '正在进行')) : (e.said || e.note || e.error || '展开查看结果');
     if (e.kind === 'consult') {
       card.node.setAttribute('aria-expanded', String(!!card.open));
       if (card.open) card.line.textContent = e.question + '\n\n' + card.line.textContent;
@@ -656,6 +657,8 @@
   const canLazyResume = () => !!terminal && terminal.state === 'closed' && !!terminal.session && (standbyMode ? standbyCanChat : CHAT_TOOLS.includes(terminal.tool));
   // ---- how it stands, in one line above the box: at work and for how long, asking, waiting, ended
   function stands() {
+    const active = [...tasks.values()].filter(c => c.event.kind !== 'consult' && ['running', 'waiting', 'queued'].includes(c.event.state));
+    const children = active.length ? `${active.length} 个${active.every(c => c.tool === 'codex') ? ' Codex ' : ''}子任务` : '';
     const ended = terminal && terminal.state === 'closed', line = $('stands');
     const lazy = canLazyResume();
     const kind = startingChat ? 'starting' : ended ? 'ended' : !device.online ? 'off' : terminal && terminal.state === 'starting' ? 'starting' : state;
@@ -663,10 +666,10 @@
     $('standing').textContent = startingChat
       ? '正在启动并发送…'
       : kind === 'busy'
-        ? (workingMode === 'compacting' ? '正在压缩上下文' : workingMode === 'monitoring' ? '等待后台任务' : '已工作')
+        ? (workingMode === 'compacting' ? '正在压缩上下文' : workingMode === 'monitoring' ? (children ? '等待 ' + children : '等待后台任务') : '已工作')
         : kind === 'ended'
           ? (lazy ? (standbyMode ? '未启动 · 发消息即继续' : '对话已结束 · 发消息即继续') : '对话已结束')
-          : ({ off: '电脑离线', starting: '正在启动', confirm: '等你确认', idle: idleLabel() }[kind] || '');
+          : ({ off: '电脑离线', starting: '正在启动', confirm: '等你确认', idle: children ? '等待 ' + children : idleLabel() }[kind] || '');
     $('clock').textContent = kind === 'busy' && since ? worked(Date.now() - (compactSince || since)) : '';
     // the round button at the end: a stop while it works and nothing is written, the arrow otherwise
     const working = kind === 'busy' || kind === 'confirm', typed = !!$('box').value.trim() || !!(picker && picker.count);

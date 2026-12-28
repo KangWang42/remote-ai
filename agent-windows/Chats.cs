@@ -72,6 +72,7 @@ public abstract class Chat : IRunning {
         public string Command { get; private set; }
         public string[] Args { get; private set; }
         public string ConfigFile { get; private set; }
+        public bool CanDelegate { get; internal set; }
         public McpServer(string name, string command, string[] args, string configFile, Action onDispose = null, Action onStopped = null) {
             Name = name ?? ""; Command = command ?? ""; Args = args ?? new string[0]; ConfigFile = configFile ?? ""; this.onDispose = onDispose; this.onStopped = onStopped;
         }
@@ -762,10 +763,12 @@ public sealed class ClaudeChat : Chat {
         Dispose();
     }
 
-    public static string Arguments(string session, bool resume, string mode, string mcpConfig = null, string model = "", string effort = "") {
+    const string DelegateHint = "在 Remote AI 中，用户要求你指挥 Codex 做事时，优先用 mcp__remote_ai__delegate_task，指定 tool=codex，写明标题、任务范围和验收要求。补充或返工用 mcp__remote_ai__task_send 续派原任务。结果自动送回，无需启动后台脚本轮询或等待。仅当用户明确指定命令行或原生派工不可用时才用 codex exec，不得绕过权限、成员限制或重复派工。";
+    public static string Arguments(string session, bool resume, string mode, string mcpConfig = null, string model = "", string effort = "", bool canDelegate = false) {
         return "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio"
             + (resume ? " --resume " : " --session-id ") + session
             + (mode == "read" ? " --permission-mode plan" : mode == "edit" ? " --permission-mode acceptEdits" : "")
+            + (canDelegate && mode != "read" && !String.IsNullOrEmpty(mcpConfig) ? " --append-system-prompt \"" + DelegateHint + "\"" : "")
             + (!String.IsNullOrEmpty(mcpConfig) ? " --mcp-config \"" + mcpConfig + "\"" : "")
             + (!String.IsNullOrEmpty(model) ? " --model " + model : "")      // (a safe name, Models.Valid)
             + (!String.IsNullOrEmpty(effort) ? " --effort " + effort : "");  // (a safe tier, Models.ValidEffort)
@@ -776,7 +779,7 @@ public sealed class ClaudeChat : Chat {
         lock (gate) Known(session);
         string cfg = mcp != null && !String.IsNullOrEmpty(mcp.ConfigFile) ? mcp.ConfigFile : null;
         var extraEnv = cfg != null ? new Dictionary<string, string> { { "MCP_TOOL_TIMEOUT", "300000" } } : null;
-        Run(launcher, Arguments(session, resume, mode, cfg, model, effort), extraEnv);
+        Run(launcher, Arguments(session, resume, mode, cfg, model, effort, mcp != null && mcp.CanDelegate), extraEnv);
         lock (gate) {
             Enqueue(new Dictionary<string, object> { { "type", "control_request" }, { "request_id", "init-" + (++requests) }, { "request", new Dictionary<string, object> { { "subtype", "initialize" } } } });
             State("idle");

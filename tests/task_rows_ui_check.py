@@ -12,6 +12,24 @@ const worker = {...owner, id:'00000000-0000-4000-8000-000000000002', tool:'codex
 const lost = {...worker, id:'00000000-0000-4000-8000-000000000003', title:'早期核对', child:{state:'history', task_id:'00000001'}};
 sessions.push(owner,worker,lost);
 const execCase = location.search.includes('exec-worker');
+const monitoring = location.search.includes('monitor-workers');
+if (monitoring) {
+  const parent = {...owner, id:'d'.repeat(32), session:owner.id, state:'running', phase:'busy',
+    form:'chat', status:'busy', working_mode:'monitoring', created:now, phase_at:now};
+  terminals.push(parent);
+  chatChunks[2].data = JSON.stringify({ t:'state', state:'busy', working_mode:'monitoring', at:now }) + '\n';
+  worker.live = true;
+  worker.status = 'busy';
+  Object.assign(worker.child, {state:'running', task_id:worker.id, started:now-10000, said:'正在核对'});
+  sessions.push({...worker, id:'00000000-0000-4000-8000-000000000004', title:'检查图表', child:{...worker.child,task_id:'00000004'}});
+  window.finishOne = () => {
+    worker.live = false;
+    worker.status = '';
+    Object.assign(worker.child, {state:'completed', ended:now});
+    const realNow = Date.now;
+    Date.now = () => realNow() + 16000;
+  };
+}
 if (execCase) {
   worker.title = 'garden';
   worker.dir = '';
@@ -44,6 +62,16 @@ if (many) {
 const baseFetch = window.fetch;
 window.fetch = async (input, init) => {
   const url = new URL(input, location.href);
+  if (monitoring && url.pathname === '/api/terminal/stream') {
+    const frame = {chunks:chatChunks, after:3, first_seq:1, terminal:terminals[0]};
+    return new Response(new ReadableStream({start(stream) {
+      stream.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'));
+    }}), {headers:{'Content-Type':'text/event-stream'}});
+  }
+  if (monitoring && url.pathname === '/api/terminal' && url.searchParams.has('terminal')) {
+    const r = await (await baseFetch(input,init)).json();
+    return Response.json({...r,terminal:terminals[0]});
+  }
   if (url.pathname === '/api/conversation') {
     const task = JSON.parse(init.body).session !== owner.id;
     if (execCase) return Response.json({messages:[{role:'assistant',text:task ? '页面已更新' : '已启动命令行任务'}]});
@@ -111,6 +139,21 @@ def check(b, origin, out):
         open_page()
         assert v("!document.body.innerText.includes('比对数字')")
         picture('reload')
+        if phone:
+            b.open(origin + '/chat/?id=' + 'd'*32 + '&monitor-workers',
+                   "document.querySelector('#standing')?.innerText.includes('等待 2 个 Codex 子任务')", 'phone monitoring count',
+                   width=390,height=844,deviceScaleFactor=1,mobile=True)
+            assert v("!document.body.innerText.includes('读取失败') && document.querySelector('.task').innerText.includes('正在核对')")
+            picture('monitoring')
+            v('finishOne()')
+            wait("document.querySelector('#standing').innerText.includes('等待 1 个 Codex 子任务')", 'one worker left')
+        else:
+            b.open(origin + path + '?monitor-workers', "!!document.querySelector('.th-row')", 'console monitoring',
+                   width=1280,height=844,deviceScaleFactor=1,mobile=False)
+            click('.th-row')
+            wait("document.body.innerText.includes('等待 2 个 Codex 子任务')", 'console monitoring count')
+            assert v("document.querySelector('.task-card').innerText.includes('正在核对')")
+            picture('monitoring')
         b.open(origin + path + '?confirm-worker', "document.body.innerText.includes('子任务等待确认')", tag + ' confirmation',
                width=390 if phone else 1280,height=844,deviceScaleFactor=1,mobile=phone)
         assert v("!document.body.innerText.includes('比对数字')")

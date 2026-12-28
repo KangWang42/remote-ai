@@ -242,6 +242,8 @@ class TaskToolsTest(unittest.TestCase):
     def test_offered_to_a_conversation_not_to_a_task(self):
         giver = self.peers.offer("claude", self.folder.name, "a" * 32)
         child = self.peers.offer("codex", self.folder.name, "b" * 32, child=True)
+        self.assertTrue(giver.can_delegate)
+        self.assertFalse(child.can_delegate)
         names = [t["name"] for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"]]
         self.assertEqual(set(names), {"ask_ai", "ask_result", "delegate_task", "task_send", "task_status", "task_cancel", "task_answer"})
         about = next(t for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"] if t["name"] == "delegate_task")["description"]

@@ -1219,10 +1219,20 @@ What the phone sees:
 - Windows and Python Linux also correlate a Claude Code `Bash` or `PowerShell` `tool_use` running `codex exec`
   with its matching `tool_result` by call id. A `session id:` line or a JSON `thread.started` event names each
   worker. Its local Codex `session_meta` must identify the same UUID, `source=exec`, `originator=codex_exec`,
-  and a start within the invocation interval. Ambiguous matches stay unlinked. Explicit delegation takes priority.
+  and a start within the invocation interval. A resumed UUID retains its original launch interval.
+  If a successful shell result has no UUID, a redirected, quoted prompt can also match by a digest of
+  the absolute working directory and first user message. Only literal arguments and simple Bash loop
+  substitutions are recognized. The index never opens a redirect target or executes the command.
+  Allow up to 10 seconds after the shell result for background startup, capped at 120 seconds from invocation.
+  Require one worker and one owner. Ambiguous matches stay unlinked. UUID receipts take precedence over
+  inferred matches, and explicit delegation takes priority over both.
   The existing `child` field carries the worker UUID as `task_id`. A live worker can report `running`, a
   `task_complete` or `turn_aborted` event produces `completed` or `interrupted`, and an unconfirmed exit stays
   `history`. This association confers no process control, cancellation or automatic delivery rights.
+- A writable Claude Code parent with task tools receives an appended instruction to prefer
+  `mcp__remote_ai__delegate_task` with `tool=codex` for user-directed Codex work and `task_send` for
+  follow-ups. Children and read-only consultations receive no such instruction. `working_mode=monitoring`
+  remains unchanged on the wire. Clients derive the waiting count from active children.
 
 Claude permission suggestions are validated by the computer before offering `always`, both for chats
 (Windows and Python Linux) and Windows `PermissionRequest` hooks. Only a complete `addRules` / `allow`

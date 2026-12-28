@@ -10,9 +10,9 @@ const labels: Record<string, string> = {
   failed: '执行失败',
 };
 
-export function workingLabel(mode?: string): string {
+export function workingLabel(mode?: string, children?: string): string {
   if (mode === 'compacting') return '正在压缩上下文';
-  if (mode === 'monitoring') return '等待后台任务';
+  if (mode === 'monitoring') return (children ? '等待 ' + children : '等待后台任务');
   return '';
 }
 
@@ -41,18 +41,21 @@ export function RunStatus({
   phase,
   since,
   workingMode,
+  taskLabel,
   stale,
 }: {
   phase: string;
   since: number;
   workingMode?: string;
+  taskLabel?: string;
   stale?: boolean;
 }) {
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const visible = useVisibleAnimation(hostRef);
 
   const label = phase === 'busy'
-    ? workingLabel(workingMode) || labels.busy
+    ? workingLabel(workingMode, taskLabel) || labels.busy
+    : phase === 'idle' && taskLabel ? '等待 ' + taskLabel
     : stale && phase === 'idle' ? '久未更新' : labels[phase] || labels.idle;
 
   return (

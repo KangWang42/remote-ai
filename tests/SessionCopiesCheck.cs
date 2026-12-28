@@ -37,7 +37,7 @@ public static class SessionCopiesCheck {
         links.Inspect("codex", b, second);
         Index(links);
         Require(links.Of("codex", a) == null, "ignore unrelated tool output");
-        File.AppendAllText(owner, output + "\n");
+        File.AppendAllText(owner, output + "\n" + call.Replace("23:25","23:39") + "\n" + output + "\n");
         links = new TaskLinks(folder, history);
         links.Inspect("claude", "owner", owner);
         Index(links);
@@ -56,6 +56,34 @@ public static class SessionCopiesCheck {
         links.Inspect("claude", "duplicate", owner);
         Index(links);
         Require(links.Of("codex", a) == null, "ambiguous exec stays independent");
+        var redirected = Directory.CreateDirectory(Path.Combine(folder, "redirect")).FullName;
+        links = new TaskLinks(redirected, history);
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        string command = "for t in A B; do (codex exec -C \"E:/项目/garden\" \"执行 TASK_$t.md\" < /dev/null > codex_$t.log 2>&1 &) ; done";
+        string launch = json.Serialize(new { type = "assistant", timestamp = "2026-12-28T09:23:25Z",
+            message = new { content = new[] { new { type = "tool_use", id = "run", name = "Bash", input = new { command } } } } });
+        string result = output.Substring(0, output.IndexOf("session id:")) + "\"}]}}";
+        string request = json.Serialize(new { type = "response_item", payload = new { type = "message", role = "user",
+            content = new[] { new { type = "input_text", text = "执行 TASK_A.md" } } } });
+        owner = Write(redirected, "parent.jsonl", launch);
+        links.Inspect("claude", "owner", owner);
+        links.Inspect("codex", a, Write(redirected, "a.jsonl", meta, request));
+        links.Inspect("codex", b, Write(redirected, "b.jsonl", meta.Replace(a,b), request.Replace("TASK_A", "TASK_B")));
+        Index(links);
+        Require(links.Of("codex", a) == null, "wait for successful launch");
+        File.AppendAllText(owner, result + "\n");
+        links = new TaskLinks(redirected, history);
+        links.Inspect("claude", "owner", owner);
+        Index(links);
+        links = new TaskLinks(redirected, history);
+        Require(links.Of("codex", a, true).title == "TASK_A.md" && links.Of("codex", b).title == "TASK_B.md",
+            "same folder, different requests, reload before and after shell result");
+        Require(!File.ReadAllText(Path.Combine(redirected,"task-links.json")).Contains("codex_$t.log"), "no command stored");
+        const string other = "00000000-0000-4000-8000-000000000003";
+        links.Inspect("codex", other, Write(redirected, "other.jsonl", meta.Replace(a,other), request));
+        Index(links);
+        Require(links.Of("codex", a) == null && links.Of("codex", other) == null && links.Of("codex", b) != null,
+            "two workers with the same request stay independent");
         Console.WriteLine("Codex exec: paired shell receipts, parallel sessions, timestamps, restart, ambiguity OK");
     }
     static void CheckLinks(string folder) {

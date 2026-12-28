@@ -65,3 +65,42 @@ class ExecLinks(unittest.TestCase):
         self.assertIsNone(self.scan('owner').of('codex', self.b))
         self.append(self.owner, self.call, self.result)
         self.assertIsNone(self.scan('owner').of('codex', self.a))
+
+    def test_redirects(self):
+        command = 'for t in A B; do (codex exec -C "/work/test" "执行 TASK_$t.md" < /dev/null > codex_$t.log 2>&1 &) ; done'
+        self.call['message']['content'][0]['input']['command'] = command
+        self.result['message']['content'][0]['content'] = ''
+        self.worker(self.a, 'test')
+        self.worker(self.b, 'test')
+        self.append(self.owner, self.call)
+        self.assertIsNone(self.scan('owner').of('codex', self.a))
+        self.append(self.owner, self.result)
+        self.assertIsNone(self.scan('owner').of('codex', self.b))
+        for session, task in [(self.a, 'A'), (self.b, 'B')]:
+            self.append(self.home / session, dict(type='response_item', payload=dict(role='user', content=[
+                dict(type='input_text', text=f'执行 TASK_{task}.md')])))
+        index = self.scan('owner')
+        for session, task in [(self.a, 'A'), (self.b, 'B')]:
+            child = index.of('codex', session, True)
+            self.assertEqual((child['title'], child['parent_session']), (f'TASK_{task}.md', 'owner'))
+            self.assertNotIn('signature', child)
+        self.assertNotIn('codex_$t.log', (self.home / 'task-links.json').read_text('utf8'))
+        self.append(self.home / 'duplicate', self.call, self.result)
+        self.assertIsNone(self.scan('owner', 'duplicate').of('codex', self.a))
+
+    def test_resume_preserves_launch(self):
+        self.worker(self.a, 'garden')
+        self.worker(self.b, 'mail')
+        self.append(self.owner, self.call, self.result, dict(self.call, timestamp='2026-12-28T09:23:39Z'), self.result)
+        self.assertEqual(self.scan('owner').of('codex', self.a)['parent_session'], 'owner')
+
+    def test_same_request_cannot_identify_two_workers(self):
+        self.call['message']['content'][0]['input']['command'] = 'codex exec -C /work/test "verify" > out.log'
+        self.result['message']['content'][0]['content'] = ''
+        self.append(self.owner, self.call, self.result)
+        for session in [self.a, self.b]:
+            self.worker(session, 'test')
+            self.append(self.home / session, dict(type='response_item', payload=dict(role='user', content='verify')))
+        index = self.scan('owner')
+        self.assertIsNone(index.of('codex', self.a))
+        self.assertIsNone(index.of('codex', self.b))

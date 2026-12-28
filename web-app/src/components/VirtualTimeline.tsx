@@ -323,7 +323,7 @@ const TimelineRow = memo(function TimelineRow({
         : c.state === 'waiting'
           ? `在等回答：${c.question || ''}`
           : c.state === 'running'
-            ? c.note || (c.worktree ? '在独立工作树里进行' : '正在进行')
+            ? c.note || c.said || (c.worktree ? '在独立工作树里进行' : '正在进行')
             : c.said || c.note || c.error || '展开查看结果';
     content = (
       <><button type="button" class={`task-card state-${c.state}`} aria-expanded={!!expanded}

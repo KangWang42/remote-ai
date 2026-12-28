@@ -288,6 +288,10 @@ public static class PeersCheck {
         using (var taskPeers = new Peers(pipe3, taskPolicy, quotas, mcpDir, selfExe, 20, null, delegations, taskModels)) {
             var giver = taskPeers.Offer("claude", workDir, "term-9", "demo-proj");
             var child = taskPeers.Offer("codex", workDir, "child-x", "demo-proj", true);
+            Require(giver.CanDelegate && !child.CanDelegate, "only the parent has the delegation hint");
+            Require(ClaudeChat.Arguments("session", true, "edit", giver.ConfigFile, canDelegate: true).Contains("mcp__remote_ai__delegate_task") &&
+                !ClaudeChat.Arguments("session", true, "read", giver.ConfigFile, canDelegate: true).Contains("--append-system-prompt") &&
+                !ClaudeChat.Arguments("session", false, "edit", child.ConfigFile).Contains("--append-system-prompt"), "Claude parent prompt scope");
             Func<Chat.McpServer, Process> bridgeOf = s => Process.Start(new ProcessStartInfo(s.Command, String.Join(" ", s.Args.Select(a => "\"" + a + "\""))) {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = new UTF8Encoding(false), StandardErrorEncoding = new UTF8Encoding(false) });

@@ -85,7 +85,43 @@ def event_time(row):
     return int(datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp() * 1000)
 
 
-def exec_receipts(row, pending, launches):
+LAUNCH = re.compile(r'(?:^|[;&|(\n])\s*(?:nohup\s+)?codex(?:\.exe|\.cmd)?\s+exec(?=\s|$)', re.I)
+
+
+def directory_hash(path):
+    return digest(path.rstrip('/')) if path.startswith('/') and not re.search(r'[$`]', path) else ''
+
+
+def redirect_hints(command, cwd, bash):
+    """Match literal launch arguments without opening redirected files or evaluating shell code."""
+    if len(command) > 65536:
+        return
+    for i, launch in enumerate(LAUNCH.finditer(command)):
+        if i >= 16:
+            break
+        args = re.split(r'[\n;&|]', command[launch.end():launch.end()+8192], maxsplit=1)[0]
+        prompt = re.search(r'''\s(?:"([^"`\r\n]{1,4096})"|'([^'\r\n]{1,4096})')\s*(?:<\s*/dev/null\s*)?[12]?>{1,2}\s*[^>\s]''', args)
+        if not prompt:
+            continue
+        directory = re.search(r'''(?:^|\s)(?:-C|--cd)(?:\s+|=)(?:"([^"]+)"|'([^']+)'|([^\s"']+))(?=\s|$)''', args[:prompt.start()])
+        if not directory and re.search(r'(?:^|[;&|(\n])\s*cd\s|(?:-C|--cd)[\s=]', command):
+            continue
+        folder = directory_hash(next(filter(None, directory.groups())) if directory else cwd)
+        if not folder:
+            continue
+        text = prompt[1] or prompt[2]
+        if prompt[2] or '$' not in text:
+            yield digest(folder + '\n' + text.strip())
+        elif bash:
+            loop = re.search(r'\bfor\s+([A-Za-z_]\w*)\s+in\s+([A-Za-z0-9_. -]{1,256});\s*do\s*$', command[:launch.start()])
+            if loop:
+                for value in loop[2].split()[:16]:
+                    expanded = re.sub(r'\$(?:\{' + loop[1] + r'\}|' + loop[1] + r'(?!\w))', value, text)
+                    if '$' not in expanded:
+                        yield digest(folder + '\n' + expanded.strip())
+
+
+def exec_receipts(row, pending, launches, hints, redirects):
     """Use only the result of the shell call that ran Codex, never quoted transcripts."""
     blocks = row['message']['content']
     if not isinstance(blocks, list):
@@ -93,15 +129,22 @@ def exec_receipts(row, pending, launches):
     for block in blocks:
         if row['type'] == 'assistant' and block.get('type') == 'tool_use' and block.get('name') in ('Bash', 'PowerShell'):
             command = block['input']['command']
-            if re.search(r'(?:^|[;&|(\n])\s*(?:nohup\s+)?codex(?:\.exe|\.cmd)?\s+exec(?=\s|$)', command, re.I):
+            if LAUNCH.search(command):
                 call = block['id']
                 if isinstance(call, str) and 0 < len(call) <= 160 and len(pending) < 100:
                     pending[call] = event_time(row)
+                    keys = list(redirect_hints(command, row.get('cwd', ''), block['name'] == 'Bash'))[:16]
+                    if keys:
+                        hints[call] = keys
         elif row['type'] == 'user' and block.get('type') == 'tool_result':
-            start = pending.pop(block.get('tool_use_id'), None)
+            call = block.get('tool_use_id')
+            start = pending.pop(call, None)
+            keys = hints.pop(call, [])
             if not start or block.get('is_error'):
                 continue
             end = event_time(row)
+            if end < start:
+                continue
             output = block['content']
             if isinstance(output, list):
                 output = '\n'.join(p.get('text', '') for p in output if isinstance(p, dict))
@@ -118,9 +161,15 @@ def exec_receipts(row, pending, launches):
                 else:
                     continue
                 if re.fullmatch(r'[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}', session, re.I):
-                    launches[session.lower()] = [start, end]
+                    keys = []
+                    # A later resume must not overwrite the original launch window.
+                    launches.setdefault(session.lower(), [start, end])
                     if len(launches) > 100:
                         del launches[next(iter(launches))]
+            for key in keys:
+                redirects[key] = [start, min(start + 120000, end + 10000)]
+                if len(redirects) > 100:
+                    del redirects[next(iter(redirects))]
 
 
 def exec_worker(row, key, worker):
@@ -128,7 +177,7 @@ def exec_worker(row, key, worker):
     if (row['type'] == 'session_meta' and p.get('source') == 'exec' and p.get('originator') == 'codex_exec'
             and key == 'codex:' + p['id'] and 'parent_thread_id' not in p):
         title = Path(p['cwd']).name[:60] or 'Codex 命令行任务'
-        worker.update(started=event_time(p if p.get('timestamp') else row), title=title,
+        worker.update(started=event_time(p if p.get('timestamp') else row), title=title, folder_hash=directory_hash(p['cwd']),
                       state='history', task_id=p['id'])
     elif worker and row['type'] == 'event_msg':
         if p.get('type') == 'task_started':
@@ -136,6 +185,16 @@ def exec_worker(row, key, worker):
         elif p.get('type') in ('task_complete', 'turn_aborted'):
             worker.update(ended=event_time(row), state='completed' if p['type'] == 'task_complete' else 'interrupted')
     elif worker and row['type'] == 'response_item':
+        if p.get('role') == 'user' and worker.get('folder_hash') and not worker.get('signature'):
+            meta = row.get('metadata') or {}
+            if 'history_sequence' in meta and 'user_input_order' not in meta:
+                return
+            request = first_request([row], lambda text: text or '')
+            if request:
+                worker['signature'] = digest(worker['folder_hash'] + '\n' + request)
+                task = re.search(r'\bTASK[_-][A-Za-z0-9_-]{1,40}\.md\b', request, re.I)
+                if task:
+                    worker['title'] = task[0]
         text = last_reply(row)
         if text:
             worker['said'] = text
@@ -152,17 +211,21 @@ def valid(row):
         values = row.get(key, {})
         if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
             return False
-    for name in ('shell', 'launches', 'exec'):
+    for name in ('shell', 'launches', 'exec', 'hints', 'redirects'):
         if not isinstance(row.get(name, {}), dict):
             return False
     if not all(type(v) is int for v in row.get('shell', {}).values()):
         return False
+    if not all(isinstance(v, list) and len(v) <= 16 and all(isinstance(s, str) for s in v)
+               for v in row.get('hints', {}).values()):
+        return False
     if not all(isinstance(v, list) and len(v) == 2 and all(type(t) is int for t in v)
-               for v in row.get('launches', {}).values()):
+               for field in ('launches', 'redirects') for v in row.get(field, {}).values()):
         return False
     trace = row.get('exec')
     if trace and (type(trace.get('started')) is not int or not isinstance(trace.get('title'), str)
-                  or not isinstance(trace.get('task_id'), str)):
+                  or not isinstance(trace.get('task_id'), str) or not isinstance(trace.get('signature', ''), str)
+                  or not isinstance(trace.get('folder_hash', ''), str)):
         return False
     link = row.get('child')
     if link is None:
@@ -213,16 +276,24 @@ class TaskLinks:
         self._match_exec()
 
     def _match_exec(self):
-        matched = {}
+        matched, inferred, candidates = {}, {}, {}
+        for child, row in self.entries.items():
+            trace = row.get('exec') or {}
+            if child.startswith('codex:') and trace.get('signature'):
+                candidates.setdefault(trace['signature'], []).append((child, trace['started']))
         for key, row in self.entries.items():
             if not key.startswith('claude:'):
                 continue
+            for hint, (start, end) in row.get('redirects', {}).items():
+                hits = [child for child, at in candidates.get(hint, []) if start <= at <= end]
+                if len(hits) == 1:
+                    inferred[hits[0]] = key.split(':', 1)[1] if hits[0] not in inferred else None
             for session, (start, end) in row.get('launches', {}).items():
                 child = 'codex:' + session
                 trace = self.entries.get(child, {}).get('exec')
                 if trace and start <= trace['started'] <= end:
                     matched[child] = key.split(':', 1)[1] if child not in matched else None
-        self.executions = matched
+        self.executions = {**inferred, **matched}
 
     def _save(self):
         if not self.path:
@@ -285,6 +356,8 @@ class TaskLinks:
                 if not parent or not trace:
                     return None
                 link = dict(trace, parent_tool='claude', parent_session=parent)
+                link.pop('signature', None)
+                link.pop('folder_hash', None)
                 if live and not link.get('ended'):
                     link['state'] = 'running'
         if self.chains and link.get('parent_session') and link.get('parent_tool'):
@@ -300,7 +373,7 @@ class TaskLinks:
             if path:
                 stamp = [info.st_mtime_ns, info.st_size]
                 if trace and tool in ('codex', 'claude'):
-                    stamp.append('exec1')
+                    stamp.append('exec2')
                 if row.get('stamp') != stamp and time.monotonic() >= self.checked.get(key, 0):
                     self.pending[key] = path, stamp
             if first and row.get('child') and not row.get('recorded') and (not task or row.get('request') != digest(task)):
@@ -334,7 +407,8 @@ class TaskLinks:
             found = set(prior.get('calls', [])) if resume else set()
             waiting = prior.get('waiting', {}).copy() if resume else {}
             receipts = prior.get('receipts', {}).copy() if resume else {}
-            shell, launches, trace = (prior.get(k, {}).copy() if resume else {} for k in ('shell', 'launches', 'exec'))
+            shell, launches, trace, hints, redirects = (prior.get(k, {}).copy() if resume else {}
+                                                       for k in ('shell', 'launches', 'exec', 'hints', 'redirects'))
             worker = prior.get('child') and not prior.get('recorded')
             summary = (prior.get('child') or {}).get('said', '') if resume else ''
             offset = prior.get('offset', 0) if resume else 0
@@ -348,15 +422,16 @@ class TaskLinks:
                 if len(line) > 2 << 20:
                     continue
                 launch = key.startswith('claude:') and (b'"tool_use"' in line and b'codex' in line.lower() or shell and b'"tool_result"' in line)
-                execution = stamp[-1] == 'exec1' and key.startswith('codex:') and (b'"session_meta"' in line or trace and
-                             (b'"assistant"' in line or any(e in line for e in (b'"task_started"', b'"task_complete"', b'"turn_aborted"'))))
+                execution = stamp[-1] == 'exec2' and key.startswith('codex:') and (b'"session_meta"' in line or trace and
+                             (b'"assistant"' in line or not trace.get('signature') and b'"user"' in line
+                              or any(e in line for e in (b'"task_started"', b'"task_complete"', b'"turn_aborted"'))))
                 if not (launch or execution or b'delegate_task' in line or waiting and (b'tool_result' in line or b'function_call_output' in line)
                                               or worker and b'"assistant"' in line):
                     continue
                 try:
                     row = json.loads(line)
                     if launch and row.get('type') in ('assistant', 'user'):
-                        exec_receipts(row, shell, launches)
+                        exec_receipts(row, shell, launches, hints, redirects)
                     if execution:
                         exec_worker(row, key, trace)
                     collect(row, found, waiting, receipts)
@@ -375,7 +450,7 @@ class TaskLinks:
                        waiting=dict(list(waiting.items())[-100:]), receipts=dict(list(receipts.items())[-100:]))
             dirty = (not resume or row['calls'] != prior.get('calls') or row['waiting'] != prior.get('waiting')
                      or row['receipts'] != prior.get('receipts'))
-            for name, data in [('shell', shell), ('launches', launches), ('exec', trace)]:
+            for name, data in [('shell', shell), ('launches', launches), ('exec', trace), ('hints', hints), ('redirects', redirects)]:
                 if data != prior.get(name, {}):
                     row[name] = data
                     dirty = True

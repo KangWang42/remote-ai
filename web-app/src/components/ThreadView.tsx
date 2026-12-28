@@ -282,7 +282,9 @@ export function ThreadView(p: Props) {
 
   const childTasks = p.childTasks || [];
   const waitingChildConfirm = childTasks.find((c) => c.needs === 'confirm') || null;
-  const activeChildCount = childTasks.filter((c) => c.busy || c.needs === 'confirm').length;
+  const activeChildren = childTasks.filter((c) => c.busy || c.needs === 'confirm');
+  const activeChildCount = activeChildren.length;
+  const taskLabel = activeChildCount ? `${activeChildCount} 个${activeChildren.every(c => c.tool === 'codex') ? ' Codex ' : ''}子任务` : '';
 
   const latestError = useMemo(() => {
     for (let i = conv.messages.length - 1; i >= 0; i--) {
@@ -484,7 +486,7 @@ export function ThreadView(p: Props) {
     phase === 'confirm'
       ? { label: '等你确认', cls: 'st-bad' }
       : phase === 'busy' || phase === 'starting'
-        ? { label: (working && workingLabel(workingMode)) || '运行中', cls: 'st-busy', pulse: true }
+        ? { label: (working && workingLabel(workingMode, taskLabel)) || '运行中', cls: 'st-busy', pulse: true }
         : phase === 'failed'
           ? { label: '出错', cls: 'st-bad' }
           : isStale
@@ -858,7 +860,7 @@ export function ThreadView(p: Props) {
             </div>
           )}
           <div class="thread-feedback">
-            <RunStatus key={t.terminal?.id || t.key} phase={phase} since={since} workingMode={workingMode} stale={isStale} />
+            <RunStatus key={t.terminal?.id || t.key} phase={phase} since={since} workingMode={workingMode} taskLabel={taskLabel} stale={isStale} />
             {(pending.length > 0 || queued.length > 0) && (
               <div class="pending-panel" aria-label="待发送消息" aria-live="polite">
                 {waitingPending.length > 0 && (

@@ -123,7 +123,7 @@ public sealed class Peers : IDisposable {
             if (disposed) { DeleteQuietly(configFile); return null; }
             seats[token] = seat;
         }
-        return new Chat.McpServer(ServerName, program, args, configFile, () => Withdraw(token), () => seat.Asked.StopAll("原对话被停止"));
+        return new Chat.McpServer(ServerName, program, args, configFile, () => Withdraw(token), () => seat.Asked.StopAll("原对话被停止")) { CanDelegate = hasTasks };
     }
 
     string WriteClaudeConfig(string token, string cmd, string[] args) {

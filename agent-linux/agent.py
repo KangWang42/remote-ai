@@ -3789,6 +3789,8 @@ class ClaudeChat(Chat):
             argv += ["--effort", self.effort]
         if self.mcp and self.mcp.config_file:
             argv += ["--mcp-config", self.mcp.config_file, "--strict-mcp-config"]
+            if mode != "read" and getattr(self.mcp, "can_delegate", False):
+                argv += ["--append-system-prompt", "在 Remote AI 中，用户要求你指挥 Codex 做事时，优先用 mcp__remote_ai__delegate_task，指定 tool=codex，写明标题、任务范围和验收要求。补充或返工用 mcp__remote_ai__task_send 续派原任务。结果自动送回，无需启动后台脚本轮询或等待。仅当用户明确指定命令行或原生派工不可用时才用 codex exec，不得绕过权限、成员限制或重复派工。"]
         self.run(argv)
         self.requests += 1
         self.send({"type": "control_request", "request_id": "init-%d" % self.requests, "request": {"subtype": "initialize"}})
