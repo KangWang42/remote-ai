@@ -291,6 +291,19 @@ def claude(args):
                     {"value": "claude-haiku-4-5", "resolvedModel": "claude-haiku-4-5", "displayName": "Haiku 4.5", "supportsEffort": False},
                 ]}
             put({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"], "response": resp}})
+            if sub == "initialize" and "--resume" in args and os.getenv("STANDIN_RESUME_GATE"):
+                # Resume can produce multiple stdout frames before Claude reads a large first prompt.
+                gate = Path(os.environ["STANDIN_RESUME_GATE"])
+                gate.with_suffix(".waiting").touch()
+                deadline = time.monotonic() + 40
+                while not gate.exists():
+                    if time.monotonic() > deadline:
+                        return
+                    time.sleep(.03)
+                if gate.read_text(encoding="utf-8") == "exit":
+                    return
+                for _ in range(32):
+                    put({"type": "system", "subtype": "init", "session_id": session, "padding": "x" * 4096})
         elif kind == "control_response":
             response = message["response"]
             if response["request_id"] in answers:

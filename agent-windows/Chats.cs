@@ -39,7 +39,7 @@ public abstract class Chat : IRunning {
     readonly Action<string> emit;
     Process process;
     Stream input;
-    bool disposed;
+    volatile bool disposed;
     int? exit;
     bool closingProcess;
     readonly Timer flusher;
@@ -267,7 +267,14 @@ public abstract class Chat : IRunning {
     /// Hands what was written on the phone to the conversation: at once when it waits, else as soon as the tool takes
     /// it while it works. `id` is the phone's number for it, given back with the message once the tool has it.
     public void Say(string text, string id, IList<Attachment> attachments = null) {
+        Submit(text, id, attachments);
+    }
+    // A driver with a background stdin writer returns its write completion to the relay.
+    // An operation queued behind a stop retains its existing acceptance semantics.
+    protected Task<bool> pendingWrite;
+    internal Task<bool> Submit(string text, string id, IList<Attachment> attachments) {
         lock (gate) {
+            pendingWrite = null;
             SayCore(text, id, attachments);
             IsEmpty = false;
             string files = attachments == null ? "" : String.Join("\n", attachments.Select(a => a.RelativePath));
@@ -277,6 +284,7 @@ public abstract class Chat : IRunning {
             LimitFailure = false;
             if (FirstRequest.Length == 0) FirstRequest = Handovers.StripAsk(request);
             Remember("user", Handovers.StripAsk(request));
+            return pendingWrite;
         }
     }
     protected abstract void SayCore(string text, string id, IList<Attachment> attachments);
@@ -416,7 +424,9 @@ public abstract class Chat : IRunning {
     /// One message of the tool, under the gate.
     protected abstract void Received(Dictionary<string, object> message);
     protected void Send(object message) {
-        byte[] bytes = new UTF8Encoding(false).GetBytes(json.Serialize(message) + "\n");
+        WriteInput(Encoding.UTF8.GetBytes(json.Serialize(message) + "\n"));
+    }
+    protected void WriteInput(byte[] bytes) {
         lock (input) { if (Closed || disposed) throw new IOException("对话已结束"); input.Write(bytes, 0, bytes.Length); input.Flush(); }
     }
     protected virtual void OnEnded() { }
@@ -698,6 +708,60 @@ public sealed class ClaudeChat : Chat {
     readonly Queue<Queued> afterStop = new Queue<Queued>();
     int requests;
 
+    // A resumed Claude may write startup events before it consumes a large image. Never
+    // wait on its pipe with the chat or agent locked: stdout must still be drained.
+    sealed class Packet {
+        public byte[] Bytes;
+        public readonly TaskCompletionSource<bool> Written = new TaskCompletionSource<bool>();
+    }
+    readonly Queue<Packet> writes = new Queue<Packet>();
+    long queuedBytes;
+    bool inputFailed;
+    Task<bool> Enqueue(object message, bool prompt = false) {
+        lock (gate) {
+            if (Closing || inputFailed) throw new IOException("对话已结束");
+            var packet = new Packet { Bytes = Encoding.UTF8.GetBytes(json.Serialize(message) + "\n") };
+            // Leave room for control replies and interrupts even under backpressure.
+            if (prompt && (writes.Count >= 64 || queuedBytes + packet.Bytes.Length > 128L * 1024 * 1024))
+                throw new InvalidOperationException("Claude Code 正在接收之前的消息，请稍后再试");
+            writes.Enqueue(packet);
+            queuedBytes += packet.Bytes.Length;
+            if (writes.Count == 1) Task.Run((Action)DrainInput);
+            return packet.Written.Task;
+        }
+    }
+    void DrainInput() {
+        while (true) {
+            Packet packet;
+            lock (gate) {
+                if (writes.Count == 0) return;
+                packet = writes.Peek();
+            }
+            try { WriteInput(packet.Bytes); }
+            catch (IOException) { InputFailed(); return; }
+            catch (ObjectDisposedException) { InputFailed(); return; }
+            lock (gate) {
+                writes.Dequeue();
+                queuedBytes -= packet.Bytes.Length;
+                packet.Written.TrySetResult(true);
+                if (writes.Count == 0) return;
+            }
+        }
+    }
+    void InputFailed() {
+        lock (gate) {
+            inputFailed = true;
+            while (writes.Count > 0) writes.Dequeue().Written.TrySetResult(false);
+            queuedBytes = 0;
+            if (Closing) return;
+            const string reason = "Claude Code 的输入通道已关闭，请检查对话后再继续";
+            if (Status == "busy" || Status == "confirm") TurnEnded("failed", reason);
+            else Note(reason);
+            State("ended");
+        }
+        Dispose();
+    }
+
     public static string Arguments(string session, bool resume, string mode, string mcpConfig = null, string model = "", string effort = "") {
         return "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio"
             + (resume ? " --resume " : " --session-id ") + session
@@ -713,8 +777,10 @@ public sealed class ClaudeChat : Chat {
         string cfg = mcp != null && !String.IsNullOrEmpty(mcp.ConfigFile) ? mcp.ConfigFile : null;
         var extraEnv = cfg != null ? new Dictionary<string, string> { { "MCP_TOOL_TIMEOUT", "300000" } } : null;
         Run(launcher, Arguments(session, resume, mode, cfg, model, effort), extraEnv);
-        Send(new Dictionary<string, object> { { "type", "control_request" }, { "request_id", "init-" + (++requests) }, { "request", new Dictionary<string, object> { { "subtype", "initialize" } } } });
-        lock (gate) State("idle");
+        lock (gate) {
+            Enqueue(new Dictionary<string, object> { { "type", "control_request" }, { "request_id", "init-" + (++requests) }, { "request", new Dictionary<string, object> { { "subtype", "initialize" } } } });
+            State("idle");
+        }
     }
     protected override void SayCore(string text, string id, IList<Attachment> attachments) {
         string shown = Attachments.WithText(text, attachments);
@@ -725,20 +791,21 @@ public sealed class ClaudeChat : Chat {
                 if (Status != "confirm") State("busy");
                 return;
             }
+            pendingWrite = SendUser(shown, attachments, new[] { id });
             if (Status != "confirm" && WorkingMode != "compacting") State("busy");
-            SendUser(shown, attachments, new[] { id });
         }
     }
-    void SendUser(string shown, IList<Attachment> attachments, string[] ids) {
+    Task<bool> SendUser(string shown, IList<Attachment> attachments, string[] ids) {
         object content = attachments != null && attachments.Count > 0 ? (object)Attachments.ClaudeContent(shown, attachments) : shown;
-        Send(new Dictionary<string, object> { { "type", "user" }, { "message", new Dictionary<string, object> { { "role", "user" }, { "content", content } } } });
+        var written = Enqueue(new Dictionary<string, object> { { "type", "user" }, { "message", new Dictionary<string, object> { { "role", "user" }, { "content", content } } } }, true);
         said.Add(new KeyValuePair<string, string[]>(shown.Trim(), ids));
+        return written;
     }
     public override void Stop() {
         lock (gate) {
             if (stopping) return;
             if (Status != "busy" && Status != "confirm") throw new InvalidOperationException("它现在没有在执行");
-            Send(new Dictionary<string, object> { { "type", "control_request" }, { "request_id", "stop-" + (++requests) }, { "request", new Dictionary<string, object> { { "subtype", "interrupt" } } } });
+            Enqueue(new Dictionary<string, object> { { "type", "control_request" }, { "request_id", "stop-" + (++requests) }, { "request", new Dictionary<string, object> { { "subtype", "interrupt" } } } });
             stopping = true;
         }
         CancelConfirmations();
@@ -968,7 +1035,7 @@ public sealed class ClaudeChat : Chat {
         var response = new Dictionary<string, object> { { "request_id", request } };
         if (error == null) { response["subtype"] = "success"; response["response"] = answer; }
         else { response["subtype"] = "error"; response["error"] = error; }
-        Send(new Dictionary<string, object> { { "type", "control_response" }, { "response", response } });
+        Enqueue(new Dictionary<string, object> { { "type", "control_response" }, { "response", response } });
     }
 }
 

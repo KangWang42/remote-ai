@@ -85,7 +85,7 @@
       if (payload.replace_empty && (result.state === 'queued' || result.result?.unconfirmed))
         throw Object.assign(new Error(result.error || '切换结果尚未确认，请刷新查看'), { terminal: result.terminal });
       if (result.error) throw new Error(result.error);
-      if (result.state === 'queued') throw new Error('电脑没有响应，请确认电脑端程序在运行');
+      if (result.state === 'queued') throw Object.assign(new Error('电脑没有响应，请确认电脑端程序在运行'), { queued: true });
       return result;
     }
     // The conversations to choose from: each with what runs it and where, whether it is open (a program on the

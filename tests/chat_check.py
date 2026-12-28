@@ -47,6 +47,10 @@ def main():
     homes.claude_saved(shop, SAVED, "修复结算页的金额显示", 1, said=("结算页的金额有时多出一位小数", "问题在 formatPrice，已经改好。"))
     claude_log = Path(temp.name) / "claude.jsonl"
     environment = homes.environment(RCLI_PASSWORD=password, STANDIN_CLAUDE_LOG=str(claude_log))
+    resume_gate = data / "resume"
+    if "resume-image" in sys.argv[2:]:
+        environment["STANDIN_RESUME_GATE"] = str(resume_gate)
+        (shop / image).write_bytes((shop / image).read_bytes().ljust(670650, b"\0"))
     if "limit" in sys.argv[2:]:
         environment["LIMIT_CASE"] = "hard"
         environment["STANDIN_PROMPT_LOG"] = str(data / "turns.log")
@@ -129,6 +133,57 @@ def main():
                 break
             time.sleep(0.25)
         assert "chat" in device["features"], device
+
+        if "resume-image" in sys.argv[2:]:
+            compact_gate.touch()
+            other = op(action="start", tool="codex", dir="web-shop", form="chat")["terminal"]
+            Read(other).until(lambda e: e.get("state") == "idle", "second conversation")
+            for _ in range(80):
+                if any(s["id"] == SAVED and not s["live"] for s in call("/api/terminal")["sessions"]):
+                    break
+                time.sleep(.25)
+            tid = op(action="start", tool="claude", dir="web-shop", form="chat", session=SAVED)["terminal"]
+            read = Read(tid)
+            read.until(lambda e: e["t"] == "history", "saved conversation")
+            deadline = time.monotonic() + 5
+            while not resume_gate.with_suffix(".waiting").exists() and time.monotonic() < deadline:
+                time.sleep(.03)
+            assert resume_gate.with_suffix(".waiting").exists()
+            send = dict(id=secrets.token_hex(16), action="say", terminal=tid, text="核对截图", attachments=[image])
+            call("/api/terminal", send)
+            time.sleep(.5)
+            assert call("/api/terminal", send)["state"] == "queued", "ack before stdin write"
+            read.more()
+            assert not any(e.get("kind") == "user" for e in read.events)
+            if "close" in sys.argv[2:]:
+                op(action="close", terminal=tid)
+                op(expect="结束", **send)
+            elif "exit" in sys.argv[2:]:
+                resume_gate.write_text("exit", encoding="utf-8")
+                op(expect="结束", **send)
+            else:
+                follow = dict(id=secrets.token_hex(16), action="say", terminal=tid, text="补充说明")
+                assert call("/api/terminal", follow)["state"] == "queued"
+                then = time.monotonic()
+                op(action="say", terminal=other, text="检查折扣")
+                elapsed = time.monotonic() - then
+                print("other conversation acknowledged in %.3fs during blocked image write" % elapsed)
+                assert elapsed < 3 and call("/api/terminal")["device"]["online"]
+                read.until(lambda e: e.get("state") == "busy", "live status during blocked send", 3)
+                assert call("/api/terminal", follow)["state"] == "queued"
+                resume_gate.touch()
+                op(**send)
+                op(**follow)
+                ask = read.until(lambda e: e["t"] == "ask", "first turn")
+                op(action="answer", terminal=tid, ask=ask["id"], decision="allow")
+                read.until(lambda e: e.get("op") == follow["id"], "follow-up echo")
+                assert [e.get("op") for e in read.events if e.get("kind") == "user"] == [send["id"], follow["id"]]
+                packets = [json.loads(line) for line in claude_log.read_text(encoding="utf-8").splitlines()]
+                assert [base64.b64decode(p["image_data"]) for p in packets if "image_data" in p] == [(shop / image).read_bytes()]
+                op(action="close", terminal=tid)
+            op(action="close", terminal=other)
+            print("resumed Claude image delivery:", sys.argv[2:], "passed")
+            return
 
         if "limit" in sys.argv[2:]:
             assert 'limit-handover' in device['features']
@@ -299,6 +354,7 @@ def main():
         op(action="close", terminal=terminal)
         print("a saved conversation gone on with, what was said before first")
     finally:
+        resume_gate.touch()
         agent.kill()
         relay.kill()
         homes.close()

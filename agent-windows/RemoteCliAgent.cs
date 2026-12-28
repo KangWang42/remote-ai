@@ -636,6 +636,7 @@ public sealed partial class TerminalAgent {
     static readonly int WakeSeconds = WakeTime();
     static int WakeTime() { int given; return Int32.TryParse(Environment.GetEnvironmentVariable("REMOTECLI_WAKE"), out given) && given >= 1 && given <= 120 ? given : 40; }
     readonly HashSet<string> relaying = new HashSet<string>();       // messages on their way into an idle conversation (ClaudeRelay)
+    readonly HashSet<string> writingChat = new HashSet<string>();    // stdin writes do not consume the file/relay operation budget
     readonly object gate = new object();
     public sealed class LiveTerminal {
         public string Replaces = "", ReplacementOp = "", LimitFrom = "";
@@ -2773,7 +2774,8 @@ public sealed partial class TerminalAgent {
             foreach (var link in ActiveLinks()) link.ClearReported(id);
             return;
         }
-        if (relaying.Contains(id)) return;       // being handed over: answered when that is done
+        if (relaying.Contains(id) || writingChat.Contains(id)) return;
+        Task<bool> written = null;
         string error = ""; Dictionary<string, object> result = null;
         try {
             bool project = action == "project_add" || action == "project_remove" || action == "project_rename", file = action == "file_list" || action == "file_read" || action == "file_find" || FileTransfers.Handles(action) || FileOperations.Handles(action), update = action == "update";
@@ -3280,7 +3282,7 @@ public sealed partial class TerminalAgent {
                             { "at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
                         }) + "\n");
                     }
-                    if (first.Length > 0) live.Chat.Say(first, id);
+                    if (first.Length > 0) written = live.Chat.Submit(first, id, null);
                     // a team's member gone on with here is that member again (Teams.Rejoin)
                     if (resume && handed == null) { string chatSession = session; bool told = first.Length > 0; Task.Run(() => Teams.Rejoin(terminal, tool, chatSession, told)); }
                 } else {
@@ -3325,7 +3327,7 @@ public sealed partial class TerminalAgent {
                         }
                         if ((text.Length == 0 && (attachments == null || attachments.Count == 0)) || text.Length > 8000)
                             throw new ArgumentException("请输入文字或添加图片，文字最多 8000 字");
-                        live.Chat.Say(text, id, attachments);
+                        written = live.Chat.Submit(text, id, attachments);
                         live.AutomaticHop = false;
                         LimitRecovery.Clear(live.Id);
                         Teams.OwnerSpoke(live.Id);
@@ -3348,6 +3350,21 @@ public sealed partial class TerminalAgent {
                 else throw new ArgumentException("操作无效");
             }
         } catch (Exception ex) { error = ex is ArgumentException || ex is InvalidOperationException || ex is IOException ? ex.Message : "终端操作失败：" + ex.GetType().Name; }
+        if (written == null || error.Length > 0) {
+            CompleteOperation(id, action, error, result);
+            return;
+        }
+        // Reserve the ID across retries while allowing reports and other conversations to proceed.
+        writingChat.Add(id);
+        written.ContinueWith(done => {
+            lock (work) {
+                writingChat.Remove(id);
+                CompleteOperation(id, action, done.Result ? "" : "对话已结束，消息写入失败", result);
+            }
+            Wake();
+        }, TaskScheduler.Default);
+    }
+    void CompleteOperation(string id, string action, string error, Dictionary<string, object> result) {
         completed[id] = new Dictionary<string, object> { { "id", id }, { "error", error } };
         if (result != null && error.Length == 0) completed[id]["result"] = result;
         reported.Remove(id);        // (answered anew, where it was asked again under its number: the answer is to go out again)

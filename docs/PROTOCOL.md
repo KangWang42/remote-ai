@@ -1046,6 +1046,15 @@ unqualified new send. Page recreation retains that uncertainty and never automat
 operations. Acknowledgments clear only the matching draft, preserving edits made while delivery was pending.
 These presentation rules do not change the wire format or the existing operation deduplication contract.
 
+On Windows each Claude Code chat writes its `stream-json` frames in order on a separate worker.
+While Claude is reading a large attachment, the agent continues consuming stdout and reporting
+heartbeats. For a prompt sent directly by `start` or `say`, the agent reserves the operation ID
+until the write finishes. A broken pipe fails outstanding writes. Only Claude's echoed `user`
+item confirms receipt. Prompts held for a turn after an interrupt retain the batching rules below.
+If a resumed chat's initial attachment is still queued when polling times out, the embedded chat
+page carries the original operation ID, text and attachment names into the running terminal.
+It shows an unknown outcome until the corresponding echo arrives and never resends on reload.
+
 The console sends `say` immediately for running Codex, Claude Code and Pi chats. Explicit next-turn
 drafts and prompts for sequential ACP drivers wait locally. Only never-submitted `waiting` drafts can
 auto-flush on idle. The live stream and overview share a single dispatcher keyed by terminal and ordered

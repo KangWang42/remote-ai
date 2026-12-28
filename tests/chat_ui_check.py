@@ -45,6 +45,7 @@ class Computer:
         self.lock = threading.Lock()
         self.terminals, self.output, self.acks, self.seen = {}, [], [], []
         self.answer = threading.Event()
+        self.defer_say = False
         self.stopped = threading.Event()
         self.alive = True
         self.features = ["chat", "files", "peek", "claude-desktop-open", "codex-desktop-open"]
@@ -145,6 +146,8 @@ class Computer:
 
     def carry(self, op):
         action, terminal = op["action"], op.get("terminal")
+        if action == "say" and self.defer_say:
+            return
         if action.startswith("file_"):
             try:
                 self.ack(op, result=self.file(op))
@@ -779,10 +782,35 @@ def main():
             assert value("!document.getElementById('write').hidden && document.getElementById('again').hidden") is True
             assert any(op["action"] == "session_read" and op.get("session") == SESSION for op in computer.seen[before:])
             assert not [op for op in computer.seen[before:] if op["action"] == "start"], "opening saved chat in standby mode must not start a process"
+            standby_url = value("location.href")
             value("document.getElementById('box').value = '再帮我核对一下折扣逻辑'; document.getElementById('write').requestSubmit()")
             until("location.pathname.endsWith('/chat/') && !!new URLSearchParams(location.search).get('id') && document.getElementById('title').textContent === '结算页的金额'", "the saved conversation launched on first question", 20)
             resumed = [op for op in computer.seen[before:] if op["action"] == "start"]
             assert len(resumed) == 1 and resumed[0]["form"] == "chat" and resumed[0]["session"] == SESSION and resumed[0]["text"] == "再帮我核对一下折扣逻辑", resumed
+
+            # The first attachment can outlast the polling window on a slow resume.
+            phone.call("/api/terminal", {"id": secrets.token_hex(16), "action": "close", "terminal": resumed[0]["terminal"]})
+            until("document.getElementById('standing').textContent.includes('对话已结束')", "ready to resume again")
+            ask("Page.navigate", url=standby_url)
+            until("document.getElementById('standing')?.textContent.includes('未启动') && !document.querySelector('#write .attach-pick')?.hidden", "standby with attachments")
+            before = len(computer.seen)
+            computer.defer_say = True
+            assert value(pick % json.dumps(["#26705a"])) == 1
+            value("document.getElementById('box').value = '核对截图'; document.getElementById('write').requestSubmit()")
+            until("location.search.includes('id=') && document.querySelector('.user.going.failed')?.innerText.includes('送达结果未知')", "delayed receipt after resume", 45)
+            pending = [op for op in computer.seen[before:] if op["action"] == "say"]
+            assert len({op["id"] for op in pending}) == 1 and len(pending[0]["attachments"]) == 1
+            assert value("document.querySelectorAll('.user.going .attach-shot').length") == 1
+            assert value("[innerWidth,document.documentElement.clientWidth,document.documentElement.scrollWidth,document.body.scrollWidth]") == [390] * 4
+            picture("chat-resume-image-pending.png")
+            ask("Page.reload")
+            until("document.querySelector('.user.going.failed')?.innerText.includes('核对截图')", "pending message retained")
+            computer.ack(pending[0])
+            computer.emit(pending[0]["terminal"], t="item", id="late", kind="user", op=pending[0]["id"], text="核对截图")
+            until("!document.querySelector('.user.going') && document.querySelector('.user')?.innerText.includes('核对截图')", "late user echo")
+            assert value("document.querySelectorAll('.user').length") == 1
+            assert len({op["id"] for op in computer.seen[before:] if op["action"] == "say"}) == 1
+            computer.defer_say = False
 
             # Codex can start compacting before it echoes the user's message.
             compact_id = phone.call("/api/terminal", {"id": secrets.token_hex(16), "action": "start", "tool": "codex", "dir": "web-shop", "form": "chat"})["terminal"]

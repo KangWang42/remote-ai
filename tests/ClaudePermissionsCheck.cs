@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 using RemoteCli;
 
@@ -47,6 +48,7 @@ class ClaudePermissionsCheck {
                     Require(refused && sent.Length == 0, name + ": forged always refused without replying");
                     chat.Answer((string)ask["id"], "allow");
                 }
+                Require(SpinWait.SpinUntil(() => { lock (sent) return sent.Length > 0; }, 3000), name + ": permission reply written");
                 var answer = Map(Map(Map(Json.DeserializeObject(Encoding.UTF8.GetString(sent.ToArray())))["response"])["response"]);
                 Require((string)answer["behavior"] == "allow", name + ": single action remains available");
                 if (valid) Require(Json.Serialize(answer["updatedPermissions"]) == Json.Serialize(new[] { suggestion }), name + ": only displayed suggestion returned intact");

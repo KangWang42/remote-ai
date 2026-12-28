@@ -178,7 +178,8 @@
   const reader = new RemoteConversation.Reader(said);
   const draftScope = standbyMode ? 's:' + standbyToolParam + ':' + standbySessionParam : idParam;
   const draft = new RemoteConversation.Draft(location.pathname + ':' + draftScope);
-  const pendingStore = new RemoteConversation.Draft(draft.key + ':delivery');
+  const deliveryStore = scope => new RemoteConversation.Draft(scope.key + ':delivery');
+  const pendingStore = deliveryStore(draft);
   let terminal = null, device = { online: true }, rest = '', items = new Map(), asks = new Map();
   let state = 'starting', workingMode = '', since = 0, compactSince = 0, lastEnd = '', writing = '', lastError = '', drawn = false;
   const mine = new Map();        // what was written here and not given back yet, by the number it was sent under
@@ -1048,7 +1049,19 @@
         if (terminal.mode && terminal.tool !== 'agy') payload.mode = terminal.mode;
         if (attachments.length) {
           started = await work.terminal(payload);
-          await work.terminal({ action: 'say', terminal: started.terminal, text: words, attachments });
+          const id = newId(), sentAt = Date.now();
+          try {
+            await work.terminal({ id, action: 'say', terminal: started.terminal, text: words, attachments });
+          } catch (error) {
+            if (!error.queued) throw error;
+            // The chat is already running. Carry this attempt to its page so a late
+            // user echo can reconcile it without starting the conversation again.
+            const next = new RemoteConversation.Draft(location.pathname + ':' + started.terminal);
+            const store = deliveryStore(next);
+            const receipt = JSON.stringify([{ id, text: words, draft: rawText, pictures, sentAt, state: 'unknown' }]);
+            try { sessionStorage.setItem(store.key, receipt); }
+            catch { throw new Error('送达结果未知，请先检查对话'); }
+          }
         } else {
           payload.text = words;
           started = await work.terminal(payload);

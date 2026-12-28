@@ -148,6 +148,9 @@ python tests\session_copies_check.py                      # 同一段对话只�
 python tests\said_check.py                                # 手机上看到的对话内容：问了什么、答了什么、做了什么，用虚构的对话文件
 python tests\empty_switch_check.py                         # 假工具验证未编号、启动失败重试、思考深度、扫描前交接权限、并发替换、重启与回执重投
 python tests\chat_check.py <电脑端程序所在文件夹> slow       # 新工具握手延迟 10 秒，检查另一终端的消息与停止回执，以及原对话收到消息后拒绝替换
+python tests\chat_check.py <电脑端程序所在文件夹> resume-image  # Claude 恢复历史时暂缓读取首张图片，检查并行对话、写入确认、消息顺序和重复投递
+python tests\chat_check.py <电脑端程序所在文件夹> resume-image close  # 图片写入期间关闭对话
+python tests\chat_check.py <电脑端程序所在文件夹> resume-image exit   # 图片写入期间 Claude 退出
 node --test tests\chat_switch_check.js                     # 旧中转握手、确认面板、超时恢复、截断事件、手机附件去重和发送互斥
 python tests\console_ui_check.py <chrome.exe> <输出目录> <电脑端程序所在文件夹> restore   # 过滤非法或重复附件路径，最多恢复四项
 python tests\console_ui_check.py <chrome.exe> <输出目录> <电脑端程序所在文件夹> phone     # 手机上从 Agy 切换到 Codex Astra，再调整思考深度并发送带附件的草稿
