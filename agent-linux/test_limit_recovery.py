@@ -1,7 +1,9 @@
 """Real Linux chat drivers with two local JSON-lines stand-ins and no PTY."""
+import errno
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,19 @@ import uuid
 import agent
 
 
+def clean_folder(path):
+    """A stand-in's last write can land while the temp folder is being removed."""
+    attempts = 25
+    for attempt in range(1, attempts + 1):
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY or attempt == attempts:
+                raise
+            time.sleep(.02)
+
+
 class LimitChecks(unittest.TestCase):
     def start_patch(self, patcher):
         value = patcher.start()
@@ -20,9 +35,9 @@ class LimitChecks(unittest.TestCase):
         return value
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = folder.name
+        # Python 3.9 detaches TemporaryDirectory's finalizer before the first deletion.
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(clean_folder, self.root)
         self.tid = uuid.uuid4().hex
         self.project = os.path.join(self.root, "project")
         os.mkdir(self.project)
@@ -365,3 +380,36 @@ class CheckpointTests(unittest.TestCase):
             self.assertEqual(set(git("for-each-ref", "--format=%(refname)", root).splitlines()),
                              set(refs[2:] + other + [newest]))
             self.assertFalse(git("diff", "--cached", "--name-only"))
+
+
+class FolderCleanupChecks(unittest.TestCase):
+    def test_a_transient_writer_does_not_fail_teardown(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(tempfile.mkdtemp(dir=parent))
+            rmdir = os.rmdir
+
+            def late_write(path, **kwargs):
+                if remove.call_count == 1:
+                    (root / "late").touch()
+                return rmdir(path, **kwargs)
+
+            with patch("os.rmdir", side_effect=late_write) as remove:
+                clean_folder(root)
+            self.assertEqual(remove.call_count, 2)
+            self.assertFalse(root.exists())
+
+    def test_a_persistent_error_is_not_swallowed(self):
+        error = OSError(errno.ENOTEMPTY, "Directory not empty")
+        with patch("shutil.rmtree", side_effect=error) as remove, patch("time.sleep") as sleep:
+            with self.assertRaises(OSError) as caught:
+                clean_folder("busy")
+        self.assertIs(caught.exception, error)
+        self.assertEqual(remove.call_count, 25)
+        self.assertEqual(sleep.call_count, 24)
+
+    def test_other_errors_fail_immediately(self):
+        with patch("shutil.rmtree", side_effect=PermissionError) as remove, patch("time.sleep") as sleep:
+            with self.assertRaises(PermissionError):
+                clean_folder("denied")
+        remove.assert_called_once_with("denied")
+        sleep.assert_not_called()

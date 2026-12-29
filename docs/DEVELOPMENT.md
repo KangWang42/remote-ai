@@ -8,6 +8,8 @@
 
 Windows 运行 `python tests/limit_check.py`，另跑 `python tests/limit_check.py git`。Linux 在 `agent-linux` 下运行 `python -m unittest test_limit_recovery`。从无 `.git` 的快照测试时，用 `LIMIT_TEST_REPO` 指定可在本地克隆的 Git 样本。中转检查见 `relay/test_relay.py`。构建总控台后运行 `python tests/limit_ui_check.py <Chrome路径> <截图目录>`，检查 390 和 1280 像素下的状态、操作与旧端兼容。
 
+`test_limit_recovery.FolderCleanupChecks` 覆盖替身进程在清理期间写入临时目录的情况。测试按路径删除目录，避免 Python 3.9 的 `TemporaryDirectory.cleanup()` 首次失败后跳过实际删除。仅当目录非空时每隔 20 毫秒重试，最多尝试 25 次，持续失败或遇到其他错误时直接报错。
+
 ## 总控台与长对话
 
 总控台的 `runtime/threads.ts` 按快照整理会话，首次搜索时建立索引。`SearchResults.tsx` 只渲染可见结果和相邻行，`PagedGrid.tsx` 负责卡片分页。`useModal.ts` 管理对话框焦点，`useAutomations.ts` 分别处理任务列表的加载、重试和断线恢复。
