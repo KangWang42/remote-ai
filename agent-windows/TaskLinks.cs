@@ -32,7 +32,7 @@ internal sealed partial class TaskLinks {
         [ScriptIgnore] public DateTime Checked;
     }
     sealed class Source {
-        public string Key, Path, Stamp;
+        public string Key, Path, Stamp, Workspace;
     }
     readonly object gate = new object();
     readonly string file;
@@ -133,7 +133,7 @@ internal sealed partial class TaskLinks {
             if (entries.TryGetValue(Key(tool, session), out e)) link = e.Child;
             if (link == null) foreach (var t in turns)
                 if (entries.TryGetValue(Key(t.Tool, t.Session), out e) && (link = e.Child) != null) break;
-            if (link == null && tool == "codex") link = Execution(Key(tool, session), live);
+            if (link == null && (tool == "codex" || tool == "agy")) link = Execution(Key(tool, session), live);
         }
         if (link == null || String.IsNullOrEmpty(link.parent_session)) return link;
         var last = chains.TurnsOf(link.parent_tool, link.parent_session).LastOrDefault();
@@ -152,16 +152,16 @@ internal sealed partial class TaskLinks {
         return Regex.Split(first.Substring(at + 3).Trim(), @"\r?\n\r?\n(?=## 前置工作的结果|你负责的文件：|## 同一文件夹|只做检查和建议|你在这个项目的独立|请自己完成，不要再派出)")[0].Trim();
     }
     /// Only the bounded opening is needed to keep workers out of the main list.
-    internal string Inspect(string tool, string id, string path, string fallback = "", bool exec = true) {
+    internal string Inspect(string tool, string id, string path, string fallback = "", bool exec = true, string workspace = "") {
         string key = Key(tool, id);
         var f = String.IsNullOrEmpty(path) ? null : new FileInfo(path);
         bool exists = f != null && f.Exists;
-        string stamp = exists ? (tool == "claude" || tool == "codex" && exec ? "exec2:" : "") + f.LastWriteTimeUtc.Ticks + ":" + f.Length : "";
+        string stamp = exists ? TraceVersion(tool, exec, workspace) + f.LastWriteTimeUtc.Ticks + ":" + f.Length : "";
         Entry e;
         lock (gate) {
             if (!entries.TryGetValue(key, out e)) entries[key] = e = new Entry();
             if (exists && e.Stamp != stamp && (DateTime.UtcNow - e.Checked).TotalSeconds >= 10)
-                pending[key] = new Source { Key = key, Path = path, Stamp = stamp };
+                pending[key] = new Source { Key = key, Path = path, Stamp = stamp, Workspace = workspace };
             if (e.First.Length > 0 || e.Consultation) return e.Consultation ? null : e.First;
             if (e.Child != null) return e.Child.title;
         }
@@ -240,7 +240,9 @@ internal sealed partial class TaskLinks {
         var hashes = new HashSet<string>();
         var ids = cursor.Waiting;
         var receipts = cursor.Receipts;
-        bool resumed = false, traceExec = source.Stamp.StartsWith("exec2:", StringComparison.Ordinal);
+        string tool = source.Key.Split(':')[0];
+        bool resumed = false, traceExec = source.Stamp.StartsWith("exec3:", StringComparison.Ordinal);
+        string version = TraceVersion(tool, traceExec, source.Workspace);
         using (var stream = new FileStream(source.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
             cursor.Size = stream.Length;
             var head = new byte[Math.Min(512, cursor.Size)];
@@ -248,7 +250,7 @@ internal sealed partial class TaskLinks {
             ReadBytes += cursor.HeadSize;
             using (var hash = SHA256.Create()) {
                 cursor.Head = Convert.ToBase64String(hash.ComputeHash(head, 0, cursor.HeadSize));
-                if (traceExec == e.Stamp.StartsWith("exec2:", StringComparison.Ordinal) &&
+                if (e.Stamp.StartsWith(version, StringComparison.Ordinal) &&
                         cursor.Size >= e.Size && e.Offset <= cursor.Size && cursor.HeadSize >= e.HeadSize
                         && e.Head == Convert.ToBase64String(hash.ComputeHash(head, 0, e.HeadSize))) {
                     resumed = true;
@@ -260,6 +262,8 @@ internal sealed partial class TaskLinks {
                 }
             }
             foreach (string line in Lines(stream, cursor, cursor.Size)) {
+                if (tool == "agy") TraceAgy(source.Workspace, line, reader, cursor);
+                if (tool == "codex") TraceCodexShell(line, reader, cursor);
                 if (traceExec) TraceExecution(source.Key, line, reader, cursor);
                 if (line.Contains("已派出子任务 ") || line.Contains("子任务已排队 ")) {
                     var match = Regex.Match(line, @"(?:已派出子任务|子任务已排队) ([0-9a-f]{8})（");
@@ -278,7 +282,7 @@ internal sealed partial class TaskLinks {
                 if (!e.Recorded) { e.Child = null; e.Request = ""; }
             }
             var parts = source.Key.Split(new[] { ':' }, 2);
-            Inspect(parts[0], parts[1], source.Path, exec: traceExec);
+            Inspect(parts[0], parts[1], source.Path, exec: traceExec, workspace: source.Workspace);
         }
         bool worker;
         lock (gate) worker = e.Child != null && !e.Recorded;

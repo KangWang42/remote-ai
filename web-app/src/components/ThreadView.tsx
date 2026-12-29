@@ -282,9 +282,11 @@ export function ThreadView(p: Props) {
 
   const childTasks = p.childTasks || [];
   const waitingChildConfirm = childTasks.find((c) => c.needs === 'confirm') || null;
-  const activeChildren = childTasks.filter((c) => c.busy || c.needs === 'confirm');
+  const activeChildren = childTasks.filter((c) => c.busy || c.needs === 'confirm' || ['queued', 'running', 'waiting'].includes(c.child?.state || ''));
   const activeChildCount = activeChildren.length;
-  const taskLabel = activeChildCount ? `${activeChildCount} 个${activeChildren.every(c => c.tool === 'codex') ? ' Codex ' : ''}子任务` : '';
+  const oneTool = activeChildCount && activeChildren.every(c => c.tool === activeChildren[0].tool) ? activeChildren[0].tool : '';
+  const member = oneTool === 'agy' ? 'AGY' : oneTool ? toolMeta(oneTool).short : '';
+  const taskLabel = activeChildCount ? `${activeChildCount} 个${member ? ` ${member} ` : ''}子任务` : '';
 
   const latestError = useMemo(() => {
     for (let i = conv.messages.length - 1; i >= 0; i--) {

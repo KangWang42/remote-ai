@@ -244,6 +244,10 @@ class TaskToolsTest(unittest.TestCase):
         child = self.peers.offer("codex", self.folder.name, "b" * 32, child=True)
         self.assertTrue(giver.can_delegate)
         self.assertFalse(child.can_delegate)
+        for seat in (giver, child):
+            hints = self.peers.handle_request({"op": "instructions", "token": self.seat_token(seat)})["instructions"]
+            self.assertEqual("delegate_task" in hints, seat == giver)
+            self.assertEqual("task_send" in hints, seat == giver)
         names = [t["name"] for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"]]
         self.assertEqual(set(names), {"ask_ai", "ask_result", "delegate_task", "task_send", "task_status", "task_cancel", "task_answer"})
         about = next(t for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"] if t["name"] == "delegate_task")["description"]

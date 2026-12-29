@@ -298,6 +298,11 @@ public static class PeersCheck {
             using (var b1 = bridgeOf(giver))
             using (var b2 = bridgeOf(child)) {
                 try {
+                    Func<Process, string> instructions = b => Text(At(Rpc(b, new { jsonrpc = "2.0", id = 60, method = "initialize" }), "result"), "instructions");
+                    string guidance = instructions(b1), childGuidance = instructions(b2);
+                    Require(new[] {"delegate_task", "claude", "codex", "agy", "task_send", "after", "ask_ai"}.All(guidance.Contains)
+                        && !guidance.Contains("start_collaboration"), "parent receives only available ways to collaborate");
+                    Require(childGuidance.Contains("ask_ai") && !childGuidance.Contains("delegate_task"), "child cannot recursively delegate");
                     Func<Process, List<string>> names = b => (At(At(Rpc(b, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 1 }, { "method", "tools/list" } }), "result"), "tools") as IEnumerable)
                         .Cast<object>().Select(t => Text(t, "name")).ToList();
                     var given = names(b1);

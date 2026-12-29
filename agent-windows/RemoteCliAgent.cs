@@ -1997,15 +1997,16 @@ public sealed partial class TerminalAgent {
             agySessions.Refresh();
             var agyCounts = new Dictionary<string, int>();
             foreach (var item in Antigravity.Summaries(agySummaries, null, agySessions.LiveIds())) {
-                string first = taskLinks.Inspect("agy", item.Id, Antigravity.TranscriptPath(item.Id), item.Title);
+                string first = taskLinks.Inspect("agy", item.Id, Antigravity.TranscriptPath(item.Id), item.Title, workspace: item.Folder);
                 if (first == null) continue;
                 var child = taskLinks.Of("agy", item.Id);
+                bool linked = child != null && child.task_id == item.Id && child.parent_session.Length > 0;
                 if (Transcripts.InternalMessage(item.Title)) { item.Named = false; item.Title = "Agy 对话"; }
-                if (!item.Named && first.Length > 0) item.Title = child != null ? child.title : first;
+                if (!item.Named && first.Length > 0) item.Title = child != null && !linked ? child.title : first;
                 var owner = agySessions.Get(item.Id);
                 bool live = owner.Live;
                 LiveTerminal phoneOwner = live && owner.Pid > 0
-                    ? running.FirstOrDefault(t => !t.Pty.Closed && SessionOrigin.Descends(owner.Pid, new[] { t.Pty.Id }, parents))
+                    ? running.FirstOrDefault(t => t.Tool == "agy" && !t.Pty.Closed && SessionOrigin.Descends(owner.Pid, new[] { t.Pty.Id }, parents))
                     : null;
                 if (phoneOwner != null) {
                     phoneOwner.Session = item.Id;
@@ -2018,7 +2019,7 @@ public sealed partial class TerminalAgent {
                 if (item.Folder.Length > 0) note(item.Folder, "agy", item.Created, external, agyKind);
                 if (dir == null) {
                     bool taken = running.Any(t => t.Tool == "agy" && t.Session == item.Id && t.Folder.Length > 0 && !t.Pty.Closed);
-                    if ((external || taken) && Elsewhere(item.Folder))
+                    if ((external || taken || linked) && Elsewhere(item.Folder))
                         found.Add(new SessionInfo { Id = item.Id, Tool = "agy", Dir = "", Folder = item.Folder, Kind = agyKind, Title = item.Title, Named = item.Named, Updated = item.Updated, Created = item.Created, Live = external, Host = external ? owner.Host : "", Origin = origin, Status = external ? item.Status : "", OwnershipKnown = owner.Known, CanTakeover = external && owner.CanTakeover, TakeoverReason = external ? owner.Reason : "", Same = "" });
                     continue;
                 }

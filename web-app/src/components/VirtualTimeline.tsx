@@ -333,7 +333,7 @@ const TimelineRow = memo(function TimelineRow({
         </span>
         <span class="task-card-body">
           <b>
-            {m.label} · {c.title || '子任务'}
+            {c.tool === 'agy' ? 'AGY' : m.label} · {c.title || '子任务'}
           </b>
           <span class="task-card-line">{line}</span>
           {consult && expanded && <span class="consult-detail">{c.question}{'\n\n'}{line}</span>}

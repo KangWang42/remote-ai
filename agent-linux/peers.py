@@ -30,6 +30,11 @@ import tool_policy
 import delegations as delegations_mod
 
 SERVER_NAME = "remote_ai"
+DISPATCH = ("用户要求指挥、分工或让其他 AI 独立执行任务时，优先用 Remote AI 的 delegate_task。"
+            "工具若延迟加载，先搜索 remote_ai 的工具。用户点名时按可用名单指定 tool（CC 对应 claude，Codex 对应 codex），未点名可按 kind 选人。"
+            "写明标题、范围和验收要求。独立任务可并行，用 files 标明分工，依赖用 after。补充和返工用 task_send 续派原任务。结果自动送回，不轮询或启动后台等待脚本。"
+            "仅在用户明确要求命令行或原生派工确实不可用时才考虑直接启动其他 AI。不得绕过权限、成员限制、拒绝或重复派工。")
+CONSULT = "只需另一位 AI 提供意见或只读复核时用 ask_ai，按返回提示用 ask_result 取回。"
 TOOL_NAME = "ask_ai"
 RESULT_NAME = "ask_result"
 TASK_TOOLS = (delegations_mod.DELEGATE, delegations_mod.SEND, delegations_mod.STATUS, delegations_mod.CANCEL, delegations_mod.ANSWER)
@@ -381,7 +386,7 @@ class Peers:
                                                        "idempotentHint": read_only, "openWorldHint": False}
         task_id = text("delegate_task 返回的 task_id")
         many = lambda about: {"type": "array", "items": {"type": "string"}, "description": about}
-        about = ("派一位 AI 在这台电脑上独立完成一项子任务。它是一段新的对话，看不到你的对话历史，task 里要写清背景、范围和要交回的验收证据。"
+        about = ("用户让另一位 AI 执行工作时优先使用此工具，避免在终端另开 AI 命令行。派一位 AI 在这台电脑上独立完成一项子任务。它是一段新的对话，看不到你的对话历史，task 里要写清背景、范围和要交回的验收证据。"
                  "调用会立即返回 task_id，子任务在后台进行，完成后结果会作为一条消息自动送回这段对话：不要查询或等待，继续做其它事，没有其它事就结束本轮回答。\n"
                  "选人：写 kind，由电脑端按专长和剩余额度选 AI，额度用尽时自动换人；用户点名或你确有理由时才写 tool。\n"
                  "并行：互不依赖的工作同时派出，用 files 写明各自要改的文件，写了同样文件的会自动排队；要用到别的子任务结果的用 after 写它的 task_id，前者完成后自动开始并带上结果，不必等结果回来再派。\n"
@@ -603,6 +608,11 @@ class Peers:
             return {"ok": True, "tools": []} if op == "list" else self._fail("当前对话已结束，无法请教其他 AI")
         if op == "list":
             return {"ok": True, "tools": self.tool_definitions(seat)}
+        if op == "instructions":
+            parts = [DISPATCH] if self.can_delegate(seat) else []
+            if self.available_peers(seat["caller_tool"]):
+                parts.append(CONSULT)
+            return {"instructions": "\n".join(parts)}
         if op == "call":
             return self.ask(seat, _text(req, "tool"), _text(req, "question"), _at(req, "fresh") is True)
         if op == "result":
@@ -696,7 +706,9 @@ def bridge(sock_path, token, input=None, output=None, call_handler=None):
         params = _at(msg, "params") or {}
         if method == "initialize":
             version = _text(params, "protocolVersion") or "2025-03-26"
+            hints = pipe_call({"op": "instructions", "token": token}, 1500)
             reply(request_id, {"protocolVersion": version,
+                               "instructions": _text(hints, "instructions") if hints else "",
                                "capabilities": {"tools": {}},
                                "serverInfo": {"name": "remote-ai", "version": "1"}})
         elif method == "ping":

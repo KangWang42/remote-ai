@@ -1229,10 +1229,20 @@ What the phone sees:
   The existing `child` field carries the worker UUID as `task_id`. A live worker can report `running`, a
   `task_complete` or `turn_aborted` event produces `completed` or `interrupted`, and an unconfirmed exit stays
   `history`. This association confers no process control, cancellation or automatic delivery rights.
-- A writable Claude Code parent with task tools receives an appended instruction to prefer
-  `mcp__remote_ai__delegate_task` with `tool=codex` for user-directed Codex work and `task_send` for
-  follow-ups. Children and read-only consultations receive no such instruction. `working_mode=monitoring`
-  remains unchanged on the wire. Clients derive the waiting count from active children.
+- Windows also matches a literal quoted `agy --print`, `-p` or `--prompt` invocation in a Claude Code
+  shell call or a Codex `exec_command` with its paired successful or background result. It requires an
+  explicit working directory or a resolvable literal `cd`, a unique match to the first `USER_EXPLICIT`
+  input in the AGY CLI workspace, and the same bounded launch window with second precision. A held
+  presence lock indicates a running task. A final `DONE` planner response without tool calls indicates
+  completion after exit. Intermediate steps alone do not prove completion. `child.parent_tool` identifies
+  the actual caller. An external worker never replaces its parent's session id.
+- The `remote_ai` MCP bridge provides `initialize.result.instructions` according to the tools offered to the
+  caller. Prefer `delegate_task` for named or automatically assigned work, `files` and `after` for parallel
+  and dependent tasks, `task_send` for follow-ups and `ask_ai` for consultation. Only eligible Windows
+  project chats are prompted about `start_collaboration`, which requires explicit intent and confirmation.
+  Claude Code also receives a startup reminder for deferred tool discovery. Child seats cannot delegate.
+  Instructions are advisory. Current seat permissions and roster are enforced at invocation time.
+  `working_mode=monitoring` is unchanged on the wire. Clients derive the count and common tool from active children.
 
 Claude permission suggestions are validated by the computer before offering `always`, both for chats
 (Windows and Python Linux) and Windows `PermissionRequest` hooks. Only a complete `addRules` / `allow`

@@ -37,9 +37,9 @@ internal sealed partial class TaskLinks {
         }
     }
     readonly Dictionary<string, string> executions = new Dictionary<string, string>();
-    static long EventTime(Map row) {
+    static long EventTime(Map row, string field = "timestamp") {
         DateTimeOffset time;
-        return DateTimeOffset.TryParse(Text(row, "timestamp"), CultureInfo.InvariantCulture,
+        return DateTimeOffset.TryParse(Text(row, field), CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal, out time) ? (time.UtcTicks - 621355968000000000L) / 10000L : 0;
     }
     static readonly Regex Launch = new Regex(@"(?:^|[;&|(\n])\s*(?:nohup\s+)?codex(?:\.exe|\.cmd)?\s+exec(?=\s|$)", RegexOptions.IgnoreCase);
@@ -90,7 +90,7 @@ internal sealed partial class TaskLinks {
     }
     static void TraceExecution(string key, string line, JavaScriptSerializer reader, Entry cursor) {
         bool parent = key.StartsWith("claude:");
-        if (parent ? !(line.Contains("\"tool_use\"") && line.IndexOf("codex", StringComparison.OrdinalIgnoreCase) >= 0
+        if (parent ? !(line.Contains("\"tool_use\"") && (line.IndexOf("codex", StringComparison.OrdinalIgnoreCase) >= 0 || line.IndexOf("agy", StringComparison.OrdinalIgnoreCase) >= 0)
                     || cursor.Exec != null && cursor.Exec.Pending.Count > 0 && line.Contains("\"tool_result\""))
                 : !(line.Contains("\"session_meta\"") || cursor.Exec != null && (cursor.Exec.Signature.Length == 0 && line.Contains("\"user\"")
                     || line.Contains("\"event_msg\"") && (line.Contains("\"task_started\"") || line.Contains("\"task_complete\"") || line.Contains("\"turn_aborted\""))))) return;
@@ -131,11 +131,14 @@ internal sealed partial class TaskLinks {
                 foreach (var b in ((IEnumerable)obj).OfType<Map>()) {
                     if (type == "assistant" && Text(b, "type") == "tool_use" &&
                             (Text(b,"name") == "Bash" || Text(b,"name") == "PowerShell") &&
-                            b.TryGetValue("input", out obj) && Launch.IsMatch(Text(obj as Map, "command"))) {
+                            b.TryGetValue("input", out obj)) {
                         string id = Text(b, "id");
                         if (id.Length == 0 || id.Length > 160 || trace.Pending.Count >= 100) continue;
+                        string command = Text(obj as Map, "command");
+                        var agy = AgyHints(command, Text(row, "cwd")).ToArray();
+                        if (!Launch.IsMatch(command) && agy.Length == 0) continue;
                         trace.Pending[id] = time;
-                        var hints = RedirectHints(Text(obj as Map, "command"), Text(row, "cwd"), Text(b,"name") == "Bash").Take(16).ToArray();
+                        var hints = agy.Concat(RedirectHints(command, Text(row, "cwd"), Text(b,"name") == "Bash")).Take(16).ToArray();
                         if (hints.Length > 0) trace.Hints[id] = hints;
                         trace.Changed = true;
                     } else if (type == "user" && Text(b, "type") == "tool_result") {
@@ -150,10 +153,7 @@ internal sealed partial class TaskLinks {
                         if (time < start || Text(b, "is_error") == "True" || !b.TryGetValue("content", out obj)) continue;
                         string output = obj as string ?? String.Join("\n", (obj as IEnumerable ?? new object[0]).OfType<Map>().Select(x => Text(x, "text")));
                         var sessions = SessionIds(output).Take(100).ToArray();
-                        if (sessions.Length == 0 && hints != null) foreach (string hint in hints) {
-                            if (trace.Redirects.Count >= 100) trace.Redirects.Remove(trace.Redirects.OrderBy(x => x.Value[1]).First().Key);
-                            trace.Redirects[hint] = new[] { start, Math.Min(start + 120000, time + 10000) };
-                        }
+                        if (hints != null) RememberHints(trace, hints, start, time, sessions.Length > 0);
                         foreach (string session in sessions) {
                             // A later `exec resume` reports the same id, long after session_meta.
                             if (trace.Receipts.ContainsKey(session)) continue;
@@ -168,15 +168,15 @@ internal sealed partial class TaskLinks {
     }
     void MatchExecutions() {
         executions.Clear();
-        var candidates = entries.Where(x => x.Key.StartsWith("codex:") && x.Value.Exec != null && x.Value.Exec.Signature.Length > 0)
+        var candidates = entries.Where(x => x.Value.Exec != null && x.Value.Exec.Signature.Length > 0)
             .ToLookup(x => x.Value.Exec.Signature);
         var inferred = new Dictionary<string,string>();
-        foreach (var p in entries.Where(x => x.Key.StartsWith("claude:") && x.Value.Exec != null)) {
+        foreach (var p in entries.Where(x => x.Value.Exec != null && (x.Key.StartsWith("claude:") || x.Key.StartsWith("codex:")))) {
             foreach (var hint in p.Value.Exec.Redirects) {
                 var hits = candidates[hint.Key].Where(x => x.Value.Exec.Start >= hint.Value[0] && x.Value.Exec.Start <= hint.Value[1]).Take(2).ToArray();
                 if (hits.Length != 1) continue;
                 string child = hits[0].Key;
-                inferred[child] = inferred.ContainsKey(child) ? "" : p.Key.Substring("claude:".Length);
+                inferred[child] = inferred.ContainsKey(child) ? "" : p.Key;
             }
             foreach (var receipt in p.Value.Exec.Receipts) {
                 string key = "codex:" + receipt.Key;
@@ -184,7 +184,7 @@ internal sealed partial class TaskLinks {
                 var window = receipt.Value;
                 if (!entries.TryGetValue(key, out worker) || worker.Exec == null || worker.Exec.Start <= 0 ||
                     window == null || window.Length != 2 || worker.Exec.Start < window[0] || worker.Exec.Start > window[1]) continue;
-                executions[key] = executions.ContainsKey(key) ? "" : p.Key.Substring("claude:".Length);
+                executions[key] = executions.ContainsKey(key) ? "" : p.Key;
             }
         }
         foreach (var pair in inferred) if (!executions.ContainsKey(pair.Key)) executions[pair.Key] = pair.Value;
@@ -194,10 +194,11 @@ internal sealed partial class TaskLinks {
         if (!executions.TryGetValue(key, out parent) || parent.Length == 0) return null;
         var trace = entries[key].Exec;
         if (trace == null) return null;
-        return new Link { task_id = key.Substring("codex:".Length), parent_tool = "claude", parent_session = parent,
-            title = String.IsNullOrEmpty(trace.Folder) ? "Codex 命令行任务" : trace.Folder,
-            started = trace.Start, ended = trace.End, said = trace.Said,
-            state = live && trace.End == 0 ? "running" : trace.State };
+        int split = parent.IndexOf(':');
+        return new Link { task_id = key.Substring(key.IndexOf(':') + 1), parent_tool = parent.Substring(0, split), parent_session = parent.Substring(split + 1),
+            title = String.IsNullOrEmpty(trace.Folder) ? "命令行任务" : trace.Folder,
+            started = trace.Start, ended = live && key.StartsWith("agy:") ? 0 : trace.End, said = trace.Said,
+            state = live && (trace.End == 0 || key.StartsWith("agy:")) ? "running" : trace.State };
     }
 }
 }

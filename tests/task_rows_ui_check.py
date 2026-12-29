@@ -22,10 +22,11 @@ if (monitoring) {
   worker.status = 'busy';
   Object.assign(worker.child, {state:'running', task_id:worker.id, started:now-10000, said:'正在核对'});
   sessions.push({...worker, id:'00000000-0000-4000-8000-000000000004', title:'检查图表', child:{...worker.child,task_id:'00000004'}});
+  if (location.search.includes('mixed')) sessions[sessions.length-1].tool = 'agy';
   window.finishOne = () => {
     worker.live = false;
     worker.status = '';
-    Object.assign(worker.child, {state:'completed', ended:now});
+    Object.assign(worker.child, {state:'completed', ended:now, said:'三处数字一致。'});
     const realNow = Date.now;
     Date.now = () => realNow() + 16000;
   };
@@ -154,6 +155,20 @@ def check(b, origin, out):
             wait("document.body.innerText.includes('等待 2 个 Codex 子任务')", 'console monitoring count')
             assert v("document.querySelector('.task-card').innerText.includes('正在核对')")
             picture('monitoring')
+        if phone:
+            b.open(origin + '/chat/?id=' + 'd'*32 + '&monitor-workers&mixed',
+                   "document.querySelector('#standing')?.innerText.includes('等待 2 个子任务')", 'phone mixed workers',
+                   width=390,height=844,deviceScaleFactor=1,mobile=True)
+            v('finishOne()')
+            wait("document.querySelector('#standing').innerText.includes('等待 1 个 AGY 子任务')", 'only AGY left')
+            assert v("document.body.innerText.includes('三处数字一致。')")
+        else:
+            b.open(origin + path + '?monitor-workers&mixed', "!!document.querySelector('.th-row')", 'console mixed workers',
+                   width=1280,height=844,deviceScaleFactor=1,mobile=False)
+            click('.th-row')
+            wait("document.body.innerText.includes('等待 2 个子任务')", 'mixed worker count')
+        assert v("document.body.innerText.includes('AGY · 检查图表') && document.body.innerText.includes('Codex')")
+        picture('mixed')
         b.open(origin + path + '?confirm-worker', "document.body.innerText.includes('子任务等待确认')", tag + ' confirmation',
                width=390 if phone else 1280,height=844,deviceScaleFactor=1,mobile=phone)
         assert v("!document.body.innerText.includes('比对数字')")

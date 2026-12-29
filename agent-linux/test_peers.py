@@ -217,6 +217,8 @@ class PeersTest(unittest.TestCase):
         self.assertTrue(done_call.wait(5))
         by_id = {one["id"]: one for one in lines}
         self.assertEqual(by_id[1]["result"]["serverInfo"]["name"], "remote-ai")
+        self.assertIn("ask_ai", by_id[1]["result"]["instructions"])
+        self.assertNotIn("delegate_task", by_id[1]["result"]["instructions"])
         self.assertEqual([t["name"] for t in by_id[2]["result"]["tools"]], ["ask_ai", "ask_result"])
         self.assertFalse(by_id[3]["result"]["isError"])
         self.assertIn("已查看", by_id[3]["result"]["content"][0]["text"])

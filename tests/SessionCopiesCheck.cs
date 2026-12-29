@@ -86,6 +86,57 @@ public static class SessionCopiesCheck {
             "two workers with the same request stay independent");
         Console.WriteLine("Codex exec: paired shell receipts, parallel sessions, timestamps, restart, ambiguity OK");
     }
+    static void CheckAgyExec(string folder) {
+        var history = new Handovers(Path.Combine(folder, "handovers.json"));
+        var links = new TaskLinks(folder, history);
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        string command = "cd /e/项目; cd artwork; (timeout 100 agy --print \"核对页面\" --sandbox > run.log 2>&1 &)";
+        string launch = json.Serialize(new { type = "assistant", timestamp = "2026-12-29T01:53:14.498Z", cwd = "E:/elsewhere",
+            message = new { content = new[] { new { type = "tool_use", id = "start", name = "Bash", input = new { command } } } } });
+        string result = json.Serialize(new { type = "user", timestamp = "2026-12-29T01:53:15Z",
+            message = new { content = new[] { new { type = "tool_result", tool_use_id = "start", content = "running in background" } } } });
+        string first = json.Serialize(new { type = "USER_INPUT", step_index = 0, source = "USER_EXPLICIT",
+            content = "<USER_REQUEST>核对页面</USER_REQUEST>", created_at = "2026-12-29T01:53:19Z" });
+        string work = json.Serialize(new { type = "PLANNER_RESPONSE", status = "DONE", content = "核对中",
+            created_at = "2026-12-29T01:53:29Z", tool_calls = new[] { new { name = "view_file" } } });
+        string done = json.Serialize(new { type = "PLANNER_RESPONSE", status = "DONE", content = "核对完成", created_at = "2026-12-29T01:53:49Z" });
+        string source = Write(folder, "agy.jsonl", first, work);
+        string owner = Write(folder, "cc.jsonl", launch, result);
+        const string cwd = @"E:\项目\artwork";
+        links.Inspect("claude", "parent", owner);
+        links.Inspect("claude", "failed", Write(folder, "failed.jsonl", launch, result.Replace("\"content\":\"running", "\"is_error\":true,\"content\":\"running")));
+        links.Inspect("claude", "quoted", Write(folder, "quoted.jsonl", launch.Replace("timeout 100 agy", "echo agy"), result));
+        links.Inspect("agy", "one", source);
+        links.Inspect("agy", "two", source, workspace: "E:/elsewhere");
+        links.Inspect("agy", "late", Write(folder, "late.jsonl", first.Replace("53:19","54:19")), workspace: cwd);
+        Index(links);
+        Require(links.Of("agy","one") == null && links.Of("agy","two") == null && links.Of("agy","late") == null, "missing or wrong AGY workspace or time");
+        links = new TaskLinks(folder, history);
+        links.Inspect("agy", "one", source, workspace: cwd);
+        Index(links);
+        var card = links.Of("agy", "one", true);
+        Require(card != null && card.parent_session == "parent" && card.task_id == "one" && card.state == "running"
+            && links.Of("agy", "one").state == "history", "delayed AGY summary, tool step is not completion");
+        File.AppendAllText(source, done + "\n");
+        links = new TaskLinks(folder, history);
+        links.Inspect("agy", "one", source, workspace: cwd);
+        Index(links);
+        card = new TaskLinks(folder, history).Of("agy", "one");
+        Require(card.state == "completed" && card.said == "核对完成" && card.ended - card.started == 30000, "AGY completion and restart");
+        string codex = json.Serialize(new { type = "response_item", timestamp = "2026-12-29T01:53:14Z",
+            payload = new { type = "function_call", name = "exec_command", call_id = "a",
+                arguments = json.Serialize(new { cmd = "agy -p '核对页面'", workdir = "E:/elsewhere" }) } });
+        string received = json.Serialize(new { type = "response_item", timestamp = "2026-12-29T01:53:16Z",
+            payload = new { type = "function_call_output", call_id = "a", output = "Process running with session ID 123\n" } });
+        links.Inspect("codex", "giver", Write(folder, "cx.jsonl", codex, received), exec:false);
+        Index(links);
+        card = links.Of("agy", "two", true);
+        Require(card != null && card.parent_tool == "codex" && card.parent_session == "giver", "Codex can launch AGY");
+        links.Inspect("claude", "another", owner);
+        Index(links);
+        Require(links.Of("agy","one") == null, "conflicting AGY parents stay unlinked");
+        Console.WriteLine("AGY exec: Claude and Codex, delayed workspace, failures, ambiguity, progress, restart OK");
+    }
     static void CheckLinks(string folder) {
         var history = new Handovers(Path.Combine(folder, "handovers.json"));
         var links = new TaskLinks(folder, history);
@@ -189,6 +240,7 @@ public static class SessionCopiesCheck {
         Directory.CreateDirectory(folder);
         try {
             CheckExec(Directory.CreateDirectory(Path.Combine(folder, "exec")).FullName);
+            CheckAgyExec(Directory.CreateDirectory(Path.Combine(folder, "agy-exec")).FullName);
             CheckLinks(folder);
             string same;
             // A named conversation and its branch carry the name; what each was asked last does not matter.

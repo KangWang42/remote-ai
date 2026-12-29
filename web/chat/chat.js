@@ -386,11 +386,11 @@
     };
     if (card.tool !== e.tool) {       // (another AI may take the task over)
       card.tool = e.tool;
-      card.mark.className = 'mark tool-' + (['claude', 'codex', 'agy'].includes(e.tool) ? e.tool : 'codex');
+      card.mark.className = 'mark tool-' + (CHAT_TOOLS.includes(e.tool) ? e.tool : 'other');
       card.mark.innerHTML = icon(iconOf(e.tool), 16);
     }
     card.node.dataset.state = e.state;
-    card.title.textContent = (TOOLS[e.tool] || e.tool) + ' · ' + (e.title || '子任务');
+    card.title.textContent = (e.tool === 'agy' ? 'AGY' : TOOLS[e.tool] || e.tool) + ' · ' + (e.title || '子任务');
     card.line.textContent = e.state === 'completed' ? (e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.note || e.said || (e.worktree ? '在独立工作树里进行' : '正在进行')) : (e.said || e.note || e.error || '展开查看结果');
     if (e.kind === 'consult') {
       card.node.setAttribute('aria-expanded', String(!!card.open));
@@ -658,7 +658,9 @@
   // ---- how it stands, in one line above the box: at work and for how long, asking, waiting, ended
   function stands() {
     const active = [...tasks.values()].filter(c => c.event.kind !== 'consult' && ['running', 'waiting', 'queued'].includes(c.event.state));
-    const children = active.length ? `${active.length} 个${active.every(c => c.tool === 'codex') ? ' Codex ' : ''}子任务` : '';
+    const oneTool = active.length && active.every(c => c.tool === active[0].tool) ? active[0].tool : '';
+    const name = oneTool === 'agy' ? 'AGY' : (TOOLS[oneTool] || '').replace(/ (CLI|Code)$/, '');
+    const children = active.length ? `${active.length} 个${name ? ` ${name} ` : ''}子任务` : '';
     const ended = terminal && terminal.state === 'closed', line = $('stands');
     const lazy = canLazyResume();
     const kind = startingChat ? 'starting' : ended ? 'ended' : !device.online ? 'off' : terminal && terminal.state === 'starting' ? 'starting' : state;
@@ -1454,7 +1456,7 @@
   let watchedParent, watchTasksUntil = 0, checkingTasks = false;
   setInterval(() => {
     if (document.hidden) return;
-    if (terminal?.session && terminal.tool === 'claude' && work.has('task-links')) {
+    if (terminal?.session && ['claude', 'codex'].includes(terminal.tool) && work.has('task-links')) {
       if (state === 'busy' || [...tasks.values()].some(c => c.event.state === 'running' && !c.streamed))
         watchTasksUntil = Date.now() + 30000;
       if (watchTasksUntil > Date.now() && !checkingTasks) {
