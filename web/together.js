@@ -226,16 +226,20 @@
   const act = (id, label, icon, run, name = label) => el('button', { type: 'button', id, className: 'act', ariaLabel: name, onclick: run },
     el('span', { className: 'tool', html: icon }), el('small', { textContent: label }));
   // What is to be done, where, and how freely: one card. Its one button gives it to the Agents.
-  let picked = null;       // the projects; none until one is chosen or something is written: until then the open project
+  // The projects chosen here. Until there are any the computer finds them from the words; where it cannot, the open
+  // project stands in, and stays once something is written.
+  let picked = null;
+  const mayAuto = () => page.has('teams') ? teams.autoProjects() : robots.autoProjects();
   const projectsNow = () => {
     const projects = (page.data.device || {}).workspaces || [];
+    if (mayAuto()) return picked || [];
     const dirs = picked || [projects.includes(page.project) ? page.project : projects[0]].filter(Boolean);
     return teams.manyProjects() ? dirs : dirs.slice(0, 1);
   };
   const goneProjects = () => projectsNow().filter(dir => !(page.data.device.workspaces || []).includes(dir));
   function quickDispatch() {
     const goal = el('textarea', { id: 'quick-goal', rows: 2, maxLength: 4000, ariaLabel: '任务内容', placeholder: '要 Agent 完成什么？', oninput: () => {
-      if (!picked && goal.value) picked = projectsNow();
+      if (mayAuto()) drawProject(); else if (!picked && goal.value) picked = projectsNow();
       goal.style.height = 'auto'; goal.style.height = goal.scrollHeight + 'px';
     } });
     const send = el('button', { type: 'submit', id: 'quick-send', textContent: '派给 Agent' });
@@ -248,9 +252,9 @@
     parts.projectName = el('span');
     parts.project = el('button', { type: 'button', id: 'quick-project', onclick: () => {
       if (!(page.data.device.workspaces || []).length) { toast('请先添加一个项目'); return page.go('projects', true); }
-      window.RemoteSheet.open(teams.projectsPage({ value: projectsNow(), multi: teams.manyProjects(), changed: dirs => { picked = dirs; drawDispatch(page.usable()); } }));
+      window.RemoteSheet.open(teams.projectsPage({ value: projectsNow(), multi: teams.manyProjects(), auto: mayAuto(), changed: dirs => { picked = mayAuto() && !dirs.length ? null : dirs; drawDispatch(page.usable()); } }));
     } }, el('span', { className: 'glyph', html: ICON.folder }), parts.projectName);
-    const seed = () => ({ dirs: projectsNow(), goal: goal.value.trim(), autonomy: level.hidden ? 'auto' : level.value });
+    const seed = () => ({ dirs: projectsNow(), auto_dir: mayAuto() && !projectsNow().length, goal: goal.value.trim(), autonomy: level.hidden ? 'auto' : level.value });
     const beginRobot = () => {
       const { goal: text, dirs, autonomy } = seed();
       return robots.begin(text ? { text, ...teams.projectFields(dirs), autonomy } : undefined);
@@ -266,7 +270,7 @@
       if (send.disabled || !ready('派任务')) return;
       const draft = seed();
       if (!draft.goal) { goal.focus(); return toast('请先写下要做的事'); }
-      if (!draft.dirs.length) return toast((page.data.device.workspaces || []).length ? '请选择项目' : '请先添加一个项目');
+      if (!draft.dirs.length && !draft.auto_dir) return toast((page.data.device.workspaces || []).length ? '请选择项目' : '请先添加一个项目');
       if (goneProjects().length) return toast('原项目已不可用，请重新选择项目');
       if (!page.has('teams')) return beginRobot();
       if (!page.has('teams-roster')) return teams.begin(draft);
@@ -285,6 +289,7 @@
     goal.addEventListener('keydown', event => {
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
     });
+    parts.goal = goal;
     return el('div', { className: 'dispatch' }, form, el('div', { className: 'dispatch-more collaboration-actions' }, parts.addRobot, parts.addTeam));
   }
 
@@ -293,10 +298,13 @@
     parts.addRobot.hidden = !robots.supported();
     parts.level.hidden = !page.has(parts.addTeam.hidden ? 'robots-v2' : 'teams-autonomy');
     parts.quick.hidden = !online || (parts.addTeam.hidden && parts.addRobot.hidden);
-    const dirs = projectsNow(), gone = goneProjects().length > 0, names = dirs.map(dir => dir.split(/[\\/]/).pop());
-    parts.projectName.textContent = !dirs.length ? '选择项目' : (dirs.length > 1 ? dirs.length + ' 个项目' : names[0]) + (gone ? '（不可用）' : '');
+    drawProject();
+  }
+  function drawProject() {
+    const dirs = projectsNow(), auto = mayAuto() && teams.autoLabel(parts.goal.value), gone = goneProjects().length > 0, names = dirs.map(dir => dir.split(/[\\/]/).pop());
+    parts.projectName.textContent = !dirs.length ? auto || '选择项目' : (dirs.length > 1 ? dirs.length + ' 个项目' : names[0]) + (gone ? '（不可用）' : '');
     parts.project.classList.toggle('gone', gone);
-    parts.project.ariaLabel = '项目：' + (names.join('、') || '未选择') + (gone ? '，有项目不可用' : '');
+    parts.project.ariaLabel = '项目：' + (names.join('、') || auto || '未选择') + (gone ? '，有项目不可用' : '');
   }
 
   function decision(title, status, note, open, ...actions) {
@@ -305,7 +313,32 @@
         el('b', { textContent: title }), el('span', { textContent: status }), el('span', { className: 'chev', html: ICON.chev })),
       note ? el('p', { textContent: note }) : '', ...actions);
   }
-  function drawDecisions(list) {
+  // The conversations beside the tasks, as the list of 任务 knows them (`things`: each once, members of a task and
+  // subtasks with what they belong to). One that a robot at work holds is told by the robot.
+  function ordinary() {
+    const runs = (robots.robots || []).filter(robots.atWork).map(r => r.last || {});
+    const held = x => runs.some(run => (run.terminal && x.t?.id === run.terminal) || (run.session && (x.s?.id || x.t?.session) === run.session));
+    return page.things().filter(x => !x.team && !x.twice && x.tool !== 'shell' && !held(x));
+  }
+  const waits = x => !!x.confirmChild || x.live && x.phase === 'confirm';
+  const works = x => !waits(x) && !x.t?.team && !x.s?.team && (!!x.workers || x.live && ['busy', 'starting'].includes(x.phase));
+  const openThing = x => x.t ? page.open(x.t.id, x.t.form) : page.openSession(x.s);
+  function busyCard(x) {
+    const phase = x.live && x.phase === 'starting' ? '正在启动' : x.live && x.phase === 'busy' ? '正在执行' : x.workers + ' 个子任务进行中';
+    return el('li', { className: 'card rule' }, el('button', { type: 'button', className: 'open', onclick: () => openThing(x) },
+      el('span', { className: 'tool plain rs-tint-' + (x.tool === 'agy' ? 'agy' : tint(x)), html: kit.icon(window.RemoteWork.mark(x.tool), 20) }),
+      el('span', { className: 'text' }, el('b', { textContent: x.title }),
+        el('span', { className: 'meta' }, el('span', { className: 'pill busy', textContent: phase }), el('span', { textContent: page.whereOf(x) })),
+        teams.projectTags(x.place ? [x.place] : [])),
+      el('span', { className: 'chev', html: ICON.chev })));
+  }
+  function drawBusy(list) {
+    const busy = page.usable() ? list.filter(works) : [];
+    parts.busy.hidden = !busy.length;
+    parts.busyCount.textContent = busy.length + ' 段';
+    fill(parts.busyList, busy.map(busyCard), JSON.stringify(busy.map(x => [x.t?.id, x.s?.id, x.title, x.phase, x.workers, x.place, page.whereOf(x)])));
+  }
+  function drawDecisions(list, talks) {
     const cards = [], signature = [page.has('teams-answer')];
     for (const team of parts.working.hidden ? [] : list) {
       const pending = teams.questions(team);
@@ -331,6 +364,12 @@
       signature.push([robot.id, robot.name, robot.state, robot.last?.note]);
       cards.push(decision(robot.name, confirm ? '等你确认' : '执行失败', robot.last?.note, () => robots.show(robot), retry));
     }
+    for (const x of talks.filter(waits)) {
+      const c = x.confirmChild || x, asked = c.t ? c.t.asks?.join('\n') || c.t.ask : c.s.ask?.text;
+      const note = [x.confirmChild && '子任务：' + c.title, asked || page.whereOf(c)].filter(Boolean).join('\n');
+      signature.push([c.t?.id, c.s?.id, x.title, note]);
+      cards.push(decision(x.title, '等你确认', note, () => openThing(c)));
+    }
     parts.decisions.hidden = !cards.length;
     parts.decisionCount.textContent = cards.length + ' 项';
     fill(parts.pending, cards, JSON.stringify(signature));
@@ -342,6 +381,9 @@
     parts.decisionCount = el('p');
     parts.decisions = el('section', { id: 'needs-decision', hidden: true },
       el('div', { className: 'section-head' }, el('h2', { textContent: '待我拍板' }), parts.decisionCount), parts.pending);
+    parts.busyList = el('ul', { className: 'cards' }); parts.busyCount = el('p');
+    parts.busy = el('section', { id: 'busy-talks', hidden: true },
+      el('div', { className: 'section-head' }, el('h2', { textContent: '进行中的对话' }), parts.busyCount), parts.busyList);
     parts.notice = el('section', { className: 'notice plain', hidden: true });
     parts.chains = el('ul', { className: 'cards' }); parts.schedules = el('ul', { className: 'cards' });
     parts.chainCount = el('p'); parts.scheduleCount = el('p');
@@ -359,7 +401,7 @@
         act('add-schedule', '定时提问', CLOCK, () => editSchedule()),
         act('add-chain', '自动接力', ICON.together, () => editChain())));
     parts.asking = el('section', { id: 'schedules' }, el('div', { className: 'section-head' }, el('h2', { textContent: '定时提问' }), parts.scheduleCount), parts.scheduleStatus, parts.schedules);
-    parts.lists = el('div', null, parts.decisions, parts.working, parts.standing, parts.asking, parts.passing, more);
+    parts.lists = el('div', null, parts.decisions, parts.busy, parts.working, parts.standing, parts.asking, parts.passing, more);
     box.append(parts.quick, parts.notice, parts.lists);
   }
   function fill(list, cards, signature) {
@@ -384,10 +426,12 @@
     parts.standing.hidden = !robots.supported();
     drawDispatch(online);
     const list = teams.listed();
-    drawDecisions(list);
+    const talks = ordinary();
+    drawDecisions(list, talks);
+    drawBusy(talks);
     const robotsFirst = robots.robots?.some(robots.atWork) && !list.some(t => t.state === 'running');
     const first = robotsFirst ? parts.standing : parts.working;
-    if (parts.decisions.nextElementSibling !== first) parts.decisions.after(first);
+    if (parts.busy.nextElementSibling !== first) parts.busy.after(first);
     fill(parts.teams, teams.cards(list), JSON.stringify([list, page.data.device.tools, page.data.device.features]));
     parts.teamCount.textContent = teams.count(); parts.teamStatus.textContent = teams.status(); parts.teamStatus.hidden = !parts.teamStatus.textContent;
     // (the minute is part of what a card is known by: "3 分钟前" and "下次 今天 14:30" move on)

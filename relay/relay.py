@@ -234,7 +234,25 @@ def _project_dirs(item, workspaces=None):
     return list(dirs)
 
 
+def _auto_dir(item, features, *, robot=False):
+    auto = item.get("auto_dir", False)
+    if type(auto) is not bool:
+        raise RemoteError("自动选项目选项无效")
+    if auto:
+        if not robot and item.get("mode") != "lead":
+            raise RemoteError("只有分工协作支持自动选项目")
+        if "teams-auto-dir" not in features or robot and "robots-v2" not in features:
+            raise RemoteError("电脑端版本不支持自动选项目，请更新电脑端")
+        if item.get("dir", "") != "" or item.get("dirs", []) != []:
+            raise RemoteError("自动选项目时请留空 dir 和 dirs")
+    return auto
+
+
 def _reported_dirs(item):
+    # The working directory may only be a fallback. The labels record actual selections.
+    if item.get("auto_dir") is True and item.get("mode", "lead") == "lead":
+        dirs = item.get("dirs")
+        return list(dict.fromkeys(d for d in dirs if _name(d, 60) and len(d) <= 60)) if isinstance(dirs, list) else []
     try:
         return _project_dirs(item)
     except RemoteError:
@@ -254,7 +272,8 @@ def _team_cards(items):
         efforts_raw = c.get("efforts") if isinstance(c.get("efforts"), dict) else {}
         efforts = {tool: e.strip().lower() for tool, e in efforts_raw.items() if tool in tools and isinstance(e, str) and e.strip() and _effort.fullmatch(e.strip().lower())}
         dirs = _reported_dirs(c)
-        card = {"id": c["id"], "dir": dirs[0], "dirs": dirs, "goal": str(c.get("goal") or "")[:200], "mode": c["mode"], "state": c["state"],
+        primary = str(c.get("dir") or "")[:60] if c["mode"] == "lead" and c.get("auto_dir") is True else dirs[0]
+        card = {"id": c["id"], "dir": primary, "dirs": dirs, "goal": str(c.get("goal") or "")[:200], "mode": c["mode"], "state": c["state"],
                 "phase": c.get("phase") if c.get("phase") in ("discuss", "members", "decision", "verify", "inspect", "edit", "brief") else "", "note": str(c.get("note") or "")[:200], "updated": c["updated"],
                 "awaited": [a for a in c["awaited"][:8] if isinstance(a, str) and re.fullmatch(r"(?:discuss:)?(?:[a-z]{1,16}|member-[123])", a)] if isinstance(c.get("awaited"), list) else [],
                 "tools": tools, "models": {tool: m for tool, m in models.items() if tool in tools and isinstance(m, str) and _model.fullmatch(m)}}
@@ -265,6 +284,8 @@ def _team_cards(items):
         if c.get("autonomy") in AUTONOMY:
             card["autonomy"] = c["autonomy"]
         if c["mode"] == "lead":
+            if c.get("auto_dir") is True:
+                card["auto_dir"] = True
             counts = c.get("task_counts")
             keys = ("running", "waiting", "failed", "done", "total")
             if isinstance(counts, dict) and all(type(counts.get(k)) is int and counts[k] >= 0 for k in keys):
@@ -699,7 +720,7 @@ ALLOWED_FEATURES = frozenset(
         "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes",
         "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work",
         "chains", "brief", "schedule-days", "robots", "robots-v2", "teams-autonomy", "teams-answer", "codex-desktop-control", "agy-desktop-control",
-        "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-models", "teams-grouped",
+        "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-models", "teams-grouped",
         "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote",
         "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy", "limit-handover", "task-links",
     )
@@ -2382,7 +2403,10 @@ class Relay:
             raise RemoteError("名称需为 1 至 40 字")
         if not isinstance(text, str) or not 0 < len(text.strip()) <= 4000 or "\0" in text:
             raise RemoteError("要做的事需为 1 至 4000 字")
-        dirs = _project_dirs(item, self._device["workspaces"])
+        auto = _auto_dir(item, features, robot=True)
+        # Only the computer knows whether this id already has a saved selection.
+        explicit = "dir" in item or "dirs" in item
+        dirs = _project_dirs(item, self._device["workspaces"]) if explicit and not auto else []
         if len(dirs) > 1 and ("robots-v2" not in features or "teams-multi-dir" not in features):
             raise RemoteError("电脑端版本不支持多项目自动任务，请更新电脑端")
         if item.get("tool") not in chats:
@@ -2413,9 +2437,15 @@ class Relay:
             if key in item:
                 flags[key] = value
         # Omission lets the computer preserve the stored scope on an edit from an older client.
+        if auto:
+            flags.update(auto_dir=True, dir="", dirs=[])
+        elif explicit:
+            flags["dir"] = dirs[0]
+        if not auto and ("auto_dir" in item or explicit and "teams-auto-dir" in features):
+            flags["auto_dir"] = False
         if "dirs" in item:
             flags["dirs"] = dirs
-        return dict(_timing(item, features), id=item["id"], name=name.strip(), text=text.strip(), dir=dirs[0], tool=item["tool"],
+        return dict(_timing(item, features), id=item["id"], name=name.strip(), text=text.strip(), tool=item["tool"],
                     model=model.strip(), effort=effort.strip().lower(), crew=crew, **flags)
 
     def work(self, payload, now=None, wait=FILE_SECONDS):
@@ -2512,7 +2542,8 @@ class Relay:
                 mode, goal, tools, rounds = item.get("mode"), item.get("goal"), item.get("tools"), item.get("rounds", 3)
                 if mode not in ("review", "lead", "compare", "panel"):
                     raise RemoteError("协作方式无效")
-                dirs = _project_dirs(item, self._device["workspaces"])
+                auto = _auto_dir(item, self._device.get("features", []))
+                dirs = [] if auto else _project_dirs(item, self._device["workspaces"])
                 if len(dirs) > 1 and mode != "lead":
                     raise RemoteError("只有分工协作支持多个项目")
                 if len(dirs) > 1 and "teams-multi-dir" not in self._device.get("features", []):
@@ -2590,7 +2621,9 @@ class Relay:
                     raise RemoteError("对话转为协作不支持比稿")
                 if from_terminal and discuss:
                     raise RemoteError("对话转为协作不支持先议后写")
-                question["item"] = {"id": item["id"], "mode": mode, "dir": dirs[0], "dirs": dirs, "goal": goal.strip(), "tools": tools, "rounds": rounds}
+                question["item"] = {"id": item["id"], "mode": mode, "dir": "" if auto else dirs[0], "dirs": dirs, "goal": goal.strip(), "tools": tools, "rounds": rounds}
+                if auto:
+                    question["item"]["auto_dir"] = True
                 if "autonomy" in item:
                     question["item"]["autonomy"] = _autonomy(item)
                     if question["item"]["autonomy"] != "auto" and "teams-autonomy" not in features:

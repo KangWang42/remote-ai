@@ -32,6 +32,7 @@ interface Team {
   id: string;
   dir: string;
   dirs?: string[];
+  auto_dir?: boolean;
   mode: string;
   goal: string;
   state: string;
@@ -252,7 +253,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
         <div class="head-meta">
           <span class="chip soft">{MODE[team.mode] || team.mode}</span>
           {!compare && features.includes('teams-autonomy') && team.autonomy && <span class="chip soft">{autonomyLabels[team.autonomy]}</span>}
-          <ProjectTags dirs={projectsOf(team)} max={3} />
+          <ProjectTags dirs={projectsOf(team)} auto={team.auto_dir} max={3} />
           {(team.mode === 'review' || panel) && team.rounds ? (
             <span class="chip soft">
               第 {team.round || 1} / {team.rounds} 轮

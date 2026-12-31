@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -50,6 +51,8 @@ final class AppPages {
     private String selected = "", autonomy = "auto", draft = "", draftOpId = "";
     /** The projects the draft is for, in the order they were ticked; the first is the main one. */
     private final List<String> dirs = new ArrayList<>();
+    /** `autoDir`: the computer finds the projects from the goal and `dirs` is empty. `picked`: they were chosen by hand. */
+    private boolean autoDir, picked;
     private boolean pinned, sending, legacyOpen, pastOpen;
     private Runnable projectPanel;      // redraws the open sheet of projects when its computer answers anew
     private final Map<String, TextView> deviceSummaries = new HashMap<>();
@@ -463,6 +466,7 @@ final class AppPages {
                 draft = text.toString();
                 draftOpId = "";
                 showIdeas();
+                showProject();
             }
             public void afterTextChanged(Editable text) { }
         });
@@ -497,7 +501,8 @@ final class AppPages {
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout row = kit.row();
         scroll.addView(row);
-        idea(row, "夜间多项目", this::nightTemplate);
+        idea(row, "全局跟进", () -> template("查看本机所有正在进行的对话和任务进展，汇总卡点并帮我接着推进。重点：", "auto"));
+        idea(row, "多项目并行", this::manyTemplate);
         idea(row, "多线开发", () -> template("把开发任务拆成独立模块并行实现，合并后跑测试并汇报。需求：", "auto"));
         idea(row, "文档审查", () -> template("请交叉审查项目文档，列出矛盾、遗漏和修改建议，先不改文件。", "semi"));
         idea(row, "好价巡检", () -> template("比较各平台到手价，低于目标价时告诉我，不下单。商品与目标价：", "semi"));
@@ -537,42 +542,85 @@ final class AppPages {
         if (!url.equals(selected)) {
             selected = url;
             dirs.clear();
+            autoDir = picked = false;
             draftOpId = "";
         }
     }
 
     private boolean manyProjects(String url) { return bench.featuresOf(url).contains("teams-multi-dir"); }
+    private boolean findsProjects(String url) { return bench.featuresOf(url).contains("teams-auto-dir"); }
 
     private void updateOptions() {
         // A failed request or a draft with a destination must never silently move to another PC.
-        if (!pinned && !sending && draftOpId.isEmpty() && (draft.isEmpty() || dirs.isEmpty())) {
+        if (!pinned && !sending && draftOpId.isEmpty() && (draft.isEmpty() || dirs.isEmpty() && !autoDir)) {
             for (String url : devices.keySet()) {
                 if ("".equals(bench.connectionProblem(url))) { selectComputer(url); break; }
             }
         }
-        List<String> folders = bench.workspacesOf(selected);
-        if (!sending && !folders.isEmpty() && (dirs.isEmpty() || draft.isEmpty())) {
-            List<String> kept = new ArrayList<>(dirs);
-            kept.retainAll(folders);
-            if (kept.size() > 1 && !manyProjects(selected)) kept.subList(1, kept.size()).clear();
-            if (kept.isEmpty()) kept.add(folders.get(0));
-            choose(kept);
-        }
-        String name = devices.get(selected).name;
-        boolean several = dirs.size() > 1;
-        target.setText("发到 " + name);
-        project.setText((dirs.isEmpty() ? "选择项目" : several ? dirs.size() + " 个项目" : dirs.get(0)) + " ▾");
-        project.setTextColor(several ? kit.accentInk() : kit.INK);
-        project.setContentDescription("选择项目，" + (dirs.isEmpty() ? "尚未选择" : "当前为" + TextUtils.join("、", dirs)) + "，电脑：" + name);
+        if (!sending) settleProjects();
+        target.setText("发到 " + devices.get(selected).name);
+        showProject();
         level.setText(levelName(autonomy) + " ▾");
         level.setContentDescription("自治档位，当前为" + levelName(autonomy));
         level.setVisibility(bench.featuresOf(selected).contains("teams-autonomy") ? View.VISIBLE : View.GONE);
+    }
+
+    /** Projects chosen by hand stay; otherwise the computer finds them, or an older one gets its first project. */
+    private void settleProjects() {
+        List<String> folders = bench.workspacesOf(selected), kept = new ArrayList<>(dirs);
+        kept.retainAll(folders);
+        if (draft.isEmpty() && !folders.isEmpty() && kept.isEmpty()) picked = false;
+        if (findsProjects(selected)) {
+            // A draft that was already sent once keeps its destination, so that a retry is the same task.
+            if (!picked && draftOpId.isEmpty()) useAuto(true);
+        } else if (!bench.featuresOf(selected).isEmpty()) {
+            useAuto(false);     // (no features at all is a computer that has not answered, not an older one)
+        }
+        if (autoDir || folders.isEmpty() || !dirs.isEmpty() && !draft.isEmpty()) return;
+        if (kept.size() > 1 && !manyProjects(selected)) kept.subList(1, kept.size()).clear();
+        if (kept.isEmpty()) kept.add(folders.get(0));
+        choose(kept);
+    }
+
+    /** The pill of projects. In automatic mode it only hints at the names in the goal; the computer decides. */
+    private void showProject() {
+        List<String> shown = autoDir ? mentioned(bench.workspacesOf(selected), draft) : dirs;
+        int size = shown.size();
+        String some = size == 1 ? shown.get(0) : size + " 个项目";
+        project.setText((autoDir ? size == 0 ? "自动选项目" : "自动 · " + some : size == 0 ? "选择项目" : some) + " ▾");
+        project.setTextColor(size > (autoDir ? 0 : 1) ? kit.accentInk() : kit.INK);
+        String names = TextUtils.join("、", shown);
+        project.setContentDescription("选择项目，" + (autoDir ? "当前为自动选项目" + (size == 0 ? "" : "，任务中提到" + names)
+            : size == 0 ? "尚未选择" : "当前为" + names) + "，电脑：" + devices.get(selected).name);
+    }
+
+    /** The projects named in the text, longest name first; a name inside a longer one that matched is not counted. */
+    static List<String> mentioned(List<String> folders, String text) {
+        List<String> names = new ArrayList<>(new LinkedHashSet<>(folders)), found = new ArrayList<>();
+        names.sort((a, b) -> b.length() - a.length());
+        String rest = text.toLowerCase(Locale.ROOT);
+        for (String name : names) {
+            String key = name.trim().toLowerCase(Locale.ROOT);
+            if (key.isEmpty() || !rest.contains(key)) continue;
+            found.add(name);
+            rest = rest.replace(key, "\n");
+        }
+        return found;
+    }
+
+    /** Between automatic and chosen projects the draft becomes another task, as with other projects. */
+    private void useAuto(boolean on) {
+        if (autoDir == on) return;
+        autoDir = on;
+        dirs.clear();
+        draftOpId = "";
     }
 
     /** Another set of projects makes the draft another task: a retry must not reuse the first one's ID. */
     private void choose(List<String> chosen) {
         if (dirs.equals(chosen)) return;
         List<String> next = new ArrayList<>(chosen);
+        autoDir = false;
         dirs.clear();
         dirs.addAll(next);
         draftOpId = "";
@@ -599,7 +647,11 @@ final class AppPages {
 
         LinearLayout heading = kit.row();
         heading.setMinimumHeight(kit.dp(48));
-        heading.addView(kit.bold("选择项目", 17, kit.INK), new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout titles = kit.column();
+        titles.addView(kit.bold("选择项目", 17, kit.INK));
+        final TextView hint = kit.line("可单选，也可一次勾选多个项目，最多 " + MOST_PROJECTS + " 个", 12, kit.MUTED, false);
+        titles.addView(hint, kit.below(2));
+        heading.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         TextView all = kit.medium("全选", 14, kit.accentInk());
         all.setGravity(Gravity.CENTER);
         all.setMinHeight(kit.dp(48));
@@ -631,24 +683,37 @@ final class AppPages {
         final TextView confirm = kit.button("确认", 0, () -> commit[0].run());
         box.addView(confirm, kit.below(12));
 
+        // Nothing ticked is the automatic mode, unless this computer's projects were being chosen by hand.
+        final java.util.function.BooleanSupplier auto = () ->
+            picks.isEmpty() && findsProjects(at[0]) && (autoDir || !at[0].equals(selected));
+        final Runnable automatic = () -> {
+            dialog.dismiss();
+            pinned = true;
+            selectComputer(at[0]);
+            picked = false;
+            useAuto(true);
+            updateOptions();
+        };
         commit[0] = () -> {
+            if (auto.getAsBoolean()) { automatic.run(); return; }
             if (picks.isEmpty()) return;
             dialog.dismiss();
             pinned = true;
             selectComputer(at[0]);
+            picked = true;
             choose(new ArrayList<>(picks));
             updateOptions();
         };
         final Runnable[] draw = new Runnable[1];
         draw[0] = () -> {
             final List<String> folders = bench.workspacesOf(at[0]);
-            final boolean many = manyProjects(at[0]);
+            final boolean many = manyProjects(at[0]), finds = findsProjects(at[0]);
             String why = bench.connectionProblem(at[0]);
             // Called again whenever the computer answers: rows are rebuilt only for something new.
-            String now = at[0] + "\n" + folders + many + why + picks;
+            String now = at[0] + "\n" + folders + many + finds + autoDir + why + picks;
             if (now.equals(drawn[0])) return;
             if (!folders.isEmpty()) picks.retainAll(folders);
-            drawn[0] = at[0] + "\n" + folders + many + why + picks;
+            drawn[0] = at[0] + "\n" + folders + many + finds + autoDir + why + picks;
             machines.removeAllViews();
             for (DeviceWork device : devices.values()) {
                 boolean on = device.url.equals(at[0]), ready = "".equals(bench.connectionProblem(device.url));
@@ -668,7 +733,24 @@ final class AppPages {
                 if (machines.getChildCount() > 0) lp.leftMargin = kit.dp(6);
                 machines.addView(machine, lp);
             }
+            final boolean automatically = auto.getAsBoolean();
+            hint.setVisibility(many ? View.VISIBLE : View.GONE);
             list.removeAllViews();
+            if (finds) {
+                LinearLayout row = kit.row(), says = kit.column();
+                row.setMinimumHeight(kit.dp(60));
+                row.setPadding(kit.dp(16), kit.dp(8), kit.dp(16), kit.dp(8));
+                says.addView(kit.title("自动选项目", 15.5f, kit.INK, automatically));
+                says.addView(kit.text("按任务内容自动匹配一个或多个项目", 12, kit.MUTED), kit.below(2));
+                row.addView(says, new LinearLayout.LayoutParams(0, -2, 1));
+                View mark = kit.icon(R.drawable.ic_check, automatically ? kit.accentInk() : Color.TRANSPARENT, 20);
+                ((LinearLayout.LayoutParams) mark.getLayoutParams()).leftMargin = kit.dp(10);
+                row.addView(mark);
+                row.setSelected(automatically);
+                row.setContentDescription("自动选项目，按任务内容自动匹配一个或多个项目" + (automatically ? "，已选中" : ""));
+                kit.press(row, automatic);
+                list.addView(row);
+            }
             if (folders.isEmpty()) {
                 addRowMessage(list, why == null ? "正在读取项目…" : why.isEmpty() ? "请先在电脑端添加项目" : why, kit.MUTED);
             }
@@ -704,8 +786,9 @@ final class AppPages {
             kit.press(all, () -> { if (full) picks.clear(); else picks.addAll(folders); draw[0].run(); });
             confirm.setVisibility(many && !folders.isEmpty() ? View.VISIBLE : View.GONE);
             confirm.setText(picks.size() > 1 ? "确认 · " + picks.size() + " 个项目" : "确认");
-            confirm.setEnabled(!picks.isEmpty());
-            confirm.setAlpha(picks.isEmpty() ? .45f : 1f);
+            boolean ready = automatically || !picks.isEmpty();
+            confirm.setEnabled(ready);
+            confirm.setAlpha(ready ? 1f : .45f);
         };
         draw[0].run();
         projectPanel = draw[0];
@@ -746,13 +829,12 @@ final class AppPages {
         updateOptions();
     }
 
-    /** All projects come ticked in the sheet, so that a night's work over them starts with a look at which. */
-    private void nightTemplate() {
-        List<String> folders = bench.workspacesOf(selected);
-        boolean many = manyProjects(selected) && folders.size() > 1;
-        template(many ? "今晚依次推进所选项目里未完成的事项，遇到需要确认的先跳过，早上按项目汇总进展和测试结果。"
-            : "今晚按优先级推进未完成事项，遇到需要确认的先跳过，早上汇总进展和测试结果。", "auto");
-        if (many) pickProjects(folders.size() <= MOST_PROJECTS ? folders : dirs);
+    /** Work over several projects at any time: named in the goal, or ticked where the computer does not find them. */
+    private void manyTemplate() {
+        boolean many = manyProjects(selected);
+        boolean single = !autoDir && !many && !bench.featuresOf(selected).isEmpty();
+        template(single ? "按模块拆分推进这个项目，并汇总结果：" : "同时跟进多个项目，按项目拆分推进并分别汇总结果：", "auto");
+        if (!autoDir && many) pickProjects(dirs);
     }
 
     /** What is needed now and then, on the computer it is for. */
@@ -823,7 +905,8 @@ final class AppPages {
         if (!can.contains("teams")) { toast("这台电脑不支持 Agent 任务，请更新电脑端"); return; }
         if (tools.isEmpty()) { toast("没有可自动使用的聊天工具，请检查电脑端的登录与 AI 设置"); return; }
         if (!can.contains("teams-roster") && tools.size() < 2) { toast("这台电脑需要两个可用的聊天工具才能接任务"); return; }
-        if (folders.isEmpty() || !bench.workspacesOf(url).containsAll(folders)) { toast("请选择项目"); pickProjects(dirs); return; }
+        boolean auto = autoDir && can.contains("teams-auto-dir");
+        if (!auto && (folders.isEmpty() || !bench.workspacesOf(url).containsAll(folders))) { toast("请选择项目"); pickProjects(dirs); return; }
         if (folders.size() > 1 && !can.contains("teams-multi-dir")) {
             toast("这台电脑一次只能跟进一个项目，请选一个或更新电脑端");
             pickProjects(folders.subList(0, 1));
@@ -835,7 +918,8 @@ final class AppPages {
         sending = true;
         showSending();
         postWork(url, "team_start", op -> {
-            JSONObject item = new JSONObject().put("id", itemId).put("mode", "lead").put("dir", folders.get(0)).put("goal", text);
+            JSONObject item = new JSONObject().put("id", itemId).put("mode", "lead").put("goal", text);
+            if (auto) item.put("auto_dir", true); else item.put("dir", folders.get(0));
             if (folders.size() > 1) item.put("dirs", new JSONArray(folders));
             if (can.contains("teams-roster")) {
                 String leaderTool = tools.get(0);
@@ -1002,7 +1086,7 @@ final class AppPages {
     private void drawWork() {
         decisions.removeAllViews();
         running.removeAllViews();
-        LinearLayout tasks = kit.cardBox(20), robots = kit.cardBox(20), ended = kit.cardBox(20), notices = kit.column();
+        LinearLayout tasks = kit.cardBox(20), chats = kit.cardBox(20), robots = kit.cardBox(20), ended = kit.cardBox(20), notices = kit.column();
         List<Runnable> past = new ArrayList<>();
         boolean reading = false;
         for (DeviceWork device : devices.values()) {
@@ -1019,9 +1103,11 @@ final class AppPages {
             if (device.robots != null) {
                 if (!device.robots.error.isEmpty()) notice(notices, device, "自动任务读取失败：" + device.robots.error, kit.BAD);
                 robotRows(robots, device);
+                chatRows(chats, device);        // (once it is known which of them the automatic tasks show)
             }
         }
         section("进行中", tasks);
+        section("进行中的对话", chats);
         section("定时自动任务", robots);
         for (int i = 0; i < past.size() && (pastOpen || i < PAST); i++) past.get(i).run();
         if (past.size() > PAST) {
@@ -1034,7 +1120,7 @@ final class AppPages {
         }
         section("已结束", ended);
         if (reading) notice(notices, null, "正在读取…", kit.MUTED);
-        else if (running.getChildCount() == 0 && notices.getChildCount() == 0) notice(notices, null, "还没有任务", kit.MUTED);
+        else if (running.getChildCount() == 0 && decisions.getChildCount() == 0 && notices.getChildCount() == 0) notice(notices, null, "还没有任务", kit.MUTED);
         if (notices.getChildCount() > 0) running.addView(notices);
 
         int waiting = decisions.getChildCount();
@@ -1064,11 +1150,13 @@ final class AppPages {
         notices.addView(line);
     }
 
-    /** The projects of a task: `dirs` where it has several, `dir` from a computer that knows only one. */
+    /** The projects of a task: `dirs` where it has several, `dir` from a computer that knows only one.
+     *  With `auto_dir` and no `dirs` yet, `dir` is only where the computer starts looking. */
     private static String projectsOf(JSONObject item) {
         JSONArray many = item.optJSONArray("dirs");
         int size = many == null ? 0 : many.length();
         if (size > 2) return many.optString(0) + " 等 " + size + " 个项目";
+        if (size == 0 && item.optBoolean("auto_dir")) return "自动选项目";
         if (size == 2) return many.optString(0) + " · " + many.optString(1);
         return size == 1 ? many.optString(0) : item.optString("dir");
     }
@@ -1267,6 +1355,11 @@ final class AppPages {
 
     /** What waits for the owner. Pressing the question opens the task; its answers go into the box returned. */
     private Answers decision(DeviceWork device, JSONObject item, String type, String title, String status, String note) {
+        String id = item.optString("id");
+        return decision(placeOf(device, item), title, status, note, () -> activity.together(device.url, type, id));
+    }
+
+    private Answers decision(List<String> meta, String title, String status, String note, Runnable open) {
         boolean failed = "执行失败".equals(status);
         LinearLayout card = kit.cardBox(18), inner = kit.column();
         LayerDrawable edge = new LayerDrawable(new Drawable[]{new ColorDrawable(failed ? kit.BAD : kit.busyDot())});
@@ -1277,7 +1370,7 @@ final class AppPages {
         LinearLayout body = kit.column();
         LinearLayout heading = kit.row();
         LinearLayout where = kit.row();
-        String place = TextUtils.join(" · ", placeOf(device, item));
+        String place = TextUtils.join(" · ", meta);
         if (!place.isEmpty()) {
             TextView badge = kit.statusPill(place, kit.MUTED, kit.subSurface(), 0);
             badge.setEllipsize(TextUtils.TruncateAt.END);
@@ -1292,8 +1385,7 @@ final class AppPages {
         body.addView(heading);
         body.addView(kit.line(title, 13, kit.MUTED, false), kit.below(8));
         body.addView(kit.medium(note, 15, kit.INK), kit.below(3));
-        String id = item.optString("id");
-        kit.press(body, () -> activity.together(device.url, type, id));
+        kit.press(body, open);
         body.setPadding(kit.dp(13), kit.dp(12), kit.dp(12), kit.dp(14));
         inner.addView(body);
         Answers answers = new Answers(kit.column());
@@ -1455,6 +1547,30 @@ final class AppPages {
             TextView pill = confirm ? asksPill("待拍板") : active ? worksPill("运行中") : failed ? asksPill("上次失败")
                 : restsPill(robot.optBoolean("on") ? "已启用" : "once".equals(robot.optString("kind")) && last != null ? "已执行" : "已停用");
             taskRow(card, title, meta, pill, () -> activity.together(url, "robot", id));
+        }
+    }
+
+    /** Conversations beside the Agent tasks: one that asks joins 待我拍板, one at work is a row. */
+    private void chatRows(LinearLayout card, DeviceWork device) {
+        Set<String> robots = new HashSet<>(), asking = new HashSet<>();
+        for (int i = 0; i < device.robots.items.length(); i++) {
+            JSONObject robot = device.robots.items.optJSONObject(i), last = robot == null ? null : robot.optJSONObject("last");
+            if (last == null || last.optString("terminal").isEmpty()) continue;
+            robots.add(last.optString("terminal"));
+            if ("confirm".equals(robot.optString("state"))) asking.add(last.optString("terminal"));
+        }
+        for (AggregateSessions.Thing chat : bench.activeChatsOf(device.url)) {
+            AggregateSessions.Entry entry = chat.entry;
+            boolean asks = "confirm".equals(chat.kind);
+            // The list of automatic tasks is read less often: a question it does not show yet is shown here.
+            if ((asks ? asking : robots).contains(entry.id)) continue;
+            List<String> meta = new ArrayList<>();
+            if (devices.size() > 1) meta.add(device.name);
+            if (!entry.place().isEmpty()) meta.add(entry.place());
+            meta.add(entry.toolName());
+            Runnable open = () -> bench.openChat(chat);
+            if (asks) decision(meta, entry.shownTitle(), AggregateSessions.label(chat.kind), Workbench.chatNote(entry), open);
+            else taskRow(card, entry.shownTitle(), meta, worksPill("运行中"), open);
         }
     }
 

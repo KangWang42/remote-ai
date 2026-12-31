@@ -43,6 +43,9 @@ final class Workbench {
         final List<String> workspaces = new ArrayList<>(), chatTools = new ArrayList<>();
         final Map<String, String> confirmations = new HashMap<>(), questions = new HashMap<>();
         final Map<String, String> teamSignatures = new HashMap<>();
+        /** Conversations beside the Agent tasks that ask or are at work, and what of them is shown (to tell a change). */
+        final List<AggregateSessions.Entry> chats = new ArrayList<>();
+        final List<String> chatMarks = new ArrayList<>();
         String origin;
         final List<Long> agyStarts = new ArrayList<>();
         final List<QuotaLines.Reading> quotas = new ArrayList<>();      // how much of each tool's limits is used (device.quotas)
@@ -77,6 +80,20 @@ final class Workbench {
         Snapshot one = snapshots.get(url);
         return one == null ? "" : one.questions.getOrDefault(id, "");
     }
+    /** The conversations of a computer that answers which wait for a confirmation or are at work; none of an Agent task's. */
+    List<AggregateSessions.Thing> activeChatsOf(String url) {
+        Snapshot one = snapshots.get(url);
+        if (one == null || !"on".equals(one.state)) return Collections.emptyList();
+        List<AggregateSessions.Thing> chats = new ArrayList<>();
+        for (AggregateSessions.Entry entry : one.chats) chats.add(new AggregateSessions.Thing(url, "", entry, entry.kind(null)));
+        return Collections.unmodifiableList(chats);
+    }
+    /** What a waiting conversation asks, or last said. */
+    static String chatNote(AggregateSessions.Entry entry) {
+        AggregateSessions.Entry asks = entry.confirmChild != null ? entry.confirmChild : entry;
+        return !asks.askText.isEmpty() ? asks.askText : !asks.said.isEmpty() ? asks.said : "打开对话确认";
+    }
+    void openChat(AggregateSessions.Thing chat) { openTask(chat); }
     private boolean shown() { return activity.showing("home") || activity.showing("projects"); }
     /** The computers that answer now; all of them while none has been heard of yet. */
     List<String> reachable() {
@@ -697,7 +714,8 @@ final class Workbench {
                             || !answer.origin.equals(before.origin);
                         boolean teamsChanged = !reload && !before.teamSignatures.equals(answer.teamSignatures);
                         if (reload || teamsChanged || !before.workspaces.equals(answer.workspaces) || !before.chatTools.equals(answer.chatTools)
-                                || !before.confirmations.equals(answer.confirmations) || !before.questions.equals(answer.questions)) {
+                                || !before.confirmations.equals(answer.confirmations) || !before.questions.equals(answer.questions)
+                                || !before.chatMarks.equals(answer.chatMarks)) {
                             activity.appPages.deviceChanged(url, reload, teamsChanged);
                         }
                     }
@@ -724,6 +742,23 @@ final class Workbench {
                 .put(question.optString("question")).put(question.optJSONArray("choices"));
         }
         return values.toString();
+    }
+
+    /** The groups already leave out children, and a saved conversation that a terminal of the phone's runs. */
+    private static void keepChats(Snapshot read, List<AggregateSessions.Entry> entries) {
+        Set<String> members = new HashSet<>();
+        for (AggregateSessions.Entry entry : entries) {
+            if (!entry.team && !entry.teamId.isEmpty() && !entry.conversation().isEmpty()) members.add(entry.tool + ':' + entry.conversation());
+        }
+        for (AggregateSessions.Project project : read.projects) for (AggregateSessions.Entry entry : project.active) {
+            if (entry.team || !entry.teamId.isEmpty() || members.contains(entry.tool + ':' + entry.conversation())) continue;
+            String kind = entry.kind(null);
+            boolean asks = "confirm".equals(kind);
+            if ("shell".equals(entry.displayTool()) || !asks && !AggregateSessions.working(kind)) continue;
+            read.chats.add(entry);
+            // What a conversation at work says changes all the time and is not shown.
+            read.chatMarks.add(String.join("\n", entry.id, kind, entry.shownTitle(), entry.place(), entry.toolName(), asks ? chatNote(entry) : ""));
+        }
     }
 
     private static Snapshot read(JSONObject data, Set<String> alive) {
@@ -878,6 +913,7 @@ final class Workbench {
         String line = !parts.isEmpty() ? android.text.TextUtils.join(" · ", parts) : counts[3] > 0 ? "在线 · " + counts[3] + " 个终端等待输入" : "在线 · 没有任务在运行";
         Snapshot read = new Snapshot("on", line, groups, marks);
         read.teamSignatures.putAll(teamSignatures);
+        keepChats(read, entries);
         JSONArray starts = device.optJSONArray("agy_external");
         for (int i = 0; starts != null && i < starts.length(); i++) {
             long at = starts.optLong(i);

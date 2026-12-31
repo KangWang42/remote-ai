@@ -163,6 +163,33 @@ public static class DelegationsCheck {
         Require((string)tasks.Status("parent", id)["state"] == "failed", "a tool asked for by name is not replaced");
     }
 
+    static void AutoProjects() {
+        var stand = new Stand(); var hands = stand.Hands();
+        var names = Enumerable.Range(1, 12).Select(i => "项目" + i).ToList();
+        hands.Workspaces = () => names;
+        hands.AutoDirOf = t => t == "leader" ? "项目11" : null;
+        hands.DirsOf = t => t == "manual" ? new[] { "项目1" } : null;
+        var tasks = new Delegations(hands);
+        var args = Args("task", "检查", "dir", "项目12", "tool", "claude");
+        args["files"] = new[] { "main.cs" };
+        Require(!true.Equals(tasks.Start("manual", "codex", args)["ok"]), "manual grant still restrictive");
+        Require(tasks.DirsOf("leader").Length == 12 && tasks.DirsOf("leader")[0] == "项目11", "automatic grant puts actual working directory first");
+        Id(tasks.Start("leader", "codex", args));
+        args["dir"] = "项目11";
+        Require((string)tasks.Start("leader", "codex", args)["state"] == "running", "same file in another project runs");
+        args.Remove("dir");
+        Require((string)tasks.Start("leader", "codex", args)["state"] == "queued", "implicit and selected working directory collide");
+        args["dir"] = "新增";
+        Require(!true.Equals(tasks.Start("leader", "codex", args)["ok"]), "unknown project");
+        names.Add("新增");
+        Id(tasks.Start("leader", "codex", args));
+        names.Remove("新增");
+        Require(!true.Equals(tasks.Start("leader", "codex", args)["ok"]), "removed project immediately loses authorization");
+        names.Remove("项目11");
+        args["dir"] = names[0];
+        Require((string)tasks.Start("leader", "codex", args)["state"] == "running", "removing the initial folder does not merge file queues");
+    }
+
     static void Projects() {
         var stand = new Stand(); var hands = stand.Hands();
         hands.DirsOf = t => t == "lead" ? new[] { "shop", "论文" } : null;
@@ -309,9 +336,32 @@ public static class DelegationsCheck {
         Require(task.StallNudges == 2 && stand.Said.Count == 2 && stand.Said.Last()[0] == "parent", "escalation retried");
     }
 
+    static void ParentExcerpt() {
+        Func<string, string, Dictionary<string, object>> line = (role, text) =>
+            new Dictionary<string, object> { { "role", role }, { "text", text } };
+        var history = new[] {
+            line("user", "# AGENTS.md instructions\n<INSTRUCTIONS>header</INSTRUCTIONS>\n<environment_context>setup</environment_context>\n查 App.cs"),
+            line("tool", "tool-output"), line("thought", "noise"), line("assistant", "找到了"),
+            line("user", "<system-reminder>header</system-reminder>\n继续"), line("assistant", "已改好")
+        };
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        var recent = Transcripts.Excerpt(new Dictionary<string, object>(), history, 1, "", false);
+        Require(recent["total_messages"].Equals(4) && recent["returned"].Equals(2) && recent["truncated"].Equals(true)
+            && json.Serialize(recent).Contains("已改好") && !json.Serialize(recent).Contains("App.cs"), "last turn excludes previous requests");
+        var match = Transcripts.Excerpt(new Dictionary<string, object>(), history, 6, "APP.CS", false);
+        var found = ((IEnumerable<Dictionary<string, object>>)match["messages"]).ToArray();
+        Require(found.Length == 2 && found[0]["text"].Equals("查 App.cs") && found[1]["text"].Equals("找到了")
+            && found[1]["index"].Equals(2), "system headers, tool output and thoughts excluded, turn retained");
+        var huge = new[] { line("user", new string('甲', 9000) + "Needle"), line("assistant", new string('"', 10000)) };
+        var clipped = Transcripts.Excerpt(new Dictionary<string, object>(), huge, 20, "needle", false);
+        Require(clipped["truncated"].Equals(true) && json.Serialize(clipped).Length <= 8000 && json.Serialize(clipped).Contains("Needle"),
+            "long reply cannot crowd out the hit or exceed the serialized budget");
+        Require(Transcripts.Excerpt(new Dictionary<string, object>(), history, 6, "noise", false)["returned"].Equals(0), "no thought matches");
+    }
+
     public static int Main() {
         try {
-            ModelSelection(); Progress(); Picking(); Projects(); Ordering(); Continuing(); Watchdog(); RetriedAlerts();
+            ModelSelection(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); Continuing(); Watchdog(); RetriedAlerts(); ParentExcerpt();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
             stand.States["parent"] = "busy";
@@ -326,6 +376,7 @@ public static class DelegationsCheck {
             var started = tasks.Start("parent", "codex", Args("tool", "claude", "task", "核对 docs/a.md 的条文\n第二行", "title", "核证公开法条"));
             string a = Id(started);
             Require(stand.Last.Words.StartsWith("【子任务】Codex") && stand.Last.Words.Contains("核对 docs/a.md") && stand.Last.Words.Contains("不要再派出子任务"), "first words: " + stand.Last.Words);
+            Require(stand.Last.Words.Contains("read_parent_context") && !stand.Last.Words.Contains("你看不到那段对话"), "on-demand parent context in child prompt");
             Require(Delegations.Said(Peers.DelegateToolName, started).Contains("已派出子任务 " + a) && Delegations.Said(Peers.DelegateToolName, started).Contains("不要查询或等待"), "start said");
             Require(stand.Cards.Last()["state"].Equals("running") && stand.Cards.Last()["id"].Equals("task-" + a) && stand.Cards.Last()["title"].Equals("核证公开法条"), "running card");
             string b = Id(tasks.Start("parent", "codex", Args("tool", "agy", "task", "复核界面文字", "isolation", "worktree")));

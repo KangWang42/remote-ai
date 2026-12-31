@@ -283,25 +283,28 @@ public sealed partial class TerminalAgent {
             Say = (terminal, words) => { SayToMember(terminal, words); Teams.Told(terminal); },
             Card = (terminal, card) => { TrackTask(terminal, card); CardIn(terminal, card); Teams.Board(terminal, card); },
             DirsOf = terminal => Teams.DirsOf(terminal) ?? Robots.DirsOf(terminal),
+            AutoDirOf = terminal => Teams.AutoDirOf(terminal) ?? Robots.AutoDirOf(terminal),
+            Workspaces = () => ProjectFolders().Keys,
             CrewOf = terminal => Teams.CrewOf(terminal) ?? Robots.CrewOf(terminal), Available = AutomaticChatTools, Limits = Quotas.Of });
         Delegations.Changed += () => { soon = true; Wake(); };
         Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), Policy, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
             ConsultationCard = CardIn, CanPromote = CanPromoteTerminal,
             Confirm = ConfirmInTerminal,
-            Promote = PromoteFromMcp
+            Promote = PromoteFromMcp, CreateProject = CreateProject, Conversation = ConversationTool,
+            CanCoordinate = terminal => Teams.LeaderAutonomy(terminal) != null || Robots.RunAutonomy(terminal) != null
         }, Delegations, Models);
         Reach = new Reach(RemoteCli.Reach.PipeName(dataDir), null, KeptForPhone, InOwnTerminal, new Outbox(Path.Combine(dataDir, "outbox"))); Reach.Changed += RequestScan; Reach.Outbox.Changed += () => { sessionsDirty = true; Wake(); };
         Stats = new Stats(() => ClaudeSessions.Home, () => CodexSessions.Home, () => Antigravity.Home, Path.Combine(dataDir, "stats-ledger.json"));
         Schedules = new Schedules(Path.Combine(dataDir, "schedules.json"));
         Chains = new Chains(Path.Combine(dataDir, "chains.json"));
         Robots = new Robots(Path.Combine(dataDir, "robots.dat"), new Robots.Hands { Begin = BeginRobot, Holding = HoldingFor, Say = SayToMember, StateOf = StateOf, SessionOf = SessionOf,
-            Workspaces = () => ProjectFolders().Keys,
+            Workspaces = () => ProjectFolders().Keys, ProjectPaths = ProjectFolders,
             Precheck = CheckRobot, PickFallback = RobotFallback, Adopt = Delegations.Adopt,
             Pending = terminal => Delegations.Pending(terminal), Stop = StopMember, Close = CloseMember });
         Robots.Changed += Wake;
         Worktrees = new Worktrees(Path.Combine(dataDir, "worktrees"));
         Teams = new Teams(Path.Combine(dataDir, "teams.dat"), new Teams.Hands(Policy) {
-            Workspaces = () => ProjectFolders().Keys,
+            Workspaces = () => ProjectFolders().Keys, ProjectPaths = ProjectFolders,
             Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, Tasks = Delegations,
             Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, Available = () => Policy.Chats(false),
             MakeWorktree = MakeTeamWorktree, WorktreeDiff = Worktrees.Diff, WorktreeStat = Worktrees.Stat, ApplyWorktree = ApplyTeamWorktree, CleanWorktrees = CleanTeamWorktrees });
@@ -1071,7 +1074,7 @@ public sealed partial class TerminalAgent {
             string place = Place(live, dirs);
             if (place == null || !Directory.Exists(place)) throw new InvalidOperationException("原对话的文件夹已不存在");
             RequireFreeFolder(place);
-            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : Peers.Offer(one.Tool, place, live.Id, live.Dir, true), one.Model, one.Effort);
+            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, Peers.Offer(one.Tool, place, live.Id, live.Dir, true, readOnly: mode == "read"), one.Model, one.Effort);
             live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             terminals[live.Id] = live;
@@ -1142,7 +1145,9 @@ public sealed partial class TerminalAgent {
             var live = new LiveTerminal { Id = Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = one.Project, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = first.Length > 60 ? first.Substring(0, 59) + "…" : first };
             string place = one.Folder.Length > 0 ? one.Folder : Place(live, dirs);
             RequireFreeFolder(place);
-            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, one.Read ? null : one.Leader ? Peers.Offer(one.Tool, place, live.Id, live.Dir) : Peers.Offer(one.Tool, place), one.Model, one.Effort, SharedServers);
+            var offer = one.Leader ? Peers.Offer(one.Tool, place, live.Id, live.Dir, autoDir: one.AutoDir, coordinator: true, readOnly: mode == "read")
+                : mode == "read" ? null : Peers.Offer(one.Tool, place);
+            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, offer, one.Model, one.Effort, SharedServers);
             Heard(live);
             terminals[live.Id] = live;
             if (resume) Recall(live, place);
@@ -1214,7 +1219,8 @@ public sealed partial class TerminalAgent {
             RequireFreeFolder(place);
             bool resume = one.Session.Length > 0;
             // (it may give work out only where its owner said to whom)
-            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, mode == "read" ? null : Peers.Offer(one.Tool, place, live.Id, live.Dir, !one.Commands), one.Model, one.Effort, SharedServers);
+            var offer = Peers.Offer(one.Tool, place, live.Id, live.Dir, !one.Commands, coordinator: true, readOnly: mode == "read");
+            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, offer, one.Model, one.Effort, SharedServers);
             live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             terminals[live.Id] = live;
@@ -1290,8 +1296,10 @@ public sealed partial class TerminalAgent {
             live.Mode = mode;
             var emit = Emitted(live);
             emit(json.Serialize(new Dictionary<string, object> { { "t", "note" }, { "text", "已重新启动 " + Label(live.Tool) + (live.Model.Length > 0 ? " · " + live.Model : "") }, { "at", Milliseconds(DateTime.UtcNow) } }) + "\n");
-            string giver = Teams.TeamOf(live.Id, live.Tool, session).Length > 0 && !Teams.Leads(live.Id) ? "" : live.Id;      // (who may give work out)
-            live.Pty = Chat.Open(live.Tool, launcher, place, session, true, mode, emit, Quotas, mode == "read" ? null : Peers.Offer(live.Tool, place, giver, live.Dir, Delegations.Of(live.Id) != null), live.Model, live.Effort);
+            bool child = Delegations.Of(live.Id) != null, coordinator = Teams.Leads(live.Id) || Robots.Owns(live.Id);
+            string giver = !child && !coordinator && Teams.TeamOf(live.Id, live.Tool, session).Length > 0 ? "" : live.Id;
+            var offer = mode == "read" && !child && !coordinator ? null : Peers.Offer(live.Tool, place, giver, live.Dir, child, coordinator: coordinator, readOnly: mode == "read");
+            live.Pty = Chat.Open(live.Tool, launcher, place, session, true, mode, emit, Quotas, offer, live.Model, live.Effort);
             Heard(live);
             soon = true;
             return true;
@@ -1473,6 +1481,205 @@ public sealed partial class TerminalAgent {
     /// in one of the phone's own terminals. Null where there is none.
     SessionInfo Taking(string tool, string session) {
         return sessions.FirstOrDefault(s => s.Tool == tool && String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && (s.Live || OwnTerminal(tool, session) != null));
+    }
+
+    sealed class ConversationView {
+        public string Tool, Session, Project, Title, State, Said, Team;
+        public long Updated;
+        public bool Live, CanSend;
+        public SessionInfo Saved;
+        public LiveTerminal Terminal;
+        public bool Active { get { return Live && (State == "running" || State == "confirm" || State == "waiting"); } }
+        public object Listed() {
+            return new { tool = Tool, session = Session, project = Project, title = Title, state = State, live = Live,
+                can_send = CanSend, updated = Updated, team_id = Team, said = Said };
+        }
+    }
+    static string CurrentSession(LiveTerminal live) {
+        return live.Chat != null && !String.IsNullOrEmpty(live.Chat.Session) ? live.Chat.Session : live.Session ?? "";
+    }
+    static bool ConversationId(string tool, string session) {
+        return (tool == "claude" || tool == "codex" || tool == "agy") && IsValidSessionId(session);
+    }
+    static bool SameConversation(LiveTerminal caller, string tool, string session) {
+        return caller.Tool == tool && session.Length > 0 && (String.Equals(CurrentSession(caller), session, StringComparison.OrdinalIgnoreCase)
+            || String.Equals(caller.Session, session, StringComparison.OrdinalIgnoreCase));
+    }
+    // Called under work. A local chat can be ahead of the session scan, especially during its first turn.
+    ConversationView ConversationOf(LiveTerminal live, SessionInfo saved) {
+        string tool = live == null ? saved.Tool : live.Tool, id = live == null ? saved.Id : CurrentSession(live);
+        bool open = live != null && !live.Pty.Closed, active = open || saved != null && saved.Live;
+        var known = active && id.Length > 0 ? Reach.Of(tool, id) : null;
+        var chat = open ? live.Chat : null;
+        string observed = saved == null ? "" : WaysOf(saved, known).Status;
+        string status = chat != null ? chat.Status : open && !String.IsNullOrEmpty(live.Status) ? live.Status : observed;
+        bool confirm = status == "confirm" || observed == "confirm" || open && live.Status == "confirm" ||
+            known != null && known.Status == "confirm" || saved != null && saved.Status == "confirm";
+        string state = !active ? "done" : confirm ? "confirm" : status == "busy" || status == "starting" || status == "running" ? "running"
+            : status == "waiting" ? "waiting" : status == "done" || chat != null && chat.LastOutcome == "done" ? "done" : "idle";
+        long updated = saved == null ? 0 : saved.Updated;
+        if (live != null) updated = Math.Max(updated, Milliseconds(live.Printed > live.Started ? live.Printed : live.Started));
+        string title = live == null ? "" : live.Title, project = live == null ? "" : live.Dir;
+        string said = chat == null ? "" : chat.Said;
+        if (String.IsNullOrWhiteSpace(said) && known != null) said = known.Last;
+        if (String.IsNullOrWhiteSpace(said) && chat != null) said = chat.LastRequest;
+        return new ConversationView {
+            Tool = tool, Session = id, Updated = updated, Terminal = live, Saved = saved,
+            Project = !String.IsNullOrEmpty(project) ? project : saved == null ? "" : saved.Dir ?? "",
+            Title = ProcessText.TruncateSafe(!String.IsNullOrWhiteSpace(title) ? title : saved == null ? "" : saved.Title, 160),
+            Team = Teams.TeamOf(live == null ? "" : live.Id, tool, id), State = state, Live = active,
+            CanSend = active && !confirm && ConversationId(tool, id) && Taking(tool, id) != null,
+            Said = ProcessText.TruncateSafe((said ?? "").Trim(), 160)
+        };
+    }
+    IEnumerable<ConversationView> Conversations() {
+        var byId = sessions.Where(s => !String.IsNullOrEmpty(s.Id)).GroupBy(s => s.Tool + ":" + s.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(s => s.Live).ThenByDescending(s => s.Updated).First(), StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var live in terminals.Values.Where(t => !t.Pty.Closed && t.Tool != "shell")) {
+            string id = CurrentSession(live), key = live.Tool + ":" + id;
+            if (id.Length > 0 && (!seen.Add(key) || Marks.Is("hidden", live.Tool, id))) continue;
+            SessionInfo saved;
+            byId.TryGetValue(key, out saved);
+            yield return ConversationOf(live, saved);
+        }
+        foreach (var pair in byId) {
+            var saved = pair.Value;
+            if (saved.Tool != "shell" && !seen.Contains(pair.Key) && !Marks.Is("hidden", saved.Tool, saved.Id))
+                yield return ConversationOf(null, saved);
+        }
+    }
+    static int ConversationNumber(Dictionary<string, object> args, string key, int fallback, int max) {
+        object value;
+        if (!args.TryGetValue(key, out value)) return fallback;
+        if (!(value is int) || (int)value < 1 || (int)value > max) throw new ArgumentException(key + " 必须是 1 至 " + max + " 的整数");
+        return (int)value;
+    }
+    static string ConversationText(Dictionary<string, object> args, string key, int max, bool required = false) {
+        object value;
+        if (!args.TryGetValue(key, out value) && !required) return "";
+        string text = value as string;
+        if (text == null || text.Length > max || required && String.IsNullOrWhiteSpace(text) ||
+            text.Any(c => Char.IsControl(c) && c != '\n' && c != '\r' && c != '\t'))
+            throw new ArgumentException(key + " 需为 " + (required ? "1 至 " : "最多 ") + max + " 字的文本");
+        return text.Trim();
+    }
+
+    LiveTerminal ConversationCaller(string terminal) {
+        LiveTerminal caller;
+        if (!terminals.TryGetValue(terminal, out caller) || caller.Chat == null || caller.Pty.Closed)
+            throw new InvalidOperationException("当前对话已结束");
+        return caller;
+    }
+    string Coordinator(string terminal, bool sending, out bool leader) {
+        string level = Teams.LeaderAutonomy(terminal);
+        leader = level != null;
+        if (!leader) level = Robots.RunAutonomy(terminal, sending);
+        if (level == null || Delegations.Of(terminal) != null)
+            throw new InvalidOperationException("仅正在执行的领队或自动任务可以查看和跟进其他对话");
+        return level;
+    }
+    Dictionary<string, object> ListConversations(string terminal, Dictionary<string, object> args, Dictionary<string, object> prefs) {
+        int limit = ConversationNumber(args, "limit", 25, 50);
+        string project = ConversationText(args, "project", 60);
+        object filter;
+        if (args.TryGetValue("active_only", out filter) && !(filter is bool)) throw new ArgumentException("active_only 必须是布尔值");
+        ConversationView[] rows;
+        lock (work) {
+            var caller = ConversationCaller(terminal);
+            bool leader;
+            Coordinator(terminal, false, out leader);
+            rows = Conversations().Where(c => c.Terminal != caller && !SameConversation(caller, c.Tool, c.Session))
+                .Where(c => (project.Length == 0 || c.Project == project) && (!true.Equals(filter) || c.Active))
+                .OrderByDescending(c => c.Active).ThenByDescending(c => c.Updated).Take(limit).ToArray();
+        }
+        // Only read a short tail for the selected rows, outside the terminal lock. Never rescan Codex's archive here.
+        var dirs = AllDirs(prefs);
+        foreach (var row in rows) {
+            if (row.Said.Length > 0 || row.Saved == null || !ConversationId(row.Tool, row.Session) || AgyAppSession(row.Saved)) continue;
+            try {
+                string file, folder;
+                if (row.Tool == "codex") {
+                    if (!codexFiles.TryGetValue(row.Session, out file)) continue;
+                } else {
+                    if (!dirs.TryGetValue(row.Project, out folder)) folder = row.Saved.Folder;
+                    if (String.IsNullOrEmpty(folder)) continue;
+                    file = ConversationFile(row.Tool, row.Session, folder);
+                }
+                if (!String.IsNullOrEmpty(file)) row.Said = Transcripts.LastReply(file, row.Tool);
+            } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+        return new Dictionary<string, object> { { "conversations", rows.Select(c => c.Listed()).ToArray() } };
+    }
+
+    internal Dictionary<string, object> ConversationTool(string terminal, string name, Dictionary<string, object> args) {
+        bool parent = name == RemoteCli.Peers.ParentToolName, send = name == RemoteCli.Peers.SendConversationToolName;
+        var prefs = Preferences();
+        if (Get(prefs, "RemoteEnabled") != "True") throw new InvalidOperationException("电脑远控已关闭");
+        if (name == RemoteCli.Peers.ConversationsToolName) return ListConversations(terminal, args, prefs);
+        ConversationView target;
+        lock (work) {
+            var caller = ConversationCaller(terminal);
+            if (parent) {
+                var task = Delegations.Of(terminal);
+                if (task == null) throw new InvalidOperationException("当前对话不是子任务，没有父对话");
+                LiveTerminal source;
+                if (!terminals.TryGetValue(task.Parent, out source)) throw new InvalidOperationException("父对话暂时不可用");
+                string id = CurrentSession(source);
+                target = ConversationOf(source, sessions.FirstOrDefault(s => s.Tool == source.Tool && String.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)));
+            } else {
+                bool leader;
+                string level = Coordinator(terminal, send, out leader);
+                if (!send && name != RemoteCli.Peers.ReadConversationToolName) throw new ArgumentException("不支持的对话工具");
+                string tool = ConversationText(args, "tool", 32, true), session = ConversationText(args, "session", 128, true);
+                if (!ConversationId(tool, session)) throw new ArgumentException("工具或会话编号无效，请使用对话清单中的编号");
+                if (send && ClampMode(caller.Mode, Get(prefs, "RemoteMaxMode")) == "read") throw new InvalidOperationException("只读对话不能发送指令");
+                if (send && SameConversation(caller, tool, session)) throw new InvalidOperationException("不能向当前对话自身发送指令");
+                target = Conversations().FirstOrDefault(c => c.Tool == tool && String.Equals(c.Session, session, StringComparison.OrdinalIgnoreCase));
+                if (target == null) throw new ArgumentException("未找到这段对话，请用户打开对话或改用 delegate_task");
+                if (send) {
+                    string text = ConversationText(args, "text", 2000, true);
+                    var to = Taking(tool, target.Session);
+                    if (to == null || !target.Live) throw new InvalidOperationException("目标已关闭或无法接收，请用户打开对话或改用 delegate_task");
+                    if (target.State == "confirm") throw new InvalidOperationException("目标正在等待用户确认，不能代为确认或发送指令");
+                    if (!(leader ? Teams.PermitSend(terminal, tool, target.Session, text) : level == "auto"))
+                        return new Dictionary<string, object> { { "ok", false }, { "requires_confirmation", true },
+                            { "error", leader ? "请先用 TEAM: WAIT 在「待我拍板」列明目标和发送内容。用户确认继续后，原样重试一次。"
+                                : "此自动任务不能直接发送。请在「待我拍板」列出目标和原文交由用户决定。领队任务可用 TEAM: WAIT 等待确认。" } };
+                    bool ok;
+                    string note = Tell(to, "【Agent 代理跟进】\n" + text, prefs, out ok);
+                    if (!ok) throw new InvalidOperationException(note);
+                    if (leader) Teams.Sent(terminal, tool + "「" + target.Title + "」(" + target.Session + ")", text);
+                    return new Dictionary<string, object> { { "ok", true }, { "note", note } };
+                }
+            }
+        }
+        // Transcript and desktop reads can block. Do not hold the terminal lock while doing I/O.
+        int turns = ConversationNumber(args, "turns", 6, 20);
+        string query = ConversationText(args, "query", 200);
+        var meta = parent ? new Dictionary<string, object> { { "parent_tool", target.Tool }, { "parent_title", target.Title } }
+            : new Dictionary<string, object> { { "tool", target.Tool }, { "session", target.Session }, { "project", target.Project },
+                { "title", target.Title }, { "state", target.State } };
+        var messages = new List<Dictionary<string, object>>();
+        var recent = target.Terminal != null && target.Terminal.Chat != null ? target.Terminal.Chat.RecentMessages() : new List<Dictionary<string, object>>();
+        bool more = false;
+        if ((target.Saved != null || recent.Count == 0) && IsValidSessionId(target.Session)) {
+            try {
+                var read = ReadConversationCore(new Dictionary<string, object> { { "tool", target.Tool }, { "session", target.Session }, { "dir", target.Project } }, prefs, target);
+                messages.AddRange(List(read, "messages").OfType<Dictionary<string, object>>());
+                more = Get(read, "more") == "True";
+            } catch (ArgumentException) { if (recent.Count == 0) throw; more = true; }
+        }
+        if (messages.Count == 0) messages = recent;
+        else if (recent.Count > 0) {
+            var last = messages.LastOrDefault(m => Get(m, "role") == "user" || Get(m, "role") == "assistant");
+            int at = recent.FindLastIndex(m => Get(m, "role") == Get(last, "role") && Get(m, "text") == Get(last, "text"));
+            // A resumed chat can have a new request in memory and no overlap with the saved turns yet.
+            if (at >= 0 || last == null || Get(last, "role") == "assistant" && Get(recent[0], "role") == "user")
+                messages.AddRange(recent.Skip(at + 1));
+        }
+        if (parent && messages.Count == 0) throw new InvalidOperationException("父对话暂无可读取的消息");
+        return Transcripts.Excerpt(meta, messages, turns, query, more);
     }
     /// Says something to a conversation, as the phone would. One that runs in a terminal of the phone's is told
     /// there, the way its page sends a message: the words as pasted text, then Enter. One that a program on this
@@ -2477,11 +2684,17 @@ public sealed partial class TerminalAgent {
         return !String.IsNullOrEmpty(session) && ValidSessionId.IsMatch(session) && session.IndexOf("..", StringComparison.Ordinal) < 0;
     }
     Dictionary<string, object> ReadConversation(Dictionary<string, object> op, Dictionary<string, object> prefs) {
+        return ReadConversationCore(op, prefs, null);
+    }
+    Dictionary<string, object> ReadConversationCore(Dictionary<string, object> op, Dictionary<string, object> prefs, ConversationView context) {
         string session = Get(op, "session"), tool = Get(op, "tool"), dir = Get(op, "dir"), root;
         SessionInfo saved;
         lock (work) {
             saved = sessions.FirstOrDefault(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool && s.Dir == dir)
                 ?? sessions.FirstOrDefault(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool);
+            if (saved == null && context != null && context.Terminal != null && context.Terminal.Chat != null &&
+                !context.Terminal.Pty.Closed && CurrentSession(context.Terminal) == session && context.Terminal.Tool == tool)
+                saved = new SessionInfo { Id = session, Tool = tool, Dir = dir, Title = context.Title, Folder = context.Terminal.Chat.Folder };
         }
         if (saved == null || !IsValidSessionId(session)) throw new ArgumentException("电脑上没有找到这个对话，请刷新后重试");
         // Fall back to the saved session's directory or folder if the client sent a stale or empty dir.
@@ -2551,7 +2764,7 @@ public sealed partial class TerminalAgent {
                 bool more;
                 var messages = LineMessages(root, tool, session, "", out more);
                 result = new Dictionary<string, object> { { "messages", messages }, { "more", more } };
-            } else result = Said(file, tool);
+            } else result = Transcripts.Said(file, tool, context != null);
             result["stamp"] = stamp; result["title"] = title; result["status"] = ObservedStatus(saved, known);
             var native = NativeState(saved);
             if (native != null) result["status"] = native.Busy ? "busy" : native.Ready ? "waiting" : "confirm";
@@ -2569,14 +2782,61 @@ public sealed partial class TerminalAgent {
     /// (action, name, new name), and says whether it had it. Without a window they stand in a file of settings and
     /// are changed there.
     public Func<string, string, string, bool> Settled;
+    internal Dictionary<string, object> CreateProject(string terminal, Dictionary<string, object> args) {
+        lock (work) {
+            LiveTerminal live;
+            if (!Delegations.IsAutoDir(terminal) || !terminals.TryGetValue(terminal, out live) || live.Chat == null || live.Pty.Closed)
+                throw new InvalidOperationException("只有自动选项目的领队可以新建项目");
+            var prefs = Preferences();
+            if (Get(prefs, "RemoteEnabled") != "True") throw new InvalidOperationException("电脑远控已关闭");
+            if (ClampMode(live.Mode, Get(prefs, "RemoteMaxMode")) == "read") throw new InvalidOperationException("只读对话不能新建项目");
+            object raw;
+            string name = args.TryGetValue("name", out raw) ? raw as string : null;
+            if (String.IsNullOrWhiteSpace(name) || name.Length > 40 || name.Contains("..") || name.Any(Char.IsControl) || name.Trim() != name)
+                throw new ArgumentException("项目名须为 1 至 40 字的文件夹名称，不能包含路径、连续点号或控制字符");
+            FilePaths.CheckName(name);
+            var projects = AllDirs(prefs);
+            if (projects.Count == 0) throw new ArgumentException("请先在电脑端添加至少一个项目");
+            var parents = projects.Values.Select(path => new DirectoryInfo(path).Parent).Where(p => p != null)
+                .GroupBy(p => p.FullName, StringComparer.OrdinalIgnoreCase).OrderByDescending(group => group.Count()).ToArray();
+            if (parents.Length == 0) throw new ArgumentException("已有项目没有可用的父目录，请先添加一个子文件夹作为项目");
+            string parent;
+            if (args.TryGetValue("parent", out raw)) {
+                string requested = (raw as string ?? "").Replace('/', '\\');
+                parent = parents.Select(g => g.Key).FirstOrDefault(path => SamePath(path, requested));
+                if (parent == null) throw new ArgumentException("parent 必须是已有项目的父目录");
+            } else {
+                var top = parents.TakeWhile(g => g.Count() == parents[0].Count()).Select(g => g.Key).ToArray();
+                if (top.Length > 1) throw new ArgumentException("请用 TEAM: WAIT 请用户确认新项目放在哪个父目录，再传 parent：\n" + String.Join("\n", top));
+                parent = top[0];
+            }
+            string pathName = NormalFolder(Path.Combine(parent, name));
+            using (var held = new FilePaths()) {
+                held.Hold(parent);
+                ChangeProjects(new Dictionary<string, object> { { "name", name }, { "path", pathName }, { "create", true } }, prefs, "project_add", held);
+            }
+            Teams.ProjectCreated(terminal, name);
+            soon = true; Wake();
+            return new Dictionary<string, object> { { "ok", true }, { "name", name }, { "path", pathName } };
+        }
+    }
     public void ChangeProjects(Dictionary<string, object> op, Dictionary<string, object> prefs, string action) {
+        ChangeProjects(op, prefs, action, null);
+    }
+    void ChangeProjects(Dictionary<string, object> op, Dictionary<string, object> prefs, string action, FilePaths newProject) {
         var settings = Dirs(prefs); var own = OwnProjects();
-        string name = Tidy(Get(op, "name"));
+        string name = newProject == null ? Tidy(Get(op, "name")) : Get(op, "name");
         if (action == "project_add") {
             string path = NormalFolder(Get(op, "path"));
             if (settings.Values.Concat(own.Select(p => p.Value)).Any(p => SamePath(p, path))) throw new ArgumentException("这个文件夹已经在项目里");
-            if (own.Count >= 30) throw new InvalidOperationException("项目已达 30 个，请先移除不用的");
-            if (!Directory.Exists(path)) {
+            if (own.Count >= 30 || newProject != null && settings.Count + own.Count >= 30) throw new InvalidOperationException("项目已达 30 个，请先移除不用的");
+            if (newProject != null) {
+                // An AI may create a fresh sibling, never register an existing, unapproved folder or link.
+                if (settings.Keys.Concat(own.Select(p => p.Key)).Contains(name, StringComparer.OrdinalIgnoreCase))
+                    throw new ArgumentException("已有同名项目");
+                FileOperations.Run(Path.GetDirectoryName(path), "file_mkdir", name, "");
+                newProject.Hold(path);
+            } else if (!Directory.Exists(path)) {
                 if (Get(op, "create") != "True") throw new ArgumentException("电脑上没有这个文件夹");
                 string parent = Path.GetDirectoryName(path);
                 if (String.IsNullOrEmpty(parent) || !Directory.Exists(parent)) throw new ArgumentException("上一级文件夹不存在，不能新建");
@@ -3816,7 +4076,7 @@ public sealed partial class TerminalAgent {
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "robots", "robots-v2", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-autonomy", "teams-answer", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "robots", "robots-v2", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-autonomy", "teams-answer", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover" }
                     .Concat(Tool.All.Where(t => t.Chats && tools.Contains(t.Name)).Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Where(t => Policy.Mode(t) != "off").Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])

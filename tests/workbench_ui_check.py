@@ -138,4 +138,47 @@ dispatch_card = together.split("private LinearLayout dispatchCard(", 1)[1].split
 assert dispatch_card.count("kit.solidInk()") == 1 and "accentSoft" not in dispatch_card and "定时自动" not in dispatch_card and \
     "goal.setBackground(null)" in dispatch_card, "the card has one solid button, a frameless input and no rare tools"
 print("Agent task page guards passed: name, several projects and one main action")
+
+def method(name, source=together):
+    """The text of one method, up to the brace that closes it."""
+    return source.split(name, 1)[1].split("\n    }\n", 1)[0]
+settle, shown, named = method("private void settleProjects("), method("private void showProject("), method("static List<String> mentioned(")
+switch, pick, send = method("private void useAuto("), method("private void pickProjects("), method("private void dispatch(")
+assert 'contains("teams-auto-dir")' in together and "if (!picked && draftOpId.isEmpty()) useAuto(true);" in settle and \
+    "useAuto(false);" in settle and "kept.add(folders.get(0))" in settle, \
+    "a computer that finds projects does so by default; an older one still gets its first project"
+assert 'if (auto) item.put("auto_dir", true); else item.put("dir", folders.get(0));' in send and \
+    'autoDir && can.contains("teams-auto-dir")' in send and "mentioned(" not in send, \
+    "automatic tasks carry no dir, and the local match is never sent as a choice"
+assert "if (autoDir == on) return;" in switch and "dirs.clear();" in switch and 'draftOpId = "";' in switch and \
+    "autoDir = false;" in choose, "automatic and chosen projects are different tasks; the same mode keeps the retry ID"
+assert "dirs.isEmpty() && !autoDir)" in together and "autoDir = picked = false;" in method("private void selectComputer("), \
+    "an automatic draft stays on its computer, and another computer starts from its own default"
+assert "showProject();" in method("private LinearLayout dispatchCard(") and '"自动选项目"' in shown and '"自动 · " + some' in shown and \
+    "kit.accentInk()" in shown and "b.length() - a.length()" in named and "toLowerCase(Locale.ROOT)" in named, \
+    "the pill follows the names in the goal while it is written"
+assert "可单选，也可一次勾选多个项目" in pick and "按任务内容自动匹配一个或多个项目" in pick and "kit.press(row, automatic);" in pick and \
+    pick.index("if (finds)") < pick.index("for (String folder : folders)") and '"清空" : "全选"' in pick and '" 个项目" : "确认"' in pick, \
+    "the sheet starts with the automatic choice and takes several projects at any time"
+assert '"多项目并行", this::manyTemplate' in dispatch_card and "夜间" not in together and "今晚" not in together and \
+    "if (!autoDir && many) pickProjects(dirs);" in method("private void manyTemplate("), "several projects are not a matter of night work"
+assert 'size == 0 && item.optBoolean("auto_dir")) return "自动选项目";' in method("private static String projectsOf("), \
+    "an automatic task without projects yet does not show the folder it starts from"
+print("Automatic project guards passed: default mode, live hint, several at any time and task rows")
+
+chats_of, keep_chats = method("List<AggregateSessions.Thing> activeChatsOf(String url)", workbench), method("private static void keepChats(", workbench)
+chat_rows, draw_work = method("private void chatRows("), method("private void drawWork(")
+assert '!"on".equals(one.state)' in chats_of and "Collections.unmodifiableList(chats)" in chats_of, "only a computer that answers shows its conversations, read-only"
+assert "entry.team || !entry.teamId.isEmpty() || members.contains(" in keep_chats and '"confirm".equals(kind)' in keep_chats and \
+    "AggregateSessions.working(kind)" in keep_chats and 'asks ? chatNote(entry) : ""' in keep_chats, \
+    "conversations of Agent tasks stay out, and what a working one says does not redraw the page"
+assert "!before.chatMarks.equals(answer.chatMarks)" in workbench and "postWork(" not in chat_rows and "work(url" not in chat_rows, \
+    "a change of conversations redraws from what was polled, without another request"
+assert "(asks ? asking : robots).contains(entry.id)" in chat_rows and "decision(meta, entry.shownTitle()" in chat_rows and \
+    'worksPill("运行中")' in chat_rows and "bench.openChat(chat)" in chat_rows, "a conversation that asks is a decision, one at work a row, each shown once"
+assert draw_work.index('section("进行中", tasks)') < draw_work.index('section("进行中的对话", chats)') < draw_work.index('section("定时自动任务", robots)') and \
+    "if (card.getChildCount() == 0) return;" in method("private void section("), "conversations at work follow the Agent tasks and leave no empty group"
+assert dispatch_card.index('idea(row, "全局跟进"') < dispatch_card.index('idea(row, "多项目并行"') and \
+    '查看本机所有正在进行的对话和任务进展，汇总卡点并帮我接着推进。重点：", "auto")' in dispatch_card, "the first idea follows everything on the computer"
+print("Whole view guards passed: waiting and working conversations beside the Agent tasks")
 print("Native collaboration lifecycle, active route, operation IDs and question polling guards passed")

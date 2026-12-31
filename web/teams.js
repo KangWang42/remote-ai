@@ -78,7 +78,7 @@
       const card = summaries.get(team.id);
       if (!card || card.state !== team.state) return team;
       return { ...team, confirm: card.confirm ?? team.confirm, autonomy: card.autonomy ?? team.autonomy,
-        dirs: card.dirs ?? team.dirs, task_counts: card.task_counts ?? team.task_counts };
+        dirs: card.dirs ?? team.dirs, auto_dir: card.auto_dir ?? team.auto_dir, task_counts: card.task_counts ?? team.task_counts };
     });
   }
   const answering = new Set(), answered = new Map();
@@ -115,20 +115,39 @@
   // The projects a piece of work is in (`dirs`, from a computer that can take several; `dir` is the first of them).
   const MOST_PROJECTS = 8;
   const manyProjects = () => page.has('teams-multi-dir');
-  const projectsOf = item => item && item.dirs && item.dirs.length ? item.dirs : item && item.dir ? [item.dir] : [];
-  const projectFields = dirs => dirs.length > 1 ? { dir: dirs[0], dirs: dirs.slice() } : { dir: dirs[0] || '' };
-  const projectName = dir => dir.split(/[\\/]/).pop();
-  const projectLine = item => { const dirs = projectsOf(item); return dirs.length > 1 ? projectName(dirs[0]) + ' 等 ' + dirs.length + ' 个项目' : dirs[0] || ''; };
-  function projectTags(dirs, most = 2) {
-    if (!dirs.length) return '';
+  // With `auto_dir` the computer finds them from the goal: none are listed until it has.
+  const AUTO_PROJECT = '自动选项目';
+  const autoProjects = () => page.has('teams-auto-dir');
+  const projectsOf = item => item && item.dirs && item.dirs.length ? item.dirs : item && item.dir && !item.auto_dir ? [item.dir] : [];
+  // No project at all is only given where the computer can choose.
+  const projectFields = dirs => !dirs.length && autoProjects() ? { auto_dir: true } : dirs.length > 1 ? { dir: dirs[0], dirs: dirs.slice() } : { dir: dirs[0] || '' };
+  const projectName = dir => dir.split(/[\\/]/).pop() || dir;
+  const projectLine = item => { const dirs = projectsOf(item); return dirs.length > 1 ? projectName(dirs[0]) + ' 等 ' + dirs.length + ' 个项目' : dirs[0] || (item && item.auto_dir ? AUTO_PROJECT : ''); };
+  // The projects a goal names. The longest name takes its words, so `app` is not also found in `app-server`.
+  function matchProjects(text) {
+    let rest = text.toLowerCase();
+    const found = [];
+    ((page.data.device || {}).workspaces || []).flatMap(dir => [dir, projectName(dir)].map(word => ({ dir, word: word.toLowerCase() })))
+      .sort((a, b) => b.word.length - a.word.length)
+      .forEach(({ dir, word }) => { if (!found.includes(dir) && rest.includes(word)) { found.push(dir); rest = rest.split(word).join('\n'); } });
+    return found;
+  }
+  // What stands for the project while the computer is to choose: a hint only, the choice stays with the computer.
+  function autoLabel(text) {
+    const found = matchProjects(text || '');
+    return !found.length ? AUTO_PROJECT : '自动 · ' + (found.length === 1 ? projectName(found[0]) : found.length + ' 个项目');
+  }
+  function projectTags(dirs, most = 2, auto = false) {
+    if (!dirs.length) return auto ? el('span', { className: 'proj-tags' }, el('span', { className: 'proj-tag', textContent: AUTO_PROJECT })) : '';
     return el('span', { className: 'proj-tags', title: dirs.join('、') }, ...dirs.slice(0, most).map(dir => el('span', { className: 'proj-tag', textContent: projectName(dir) })),
       dirs.length > most ? el('span', { className: 'proj-tag more', textContent: '+' + (dirs.length - most) }) : '');
   }
-  // A page of a sheet that chooses the project, or several (`multi`); `changed` is told at each press.
-  function projectsPage({ value, multi, changed }) {
+  // A page of a sheet that chooses the project, or several (`multi`), or leaves it to the computer (`auto`: none chosen);
+  // `changed` is told at each press.
+  function projectsPage({ value, multi, auto, changed }) {
     let chosen = value.slice(0, multi ? MOST_PROJECTS : 1);
     const leave = p => p.sheet.stack.length > 1 ? p.sheet.goBack() : p.sheet.close('chosen');
-    return { title: multi ? '选择项目（可多选）' : '选择项目', build(p) {
+    return { title: '选择项目', build(p) {
       const projects = page.data.device.workspaces || [], first = projects.slice(0, MOST_PROJECTS);
       const set = next => { chosen = next; changed(chosen.slice()); if (multi) p.refresh(); else leave(p); };
       const rows = chosen.filter(dir => !projects.includes(dir)).concat(projects).map(dir => {
@@ -141,7 +160,9 @@
         if (multi) row.setAttribute('role', 'checkbox');
         return row;
       });
-      if (multi) p.body.append(el('div', { className: 'projects-head' }, el('span', { role: 'status', textContent: '已选 ' + chosen.length + ' 个' }),
+      if (auto) p.body.append(kit.group(kit.row({ icon: 'spark', tint: 'agy', id: 'projects-auto', label: AUTO_PROJECT, detail: '按任务内容自动匹配 1 个或多个项目', checked: !chosen.length,
+        act: () => { chosen = []; changed([]); leave(p); } })));
+      if (multi) p.body.append(el('div', { className: 'projects-head' }, el('div', {}, el('span', { role: 'status', textContent: '已选 ' + chosen.length + ' 个' }), el('small', { textContent: '可单选或多选（最多 ' + MOST_PROJECTS + ' 个）' })),
         el('button', { type: 'button', textContent: projects.length > MOST_PROJECTS ? '选前 ' + MOST_PROJECTS + ' 个' : '全选', disabled: first.every(dir => chosen.includes(dir)), onclick: () => set(first) }),
         el('button', { type: 'button', textContent: '清空', disabled: !chosen.length, onclick: () => set([]) })));
       p.body.append(kit.group(...rows));
@@ -492,8 +513,8 @@
     const defaultLeader = preferredLeader(automatic, restored);
     const defaultMembers = automatic.filter(t => t !== defaultLeader);
     const plan = {
-      id: newId(), mode: rosterSupported && (tools.length < 2 || projectsOf(seed).length > 1) ? 'lead' : 'review', goal: seed.goal || '', rules: savedRules(), discuss: false,
-      dirs: projectsOf(seed).length ? projectsOf(seed) : projects.length === 1 ? [projects[0]] : [], autonomy: seed.autonomy || 'auto',
+      id: newId(), mode: rosterSupported && (tools.length < 2 || projectsOf(seed).length > 1 || (seed.auto_dir && autoProjects())) ? 'lead' : 'review', goal: seed.goal || '', rules: savedRules(), discuss: false,
+      dirs: projectsOf(seed).length ? projectsOf(seed) : projects.length === 1 && !autoProjects() ? [projects[0]] : [], autonomy: seed.autonomy || 'auto',
       writer: defaultWriter, reviewer: defaultReviewer, leader: defaultLeader,
       reviewers: automatic.filter(t => t !== defaultWriter).concat(defaultWriter).filter(Boolean).slice(0, 2),
       members: defaultMembers,
@@ -533,6 +554,10 @@
     };
 
     let beginSheet = null, rosterBox = null, moreHost = null;
+    // Only a leader finds the projects by itself; the other ways need one, and the only one there is needs no asking.
+    const mayAuto = () => plan.mode === 'lead' && autoProjects();
+    const dirsNow = () => plan.mode === 'lead' && manyProjects() ? plan.dirs
+      : (plan.dirs.length || mayAuto() || projects.length > 1 ? plan.dirs : projects).slice(0, 1);
     function activeRoleRows() {
       if (plan.mode === 'panel') return [...new Set([plan.writer, ...plan.reviewers])].map(tool => ({
         role: tool !== plan.writer ? '审查' : plan.reviewers.includes(tool) ? '主笔 / 审查' : '主笔', tool
@@ -866,14 +891,23 @@
         plan.mode = value;
         p.refresh();
       }, { label: '方式', full: true }), modeHint));
-      const goal = kit.area({ id: 'team-goal', value: plan.goal, placeholder: plan.mode === 'panel' ? '写明文件和要求，例如核对论文与审稿回复，修正明确错误，结论变更先问我' : '要完成什么', max: 4000, rows: 4, label: '目标' }, value => { plan.goal = value; });
+      const goal = kit.area({ id: 'team-goal', value: plan.goal, placeholder: plan.mode === 'panel' ? '写明文件和要求，例如核对论文与审稿回复，修正明确错误，结论变更先问我' : '要完成什么', max: 4000, rows: 4, label: '目标' }, value => { plan.goal = value; drawWhere(); });
       p.body.append(kit.section('目标', goal));
       const several = plan.mode === 'lead' && manyProjects();
-      const where = kit.chips(projects.map(name => [name, name]), { chosen: several ? plan.dirs : plan.dirs[0] || '', multi: several, label: '项目' }, value => {
-        if (several && value.length > MOST_PROJECTS) { where.pick(plan.dirs); return toast('最多选 ' + MOST_PROJECTS + ' 个项目'); }
-        plan.dirs = several ? value : [value];
-      });
-      p.body.append(kit.section(several ? '项目（可多选）' : '项目', where));
+      let drawWhere = () => {};
+      if (mayAuto()) {
+        const said = () => { const dirs = dirsNow(); return !dirs.length ? autoLabel(plan.goal) : dirs.length > 1 ? dirs.length + ' 个项目' : dirs[0]; };
+        const row = kit.row({ icon: 'folder', tint: 'file', id: 'team-projects', label: '项目', value: said(),
+          go: () => p.sheet.push(projectsPage({ value: dirsNow(), multi: several, auto: true, changed: dirs => { plan.dirs = dirs; } })) });
+        drawWhere = () => { row.querySelector('.rs-value').textContent = said(); };
+        p.body.append(kit.group(row));
+      } else {
+        const where = kit.chips(projects.map(name => [name, name]), { chosen: several ? dirsNow() : dirsNow()[0] || '', multi: several, label: '项目' }, value => {
+          if (several && value.length > MOST_PROJECTS) { where.pick(plan.dirs); return toast('最多选 ' + MOST_PROJECTS + ' 个项目'); }
+          plan.dirs = several ? value : [value];
+        });
+        p.body.append(kit.section(several ? '项目（可多选）' : '项目', where));
+      }
       if (hasAutonomy(plan.mode)) p.body.append(autonomyField(plan));
       const named = namedTools(tools);
       if (plan.mode === 'panel') {
@@ -915,8 +949,8 @@
 
       const go = kit.go('开始', async () => {
         if (!plan.goal.trim()) { goal.box.focus(); throw new Error('请写下要完成什么'); }
-        const dirs = plan.mode === 'lead' && manyProjects() ? plan.dirs : plan.dirs.slice(0, 1);
-        if (!dirs.length) throw new Error('请选择项目');
+        const dirs = dirsNow();
+        if (!dirs.length && !mayAuto()) throw new Error('请选择项目');
         if (dirs.some(dir => !(page.data.device.workspaces || []).includes(dir))) throw new Error('原项目已不可用，请重新选择项目');
         if (activeRoleRows().some(row => !row.tool)) throw new Error('请选择 AI 工具');
         const trimmedRules = plan.rules.trim();
@@ -1139,7 +1173,7 @@
         if (!input) {
           // Merged comparisons have no worktrees to continue in. Older computers lack team_say.
           activeSheet.close();
-          begin({ goal: prompt + '\n原任务：' + team.goal, dirs: projectsOf(team), autonomy: team.autonomy });
+          begin({ goal: prompt + '\n原任务：' + team.goal, dirs: projectsOf(team), auto_dir: team.auto_dir, autonomy: team.autonomy });
           return;
         }
         if (!input.value.trim()) {
@@ -1271,7 +1305,7 @@
       // on it beside the goal (without repeating the status dot), each member with its model on its card.
       const badge = badgeInfo(team, pendingAsks);
       if (activePage && activePage.setHeader) {
-        activePage.setHeader({ title: (MODES[team.mode] || 'Agent 任务') + (team.dir ? ' · ' + projectLine(team) : ''), subtitle: '', badge: badge[0], tone: badge[1] });
+        activePage.setHeader({ title: (MODES[team.mode] || 'Agent 任务') + (projectLine(team) ? ' · ' + projectLine(team) : ''), subtitle: '', badge: badge[0], tone: badge[1] });
       }
 
       const overviewParts = [];
@@ -1815,7 +1849,7 @@
         const team = currentTeam, terminals = (page.data && page.data.terminals) || [];
         const asks = memberRolesOf(team).map(role => inspectMember(team, role, terminals)).filter(info => info.asking);
         const badge = badgeInfo(team, asks);
-        p.body.append(kit.who({ icon: 'spark', tint: 'agy', title: team.goal || 'Agent 任务', line: (MODES[team.mode] || 'Agent 任务') + (team.dir ? ' · ' + projectLine(team) : '') + ' · ' + badge[0], state: TONE_DOT[badge[1]] || '' }));
+        p.body.append(kit.who({ icon: 'spark', tint: 'agy', title: team.goal || 'Agent 任务', line: (MODES[team.mode] || 'Agent 任务') + (projectLine(team) ? ' · ' + projectLine(team) : '') + ' · ' + badge[0], state: TONE_DOT[badge[1]] || '' }));
         const rows = [];
         if (canRestart(team)) rows.push(kit.row({ id: 'team-restart', icon: 'refresh', tint: 'muted', label: team.mode === 'lead' ? '重启领队' : '重启成员', go: () => p.sheet.replace(restartPage()) }));
         if (canSwap(team)) rows.push(kit.row({ id: 'team-swap', icon: 'hand', tint: 'muted', label: '换 AI 接手', go: () => p.sheet.replace(swapPage()) }));
@@ -1974,7 +2008,7 @@
     }
 
     let builtOnce = false;
-    const sheet = window.RemoteSheet.open({ full: true, title: (MODES[known.mode] || 'Agent 任务') + (known.dir ? ' · ' + projectLine(known) : ''), build(p) {
+    const sheet = window.RemoteSheet.open({ full: true, title: (MODES[known.mode] || 'Agent 任务') + (projectLine(known) ? ' · ' + projectLine(known) : ''), build(p) {
       activeSheet = p.sheet;
       activePage = p;
       currentTeam = (teams || []).find(t => t.id === known.id) || currentTeam;
@@ -2094,7 +2128,7 @@
       cardProgress(team));
     return el('li', { className: 'card rule' + (isActive(team) ? '' : ' off') }, el('button', { type: 'button', className: 'open', onclick: () => show(team) },
       el('span', { className: 'tool plain', html: TEAM }),
-      el('span', { className: 'text' }, el('b', { textContent: team.goal }), meta, projectTags(projectsOf(team)), team.note ? el('span', { className: 'peek', textContent: team.note }) : ''),
+      el('span', { className: 'text' }, el('b', { textContent: team.goal }), meta, projectTags(projectsOf(team), 2, team.auto_dir), team.note ? el('span', { className: 'peek', textContent: team.note }) : ''),
       el('span', { className: 'chev', html: page.ICON.chev })));
   }
   function cards(list = listed()) {
@@ -2103,5 +2137,5 @@
   const status = () => failure ? '读取失败，请重试；显示上次读取的任务。' : teams === null ? '正在读取 Agent 任务…' : teams.length ? '' : '还没有协作任务。支持写审循环、分工协作、先议后写，或在独立 worktree 中并行比稿。';
   const count = () => teams && teams.length ? teams.filter(isActive).length + ' 个进行中 / ' + teams.length + ' 个' : '';
 
-  window.RemoteTeams = { TEAM, phaseLabel, load, loadModels, begin, dispatch, autonomy, autonomyField, manyProjects, projectsOf, projectFields, projectTags, projectsPage, listed, questions, waitingWithoutDetails, answers, stateInfo, show, open, sync: () => { if (activeSync) activeSync(); }, cards, status, count, get teams() { return teams; }, get failure() { return failure; } };
+  window.RemoteTeams = { TEAM, phaseLabel, load, loadModels, begin, dispatch, autonomy, autonomyField, manyProjects, autoProjects, autoLabel, projectLine, projectsOf, projectFields, projectTags, projectsPage, listed, questions, waitingWithoutDetails, answers, stateInfo, show, open, sync: () => { if (activeSync) activeSync(); }, cards, status, count, get teams() { return teams; }, get failure() { return failure; } };
 })();

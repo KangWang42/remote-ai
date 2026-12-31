@@ -1073,6 +1073,55 @@ class TerminalRelayTests(unittest.TestCase):
             _, got = self._carried(dict(action=action, id="f"*32), {action: entries})
             self.assertEqual([entry["dirs"] for entry in got[action]], [["demo"], dirs[1:3]])
 
+    def test_auto_dir(self):
+        projects = ["demo", "探针"] + [f"app{i}" for i in range(8)]
+        self.info.update(workspaces=projects, features=["work", "chat", "teams", "robots"])
+        self.relay.agent({"info": self.info}, now=1001)
+        team = dict(id="d"*32, mode="lead", tools=["codex", "claude"], goal="检查探针", auto_dir=True)
+        robot = dict(id="e"*32, name="夜检", tool="codex", text="检查", kind="daily", time="22:00", auto_dir=True)
+
+        def refused(action, item, why):
+            with self.assertRaisesRegex(RemoteError, why):
+                self.relay.work(dict(action=action, item=item, id="a"*32), now=1003, wait=0)
+
+        refused("team_start", team, "更新电脑端")
+        self.info["features"].append("robots-v2")
+        self.relay.agent({"info": self.info}, now=1002)
+        refused("robot_set", robot, "更新电脑端")
+        self.info["features"].remove("robots-v2")
+        self.info["features"].append("teams-auto-dir")
+        self.relay.agent({"info": self.info}, now=1002)
+        refused("robot_set", robot, "更新电脑端")
+        self.info["features"].append("robots-v2")
+        self.relay.agent({"info": self.info}, now=1003)
+        self.assertIn("teams-auto-dir", self.relay.overview(now=1003)["device"]["features"])
+        for mode in ("review", "compare", "panel"):
+            refused("team_start", dict(team, mode=mode), "分工协作")
+        for action, item in (("team_start", team), ("robot_set", robot)):
+            for bad in (dict(auto_dir=1), dict(auto_dir=None), dict(auto_dir="true"), dict(dir="demo"),
+                        dict(dirs=["demo"]), dict(dirs=None), dict(dir=[])):
+                refused(action, dict(item, **bad), "自动选项目")
+            for fields in ({}, dict(dir="", dirs=[])):
+                asked, _ = self._carried(dict(action=action, item=dict(item, **fields), id="b"*32), {})
+                self.assertIs(asked["item"]["auto_dir"], True)
+                self.assertEqual((asked["item"]["dir"], asked["item"]["dirs"]), ("", []))
+        robot.pop("auto_dir")
+        for fields in ({}, dict(dir="demo"), dict(dirs=["探针"])):
+            asked, _ = self._carried(dict(action="robot_set", item=dict(robot, **fields), id="c"*32), {})
+            if fields:
+                self.assertIs(asked["item"]["auto_dir"], False)
+            else:
+                self.assertFalse(set(asked["item"]) & {"dir", "dirs", "auto_dir"})
+        card = dict(id="a"*32, mode="lead", dir="demo", auto_dir=True, state="running", updated=1000)
+        for labels in ([], ["探针"], projects):
+            entry = dict(card, dirs=labels)
+            shown = tr._team_cards([entry])[0]
+            self.assertEqual((shown["dir"], shown["dirs"], shown["auto_dir"]), ("demo", labels, True))
+            _, got = self._carried(dict(action="teams", id="f"*32), {"teams": [entry]})
+            self.assertEqual(got["teams"][0]["dirs"], labels)
+        _, got = self._carried(dict(action="robots", id="f"*32), {"robots": [dict(auto_dir=True, dir="", dirs=[])]})
+        self.assertEqual(got["robots"][0]["dirs"], [])
+
     def test_multi_project_cards(self):
         card = dict(id="a"*32, mode="lead", dir="demo", state="running", updated=1000)
         dirs = ["demo", "探针", "论文"]

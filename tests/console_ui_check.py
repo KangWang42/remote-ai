@@ -314,6 +314,33 @@ def main():
             until("!document.querySelector('.home-batch-bar')", "exited multi-select mode")
             # Schedule creation & management in the hub's legacy section
             press(".side-nav .nav-label", "Agent")
+            # What this computer says it can do decides whether a project is asked for before the work is given out
+            features = value("fetch('../api/terminal').then(r => r.json()).then(j => j.device.features)")
+            shown = "document.querySelector('.quick-dispatch .project-label')?.textContent"
+            write = lambda text: value("(b => { b.value = %s; b.dispatchEvent(new Event('input', {bubbles:true})); })(document.querySelector('.quick-dispatch textarea'))" % q(text))
+            automatic, several = "teams-auto-dir" in features, "teams-multi-dir" in features
+            assert value("document.querySelector('.dispatch-template').textContent") == "全局跟进"
+            assert not value("!!document.querySelector('.hub-threads')"), "no conversation at work, no section"
+            assert value("Array.from(document.querySelectorAll('.dispatch-template')).some(b => b.textContent === '多项目并行')") == (automatic or several)
+            until(shown + (" === '自动选项目'" if automatic else " === 'web-shop'"), "the project of a new piece of work")
+            write("整理 WEB-SHOP 的说明")
+            until(shown + (" === '自动 · web-shop'" if automatic else " === 'web-shop'"), "the project its words name")
+            value("document.querySelector('.quick-dispatch .project-trigger').click()")
+            until("document.querySelectorAll('.project-options .project-option').length === 2", "the projects to choose from")
+            assert value("!!document.querySelector('.project-auto')") == automatic
+            assert value("document.querySelector('.project-menu-note')?.textContent || ''") == ("可单选或多选（最多 8 个）" if several else "")
+            browser.picture(out / "projects.png")
+            for name in ("web-shop", "notes") if several else ("notes",):
+                value("document.querySelector('.project-option[data-value=%s]:not(.on)')?.click()" % name)
+                time.sleep(.1)
+            until(shown + (" === '2 个项目'" if several else " === 'notes'"), "the projects chosen, several at any time")
+            if automatic:
+                value("document.querySelector('.project-auto').click()")
+                until(shown + " === '自动 · web-shop' && !document.querySelector('.project-menu')", "back to automatic")
+            elif several:
+                value("document.querySelector('.quick-dispatch .project-trigger').click()")
+            write("")
+            print("projects of a new piece of work:", "automatic" if automatic else "chosen by hand (older computer)", flush=True)
             until("(s => s && (s.click(), true))(document.querySelector('.legacy-rules:not([open]) > summary'))", "expand legacy rules")
             until("document.querySelector('.legacy-rules[open] .legacy-schedules h2')?.textContent.includes('定时提问')", "legacy schedules opened")
             press(".home-sec-head button", "新建定时")

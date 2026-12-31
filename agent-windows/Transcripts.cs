@@ -45,6 +45,73 @@ public static class Transcripts {
     internal static bool InternalMessage(string text) {
         return Regex.IsMatch(text ?? "", @"^\s*【(?:子任务结果|子任务提问|派工方补充|用户补充|只读请教)】");
     }
+    static string ContextText(Dictionary<string, object> message) {
+        string role = Get(message, "role"), text = Get(message, "text").Trim();
+        if (role == "assistant") return text;
+        if (role != "user") return "";
+        text = Handovers.StripAsk(text).Trim();
+        // Codex and Claude can put setup blocks in the first user message.
+        if (text.StartsWith("# AGENTS.md", StringComparison.Ordinal)) {
+            int end = text.IndexOf("</INSTRUCTIONS>", StringComparison.OrdinalIgnoreCase);
+            if (end < 0) return "";
+            text = text.Substring(end + "</INSTRUCTIONS>".Length).TrimStart();
+        }
+        foreach (string tag in new[] { "INSTRUCTIONS", "environment_context", "system-reminder" }) {
+            string close = "</" + tag + ">";
+            while (text.StartsWith("<" + tag + ">", StringComparison.OrdinalIgnoreCase)) {
+                int end = text.IndexOf(close, StringComparison.OrdinalIgnoreCase);
+                if (end < 0) return "";
+                text = text.Substring(end + close.Length).TrimStart();
+            }
+        }
+        return text;
+    }
+
+    // One turn is a user request and its replies. Preserve the index in the readable history even after filtering.
+    internal static Dictionary<string, object> Excerpt(Dictionary<string, object> result, IEnumerable<Dictionary<string, object>> messages,
+            int turns, string query, bool more) {
+        var groups = new List<List<Dictionary<string, object>>>();
+        int count = 0;
+        foreach (var message in messages) {
+            string role = Get(message, "role"), text = ContextText(message);
+            if (text.Length == 0) continue;
+            if (groups.Count == 0 || role == "user") groups.Add(new List<Dictionary<string, object>>());
+            groups.Last().Add(new Dictionary<string, object> { { "index", ++count }, { "role", role }, { "text", text } });
+            if (true.Equals(At(message, "truncated"))) more = true;
+        }
+        var hits = groups.Where(group => query.Length == 0 || group.Any(m => Get(m, "text").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
+        var kept = new List<Dictionary<string, object>>();
+        result["total_messages"] = count;
+        result["messages"] = kept;
+        result["truncated"] = more || hits.Count > turns;
+        result["returned"] = 0;
+        // Budget the serialized MCP text, including metadata, quotes, escaping and the truncation marker.
+        var json = new JavaScriptSerializer();
+        var selected = hits.Skip(Math.Max(0, hits.Count - turns)).SelectMany(group => group).Reverse();
+        if (query.Length > 0) selected = selected.OrderByDescending(m => Get(m, "text").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+        foreach (var m in selected) {
+            string text = Get(m, "text");
+            kept.Insert(0, m);
+            result["returned"] = kept.Count;
+            if (text.Length <= 8000 && json.Serialize(result).Length <= 8000) continue;
+            result["truncated"] = true;
+            int at = query.Length == 0 ? 0 : Math.Max(0, text.IndexOf(query, StringComparison.OrdinalIgnoreCase));
+            if (at > 600) text = "…" + text.Substring(Char.IsLowSurrogate(text[at - 600]) ? at - 601 : at - 600);
+            int low = 0, high = Math.Min(8000, text.Length);
+            while (low < high) {
+                int mid = (low + high + 1) / 2;
+                m["text"] = ProcessText.TruncateSafe(text, mid);
+                if (json.Serialize(result).Length <= 8000) low = mid;
+                else high = mid - 1;
+            }
+            if (low == 0 || ProcessText.TruncateSafe(text, low).Length == 0) kept.RemoveAt(0);
+            else m["text"] = ProcessText.TruncateSafe(text, low);
+            result["returned"] = kept.Count;
+            break;
+        }
+        kept.Sort((a, b) => ((int)a["index"]).CompareTo((int)b["index"]));
+        return result;
+    }
     // Keep the user's title stable when a worker sends a new question or result.
     public static string ClaudeTitleOf(string path) { string same; return ClaudeTitleOf(path, out same); }
     internal static string ClaudeTitleOf(string path, out bool named) { string same; return ClaudeTitleOf(path, out same, out named); }
@@ -368,7 +435,8 @@ public static class Transcripts {
 
     // The last things said in a saved conversation, oldest first, for the phone to look at before anything is done to
     // the program that has it open: what the person asked, what the tool answered, and the name of each thing it did.
-    public static Dictionary<string, object> Said(string path, string tool) {
+    public static Dictionary<string, object> Said(string path, string tool) { return Said(path, tool, false); }
+    internal static Dictionary<string, object> Said(string path, string tool, bool forContext) {
         const int limit = 4 * 1024 * 1024, most = 40, runs = 30;
         var reader = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
         var c = new Collector();
@@ -410,6 +478,11 @@ public static class Transcripts {
             else ParseCodex(c, row, type, itemized);
         }
         var file = new FileInfo(path);
+        // MCP filters by keyword before choosing turns. Tool traffic must not use up its history window.
+        if (forContext) return new Dictionary<string, object> {
+            { "messages", c.Messages.Where(m => Get(m, "role") == "user" || Get(m, "role") == "assistant").ToList() },
+            { "more", file.Length > limit }
+        };
         var kept = Talk(c.Messages, most, runs);
         // Keep complete normal replies while bounding the relay payload, including JSON escaping.
         // Drop older turns before shortening a reply; exceptionally large single blocks are explicitly marked.

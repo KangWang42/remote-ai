@@ -1732,16 +1732,22 @@ html[data-theme="dark"] .quota-bar:not(.high):not(.elevated) span { background: 
 .project-label { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .new-field .project-trigger { min-height: 40px; width: 100%; background-color: var(--panel); }
 .project-menu {
-  position: fixed; inset: auto; margin: 0; z-index: 120; width: min(300px, calc(100vw - 20px)); padding: 6px; overflow: hidden;
+  position: fixed; inset: auto; margin: 0; z-index: 120; width: min(300px, calc(100vw - 20px)); padding: 6px; overflow: hidden auto;
   border: 1px solid var(--card-border); border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: 0 16px 44px rgb(0 0 0 / .18);
 }
 .project-menu:popover-open { display: flex; flex-direction: column; gap: 4px; }
+.project-auto { flex: none; }
+.project-auto strong { font-weight: 600; }
+.project-auto small { display: block; margin-top: 1px; font-size: 12px; color: var(--muted); }
+.project-auto .project-check { color: var(--accent); }
+.project-menu-note { flex: none; margin: 0; padding: 6px 10px 0; font-size: 12px; color: var(--muted); }
+.project-auto + .project-menu-note { margin-top: 2px; padding-top: 10px; border-top: 1px solid var(--divider); }
 .project-menu-head { flex: none; display: flex; align-items: center; gap: 14px; padding: 6px 10px; font-size: 13px; color: var(--muted); }
 .project-menu-head span { margin-right: auto; font-variant-numeric: tabular-nums; }
 .project-menu-head .link-btn { font-size: 13px; }
 .project-menu .link-btn:disabled { opacity: .45; cursor: default; text-decoration: none; }
 .project-menu .cselect-search { flex: none; height: 36px; font-size: 13px; }
-.project-options { flex: 0 1 auto; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); }
+.project-options { flex: 0 1 auto; min-height: 84px; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr); }
 .project-option {
   display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 6px 10px; border: 0; border-radius: 10px; background: transparent;
   color: var(--ink); font-size: 14px; text-align: left; cursor: pointer; overflow-wrap: anywhere;
@@ -1772,9 +1778,11 @@ html[data-skin="pixel"] .project-picker.cselect { box-shadow: none; border: 0; b
 @container (max-width: 600px) {
   .dispatch-card { padding: 16px 14px 12px; }
   .dispatch-options .tool-select { min-height: 40px; }
+  .dlg-body .dispatch-templates { margin-inline-start: -6px; }
   .dispatch-options .btn.primary { min-height: 42px; }
   .project-label { max-width: 130px; }
-  .dispatch-template { min-height: 38px; padding: 0 9px; }
+  .dispatch-templates { gap: 2px; }
+  .dispatch-template { min-height: 38px; padding: 0 6px; }
   .auto-card .hc-foot, .auto-card-acts { flex-wrap: wrap; }
   .auto-card-acts { max-width: 100%; }
   .auto-card .decision-actions button { min-height: 38px; }

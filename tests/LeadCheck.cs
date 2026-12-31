@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Web.Script.Serialization;
 using RemoteCli;
 
 /// 分工协作 from its start to its end: a leader (agent-windows/Teams.cs) that gives work out with the task tools
@@ -22,6 +25,7 @@ public static class LeadCheck {
         public readonly List<string> Stopped = new List<string>(), Closed = new List<string>(), Leaders = new List<string>(), Restarts = new List<string>();
         public readonly Dictionary<string, double> Used = new Dictionary<string, double>();
         public string[] Installed = { "claude", "codex", "agy" };
+        public string[] Projects = { "web-shop", "探针", "论文" };
         public Teams Teams; public Delegations Tasks;
         static int made;
         public Computer(string file) {
@@ -31,8 +35,10 @@ public static class LeadCheck {
                 Say = (t, words) => { Say(t, words); Teams.Told(t); },
                 Stop = t => Stopped.Add(t), Close = t => { Closed.Add(t); States[t] = ""; },
                 Card = (t, card) => Teams.Board(t, card), CrewOf = t => Teams.CrewOf(t), DirsOf = t => Teams.DirsOf(t),
+                Workspaces = () => Projects, AutoDirOf = t => Teams.AutoDirOf(t),
                 Available = () => Installed, Limits = Limits });
             Teams = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
+                Workspaces = () => Projects, ProjectPaths = () => new Dictionary<string, string> { { "探针", @"E:\work\Monitor" } },
                 Begin = one => {
                     string t = "lead" + (++made); if (one.Leader) Leaders.Add(t);
                     Open(t, one.Tool, one.Read, one.Model, one.Effort, one.Words);
@@ -261,6 +267,139 @@ public static class LeadCheck {
         }
     }
 
+    static void AutoProjects(string folder) {
+        string file = Path.Combine(folder, "auto.dat"), id = "bcdef01234567890";
+        var pc = new Computer(file);
+        var item = Ask(id, "codex", "claude", "agy");
+        item["auto_dir"] = true;
+        Refused(() => pc.Teams.Start(item), "conflicting manual scope");
+        item.Remove("dir"); item["auto_dir"] = "true";
+        Refused(() => pc.Teams.Start(item), "bool required");
+        item["auto_dir"] = true; item["mode"] = "review"; item["tools"] = new[] { "codex", "claude" };
+        Refused(() => pc.Teams.Start(item), "automatic projects only for leaders");
+        item["mode"] = "lead";
+        Refused(() => new Computer(null) { Projects = new string[0] }.Teams.Start(item), "an initial folder is required");
+        Require(TaskProjects.Match("探针 WEB-Shop shop", new[] { "shop", "探针", "web-shop", "论文" })
+            .SequenceEqual(new[] { "web-shop", "shop", "探针" }), "stable longest first, Chinese and case insensitive");
+        var apps = new[] { "app", "app-server", "服务", "服务端" };
+        Require(TaskProjects.Match("APP-server 和 app-SERVER 服务端", apps).SequenceEqual(new[] { "app-server", "服务端" }),
+            "all occurrences of longer names mask contained names");
+        Require(TaskProjects.Match("APP-server 和 app 服务端与服务", apps).SequenceEqual(apps.OrderByDescending(s => s.Length)),
+            "an independent occurrence still selects a shorter name");
+        var matched = new Computer(null);
+        item["goal"] = "更新论文和monitor";
+        var team = matched.Teams.Start(item);
+        Require(team.Dir == "探针" && team.Dirs.SequenceEqual(new[] { "探针", "论文" }), "folder basename maps back to project name");
+        item["goal"] = "修好购物车"; item["dirs"] = new string[0]; item["dir"] = "";
+        team = pc.Teams.Start(item);
+        string lead = team.Lead, words = pc.Last(lead);
+        Require(new[] { "list_conversations", "read_conversation", "send_to_conversation" }.All(words.Contains), "leader knows the coordination tools");
+        Require(team.AutoDir && team.Dir == "web-shop" && team.Dirs.Length == 0, "fallback is not a selection");
+        Require(pc.Projects.All(words.Contains) && words.Contains(@"E:\work\Monitor") && words.Contains("create_project")
+            && words.Contains("delegate_task(dir=") && words.Contains("TEAM: WAIT"), "complete project list and controls");
+        foreach (var shown in new[] { Teams.Shown(team), pc.Teams.Cards(null).Single() })
+            Require(true.Equals(shown["auto_dir"]) && ((string[])shown["dirs"]).Length == 0, "empty labels and automatic flag");
+        Require(new Computer(file).Team(id).Dirs.Length == 0, "no false fallback label on reload");
+        string task = pc.Give(lead, "task", "检查", "dir", "论文");
+        Require(!pc.Tasks.IsAutoDir(pc.Task(lead, task).Child), "child cannot create projects");
+        pc.Give(lead, "task", "复核", "dir", "论文");
+        Require(((string[])pc.Teams.Cards(null).Single()["dirs"]).SequenceEqual(new[] { "论文" }), "deduplicated live labels");
+        string next = pc.Teams.Swap(id, "leader", "agy", "").Lead;
+        Require(next != lead && !pc.Tasks.IsAutoDir(lead) && pc.Tasks.IsAutoDir(next) && pc.Task(next, task).Parent == next, "Adopt transfers tasks and automatic scope together");
+        pc.Projects = pc.Projects.Concat(Enumerable.Range(1, 10).Select(i => "新项目" + i)).ToArray();
+        pc.Give(next, "task", "检查", "dir", "新项目10");
+        foreach (string project in pc.Projects.Skip(3)) pc.Teams.ProjectCreated(next, project);
+        var restored = new Computer(file).Team(id);
+        Require(restored.AutoDir && restored.Dir == "web-shop" && restored.Dirs.Length == 11 && restored.Dirs[0] == "论文", "working folder and more than eight touched labels survive reload");
+        pc.Teams.Stop(id);
+        Require(!pc.Tasks.IsAutoDir(next), "stopped team loses automatic scope");
+    }
+
+    // An actual MCP bridge, isolated agent data, and a chat with no external process attached.
+    static void CreateProjects(string folder) {
+        string data = Directory.CreateDirectory(Path.Combine(folder, "agent")).FullName;
+        string left = Directory.CreateDirectory(Path.Combine(folder, "left")).FullName;
+        string right = Directory.CreateDirectory(Path.Combine(folder, "right")).FullName;
+        string home = Directory.CreateDirectory(Path.Combine(left, "home")).FullName;
+        string other = Directory.CreateDirectory(Path.Combine(right, "other")).FullName;
+        string terminal = Guid.NewGuid().ToString("N"), previousPath = Environment.GetEnvironmentVariable("PATH");
+        var json = new JavaScriptSerializer();
+        File.WriteAllText(Path.Combine(data, "config.json"), json.Serialize(new {
+            RemoteEnabled = true, RemoteMaxMode = "edit", RemoteDirs = new[] { "home=" + home, "other=" + other }
+        }), Encoding.UTF8);
+        foreach (string tool in new[] { "codex", "claude" }) File.WriteAllText(Path.Combine(data, tool + ".cmd"), "@exit /b 1", Encoding.ASCII);
+        Environment.SetEnvironmentVariable("PATH", data + ";" + previousPath);
+        var agent = new TerminalAgent(data);
+        try {
+            var live = new TerminalAgent.LiveTerminal { Id = terminal, Dir = "home", Mode = "edit", Tool = "codex", Pty = new CodexChat(home, _ => {}) };
+            var field = typeof(TerminalAgent).GetField("terminals", BindingFlags.NonPublic | BindingFlags.Instance);
+            ((Dictionary<string, TerminalAgent.LiveTerminal>)field.GetValue(agent))[terminal] = live;
+            var args = new Dictionary<string, object> { { "name", "新项目" } };
+            Refused(() => agent.CreateProject(terminal, args), "ordinary chat cannot create a project");
+            string prompt;
+            var item = Ask("abababababababab", "codex", "claude");
+            item.Remove("dir"); item["auto_dir"] = true;
+            agent.Teams.Promote(item, new Teams.SourceChat { Terminal = terminal, Dir = "home", Tool = "codex", InTurn = true }, out prompt);
+            var policy = new ToolPolicy(data, t => null);
+            using (var server = new Peers(Peers.PipeName(folder), policy, agent.Quotas, Path.Combine(data, "test-mcp"),
+                Assembly.GetEntryAssembly().Location, collab: new Peers.CollabHooks { CreateProject = agent.CreateProject }, delegations: agent.Delegations))
+            using (var seat = server.Offer("codex", home, terminal, "home"))
+            using (var bridge = Process.Start(new ProcessStartInfo(seat.Command, String.Join(" ", seat.Args)) {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+                StandardOutputEncoding = new UTF8Encoding(false)
+            })) {
+                Func<string, Dictionary<string, object>> rpc = method => {
+                    byte[] bytes = Encoding.UTF8.GetBytes(json.Serialize(new { jsonrpc = "2.0", id = 1, method,
+                        @params = new { name = "create_project", arguments = args } }) + "\n");
+                    bridge.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                    bridge.StandardInput.BaseStream.Flush();
+                    return (Dictionary<string, object>)json.Deserialize<Dictionary<string, object>>(bridge.StandardOutput.ReadLine())["result"];
+                };
+                Func<bool, string> create = error => {
+                    var result = rpc("tools/call");
+                    var content = ((System.Collections.IEnumerable)result["content"]).Cast<Dictionary<string, object>>().Single();
+                    string text = (string)content["text"];
+                    Require(result["isError"].Equals(error), "unexpected create_project result: " + text);
+                    return text;
+                };
+                Require(json.Serialize(rpc("tools/list")).Contains("\"create_project\""), "MCP advertises create_project");
+                string tie = create(true);
+                Require(tie.Contains("TEAM: WAIT") && tie.Contains(left) && tie.Contains(right), "ambiguous parent candidates");
+                args["parent"] = folder; Require(create(true).Contains("父目录"), "outside parent rejected");
+                args["parent"] = left;
+                foreach (var bad in new[] { "", ".", "a..b", "../outside", @"..\outside", "a:b", "a/b", @"a\b", "a*", "a\nb", "NUL.txt", new string('x', 41) }) {
+                    args["name"] = bad; create(true);
+                }
+                Directory.CreateDirectory(Path.Combine(left, "existing"));
+                args["name"] = "existing"; create(true);
+                args["name"] = "OTHER"; create(true);
+                args["name"] = "新项目"; live.Mode = "read";
+                Require(create(true).Contains("只读") && agent.ProjectFolders().Count == 2, "read-only and invalid names never register");
+                live.Mode = "edit";
+                var created = json.Deserialize<Dictionary<string, object>>(create(false));
+                string path = Path.Combine(left, "新项目");
+                Require(created["ok"].Equals(true) && created["name"].Equals("新项目") && created["path"].Equals(path) && Directory.Exists(path), "created sibling");
+                Require(agent.ProjectFolders()["新项目"] == path && File.Exists(Path.Combine(data, "terminal-projects.json"))
+                    && agent.Delegations.DirsOf(terminal).Contains("新项目") && agent.Teams.All().Single().Dirs.SequenceEqual(new[] { "新项目" }), "registration, card and immediate grant");
+                args.Remove("parent"); args["name"] = "second";
+                Require(json.Deserialize<Dictionary<string, object>>(create(false))["path"].Equals(Path.Combine(left, "second")), "unique most frequent parent");
+                var full = Enumerable.Range(1, 28).Select(i => "fixed" + i + "=" + Directory.CreateDirectory(Path.Combine(left, "fixed" + i)).FullName).ToArray();
+                File.WriteAllText(Path.Combine(data, "config.json"), json.Serialize(new {
+                    RemoteEnabled = true, RemoteMaxMode = "full", RemoteDirs = full
+                }), Encoding.UTF8);
+                args["name"] = "overflow";
+                Require(create(true).Contains("30") && !Directory.Exists(Path.Combine(left, "overflow")), "project limit checked before creation");
+                agent.Teams.Stop((string)item["id"]);
+                Require(create(true).Contains("领队"), "revoke grant even with an existing MCP connection");
+                bridge.StandardInput.Close();
+                Require(bridge.WaitForExit(5000) && bridge.ExitCode == 0, "bridge stopped");
+            }
+        } finally {
+            Environment.SetEnvironmentVariable("PATH", previousPath);
+            agent.Peers.Dispose(); agent.Reach.Dispose();
+        }
+    }
+
     /// The program starts again, and tasks kept by the version that worked in rounds.
     static void Keeping(string folder) {
         string file = Path.Combine(folder, "lead.dat"), id = "5555555555555555";
@@ -288,7 +427,7 @@ public static class LeadCheck {
         var given = Ask(id, "codex"); given["auto_roster"] = true; given["roster"] = new[] { Member("leader", "codex") }; given["context"] = "不改老订单表结构";
         var source = new Teams.SourceChat { Terminal = "chat-1", Tool = "codex", Dir = "web-shop", Session = "11111111-1111-4111-8111-111111111111", Model = "gpt-6.2-sol", Effort = "high", InTurn = true };
         var team = pc.Teams.Promote(given, source, out prompt);
-        Require(pc.Told.Count == 0 && prompt.Contains("你担任领队") && prompt.Contains("成员看不到它") && prompt.Contains("不改老订单表结构") && prompt.Contains("delegate_task"), "in its turn: told as the tool's answer: " + prompt);
+        Require(pc.Told.Count == 0 && prompt.Contains("你担任领队") && prompt.Contains("按需核对") && prompt.Contains("不改老订单表结构") && prompt.Contains("delegate_task"), "in its turn: told as the tool's answer: " + prompt);
         Require(team.Members["leader"] == "chat-1" && team.Roster[0].Model == "gpt-6.2-sol" && pc.Teams.Leads("chat-1"), "its conversation and model are the leader's");
         Refused(() => { var twice = new Dictionary<string, object>(given); twice["id"] = "6767676767676767"; pc.Teams.Promote(twice, source, out prompt); }, "once in a team only");
         string a = pc.Give("chat-1", "task", "补测试", "kind", "build");
@@ -397,11 +536,38 @@ public static class LeadCheck {
         }
     }
 
-    public static int Main() {
+    static void SendDecisions() {
+        foreach (string level in new[] { "semi", "manual" }) {
+            string id = "abcdefabcdef1234";
+            var pc = new Computer(null);
+            var given = Ask(id, "codex", "claude"); given["autonomy"] = level;
+            string leader = pc.Teams.Start(given).Lead;
+            Func<string, string, bool> permit = (session, text) => pc.Teams.PermitSend(leader, "codex", session, text);
+            Action wait = () => pc.End(leader, "TEAM: WAIT\n请确认发送");
+            Require(!permit("target", "检查"), "requires approval");
+            wait();
+            Require(pc.Team(id).Log.Any(step => step.Who == "待我拍板" && step.Text.Contains("target") && step.Text.Contains("检查")), "show exact pending request");
+            Require(pc.Teams.LeaderAutonomy(leader) == null && !permit("target", "检查"), "paused leader cannot send");
+            pc.Teams.Say(id, "不要发送");
+            Require(!permit("target", "检查"), "negative interjection does not authorize");
+            wait(); pc.Teams.Resume(id);
+            Require(!permit("different", "检查"), "a new target requires approval");
+            wait(); pc.Teams.Say(id, "确认发送");
+            Require(!permit("different", "改代码"), "changed words require approval");
+            wait(); pc.Teams.Say(id, "同意");
+            Require(permit("different", "改代码") && !permit("different", "改代码"), "only one approved send");
+            wait(); pc.Teams.Resume(id);
+            pc.Teams.Say(id, "先做别的");
+            Require(!permit("different", "改代码"), "new instructions cancel an unused approval");
+        }
+    }
+
+    public static int Main(string[] args) {
+        if (args.Length == 3 && args[0] == Peers.Flag) return Peers.Bridge(args[1], args[2]);
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-lead-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
-            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); Projects(folder); Promoting(); Decisions(folder); LeaderWait(folder);
+            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); Projects(folder); AutoProjects(folder); CreateProjects(folder); Promoting(); Decisions(folder); LeaderWait(folder); SendDecisions();
             Console.WriteLine("lead: " + checks + " checks passed (including autonomy, cards and answers)");
             return 0;
         } catch (Exception problem) { Console.Error.WriteLine("lead check failed: " + problem.Message + "\n" + problem.StackTrace); return 1; }

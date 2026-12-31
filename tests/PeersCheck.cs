@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -47,6 +48,197 @@ public static class PeersCheck {
         return text;
     }
 
+    static string Denied(Process bridge, string name, object arguments) {
+        bool error;
+        string text = CallText(Rpc(bridge, new { jsonrpc = "2.0", id = 43, method = "tools/call", @params = new { name, arguments } }), out error);
+        Require(error && text.Length > 0, "expected refusal from " + name + ": " + text);
+        return text;
+    }
+    sealed class SampleChat : Chat {
+        public string ReceivedText = "";
+        public SampleChat(string folder, string session) : base("codex", folder, _ => {}) { Session = session; State("idle"); }
+        public void StatusIs(string value) { State(value); }
+        public void Exchange(string question, string answer) {
+            Say(question, null);
+            Item("reply", "text", answer); TurnEnded("done", ""); State("idle");
+        }
+        protected override void Begin(string launcher, string session, bool resume, string mode) {}
+        protected override void SayCore(string text, string id, IList<Attachment> attachments) { ReceivedText = text; }
+        public override void Stop() {}
+        protected override void Reply(Asked asked, string decision) {}
+        protected override void Received(Dictionary<string, object> message) {}
+    }
+    static T Private<T>(object owner, string name) {
+        return (T)owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(owner);
+    }
+    static Process OpenBridge(Chat.McpServer seat) {
+        return Process.Start(new ProcessStartInfo(seat.Command, String.Join(" ", seat.Args)) {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+            StandardOutputEncoding = new UTF8Encoding(false)
+        });
+    }
+    static object[] Rows(object map, string key) { return ((IEnumerable)At(map, key)).Cast<object>().ToArray(); }
+    static object[] Tools(Process bridge) {
+        return Rows(At(Rpc(bridge, new { jsonrpc = "2.0", id = 44, method = "tools/list" }), "result"), "tools");
+    }
+    static void Conversations(string root, string workDir, string selfExe) {
+        string data = Directory.CreateDirectory(Path.Combine(root, "coordination")).FullName;
+        string oldPath = Environment.GetEnvironmentVariable("PATH");
+        File.WriteAllText(Path.Combine(data, "config.json"), Json.Serialize(new {
+            RemoteEnabled = true, RemoteMaxMode = "edit", RemoteDirs = new[] { "demo=" + workDir }
+        }), Encoding.UTF8);
+        Environment.SetEnvironmentVariable("PATH", Path.GetDirectoryName(selfExe) + ";" + oldPath);
+        var agent = new TerminalAgent(data);
+        var live = Private<Dictionary<string, TerminalAgent.LiveTerminal>>(agent, "terminals");
+        var saved = Private<List<TerminalAgent.SessionInfo>>(agent, "sessions");
+        var tasks = Private<Dictionary<string, Delegations.Task>>(agent.Delegations, "tasks");
+        Func<string, TerminalAgent.LiveTerminal> add = id => {
+            var chat = new SampleChat(workDir, id);
+            return live[id] = new TerminalAgent.LiveTerminal { Id = id, Tool = "codex", Session = id, Title = "标题" + id,
+                Dir = "demo", Mode = "edit", Pty = chat };
+        };
+        Func<string, TerminalAgent.LiveTerminal, string> promote = (level, source) => {
+            string prompt;
+            return agent.Teams.Promote(new Dictionary<string, object> {
+                { "id", Guid.NewGuid().ToString("N") }, { "mode", "lead" }, { "goal", "汇总" }, { "autonomy", level },
+                { "dir", "demo" }, { "tools", new[] { "codex", "claude" } }
+            }, new Teams.SourceChat { Terminal = source.Id, Session = source.Session, Tool = source.Tool, Dir = "demo", InTurn = true }, out prompt).Id;
+        };
+        try {
+            var leader = add("leader-001");
+            var parent = (SampleChat)leader.Chat;
+            parent.Exchange("核对 ReadMe.md", "按原文");
+            parent.Exchange("下一步", "运行测试");
+            var child = add("child-002"); child.Mode = "read"; child.Dir = "other";
+            var target = add("target-003");
+            var chat = (SampleChat)target.Chat;
+            chat.Exchange("进度", new string('好', 220)); chat.StatusIs("busy");
+            saved.Add(new TerminalAgent.SessionInfo { Id = target.Session, Tool = "codex", Title = "saved", Dir = "demo" });
+            string archived = Guid.NewGuid().ToString();
+            saved.Add(new TerminalAgent.SessionInfo { Id = archived, Tool = "codex", Title = "归档", Dir = "demo", Updated = Int64.MaxValue });
+            string file = Path.Combine(data, "rollout.jsonl");
+            Func<string, string, string> message = (role, text) => Json.Serialize(new {
+                type = "response_item", payload = new { type = "message", role, content = new[] { new { text } } }
+            });
+            File.WriteAllLines(file, new[] { message("user", "原文问题"), message("assistant", "历史回答"),
+                Json.Serialize(new { type = "response_item", payload = new { type = "function_call", name = "tool-noise" } }) }
+                .Concat(Enumerable.Range(1, 24).SelectMany(i => new[] { message("user", "任务" + i), message("assistant", "回复" + i) })), new UTF8Encoding(false));
+            Private<RecentEntries<string>>(agent, "codexFiles")[archived] = file;
+            tasks["001"] = new Delegations.Task { Id = "001", Parent = leader.Id, Child = child.Id, Tool = "codex", Read = true };
+            var send = new { tool = "codex", session = target.Session, text = "请汇总" };
+            using (var server = new Peers(Peers.PipeName(data + "-test"), new ToolPolicy(data, t => null), agent.Quotas,
+                Path.Combine(data, "mcp-test"), selfExe, collab: new Peers.CollabHooks {
+                    Conversation = agent.ConversationTool, CanCoordinate = id => agent.Teams.LeaderAutonomy(id) != null
+                }, delegations: agent.Delegations))
+            using (var seat = server.Offer("codex", workDir, leader.Id, "demo"))
+            using (var readSeat = server.Offer("codex", workDir, child.Id, "other", child: true, readOnly: true))
+            using (var b = OpenBridge(seat))
+            using (var c = OpenBridge(readSeat)) {
+                Require(Denied(b, "read_parent_context", new {}).Contains("不是子任务"), "ordinary chat has no parent");
+                Require(Denied(b, "send_to_conversation", send).Contains("领队"), "ordinary chat cannot direct another");
+                Denied(b, "list_conversations", new {});
+                var only = Tools(c).Single();
+                Require(Text(only, "name") == "read_parent_context" && true.Equals(At(At(only, "annotations"), "readOnlyHint")), "read-only child gets parent context only");
+                var recent = Json.DeserializeObject(Call(c, "read_parent_context", new { turns = 1 }));
+                Require(Text(recent, "parent_tool") == "codex" && Text(recent, "parent_title") == leader.Title
+                    && At(recent, "total_messages").Equals(4) && At(recent, "returned").Equals(2)
+                    && Text(Rows(recent, "messages")[0], "text") == "下一步", "real-time parent history by turn");
+                var hit = Call(c, "read_parent_context", new { query = "readme" });
+                Require(hit.Contains("按原文") && !hit.Contains("下一步"), "case-insensitive matching turn");
+                parent.Exchange("长回答", new string('字', 10000));
+                var longReply = Call(c, "read_parent_context", new {});
+                Require(longReply.Length <= 8000 && true.Equals(At(Json.DeserializeObject(longReply), "truncated")), "serialized MCP size limit");
+                Denied(c, "read_parent_context", new { turns = 21 });
+                Denied(c, "read_parent_context", new { turns = 1.5 });
+                Denied(c, "read_parent_context", new { query = new string('x', 201) });
+                Denied(c, "list_conversations", new {});
+                Denied(c, "send_to_conversation", send);
+                Denied(c, "delegate_task", new { task = "禁止" });
+                tasks.Clear();
+                Denied(c, "read_parent_context", new {});
+                string teamId = promote("auto", leader);
+                string[] names = Tools(b).Select(t => Text(t, "name")).ToArray();
+                Require(new[] { "list_conversations", "read_conversation", "send_to_conversation" }.All(names.Contains), "promotion unlocks coordination");
+                Func<object, object[]> list = args => Rows(Json.DeserializeObject(Call(b, "list_conversations", args)), "conversations");
+                var all = list(new {});
+                Require(all.Length == 3 && Text(all[0], "session") == target.Session && Text(all[1], "session") == archived
+                    && all.All(row => Text(row, "session") != leader.Session), "merged list deduplicates, excludes self and orders active first");
+                Require(Text(all[1], "said") == "回复24" && !true.Equals(At(all[1], "live")), "saved-only latest reply");
+                Require(Text(all[0], "state") == "running" && true.Equals(At(all[0], "can_send")) && true.Equals(At(all[0], "live"))
+                    && Text(all[0], "said").Length > 0 && Text(all[0], "said").Length <= 160, "live state and snippet");
+                Require(list(new { active_only = true }).Length == 1 && list(new { project = "other" }).Length == 1 &&
+                    list(new { limit = 1 }).Length == 1, "list filters");
+                Denied(b, "list_conversations", new { limit = 51 });
+                Denied(b, "list_conversations", new { active_only = "true" });
+                var read = Call(b, "read_conversation", new { tool = "codex", session = archived, query = "原文" });
+                Require(read.Contains("历史回答") && !read.Contains("tool-noise") && Text(Json.DeserializeObject(read), "project") == "demo"
+                    && At(Json.DeserializeObject(read), "total_messages").Equals(50), "query before limiting turns in saved transcript");
+                agent.Marks.Set("hidden", "codex", archived, true);
+                Require(list(new {}).All(row => Text(row, "session") != archived), "hidden history excluded from list");
+                Denied(b, "read_conversation", new { tool = "codex", session = archived });
+                agent.Marks.Set("hidden", "codex", archived, false);
+                Denied(b, "read_conversation", new { tool = "codex", session = "unknown" });
+                Denied(b, "read_conversation", new { tool = "codex", session = file });
+                Denied(b, "read_conversation", new { tool = "shell", session = archived });
+                Denied(b, "send_to_conversation", new { tool = "codex", session = archived, text = "关闭" });
+                Denied(b, "send_to_conversation", new { tool = "codex", session = child.Session, text = "无法接收" });
+                Denied(b, "send_to_conversation", new { tool = "codex", session = leader.Session, text = "自己" });
+                Denied(b, "send_to_conversation", new { tool = "codex", session = "unknown", text = "未知" });
+                Denied(b, "send_to_conversation", new { tool = "codex", session = target.Session, text = new string('字', 2001) });
+                leader.Mode = "read"; Denied(b, "send_to_conversation", send); leader.Mode = "edit";
+                chat.StatusIs("confirm");
+                var waiting = list(new { limit = 1 }).Single();
+                Require(Text(waiting, "state") == "confirm" && false.Equals(At(waiting, "can_send")), "confirmation is never addressable");
+                Denied(b, "send_to_conversation", send);
+                Require(chat.ReceivedText == "进度", "refusals delivered nothing");
+                chat.StatusIs("idle");
+                Require(true.Equals(At(Json.DeserializeObject(Call(b, "send_to_conversation", send)), "ok"))
+                    && chat.ReceivedText == "【Agent 代理跟进】\n请汇总"
+                    && agent.Teams.All().Single(t => t.Id == teamId).Log.Any(s => s.Who == "指挥" && s.Text.Contains(target.Session) && s.Text.Contains("请汇总")), "auto delivery and audit");
+                foreach (string level in new[] { "semi", "manual" }) {
+                    var other = add("lead-" + level);
+                    string id = promote(level, other);
+                    Require(list(new {}).Any(row => Text(row, "team_id") == id), "list reports team");
+                    using (var otherSeat = server.Offer("codex", workDir, other.Id, "demo", coordinator: true))
+                    using (var bridge = OpenBridge(otherSeat)) {
+                        chat.ReceivedText = "";
+                        var blocked = Json.DeserializeObject(Denied(bridge, "send_to_conversation", send));
+                        Require(true.Equals(At(blocked, "requires_confirmation")) && Text(blocked, "error").Contains("TEAM: WAIT")
+                            && chat.ReceivedText == "", "non-auto structured approval request");
+                        agent.Teams.Turned(other.Id, "done", "TEAM: WAIT\n请确认发送");
+                        if (level == "semi") agent.Teams.Resume(id); else agent.Teams.Say(id, "确认发送");
+                        Call(bridge, "send_to_conversation", send);
+                        Require(chat.ReceivedText == "【Agent 代理跟进】\n请汇总", "approved delivery");
+                        Denied(bridge, "send_to_conversation", send);
+                        bridge.StandardInput.Close();
+                    }
+                }
+                var robot = add("robot-001");
+                var run = new Robots.Run { Terminal = robot.Id, Original = new Robots.Opening(), Autonomy = "manual" };
+                Private<List<Robots.Robot>>(agent.Robots, "items").Add(new Robots.Robot { Runs = new List<Robots.Run> { run } });
+                using (var robotSeat = server.Offer("codex", workDir, robot.Id, "demo", child: true, coordinator: true))
+                using (var bridge = OpenBridge(robotSeat)) {
+                    Require(Tools(bridge).Any(t => Text(t, "name") == "list_conversations"), "robot without delegation can coordinate");
+                    Call(bridge, "list_conversations", new {});
+                    Require(true.Equals(At(Json.DeserializeObject(Denied(bridge, "send_to_conversation", send)), "requires_confirmation")), "manual robot cannot send");
+                    run.Autonomy = "auto"; run.Original.Read = true;
+                    Require(Denied(bridge, "send_to_conversation", send).Contains("只读"), "read-only run cannot send on a reused terminal");
+                    run.Original.Read = false; chat.ReceivedText = "";
+                    Call(bridge, "send_to_conversation", send);
+                    Require(chat.ReceivedText == "【Agent 代理跟进】\n请汇总", "auto robot delivery");
+                    run.State = "done";
+                    Denied(bridge, "list_conversations", new {});
+                    bridge.StandardInput.Close();
+                }
+                b.StandardInput.Close(); c.StandardInput.Close();
+            }
+        } finally {
+            Environment.SetEnvironmentVariable("PATH", oldPath);
+            foreach (var row in live.Values) row.Chat.Dispose();
+            agent.Peers.Dispose(); agent.Reach.Dispose();
+        }
+    }
+
     public static int Main(string[] args) {
         // When launched by tests or drivers as the MCP stdio bridge:
         if (args.Length == 3 && args[0] == Peers.Flag) return Peers.Bridge(args[1], args[2]);
@@ -58,6 +250,7 @@ public static class PeersCheck {
 
         string root = args[0], claudeCmd = args[1], codexCmd = args[2], agyCmd = args[3], workDir = args[4];
         string selfExe = System.Reflection.Assembly.GetEntryAssembly().Location;
+        Conversations(root, workDir, selfExe);
         var launchers = new Dictionary<string, string> { { "claude", claudeCmd }, { "codex", codexCmd }, { "agy", agyCmd } };
         var quotas = new Quotas(root, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake"));
         quotas.Note("codex", new List<Quotas.Window> { new Quotas.Window { Name = "five_hour", Used = 15, Resets = 0 } });
@@ -384,7 +577,7 @@ public static class PeersCheck {
             }
         }
 
-        Console.WriteLine("peers: MCP bridge, read-only guards, session reuse, quotas, start_collaboration confirm, cleanup and all 3 chat drivers ok");
+        Console.WriteLine("peers: MCP bridge, parent context, conversation list/read/send, approvals, read-only guards, session reuse, quotas, start_collaboration confirm, cleanup and all 3 chat drivers ok");
         return 0;
     }
 }

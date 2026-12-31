@@ -48,6 +48,9 @@ public sealed class Delegations {
         /// Whom a conversation may give work to; null for every AI installed here.
         public Func<string, Crew.Seat[]> CrewOf;
         public Func<string, string[]> DirsOf;
+        // Current leader -> its initial workspace. The owning team/run changes this binding before Adopt.
+        public Func<string, string> AutoDirOf;
+        public Func<ICollection<string>> Workspaces;
         public readonly ToolPolicy Policy;
         public Hands(ToolPolicy policy) { Policy = policy; }
         public Func<string[]> Available;
@@ -108,7 +111,23 @@ public sealed class Delegations {
     public Delegations(Hands hands) { this.hands = hands; models = hands.Models ?? new Models(hands.Policy, null); }
 
     public static readonly string[] Isolations = { "shared", "worktree" };
-    public string[] DirsOf(string parent) { return hands.DirsOf == null ? null : hands.DirsOf(parent); }
+    public bool IsAutoDir(string parent) { return hands.AutoDirOf != null && hands.AutoDirOf(parent) != null; }
+    public string[] DirsOf(string parent) {
+        string primary;
+        return DirsOf(parent, out primary);
+    }
+    string[] DirsOf(string parent, out string primary) {
+        string home = hands.AutoDirOf == null ? null : hands.AutoDirOf(parent);
+        if (home == null) {
+            var dirs = hands.DirsOf == null ? null : hands.DirsOf(parent);
+            primary = dirs == null ? null : dirs.FirstOrDefault();
+            return dirs;
+        }
+        // Removing the original folder must not make another project share its file queue.
+        primary = home;
+        var names = hands.Workspaces == null ? null : hands.Workspaces();
+        return names == null ? new string[0] : names.OrderByDescending(name => name == home).ToArray();
+    }
 
     // ---- what the AI that gives work out asks for (Peers.cs)
     public Dictionary<string, object> Start(string parent, string parentTool, IDictionary<string, object> args) {
@@ -124,12 +143,13 @@ public sealed class Delegations {
             After = Many(args, "after").Distinct().ToArray(), Started = Now() };
         object rawDir;
         if (args.TryGetValue("dir", out rawDir)) {
-            var allowed = DirsOf(parent);
+            string primary;
+            var allowed = DirsOf(parent, out primary);
             var dir = rawDir as string;
             if (String.IsNullOrWhiteSpace(dir) || allowed == null || !allowed.Contains(dir))
                 return Fail("只允许派往本次代理任务授权的项目。未指定项目时请省略 dir。");
             task.Dir = dir;
-            task.FileScope = String.Equals(dir, allowed[0], StringComparison.OrdinalIgnoreCase) ? "" : dir;
+            task.FileScope = String.Equals(dir, primary, StringComparison.OrdinalIgnoreCase) ? "" : dir;
         }
         lock (gate) {
             foreach (string id in task.After) {
@@ -444,7 +464,8 @@ public sealed class Delegations {
     }
 
     /// The tasks of one conversation go over to another that takes its place, with what is owed (a team whose leader is
-    /// replaced; `Absent` + a number while there is none).
+    /// replaced; `Absent` + a number while there is none). AutoDirOf follows the owner, including when there
+    /// are no tasks yet. Do not cache grants here: ended runs and replaced leaders must lose them immediately.
     public void Adopt(string from, string to, string tool) {
         if (String.IsNullOrEmpty(from) || String.IsNullOrEmpty(to) || from == to) return;
         lock (gate) {
@@ -811,7 +832,7 @@ public sealed class Delegations {
         var beside = task.Isolated ? new Task[0] : tasks.Values.Where(t => t != task && t.Parent == task.Parent && SameProject(t, task) && Open(t) && !t.Read && !t.Isolated).ToArray();
         string others = beside.Length == 0 ? "" : "\n\n## 同一文件夹里同时在做的工作\n" + String.Join("\n", beside.Select(t => "- " + t.Title + (t.Files.Length > 0 ? "（" + String.Join("、", t.Files.Take(8)) + "）" : "")))
             + "\n不要改它们负责的文件，也不要回退不是你做的改动。";
-        return "【子任务】" + Tool.LabelOf(task.ParentTool) + " 在另一段对话里把这项工作派给你。你看不到那段对话，下面就是全部要求：\n\n" + words
+        return "【子任务】" + Tool.LabelOf(task.ParentTool) + " 在另一段对话里把这项工作派给你。下面就是核心要求。若需核对文件路径、前文口径或用户原话，可调用 read_parent_context 按需查看父对话最近几轮或按关键词检索，不要盲猜。\n\n" + words
             + handed + (task.Files.Length > 0 && !task.Read ? "\n\n你负责的文件：" + String.Join("、", task.Files) : "") + others
             + (task.Read ? "\n\n只做检查和建议，不要修改任何文件。" : "")
             + (worktree ? "\n\n你在这个项目的独立 Git 工作树里工作，改动不会影响主目录；不要合并到其它分支。" : "")

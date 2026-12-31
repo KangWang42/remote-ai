@@ -426,7 +426,8 @@ body.typing #tabs ~ #toast { bottom: calc(26px + env(safe-area-inset-bottom)); }
 .proj-tag.more { padding-inline: 2px; background: transparent; }
 .team-hero > .proj-tags { justify-self: start; }
 .projects-head { display: flex; align-items: center; gap: 4px; margin: 0 4px; color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; }
-.projects-head span { margin-right: auto; }
+.projects-head div { display: grid; gap: 1px; margin-right: auto; }
+.projects-head small { font-size: .78rem; }
 .projects-head button { min-height: 44px; padding: 0 10px; color: var(--accent-ink, var(--accent)); font-weight: 560; }
 .projects-head button:disabled { color: var(--muted); opacity: .6; }
 #together .section-head { margin: 26px 4px 10px; }
@@ -452,7 +453,7 @@ body.typing #tabs ~ #toast { bottom: calc(26px + env(safe-area-inset-bottom)); }
   #quick-send { padding: 0 12px; }
 }
 @media (min-width: 660px) { .tool-links { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-#robots .card.rule .tool { background: color-mix(in srgb, var(--tint) 14%, transparent); color: var(--tint); }
+:is(#robots, #busy-talks) .card.rule .tool { background: color-mix(in srgb, var(--tint) 14%, transparent); color: var(--tint); }
 #robots .card.rule .peek.failed { color: var(--bad); }
 #robot-words .rs-text b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; white-space: pre-wrap; font-weight: 450; }
 .robot-whole { margin: 0 4px; color: var(--ink); font-size: .9rem; line-height: 1.45; text-align: center; }

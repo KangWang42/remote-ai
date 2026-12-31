@@ -58,6 +58,8 @@ export interface TeamCardEntry {
   dir: string;
   /** Every project of a task that spans several; `dir` is the first of them. */
   dirs?: string[];
+  /** The computer chooses the projects from the goal; `dirs` is empty until it has. */
+  auto_dir?: boolean;
   state: string;
   round?: number;
   rounds?: number;
@@ -74,19 +76,49 @@ export interface TeamCardEntry {
 /** One task may work in this many projects. */
 export const MOST_PROJECTS = 8;
 
-export function projectsOf(item: { dir: string; dirs?: string[] }): string[] {
-  return item.dirs?.length ? item.dirs : item.dir ? [item.dir] : [];
+interface InProjects { dir: string; dirs?: string[]; auto_dir?: boolean }
+
+export function projectsOf(item: InProjects): string[] {
+  return item.dirs?.length ? item.dirs : item.dir && !item.auto_dir ? [item.dir] : [];
+}
+
+export const AUTO_PROJECT = '自动选项目';
+/** Whether the computer finds the projects of a task by itself, and of a robot. */
+export const autoProjects = (features: string[]) => features.includes('teams-auto-dir');
+export const autoRobotProjects = (features: string[]) => autoProjects(features) && features.includes('robots-v2');
+
+export const projectName = (dir: string) => dir.split(/[\\/]/).pop() || dir;
+
+/** The projects a goal names. The longest name takes its words, so `app` is not also found in `app-server`. */
+function matchProjects(text: string, projects: string[]): string[] {
+  let rest = text.toLowerCase();
+  const found: string[] = [];
+  projects
+    .flatMap((dir) => [dir, projectName(dir)].map((word) => ({ dir, word: word.toLowerCase() })))
+    .sort((a, b) => b.word.length - a.word.length)
+    .forEach(({ dir, word }) => {
+      if (found.includes(dir) || !rest.includes(word)) return;
+      found.push(dir);
+      rest = rest.split(word).join('\n');
+    });
+  return found;
+}
+
+/** What the picker shows while the computer is to choose: only a hint, the choice stays with the computer. */
+export function autoProjectLabel(text: string, projects: string[]): string {
+  const found = matchProjects(text, projects);
+  return !found.length ? AUTO_PROJECT : `自动 · ${found.length === 1 ? projectName(found[0]) : `${found.length} 个项目`}`;
 }
 
 /** The project of one piece of work, told where the whole has others beside it. */
-export function taskProject(whole: { dir: string; dirs?: string[] }, task: { dir?: string }): string[] {
+export function taskProject(whole: InProjects, task: { dir?: string }): string[] {
   const all = projectsOf(whole);
   return task.dir && !(all.length === 1 && all[0] === task.dir) ? [task.dir] : [];
 }
 
 /** `dirs` is only sent for several projects, so a computer that knows one project is asked as before. */
-export function projectFields(dirs: string[]): { dir: string; dirs?: string[] } {
-  return { dir: dirs[0] || '', ...(dirs.length > 1 ? { dirs } : {}) };
+export function projectFields(dirs: string[], auto = false): { dir?: string; dirs?: string[]; auto_dir?: boolean } {
+  return auto ? { auto_dir: true } : { dir: dirs[0] || '', ...(dirs.length > 1 ? { dirs } : {}) };
 }
 
 export function teamNeedsAttention(card: TeamCardEntry): boolean {
@@ -111,7 +143,7 @@ export interface RobotRun {
 }
 
 /** What its owner chooses of a robot beside its time. */
-export type RobotDraft = Pick<RobotEntry, 'id' | 'name' | 'tool' | 'model' | 'effort' | 'dir' | 'dirs' | 'text' | 'read' | 'quiet' | 'keep' | 'crew' | 'check' | 'failover' | 'autonomy'>;
+export type RobotDraft = Pick<RobotEntry, 'id' | 'name' | 'tool' | 'model' | 'effort' | 'dir' | 'dirs' | 'auto_dir' | 'text' | 'read' | 'quiet' | 'keep' | 'crew' | 'check' | 'failover' | 'autonomy'>;
 export interface RobotExample { name: string; hint: string; text: string; quiet?: boolean; read?: boolean; crew?: boolean; precheck?: boolean }
 
 export interface RobotEntry extends Timing {
@@ -122,6 +154,7 @@ export interface RobotEntry extends Timing {
   effort: string;
   dir: string;
   dirs?: string[];
+  auto_dir?: boolean;
   text: string;
   read: boolean;
   quiet: boolean;

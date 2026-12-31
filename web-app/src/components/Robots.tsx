@@ -3,7 +3,7 @@ import { fetchTeamModels, opId, workAction } from '../runtime/api';
 import { isChatTool, type Thread } from '../runtime/threads';
 import { formatExactTime, formatRelativeTime } from '../runtime/time';
 import { formatNextDue, formatTimingRule, timingItem, type Timing } from '../runtime/timing';
-import { projectsOf, robotWords, toolBadgeStyle, toolLabel, toolMeta, toolPolicy, type DeviceInfo, type RobotDraft, type RobotEntry, type RobotRun, type ToolModelOption } from '../runtime/types';
+import { autoProjectLabel, autoRobotProjects, projectsOf, robotWords, toolBadgeStyle, toolLabel, toolMeta, toolPolicy, type DeviceInfo, type RobotDraft, type RobotEntry, type RobotRun, type ToolModelOption } from '../runtime/types';
 import { Dialog } from './Dialog';
 import { MarkdownView } from './MarkdownView';
 import { AutonomyPicker, ProjectPicker, ProjectTags } from './NewThread';
@@ -13,14 +13,20 @@ import { TimingFields, beginTiming, timingProblem } from './TimingFields';
 
 export const atWork = (r: RobotEntry) => r.state !== 'idle';
 
-// Where `dirs` is left out the computer keeps the earlier projects, so going back to one is told there too.
 const draftOf = (r: RobotDraft, v2: boolean): RobotDraft => ({
-  id: r.id, name: r.name, tool: r.tool, model: r.model, effort: r.effort, dir: r.dir, ...(r.dirs?.length ? { dirs: r.dirs } : {}), text: r.text, read: r.read, quiet: r.quiet, keep: r.keep, crew: r.crew,
+  id: r.id, name: r.name, tool: r.tool, model: r.model, effort: r.effort, text: r.text, read: r.read, quiet: r.quiet, keep: r.keep, crew: r.crew,
+  // what the computer has found by itself is not a choice of its owner's
+  ...(r.auto_dir ? { dir: '', auto_dir: true } : { dir: r.dir, ...(r.dirs?.length ? { dirs: r.dirs } : {}) }),
   ...(v2 ? { check: r.read ? '' : r.check?.trim(), failover: r.failover, autonomy: r.autonomy } : {}),
 });
-const itemOf = (r: RobotDraft, timing: Timing, v2: boolean) => ({
-  ...draftOf(r, v2), name: r.name.trim() || robotWords.title(r.text), text: r.text.trim(), crew: r.read ? [] : r.crew.filter((tool) => tool !== r.tool), ...timingItem(timing),
-});
+// Where `dirs` is left out the computer keeps the earlier projects, so going back to one is told there too.
+const itemOf = (r: RobotDraft, timing: Timing, features: string[]) => {
+  const { dir, dirs, auto_dir, ...rest } = draftOf(r, features.includes('robots-v2'));
+  return {
+    ...rest, ...(auto_dir ? { auto_dir } : { dir, ...(dirs ? { dirs } : {}), ...(autoRobotProjects(features) ? { auto_dir: false } : {}) }),
+    name: r.name.trim() || robotWords.title(r.text), text: r.text.trim(), crew: r.read ? [] : r.crew.filter((tool) => tool !== r.tool), ...timingItem(timing),
+  };
+};
 /** `robots-v2` alone is also said by computers that keep one project only and would drop the others. */
 export const manyProjects = (features: string[]) => features.includes('robots-v2') && features.includes('teams-multi-dir');
 const chatTools = (device: DeviceInfo | null) =>
@@ -74,7 +80,7 @@ export function Robots({ robots, device, threads, online, loading, failed, now, 
   const flip = (r: RobotEntry) =>
     !r.on && r.kind === 'once' && !((r.at || 0) > Date.now())
       ? setEditing({ robot: r })
-      : void change(r, 'robot_set', { item: itemOf(r, { ...r, on: !r.on }, v2) }, r.on ? '已停用自动任务' : '已启用自动任务');
+      : void change(r, 'robot_set', { item: itemOf(r, { ...r, on: !r.on }, device?.features || []) }, r.on ? '已停用自动任务' : '已启用自动任务');
   const threadOf = (run: RobotRun | null) =>
     run ? threads.find((t) => (run.terminal && t.terminal?.id === run.terminal) || (run.session && t.session === run.session)) : undefined;
 
@@ -97,7 +103,7 @@ export function Robots({ robots, device, threads, online, loading, failed, now, 
         <p class="hc-body" title={r.text}>{r.text}</p>
         <div class="hc-foot">
           <span class="hc-where">
-            <ProjectTags dirs={projectsOf(r)} />
+            <ProjectTags dirs={projectsOf(r)} auto={r.auto_dir} />
             <span>{formatTimingRule(r)}</span>
             {r.crew.length > 0 && (
               <span class="team-tools-inline" title={`可指挥 ${r.crew.map(toolLabel).join('、')}`}>
@@ -207,19 +213,21 @@ function RunsDialog({ robot, threadOf, onOpen, onClose }: { robot: RobotEntry; t
 export function RobotDialog({ device, editing, initial, onSaved, onClose }: {
   device: DeviceInfo | null;
   editing: RobotEntry | null;
-  initial?: Pick<RobotDraft, 'dir' | 'dirs' | 'text' | 'autonomy'>;
+  initial?: Partial<Pick<RobotDraft, 'dir' | 'dirs' | 'auto_dir' | 'text' | 'autonomy'>>;
   onSaved: (done: string) => void;
   onClose: () => void;
 }) {
   const features = device?.features || [];
   const v2 = features.includes('robots-v2');
   const multi = manyProjects(features);
+  const canAuto = autoRobotProjects(features);
   const workspaces = device?.workspaces || [];
   const offered = chatTools(device);
   const tools = editing && !offered.includes(editing.tool) ? [editing.tool, ...offered] : offered;
   const [robot, setRobot] = useState<RobotDraft>(() =>
     editing ? draftOf(editing, v2) : {
-      id: opId(), name: '', tool: offered[0] || '', model: '', effort: '', dir: initial?.dir || workspaces[0] || '', dirs: multi ? initial?.dirs || [initial?.dir || workspaces[0] || ''] : undefined, text: initial?.text || '',
+      id: opId(), name: '', tool: offered[0] || '', model: '', effort: '',
+      ...(canAuto && !initial?.dir ? { dir: '', auto_dir: true } : { dir: initial?.dir || workspaces[0] || '', dirs: multi ? initial?.dirs || [initial?.dir || workspaces[0] || ''] : undefined }), text: initial?.text || '',
       read: false, quiet: false, keep: false, crew: [],
       ...(v2 ? { failover: true, autonomy: initial?.autonomy || 'auto' } : {}),
     },
@@ -263,9 +271,9 @@ export function RobotDialog({ device, editing, initial, onSaved, onClose }: {
     }
   };
   const save = () => {
-    const wrong = !robot.text.trim() ? '请写下要做的事' : !robot.dir ? '请选择项目' : timingProblem(timing);
+    const wrong = !robot.text.trim() ? '请写下要做的事' : !robot.dir && !robot.auto_dir ? '请选择项目' : timingProblem(timing);
     if (wrong) return setProblem(wrong);
-    void send('robot_set', { item: itemOf(robot, timing, v2) }, '自动任务已保存');
+    void send('robot_set', { item: itemOf(robot, timing, features) }, '自动任务已保存');
   };
   const remove = () => (confirming ? void send('robot_remove', { robot: robot.id }, '已删除自动任务') : setConfirming(true));
 
@@ -276,7 +284,7 @@ export function RobotDialog({ device, editing, initial, onSaved, onClose }: {
       onClose={onClose}
       foot={
         <>
-          <p class="robot-whole" role="status">{robotWords.sentence({ ...draftOf(robot, v2), dir: dirs.join('、') }, formatTimingRule(timing), toolLabel)}</p>
+          <p class="robot-whole" role="status">{robotWords.sentence({ ...draftOf(robot, v2), dir: robot.auto_dir ? '自动匹配的项目' : dirs.join('、') }, formatTimingRule(timing), toolLabel)}</p>
           {editing && (
             <button type="button" class="btn quiet danger-link" disabled={busy} onClick={remove}>{confirming ? '确认删除' : '删除'}</button>
           )}
@@ -318,7 +326,8 @@ export function RobotDialog({ device, editing, initial, onSaved, onClose }: {
         <div class="new-line">
           <div class="new-field">
             <span>项目</span>
-            <ProjectPicker multi={multi} value={dirs} projects={workspaces} onChange={(next) => change({ dir: next[0] || '', dirs: multi ? next : undefined })} />
+            <ProjectPicker multi={multi} auto={canAuto ? autoProjectLabel(robot.text, workspaces) : undefined} value={dirs} projects={workspaces}
+              onChange={(next) => change({ dir: next[0] || '', dirs: multi ? next : undefined, auto_dir: canAuto && !next.length })} />
           </div>
           {models.length > 0 && (
             <div class="new-field">

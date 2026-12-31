@@ -9,6 +9,9 @@ import { useAutomations } from '../runtime/useAutomations';
 import { PagedGrid } from './PagedGrid';
 import { canArchive, canEnd, canStop, isChatTool, runtimeLabel, teamToolsFor, type Thread, type ThreadModel } from '../runtime/threads';
 import {
+  autoProjectLabel,
+  autoProjects,
+  autoRobotProjects,
   autonomyLabels,
   projectFields,
   projectsOf,
@@ -95,7 +98,8 @@ export function useRobotStatus() {
 }
 
 const templates = [
-  { name: '夜间多项目', mode: 'lead', autonomy: 'auto', prefix: '请在夜间并行推进所选项目，遇到阻塞先做其他部分，最后按项目汇报结果、证据、回滚点和未验证项。\n' },
+  { name: '全局跟进', mode: 'lead', autonomy: 'auto', prefix: '查看本机所有正在进行的对话和任务进展，汇总卡点并帮我接着推进。重点：' },
+  { name: '多项目并行', mode: 'lead', autonomy: 'auto', prefix: '同时跟进多个项目，按项目拆分推进并分别汇总结果：\n' },
   { name: '多线开发', mode: 'lead', autonomy: 'auto', prefix: '请并行开发以下功能，补齐测试并汇总改动、证据、回滚点和未验证项。\n' },
   { name: '文档审查', mode: 'lead', autonomy: 'semi', prefix: '请分别审查内容、证据和表述，列出原文位置与修改建议，等我确认后再改。\n' },
   { name: '好价巡检', mode: 'robot', autonomy: 'auto', prefix: '请定时巡检以下目标，发现好价或状态变化时附来源和时间提醒我。\n' },
@@ -112,8 +116,10 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
   onSaved: (message: string) => void;
 }) {
   const { reload } = useContext(TaskContext)!;
-  // undefined until something is chosen or written: until then the project shown follows the open conversation
+  // undefined until something is chosen: the computer finds the projects from the words, or, where it cannot or one AI
+  // is to do it, the open conversation's project stands in (`pinned` once something is written)
   const [picked, setPicked] = useState<string[]>();
+  const [pinned, setPinned] = useState('');
   const [selected, setSelected] = useState('');
   const [leader, setLeader] = useState('');
   const chatAttempt = useRef<{ payload: string; id: string }>();
@@ -144,20 +150,23 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
   const preferred = dialog?.project || '';
   const fallback = projects.includes(preferred) ? preferred : projects[0] || '';
   const multi = !single && (mode === 'robot' ? manyProjects(features) : features.includes('teams-multi-dir'));
-  const chosen = picked ?? (fallback ? [fallback] : []);
+  const canAuto = !single && (mode === 'robot' ? autoRobotProjects(features) : autoProjects(features));
+  const auto = canAuto && !picked?.length;
+  const standing = pinned || fallback;
+  const chosen = auto ? [] : picked ?? (standing ? [standing] : []);
   const dirs = multi ? chosen : chosen.slice(0, 1);
   const projectMissing = dirs.some((dir) => !projects.includes(dir));
   const idle = !online || (!projects.length && !dirs.length);
-  const blocked = !online ? '电脑离线，连接后可派任务' : idle ? '请先添加项目文件夹' : !dirs.length ? '请选择项目'
+  const blocked = !online ? '电脑离线，连接后可派任务' : idle ? '请先添加项目文件夹' : !dirs.length && !auto ? '请选择项目'
     : single && !chats.length ? '没有可用的对话工具' : mode === 'robot' && !canSchedule ? '当前电脑不支持自动任务' : '';
   const disabled = busy || projectMissing || !!blocked || !text.trim() || (single && !tool);
   const error = projectMissing ? PROJECT_UNAVAILABLE : problem;
 
   // Pin the default once there is a draft. Opening an empty dialog in a new chat follows that chat.
   useLayoutEffect(() => {
-    if (!picked && fallback && (!dialog || text)) setPicked([fallback]);
+    if (!auto && !picked && !pinned && fallback && (!dialog || text)) setPinned(fallback);
     if (projectMissing && scheduling) setScheduling(false);
-  }, [!!dialog, text, picked, fallback, projectMissing, scheduling]);
+  }, [!!dialog, text, auto, picked, pinned, fallback, projectMissing, scheduling]);
   useLayoutEffect(() => {
     if (dialog?.open && !scheduling) input.current?.focus();
   }, [dialog?.open, scheduling]);
@@ -168,6 +177,7 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
     chatAttempt.current = undefined;
     if (dialog) {
       setPicked(undefined);
+      setPinned('');
       setLeader('');
       setMode('lead');
       setAutonomy('auto');
@@ -188,7 +198,7 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
         finish();
         onStarted(terminal);
       } else {
-        const team = await startTeam({ mode: 'lead', goal, ...projectFields(dirs), ...leadPlan(features, teamTools.slice(0, 4), true, autonomy) });
+        const team = await startTeam({ mode: 'lead', goal, ...projectFields(dirs, auto), ...leadPlan(features, teamTools.slice(0, 4), true, autonomy) });
         finish();
         onOpenTeam(team);
       }
@@ -210,7 +220,7 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
   };
 
   const scheduleDialog = scheduling && !projectMissing && (
-    <RobotDialog device={device} editing={null} initial={{ ...projectFields(dirs), text: text.trim(), ...(showAutonomy ? { autonomy } : {}) }}
+    <RobotDialog device={device} editing={null} initial={{ ...projectFields(dirs, auto), text: text.trim(), ...(showAutonomy ? { autonomy } : {}) }}
       onClose={() => setScheduling(false)} onSaved={(message) => { setScheduling(false); finish(); void reload(); onSaved(message); }} />
   );
   const form = (
@@ -228,8 +238,8 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
             setProblem('');
           }} />
         <fieldset class="dispatch-options" disabled={busy || idle}>
-          <ProjectPicker multi={multi} value={dirs} projects={projects} disabled={busy || idle}
-            onChange={(next) => { setPicked(next); setProblem(''); }} />
+          <ProjectPicker multi={multi} auto={canAuto ? autoProjectLabel(text, projects) : undefined} value={dirs} projects={projects} disabled={busy || idle}
+            onChange={(next) => { setPicked(canAuto && !next.length ? undefined : next); setProblem(''); }} />
           <select class="tool-select" aria-label="执行方式" value={mode} onChange={(e) => setMode(e.currentTarget.value as DispatchMode)}>
             <option value="lead">立即执行</option>
             <option value="robot" disabled={!canSchedule}>定时巡检</option>
@@ -260,7 +270,7 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
       {error ? <span class="dispatch-note auto-bad" role="alert">{error}</span> : blocked || (mode === 'lead' && single) ?
         <span class="dispatch-note" role="status">{blocked || '当前无法自动组队，将新建单 AI 对话'}</span> : null}
       <div class="dispatch-templates" role="group" aria-label="常用模板">
-        {templates.filter((t) => t.name !== '夜间多项目' || features.includes('teams-multi-dir')).map((t) => (
+        {templates.filter((t) => t.name !== '多项目并行' || features.includes('teams-multi-dir') || autoProjects(features)).map((t) => (
           <button type="button" class="dispatch-template" key={t.name} disabled={busy || idle || (t.mode === 'robot' && !canSchedule)}
             onClick={() => fill(t)}>{t.name}</button>
         ))}
@@ -331,6 +341,12 @@ export function Home({
   const settledTeams = teamCards.filter((t) => !teamNeedsAttention(t)).sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running'));
   const pendingRobots = robots.filter(robotPending);
   const extraCount = pendingTeams.length + pendingRobots.length;
+  // Conversations beside the tasks. One a task or a robot at work stands for is told there; where a task does not say
+  // that it waits, the question of its member is still shown.
+  const ofRobot = (t: Thread) => robots.some((r) => atWork(r) && !!r.last
+    && ((!!r.last.terminal && t.terminal?.id === r.last.terminal) || (!!r.last.session && t.session === r.last.session)));
+  const askingThreads = model.urgent.filter((t) => t.needs === 'confirm' && !ofRobot(t) && !pendingTeams.some((team) => team.id === t.team));
+  const busyThreads = online ? model.running.filter((t) => !t.team && !ofRobot(t)) : [];
   const working = robots.some(atWork);
 
   useEffect(() => {
@@ -651,7 +667,7 @@ export function Home({
 
         <div class="hc-foot">
           <span class="hc-where">
-            <ProjectTags dirs={projectsOf(c)} />
+            <ProjectTags dirs={projectsOf(c)} auto={c.auto_dir} />
             <span>{TEAM_MODE[c.mode] || c.mode}{c.rounds ? ` · 第 ${c.round || 1}/${c.rounds} 轮` : ''}</span>
             {toolsList.length > 0 && (
               <span class="team-tools-inline">
@@ -703,7 +719,7 @@ export function Home({
         </div>
         <p class="hc-body">{run?.note || r.text}</p>
         <div class="hc-foot">
-          <span class="hc-where"><ProjectTags dirs={projectsOf(r)} /><span>自动任务</span></span>
+          <span class="hc-where"><ProjectTags dirs={projectsOf(r)} auto={r.auto_dir} /><span>自动任务</span></span>
           <span class="auto-card-acts">
             {retry && <button type="button" class="link-btn" disabled={!online || !!acting}
               onClick={() => resolveItem('robot_run', { robot: r.id }, '已开始重试')}>立即重试</button>}
@@ -717,14 +733,14 @@ export function Home({
   };
 
   const attentionSection = () => {
-    const threads = view === 'hub' ? [] : view === 'attention' ? attention : urgent;
+    const threads = view === 'hub' ? askingThreads : view === 'attention' ? attention : urgent;
     const count = threads.length + extraCount;
     if (!count && view !== 'attention') return null;
     return (
       <section class="home-sec decision-queue">
         <div class="home-sec-head">
           <h2>待我拍板</h2>
-          <span class={`sec-count${urgent.length || extraCount ? ' is-bad' : ''}`}>{count}</span>
+          <span class={`sec-count${threads.some((t) => t.needs !== 'done') || extraCount ? ' is-bad' : ''}`}>{count}</span>
           {onSeenAll && threads.some((t) => t.needs === 'done' || t.needs === 'failed') && (
             <button type="button" class="link-btn sec-act" onClick={onSeenAll}>全部已读</button>
           )}
@@ -1108,6 +1124,15 @@ export function Home({
             {hub ? (
               <>
                 {attentionSection()}
+                {busyThreads.length > 0 && (
+                  <section class="home-sec hub-threads">
+                    <div class="home-sec-head">
+                      <h2>进行中的对话</h2>
+                      <span class="sec-count">{busyThreads.length}</span>
+                    </div>
+                    <PagedGrid items={busyThreads} pageSize={6} render={card} />
+                  </section>
+                )}
                 <div class="hub-lists">
                   {hasTeams && (
                     <section class="home-sec hub-teams">

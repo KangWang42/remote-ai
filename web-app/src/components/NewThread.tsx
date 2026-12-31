@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import * as act from '../runtime/actions';
 import { fetchTeamModels, opId, workAction } from '../runtime/api';
 import { isChatTool, teamToolsFor } from '../runtime/threads';
-import { MOST_PROJECTS, TOOL_CATALOG, autonomyLabels, projectFields, toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type Autonomy, type DeviceInfo, type TeamCardEntry, type ToolModelOption } from '../runtime/types';
+import { AUTO_PROJECT, MOST_PROJECTS, TOOL_CATALOG, autoProjectLabel, autoProjects, autonomyLabels, projectFields, projectName, toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type Autonomy, type DeviceInfo, type TeamCardEntry, type ToolModelOption } from '../runtime/types';
 import { SelectPopover } from './SelectPopover';
 
 type Mode = 'full' | 'edit' | 'read';
@@ -10,6 +10,7 @@ interface TeamAttempt { id: string; goal: string; payload: string }
 export interface NewThreadDraft {
   dir: string;
   dirs?: string[];
+  autoDir?: boolean;
   tool: string;
   text: string;
   model: string;
@@ -55,13 +56,13 @@ export function useTeamStart(text: string, saved?: TeamAttempt) {
     if (attempt.current?.goal !== text.trim()) attempt.current = undefined;
   }, [text]);
 
-  const startTeam = async (plan: Pick<TeamCardEntry, 'mode' | 'dir' | 'dirs' | 'goal'> & { tools: string[] }) => {
+  const startTeam = async (plan: Pick<TeamCardEntry, 'mode' | 'goal'> & ReturnType<typeof projectFields> & { tools: string[] }) => {
     const payload = JSON.stringify(plan);
     if (attempt.current?.payload !== payload) attempt.current = { id: opId(), goal: plan.goal, payload };
     const item = { id: attempt.current.id, ...plan };
     const made = await workAction<{ team?: TeamCardEntry }>('team_start', { item });
     attempt.current = undefined;
-    return made.team || { ...item, state: 'running' };
+    return made.team || { dir: '', ...item, state: 'running' };
   };
   return { attempt, startTeam };
 }
@@ -78,13 +79,13 @@ export function AutonomyPicker({ value, onChange }: { value: Autonomy; onChange:
   );
 }
 
-/** The projects something works in, the first ones by name and the rest as a number. */
-export function ProjectTags({ dirs, max = 2 }: { dirs: string[]; max?: number }) {
-  if (!dirs.length) return null;
+/** The projects something works in, the first ones by name and the rest as a number; `auto`: the computer is to choose them. */
+export function ProjectTags({ dirs, auto, max = 2 }: { dirs: string[]; auto?: boolean; max?: number }) {
+  if (!dirs.length) return auto ? <span class="proj-tags"><span class="proj-tag">{AUTO_PROJECT}</span></span> : null;
   const more = dirs.length - max;
   return (
     <span class="proj-tags" title={dirs.join('、')}>
-      {dirs.slice(0, max).map((dir) => <span key={dir} class="proj-tag">{dir.split(/[\\/]/).pop()}</span>)}
+      {dirs.slice(0, max).map((dir) => <span key={dir} class="proj-tag">{projectName(dir)}</span>)}
       {more > 0 && <span class="proj-tag is-more">+{more}</span>}
     </span>
   );
@@ -93,11 +94,13 @@ export function ProjectTags({ dirs, max = 2 }: { dirs: string[]; max?: number })
 /**
  * Which project the work is in, or which ones (`multi`). The list opens in the browser's top layer, so neither a
  * dialog nor a scrolled page cuts it off. A chosen project that is gone stays listed until it is taken out.
+ * `auto` is given where the computer can choose by itself: what the button says while none is chosen here.
  */
-export function ProjectPicker({ value, projects, multi, disabled, onChange, onAdd }: {
+export function ProjectPicker({ value, projects, multi, auto, disabled, onChange, onAdd }: {
   value: string[];
   projects: string[];
   multi: boolean;
+  auto?: string;
   disabled?: boolean;
   onChange: (dirs: string[]) => void;
   onAdd?: () => void;
@@ -109,8 +112,8 @@ export function ProjectPicker({ value, projects, multi, disabled, onChange, onAd
   const menu = useRef<HTMLDivElement>(null);
   const gone = value.filter((dir) => !projects.includes(dir));
   const options = useMemo(() => [...gone, ...projects].filter((dir) => dir.toLowerCase().includes(filter.trim().toLowerCase())), [gone.join('|'), projects, filter]);
-  const names = value.map((dir) => dir.split(/[\\/]/).pop() + (projects.includes(dir) ? '' : '（不可用）'));
-  const label = !value.length ? '选择项目' : value.length === 1 ? names[0] : `${value.length} 个项目`;
+  const names = value.map((dir) => projectName(dir) + (projects.includes(dir) ? '' : '（不可用）'));
+  const label = !value.length ? auto || '选择项目' : value.length === 1 ? names[0] : `${value.length} 个项目`;
   const all = projects.slice(0, MOST_PROJECTS);
 
   const close = (refocus: boolean) => {
@@ -133,14 +136,14 @@ export function ProjectPicker({ value, projects, multi, disabled, onChange, onAd
       const box = trigger.current!.getBoundingClientRect();
       const below = innerHeight - box.bottom - 14, above = box.top - 14;
       const up = below < 240 && above > below;
-      pop.style.maxHeight = `${Math.min(340, Math.max(120, up ? above : below))}px`;
+      pop.style.maxHeight = `${Math.min(auto ? 440 : 380, Math.max(120, up ? above : below))}px`;
       pop.style.left = `${Math.max(10, Math.min(box.left, innerWidth - pop.offsetWidth - 10))}px`;
       pop.style.top = `${up ? box.top - pop.offsetHeight - 6 : box.bottom + 6}px`;
     };
     const outside = (e: Event) => { if (!host.current?.contains(e.target as Node)) close(false); };
     pop.showPopover?.();
     place();
-    (pop.querySelector<HTMLElement>('input') || pop.querySelector<HTMLElement>('[aria-selected=true]') || pop.querySelector<HTMLElement>('[role=option]'))?.focus({ preventScroll: true });
+    (pop.querySelector<HTMLElement>('input') || pop.querySelector<HTMLElement>('.project-option.on') || pop.querySelector<HTMLElement>('.project-option'))?.focus({ preventScroll: true });
     addEventListener('resize', place);
     addEventListener('scroll', place, true);
     document.addEventListener('pointerdown', outside);
@@ -161,7 +164,7 @@ export function ProjectPicker({ value, projects, multi, disabled, onChange, onAd
       close(true);
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      const items = [...menu.current!.querySelectorAll<HTMLElement>('[role=option]:enabled')];
+      const items = [...menu.current!.querySelectorAll<HTMLElement>('.project-option:enabled')];
       const at = items.indexOf(document.activeElement as HTMLElement);
       items[(at + (e.key === 'ArrowDown' ? 1 : at < 0 ? 0 : -1) + items.length) % items.length]?.focus();
     }
@@ -170,7 +173,7 @@ export function ProjectPicker({ value, projects, multi, disabled, onChange, onAd
   return (
     <div ref={host} class={`project-picker cselect${open ? ' is-open' : ''}`} onKeyDown={onKey}>
       <button ref={trigger} type="button" class="tool-select project-trigger" disabled={disabled} aria-haspopup="listbox" aria-expanded={open}
-        aria-label={`项目：${names.join('、') || '未选择'}`} title={names.join('、')} onClick={() => (open ? close(false) : setOpen(true))}>
+        aria-label={`项目：${names.join('、') || auto || '未选择'}`} title={names.join('、')} onClick={() => (open ? close(false) : setOpen(true))}>
         <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
           <path d="M2.8 6.2c0-.9.7-1.6 1.6-1.6h3.2l1.7 1.9h6.3c.9 0 1.6.7 1.6 1.6v6c0 .9-.7 1.6-1.6 1.6H4.4c-.9 0-1.6-.7-1.6-1.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
         </svg>
@@ -178,6 +181,14 @@ export function ProjectPicker({ value, projects, multi, disabled, onChange, onAd
       </button>
       {open && (
         <div ref={menu} class="project-menu" popover="manual">
+          {auto && (
+            <button type="button" class={`project-option project-auto${value.length ? '' : ' on'}`} aria-pressed={!value.length}
+              onClick={() => { onChange([]); close(true); }}>
+              <span><strong>{AUTO_PROJECT}</strong><small>按任务内容自动匹配 1 个或多个项目</small></span>
+              <span class="project-check is-one" aria-hidden="true">{value.length ? '' : '✓'}</span>
+            </button>
+          )}
+          {multi && <p class="project-menu-note">可单选或多选（最多 {MOST_PROJECTS} 个）</p>}
           {multi && (
             <div class="project-menu-head">
               <span role="status">已选 {value.length} 个</span>
@@ -272,7 +283,11 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const expanded = advanced || needsMembers;
   const [teamMode, setTeamMode] = useState<TeamMode>(saved?.teamMode || 'lead');
   const multi = together && teamMode === 'lead' && features.includes('teams-multi-dir');
-  const dirs = multi ? selectedDirs : selectedDirs.slice(0, 1);
+  const canAuto = together && teamMode === 'lead' && autoProjects(features);
+  // until a project is chosen here, the computer finds it from the goal; the other ways of working need one
+  const [autoDir, setAutoDir] = useState(saved?.autoDir ?? true);
+  const auto = canAuto && autoDir;
+  const dirs = auto ? [] : multi ? selectedDirs : selectedDirs.slice(0, 1);
   const dir = dirs[0] || '';
   const projectMissing = dirs.some((one) => !workspaces.includes(one));
   const [selectedLeader, setLeader] = useState(saved?.leader || '');
@@ -304,6 +319,11 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const [problem, setProblem] = useState('');
   const blocked = projectMissing ? PROJECT_UNAVAILABLE
     : together && teamMode === 'panel' && !features.includes('teams-panel') ? '当前电脑不支持会审，请重新选择方式' : '';
+  const chooseDirs = (next: string[]) => {
+    setAutoDir(canAuto && !next.length);
+    if (next.length || !canAuto) setDirs(next);
+    setProblem('');
+  };
   const resetPlan = () => {
     setTeamMode('lead');
     setLeader('');
@@ -336,7 +356,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
     if (initialTogether) setTogether(true);
   }, [initialTogether]);
   useEffect(() => {
-    if (!dir && workspaces[0]) setDirs([workspaces[0]]);
+    if (!selectedDirs.length && workspaces[0]) setDirs([workspaces[0]]);
   }, [workspaces.join('|')]);
   useEffect(() => {
     box.current?.focus();
@@ -385,7 +405,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   // Keep drafts in this console window only. Opening the overview unmounts this component.
   useLayoutEffect(() => {
     draft.current = {
-      dir, dirs: selectedDirs, tool, text, model, effort: depth, mode: device && params ? mode : requestedMode, worktree, branch,
+      dir: selectedDirs[0] || '', dirs: selectedDirs, autoDir, tool, text, model, effort: depth, mode: device && params ? mode : requestedMode, worktree, branch,
       together: wantTeam, teamMode, advanced, teamAttempt: attempt.current, rounds, leader: selectedLeader, writer, reviewer, autoRoster, autonomy, rules,
       members: selectedMembers, reviewers: selectedReviewers, racers: selectedRacers,
     };
@@ -393,7 +413,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
 
   const start = async () => {
     if (busy || blocked) return;
-    if (!dir) {
+    if (!dir && !auto) {
       setProblem('先选一个项目');
       return;
     }
@@ -409,7 +429,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
         if (teamMode === 'compare' && chosen.length < 2) throw new Error('比稿至少选 2 个 AI');
         if (teamMode === 'panel' && reviewers.length < 2) throw new Error('请选择 2 至 3 个审查工具');
         const team = await startTeam({
-          mode: teamMode, ...projectFields(dirs), goal,
+          mode: teamMode, ...projectFields(dirs, auto), goal,
           ...(teamMode === 'lead' ? leadPlan(features, chosen, automaticRoster, autonomy, rules) : { tools: chosen }),
           ...(flexibleRounds ? { rounds } : teamMode === 'review' ? { rounds: 3 } : {}),
         });
@@ -475,9 +495,9 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
         <div class="new-line">
           <div class="new-field">
             <span>项目</span>
-            {multi && workspaces.length ? (
-              <ProjectPicker multi value={dirs} projects={workspaces} onAdd={onAddProject}
-                onChange={(next) => { setDirs(next); setProblem(''); }} />
+            {(multi || canAuto) && workspaces.length ? (
+              <ProjectPicker multi={multi} auto={canAuto ? autoProjectLabel(text, workspaces) : undefined} value={dirs} projects={workspaces}
+                onAdd={onAddProject} onChange={chooseDirs} />
             ) : workspaces.length ? (
               <SelectPopover
                 label="项目"
@@ -486,8 +506,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
                 options={projectOptions}
                 onChange={(v) => {
                   if (v === ADD) return onAddProject();
-                  setDirs([v]);
-                  setProblem('');
+                  chooseDirs([v]);
                 }}
               />
             ) : (
@@ -622,7 +641,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
             <button type="button" class="btn quiet" onClick={() => { draft.current = null; onBack(); }}>
               取消
             </button>
-            <button type="submit" class="btn primary" disabled={busy || !!blocked || !dir || (!together && !tool)}>
+            <button type="submit" class="btn primary" disabled={busy || !!blocked || (!dir && !auto) || (!together && !tool)}>
               {busy ? '正在开始…' : together ? '派给 Agent' : '开始'}
             </button>
           </div>

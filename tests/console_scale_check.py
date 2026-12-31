@@ -1,4 +1,9 @@
-"""Exercise large histories, keyboard navigation and compact layouts against the built console."""
+"""Exercise large histories, keyboard navigation and compact layouts against the built console.
+
+    python tests/console_scale_check.py <chrome.exe> [<folder for the pictures>] [phone|console]
+
+The phone's page and the console do not depend on each other: naming one runs it alone, so both can run at once.
+"""
 import functools
 import http.server
 import sys
@@ -49,6 +54,22 @@ window.pickProject = async (scope, ...dirs) => {
   for (const dir of dirs) { $(`${scope} .project-option[data-value="${dir}"]`).click(); await settled(); }
   return true;
 };
+// What else goes on at the computer: a conversation at work and one that asks, beside a member of a task, the
+// conversation a robot at work holds, and a subtask whose question belongs to the conversation that gave it out.
+window.busyComputer = (dir, team) => {
+  const now = Date.now(), folder = 'C:/Work/' + dir;
+  mock.talks = [
+    {id:'talk-busy',title:'重构登录页',tool:'claude',dir,folder,live:true,now:true,status:'busy',reach:['say'],origin:'命令行',updated:now,last:'正在改 login.ts'},
+    {id:'talk-robot',title:'巡检的对话',tool:'claude',dir,folder,live:true,now:true,status:'busy',reach:['say'],updated:now},
+    {id:'talk-owner',title:'整理发布流程',tool:'codex',dir,folder,live:true,now:true,status:'busy',reach:['say'],updated:now}];
+  const terminal = (id, title, phase, more) => ({id:id.repeat(32),title,tool:'codex',form:'chat',state:'running',phase,dir,folder,created:now,phase_at:now,...more});
+  mock.terminals = [
+    terminal('a','升级依赖','confirm',{ask:'允许运行 npm test？'}),
+    terminal('b','成员的对话','busy',{team}),
+    terminal('c','子任务','confirm',{ask:'覆盖 CHANGELOG 吗？',child:{task_id:'s1',state:'running',parent_tool:'codex',parent_session:'talk-owner'}}),
+    terminal('d','补文档','starting',{tool:'claude',state:'starting'})];
+};
+window.quietComputer = () => { mock.talks = []; mock.terminals = []; };
 window.errors = [];
 addEventListener('error', e => errors.push(e.message));
 addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
@@ -84,12 +105,15 @@ window.fetch = async (input, init) => {
       init.signal.addEventListener('abort', () => reject(new DOMException('cancel','AbortError')), {once:true});
     });
     return Response.json({rev:++mock.revision, device:{online:mock.online, enabled:true, tools:['claude','codex'],
-      team_cards:mock.teams, workspaces:mock.projects ?? projects, features:mock.features, environment_id:mock.env || 'test'}, terminals:[], sessions});
+      team_cards:mock.teams, workspaces:mock.projects ?? projects, features:mock.features, environment_id:mock.env || 'test'}, terminals:mock.terminals || [], sessions:(mock.talks || []).concat(sessions)});
   }
   if (path === '/api/work' && action === 'robots') return Response.json({robots:mock.robots});
   if (path === '/api/work' && action === 'robot_set') {
     const {item} = JSON.parse(init.body);
-    mock.robots.push({...item,state:'idle',last:null});
+    (mock.sets ||= []).push(item);
+    if (mock.failStart) return Response.json({error:'连接中断'}, {status:503});
+    const kept = {...item, ...(item.auto_dir ? {dir:'',dirs:[]} : {}), state:'idle',last:null}, at = mock.robots.findIndex(r => r.id === item.id);
+    if (at < 0) mock.robots.push(kept); else mock.robots[at] = kept;
     return Response.json({robot:item});
   }
   if (path === '/api/work' && action === 'teams') return Response.json({teams:mock.teams});
@@ -97,7 +121,8 @@ window.fetch = async (input, init) => {
     const {item} = JSON.parse(init.body);
     mock.starts.push(item);
     if (mock.failStart) return Response.json({error:'连接中断'}, {status:503});
-    const team = {...item,state:'running'};
+    // as the computer lists it: where it begins, and no project of the task until one is found
+    const team = {...item, ...(item.auto_dir ? {dir:(mock.projects ?? projects)[0],dirs:[]} : {}), state:'running'};
     mock.teams.push(team);
     return Response.json({team});
   }
@@ -170,7 +195,7 @@ def exercise(browser, output):
         resize(1360, 900)
         run("delete mock.projects; mock.failStart=false; mock.features.push('teams-multi-dir'); RemoteAiConsoleRefresh()")
         run("$('.nav-hub').click(); settled()")
-        wait("$$('.quick-dispatch .dispatch-template')[0].textContent==='夜间多项目'", "several projects offered")
+        wait("$$('.quick-dispatch .dispatch-template')[1].textContent==='多项目并行'", "several projects offered")
         run("$('.quick-dispatch .project-trigger').click(); settled()")
         verify("$('.project-options').ariaMultiSelectable==='true' && $$('.project-option.on').length===1")
         run("$$('.project-menu-head button')[1].click(); settled()")
@@ -217,7 +242,7 @@ def exercise(browser, output):
         wait(f"mock.starts.length==={before + 2}", "work in one project")
         verify("mock.starts.at(-1).dir==='project-2' && !('dirs' in mock.starts.at(-1))")
         run("$('.nav-hub').click(); settled()")
-        run("$$('.quick-dispatch .dispatch-template')[3].click(); settled()")
+        run("$$('.quick-dispatch .dispatch-template').at(-1).click(); settled()")
         run("$('.quick-dispatch .project-trigger').click(); settled()")
         run("$$('.project-menu-head button')[1].click(); settled()")
         for index in (4, 5):
@@ -227,13 +252,199 @@ def exercise(browser, output):
         run("$('.dlg-foot .primary').click(); settled()")
         wait("!$('.dlg') && mock.robots.at(-1).dirs?.join(',')==='project-4,project-5'", "a schedule over several projects")
         run("mock.features=mock.features.filter(f=>f!=='teams-multi-dir'); RemoteAiConsoleRefresh()")
-        wait("$$('.quick-dispatch .dispatch-template').length===3", "an older computer")
+        wait("$$('.quick-dispatch .dispatch-template').length===4", "an older computer")
         run("$('.quick-dispatch .project-trigger').click(); settled()")
         verify("$('.project-options').ariaMultiSelectable==='false' && !$('.project-menu-head')")
         run("$('.project-option[data-value=project-6]').click(); settled()")
         verify("!$('.project-menu') && projectShown('.quick-dispatch')==='project-6'")
         verify("!document.body.innerText.includes('转为协作') && !document.body.innerText.includes('托管中心') && !errors.length")
         print('Several projects: choose, clear, limit, dir and dirs sent, tags, schedule and single-choice fallback passed', flush=True)
+
+    def automatic_projects():
+        """The computer finds the projects from the words; one or several can still be chosen at any time."""
+        shown = "projectShown('.quick-dispatch')"
+        resize(1360, 900)
+        run("RemoteCliPaint('paper'); mock.failStart=false; mock.features.push('teams-multi-dir','teams-auto-dir'); RemoteAiConsoleRefresh()")
+        run("$('.side-nav button').click(); settled()")
+        run("$('.nav-hub').click(); settled()")
+        wait(f"{shown}==='自动选项目'", "nothing to choose at first")
+        verify("$$('.quick-dispatch .dispatch-template').map(b=>b.textContent).join()==='全局跟进,多项目并行,多线开发,文档审查,好价巡检' && !$('.quick-dispatch').innerText.includes('夜间')")
+        for words, label in (("整理一下发布说明", "自动选项目"), ("修好 PROJECT-12 的测试", "自动 · project-12"), ("project-12 和 Project-3 都要改", "自动 · 2 个项目")):
+            run(f"enterText('.quick-dispatch textarea','{words}'); settled()")
+            verify(f"{shown}==='{label}' && !$('.quick-dispatch .primary').disabled")
+        run("$('.quick-dispatch .project-trigger').click(); settled()")
+        verify("$('.project-menu .project-option').classList.contains('project-auto') && $('.project-auto').ariaPressed==='true' && $('.project-auto').innerText.includes('按任务内容自动匹配 1 个或多个项目')")
+        verify("$('.project-menu-note').textContent==='可单选或多选（最多 8 个）' && $$('.project-options .project-option').length===20 && !$('.project-options .on')")
+        for skin in ('paper', 'night'):
+            run(f"RemoteCliPaint('{skin}'); settled()")
+            for width in (1360, 390):
+                resize(width, 900 if width == 1360 else 844)
+                verify("(b=>b.left>=0 && b.right<=innerWidth && b.top>=0 && b.bottom<=innerHeight)($('.project-menu').getBoundingClientRect())")
+                verify("$$('.project-menu,.project-options,.quick-dispatch,.dispatch-options').every(e=>e.scrollWidth<=e.clientWidth) && $('.project-options').clientHeight>=84")
+                capture(f"auto-projects-{skin}-{width}")
+        resize(1360, 900)
+        run("RemoteCliPaint('paper'); settled()")
+
+        # an uncertain delivery keeps the ID; choosing projects, or going back to automatic, makes another request of it
+        run("mock.starts=[]; mock.failStart=true; key('Escape'); settled()")
+        send = "$('.quick-dispatch textarea').focus(); key('Enter',{ctrlKey:true}); settled()"
+        for count in (1, 2):
+            run(send)
+            wait(f"mock.starts.length==={count} && !!$('.quick-dispatch [role=alert]') && !$('.quick-dispatch .primary').disabled", "automatic request failed")
+        verify("mock.starts.every(s=>s.auto_dir===true && s.mode==='lead' && !('dir' in s) && !('dirs' in s)) && !!mock.starts[0].id && mock.starts[0].id===mock.starts[1].id")
+        run("pickProject('.quick-dispatch','project-5','project-6')")
+        verify(f"{shown}==='2 个项目' && $('.project-auto').ariaPressed==='false'")
+        run("key('Escape'); settled()")
+        run(send)
+        wait("mock.starts.length===3 && !!$('.quick-dispatch [role=alert]')", "chosen projects failed")
+        verify("mock.starts[2].dirs.join()==='project-5,project-6' && !('auto_dir' in mock.starts[2]) && mock.starts[2].id!==mock.starts[0].id")
+        run("$('.quick-dispatch .project-trigger').click(); settled()")
+        run("$('.project-auto').click(); settled()")
+        verify(f"!$('.project-menu') && {shown}==='自动 · 2 个项目' && document.activeElement===$('.quick-dispatch .project-trigger')")
+
+        # one AI alone needs a project; going back leaves the choice to the computer again
+        run("choose('.quick-dispatch [aria-label=执行方式]','single'); settled()")
+        verify(f"{shown}==='project-0'")
+        run("$('.quick-dispatch .project-trigger').click(); settled()")
+        verify("!$('.project-auto') && !$('.project-menu-note') && $('.project-options').ariaMultiSelectable==='false'")
+        run("key('Escape'); choose('.quick-dispatch [aria-label=执行方式]','lead'); settled()")
+        verify(f"{shown}==='自动 · 2 个项目'")
+        run("mock.failStart=false; settled()")
+        run(send)
+        wait("mock.starts.length===4 && !!$('.team-detail')", "automatic request delivered")
+        verify("mock.starts[3].auto_dir===true && $$('.head-meta .proj-tag').map(e=>e.textContent).join()==='自动选项目'")
+        run("$('.nav-hub').click(); settled()")
+        verify(f"{shown}==='自动选项目' && $$('.hub-teams .proj-tag').some(e=>e.textContent==='自动选项目')")
+        capture("auto-task-1360")
+        run("Object.assign(mock.teams.at(-1),{dir:'project-12',dirs:['project-12','project-3']}); RemoteAiConsoleRefresh()")
+        wait("$$('.hub-teams .proj-tags').some(e=>e.textContent==='project-12project-3') && !$$('.hub-teams .proj-tag').some(e=>e.textContent==='自动选项目')", "the projects it found")
+
+        # standing work: automatic, then two projects, then automatic again; switching it off keeps it automatic
+        run("mock.sets=[]; $$('.quick-dispatch .dispatch-template').at(-1).click(); settled()")
+        verify(f"{shown}==='自动选项目'")
+        run("$('.quick-dispatch .primary').click(); settled()")
+        verify("projectShown('.dlg')==='自动选项目' && $('.robot-whole').textContent.includes('在 自动匹配的项目 里做')")
+        run("enterText('.auto-form textarea','巡检 project-7 的价格'); settled()")
+        verify("projectShown('.dlg')==='自动 · project-7'")
+        capture("auto-robot-1360")
+        run("mock.failStart=true; $('.dlg-foot .primary').click(); settled()")
+        wait("mock.sets.length===1 && !!$('.dlg [role=alert]')", "a failed save")
+        run("mock.failStart=false; $('.dlg-foot .primary').click(); settled()")
+        wait("mock.sets.length===2 && !$('.dlg')", "saved")
+        verify("mock.sets.every(s=>s.auto_dir===true && !('dir' in s) && !('dirs' in s)) && mock.sets[0].id===mock.sets[1].id")
+        card = "$$('.hub-robots .auto-card').find(e=>e.innerText.includes('巡检 project-7'))"
+        press = lambda label: run(f"[...{card}.querySelectorAll('button')].find(b=>b.textContent==='{label}').click(); settled()")
+        wait(f"{card}?.querySelector('.proj-tag')?.textContent==='自动选项目'", "its card")
+        run("Object.assign(mock.robots.at(-1),{dir:'project-7',dirs:['project-7']}); $('.hub-robots .sec-act').click(); settled()")
+        wait(f"{card}?.querySelector('.proj-tag')?.textContent==='project-7'", "the project it found")
+        press('停用')
+        wait("mock.sets.length===3", "switched off")
+        verify("mock.sets[2].on===false && mock.sets[2].auto_dir===true && !('dir' in mock.sets[2]) && !('dirs' in mock.sets[2])")
+        wait(f"[...({card}?.querySelectorAll('button') || [])].some(b=>b.textContent==='编辑' && !b.disabled)", "can be edited")
+        press('编辑')
+        verify("projectShown('.dlg')==='自动 · project-7'")
+        run("pickProject('.dlg','project-2','project-4')")
+        run("key('Escape'); $('.dlg-foot .primary').click(); settled()")
+        wait("mock.sets.length===4 && !$('.dlg')", "two projects saved")
+        verify("mock.sets[3].auto_dir===false && mock.sets[3].dir==='project-2' && mock.sets[3].dirs.join()==='project-2,project-4'")
+
+        # opened over a conversation it still asks for no project; one AI alone takes that conversation's
+        run("$('.side-nav button').click(); settled()")
+        run("$('.home-list-row,.home-card,.resume-thread').click()")
+        wait("!!$('.timeline')", "a conversation")
+        browser.ask("Input.dispatchKeyEvent", type="rawKeyDown", key="N", code="KeyN", modifiers=10, windowsVirtualKeyCode=78)
+        browser.ask("Input.dispatchKeyEvent", type="keyUp", key="N", code="KeyN", windowsVirtualKeyCode=78)
+        wait("projectShown('.dlg')==='自动选项目'", "Ctrl+Shift+N")
+        capture("auto-dialog-1360")
+        run("choose('.dlg [aria-label=执行方式]','single'); settled()")
+        verify("projects.includes(projectShown('.dlg'))")
+        run("key('Escape'); settled()")
+
+        # the whole form: automatic only where a leader shares the work out
+        run("$('.nav-hub').click(); settled()")
+        run("$('.hub-teams .sec-act').click(); settled()")
+        run("enterText('.new-box textarea','把 project-9 的文档补全'); settled()")
+        # the project chosen for this draft earlier is still its choice
+        verify("projectShown('.new-page')==='project-0'")
+        run("$('.new-page .project-trigger').click(); settled()")
+        run("$('.project-auto').click(); settled()")
+        verify("projectShown('.new-page')==='自动 · project-9' && !$('.new-foot .primary').disabled")
+        for width in (1360, 390):
+            resize(width, 900 if width == 1360 else 844)
+            verify("$('.new-page').scrollWidth<=$('.new-page').clientWidth")
+            capture(f"auto-new-{width}")
+        resize(1360, 900)
+        run("if (!$('.team-mode-bar')) $('.team-advanced').click(); settled()")
+        for mode in (1, 2, 3):
+            run(f"$$('.team-mode-bar button')[{mode}].click(); settled()")
+            verify("!$('.new-page .project-trigger') && projects.includes($('.new-field .cselect-val').textContent)")
+        run("$('.team-mode-bar button').click(); settled()")
+        verify("projectShown('.new-page')==='自动 · project-9'")
+        before = run("mock.starts.length")
+        run("$('.new-foot .primary').click(); settled()")
+        wait(f"mock.starts.length==={before + 1} && !!$('.team-detail')", "the form delivered")
+        verify("mock.starts.at(-1).auto_dir===true && mock.starts.at(-1).mode==='lead' && !('dir' in mock.starts.at(-1)) && !('dirs' in mock.starts.at(-1))")
+
+        # robots need `robots-v2` as well; a computer without either asks for a project as before
+        run("mock.features=mock.features.filter(f=>f!=='robots-v2'); RemoteAiConsoleRefresh()")
+        run("$('.nav-hub').click(); settled()")
+        run("choose('.quick-dispatch [aria-label=执行方式]','robot'); settled()")
+        wait(f"{shown}==='project-0'", "a robot of an older computer")
+        run("choose('.quick-dispatch [aria-label=执行方式]','lead'); settled()")
+        verify(f"{shown}==='自动选项目'")
+        run("mock.features=mock.features.filter(f=>f!=='teams-auto-dir'); RemoteAiConsoleRefresh()")
+        wait(f"{shown}==='project-0'", "an older computer")
+        run("enterText('.quick-dispatch textarea','旧电脑端任务'); settled()")
+        run(send)
+        wait(f"mock.starts.length==={before + 2}", "older request")
+        verify("mock.starts.at(-1).dir==='project-0' && !('auto_dir' in mock.starts.at(-1)) && !errors.length")
+        print('Automatic projects: default, hints, one-press return, retry ID, single AI, robots, dialog, form and older computers passed', flush=True)
+
+    def global_view():
+        """Everything at work and everything that waits, on one page and each once."""
+        resize(1360, 900)
+        run("""RemoteCliPaint('paper'); mock.features=[...new Set([...mock.features,'robots-v2','teams-auto-dir','teams-multi-dir'])];
+            mock.teams=[{id:'team',goal:'改版官网',mode:'lead',state:'running',dir:'project-1'},
+              {id:'waits',goal:'审查变更',mode:'lead',state:'running',dir:'project-1',waiting_question:{task_id:'t1',ask_id:'q',title:'选择方案',tool:'codex',question:'采用哪种方式？',choices:['第一种','第二种']}}];
+            mock.robots=[{id:'r',name:'每小时巡检',dir:'project-1',text:'检查站点状态',on:true,kind:'every',minutes:60,tool:'claude',crew:[],state:'running',next:0,last:{state:'running',note:'',at:Date.now(),session:'talk-robot',terminal:''}}];
+            quietComputer(); RemoteAiConsoleRefresh()""")
+        run("$('.nav-hub').click(); settled()")
+        run("$('.hub-robots .sec-act').click(); settled()")
+        wait("$('.hub-robots .hc-title')?.textContent==='每小时巡检' && $('.decision-queue .sec-count')?.textContent==='1'", "the tasks alone")
+        verify("!$('.hub-threads') && !$('.home-hub').innerText.includes('进行中的对话')")
+        run("busyComputer('project-2','team'); RemoteAiConsoleRefresh()")
+        wait("$('.hub-threads .sec-count')?.textContent==='2'", "ordinary conversations at work")
+        verify("$$('.hub-threads .hc-title').map(e=>e.textContent).sort().join()==='补文档,重构登录页' && $$('.hub-threads .hc-status').every(e=>e.textContent==='正在执行')")
+        verify("$$('.hub-threads .hc-proj').every(e=>e.textContent==='project-2') && !!$('.hub-threads .tool-mark')")
+        verify("$('.decision-queue .sec-count').textContent==='3' && $$('.decision-queue .hc-title').map(e=>e.textContent).sort().join()==='升级依赖,审查变更,整理发布流程'")
+        verify("$('.decision-queue').innerText.includes('允许运行 npm test？') && $('.decision-queue').innerText.includes('子任务等待确认')")
+        verify("!$('.home-hub').innerText.includes('成员的对话') && !$('.home-hub').innerText.includes('巡检的对话')")
+        for skin in ('paper', 'night'):
+            run(f"RemoteCliPaint('{skin}'); settled()")
+            for width in (1360, 390):
+                resize(width, 900 if width == 1360 else 844)
+                verify("$$('.home,.home-inner,.quick-dispatch,.dispatch-templates,.decision-queue,.hub-threads,.hub-lists').every(e=>e.scrollWidth<=e.clientWidth)")
+                verify("$$('.dispatch-template').length===5 && new Set($$('.dispatch-template').map(e=>e.offsetTop)).size===1")
+                capture(f"global-{skin}-{width}")
+        resize(1360, 900)
+        run("RemoteCliPaint('paper'); settled()")
+        # the question of a member whose task does not say that it waits is not lost, and not told twice where it does
+        run("mock.terminals[1].phase='confirm'; mock.terminals[1].ask='成员的问题'; RemoteAiConsoleRefresh()")
+        wait("$('.decision-queue .sec-count').textContent==='4' && $('.decision-queue').innerText.includes('成员的问题')", "a member's question")
+        run("mock.teams[0].confirm=true; RemoteAiConsoleRefresh()")
+        wait("$('.decision-queue .sec-count').textContent==='4' && !$('.decision-queue').innerText.includes('成员的问题')", "told by its task")
+        run("$('.dispatch-template').click(); settled()")
+        verify("$('.dispatch-template').textContent==='全局跟进' && $('.quick-dispatch textarea').value==='查看本机所有正在进行的对话和任务进展，汇总卡点并帮我接着推进。重点：'")
+        verify("$('.quick-dispatch [aria-label=执行方式]').value==='lead' && $('.quick-dispatch [aria-label=自治档位]').value==='auto' && projectShown('.quick-dispatch')==='自动选项目'")
+        run("$$('.hub-threads .home-card').find(e=>e.innerText.includes('重构登录页')).click(); settled()")
+        wait("$('.thread .head-title')?.textContent.includes('重构登录页')", "one press opens it")
+        run("$('.nav-hub').click(); settled()")
+        run("$$('.decision-queue .home-card').find(e=>e.innerText.includes('升级依赖')).click(); settled()")
+        wait("$('.thread .head-title')?.textContent.includes('升级依赖')", "the question's conversation")
+        run("$('.nav-hub').click(); quietComputer(); RemoteAiConsoleRefresh()")
+        wait("!$('.hub-threads') && $('.decision-queue .sec-count')?.textContent==='2'", "nothing at work takes no room")
+        verify("!errors.length")
+        print('Global view: conversations at work and asking beside the tasks, each once, opened by one press, hidden when none', flush=True)
 
     run("enterText('.login input','test'); settled()")
     run("$('.login').requestSubmit(); $('.login').requestSubmit(); settled()")
@@ -469,7 +680,7 @@ def exercise(browser, output):
     wait("!!$('.hub-teams') && !!$('.hub-robots')", "hub command")
     verify("$('.hub-teams .hc-title').textContent==='正在完成的任务' && $('.hub-robots .hc-title').textContent==='自动巡检'")
     verify("$('.decision-queue h2').textContent==='待我拍板' && !$('.legacy-rules').open && !$('.home-task-bar,.task-tab')")
-    verify("$$('.quick-dispatch .dispatch-template').map(b=>b.textContent).join(',')==='多线开发,文档审查,好价巡检'")
+    verify("$$('.quick-dispatch .dispatch-template').map(b=>b.textContent).join(',')==='全局跟进,多线开发,文档审查,好价巡检'")
     for skin in ('paper', 'night', 'pixel'):
         resize(1360, 900)
         run(f"RemoteCliPaint('{skin}'); settled()")
@@ -556,7 +767,7 @@ def exercise(browser, output):
     wait("$('.team-detail h1')?.textContent==='并行检查变更'", "open the created team")
     resize(390, 844)
     tap('.compact-actions .link-btn')
-    run("$$('.dlg .dispatch-template')[2].click(); settled()")
+    run("$$('.dlg .dispatch-template').at(-1).click(); settled()")
     verify("$('.dlg [aria-label=执行方式]').value==='robot' && $('.dlg textarea').value.includes('巡检')")
     run("key('Enter',{ctrlKey:true}); settled()")
     verify("$('.dlg').ariaLabel==='新建自动任务' && $('.auto-form textarea').value.includes('巡检')")
@@ -650,8 +861,140 @@ def exercise(browser, output):
     run("$('.new-foot .primary').click(); settled()")
     verify("mock.starts.at(-1).auto_roster===true && mock.starts.at(-1).tools.join(',')==='claude' && !mock.starts.at(-1).rules && !errors.length")
     several_projects()
+    automatic_projects()
+    global_view()
     print('New team project change, collapsed review and panel rounds, leader, manual crew, preferences and explicit reset passed.', flush=True)
     print('Rendered overview, hub and new team each have one main and one h1. No uncaught browser errors.', flush=True)
+
+
+def phone_automatic(browser, origin, verify, capture, closed):
+    """The phone asks for no project either where the computer can find it."""
+    run, wait = browser.value, browser.until
+    pause = lambda: run("new Promise(r=>setTimeout(()=>r(true),350))")
+    shown = "$('#quick-project').innerText.trim()"
+    for skin in ("night", "paper"):
+        browser.open(f"{origin}/?tab=together&skin={skin}&auto", "!!window.RemoteTeams && !!$('#quick-dispatch')", "phone page, automatic projects",
+                     width=390, height=844, deviceScaleFactor=2, mobile=True)
+        run("""mock.features.push('teams','teams-v2','teams-roster','teams-autonomy','robots','robots-v2','teams-multi-dir','teams-auto-dir','claude-team','codex-team');
+            mock.projects=['C:/Work/探针','Remote AI','论文','网站']; mock.fails=false; RemoteCliPage.refresh()""")
+        wait(f"{shown}==='自动选项目'", "nothing to choose at first")
+        for words, label in (("修好 remote ai 的登录", "自动 · Remote AI"), ("探针和网站都更新", "自动 · 2 个项目"), ("写一个新的小工具", "自动选项目")):
+            run(f"enterText('#quick-goal','{words}')")
+            verify(f"{shown}==='{label}'")
+        run("$('#quick-project').click()")
+        wait("$('#projects-auto')?.ariaChecked==='true' && $$('dialog.rs[open] [role=checkbox]').length===4", "automatic stands first")
+        verify("$('.projects-head small').textContent==='可单选或多选（最多 8 个）' && !!($('#projects-auto').compareDocumentPosition($('.projects-head')) & 4)")
+        pause()
+        capture(f"phone-auto-{skin}-390")
+        run("$$('dialog.rs[open] [role=checkbox]')[1].click()")
+        verify("$('#projects-auto').ariaChecked==='false' && $('.projects-head [role=status]').textContent==='已选 1 个'")
+        run("$('dialog.rs[open] #projects-auto').click()")
+        wait(closed + f" && {shown}==='自动选项目'", "back to automatic at one press")
+    # a lost reply keeps the ID, another choice of projects does not
+    run("mock.failStart=true")
+    for count in (1, 2):
+        run("$('#quick-dispatch').requestSubmit()")
+        wait(f"mock.starts.length==={count} && !$('#quick-send').disabled", "failed")
+    verify("mock.starts.every(s=>s.auto_dir===true && !('dir' in s) && !('dirs' in s)) && mock.starts[0].id===mock.starts[1].id")
+    run("$('#quick-project').click()")
+    wait("!!$('dialog.rs[open] #projects-done')", "the projects")
+    run("$$('dialog.rs[open] [role=checkbox]')[2].click(); $('dialog.rs[open] #projects-done').click()")
+    wait(closed + f" && {shown}==='论文'", "one chosen")
+    run("$('#quick-dispatch').requestSubmit()")
+    wait("mock.starts.length===3 && !$('#quick-send').disabled", "failed again")
+    verify("mock.starts[2].dir==='论文' && !('auto_dir' in mock.starts[2]) && mock.starts[2].id!==mock.starts[0].id")
+    run("$('#quick-project').click()")
+    wait("!!$('dialog.rs[open] #projects-auto')", "the projects")
+    run("$('dialog.rs[open] #projects-auto').click()")
+    wait(closed, "automatic")
+    run("mock.failStart=false; $('#quick-dispatch').requestSubmit()")
+    wait("mock.starts.length===4 && $('dialog.rs[open]')?.innerText.includes('自动选项目')", "its detail")
+    run("history.back()")
+    wait(closed + " && $('#teams .proj-tag')?.textContent==='自动选项目'", "its card")
+    pause()
+    capture("phone-auto-task-390")
+    run("Object.assign(mock.teams[0],{dir:'论文',dirs:['论文','网站']}); RemoteCliPage.refresh()")
+    wait("$('#teams .proj-tags')?.textContent==='论文网站'", "the projects it found")
+
+    # the whole form: automatic for a leader, one project for the others
+    run("enterText('#quick-goal','更新网站首页'); $('#add-team').click()")
+    wait("$('dialog.rs[open] #team-projects')?.innerText.includes('自动 · 网站')", "the form")
+    run("enterText('#team-goal','更新网站和论文')")
+    verify("$('dialog.rs[open] #team-projects').innerText.includes('自动 · 2 个项目')")
+    pause()
+    capture("phone-auto-form-390")
+    mode = lambda name: run(f"$$('dialog.rs[open] .rs-seg button').find(b=>b.textContent==={name!r}).click()")
+    names = run("$$('dialog.rs[open] .rs-section:first-child .rs-seg button').map(b=>b.textContent)")
+    lead = run("$('dialog.rs[open] .rs-section:first-child .rs-seg [aria-pressed=true]').textContent")
+    for name in names:
+        if name == lead:
+            continue
+        mode(name)
+        wait("!$('dialog.rs[open] #team-projects') && !!$('dialog.rs[open] [aria-label=项目] .rs-chip')", name + " needs a project")
+        run("$('dialog.rs[open] #team-start').click()")
+        wait("$('dialog.rs[open]').innerText.includes('请选择项目')", "asked for")
+    mode(lead)
+    wait("$('dialog.rs[open] #team-projects')?.innerText.includes('自动 · 2 个项目')", "the leader finds them")
+    run("$('dialog.rs[open] #team-start').click()")
+    wait("mock.starts.length===5", "begun")
+    verify("mock.starts[4].auto_dir===true && mock.starts[4].mode==='lead' && !('dir' in mock.starts[4]) && !('dirs' in mock.starts[4])")
+    run("history.back()")
+    wait(closed, "closed")
+
+    # standing work
+    run("mock.sets=[]; enterText('#quick-goal','每天检查论文'); $('#add-robot').click()")
+    wait("$('dialog.rs[open] #robot-dir')?.innerText.includes('自动 · 论文') && $('.robot-whole').textContent.includes('在 自动匹配的项目 里做')", "a robot")
+    run("enterText('#robot-text','每天检查')")
+    verify("$('dialog.rs[open] #robot-dir').innerText.includes('自动选项目')")
+    pause()
+    capture("phone-auto-robot-390")
+    run("$('dialog.rs[open] #robot-save').click()")
+    wait("mock.sets.length===1 && $('#robots .proj-tag')?.textContent==='自动选项目'", "saved")
+    verify("mock.sets[0].auto_dir===true && !('dir' in mock.sets[0]) && !('dirs' in mock.sets[0])")
+    wait(closed, "closed")
+    run("$('#robots .rs-switch').click()")
+    wait("mock.sets.length===2", "switched off")
+    verify("mock.sets[1].on===false && mock.sets[1].auto_dir===true && !('dir' in mock.sets[1])")
+    run("RemoteRobots.show(RemoteRobots.robots[0])")
+    wait("!!$('dialog.rs[open] #robot-edit')", "the robot")
+    run("$('dialog.rs[open] #robot-edit').click()")
+    wait("!!$('dialog.rs[open] #robot-dir')", "its form")
+    run("$('dialog.rs[open] #robot-dir').click()")
+    wait("!!$('dialog.rs[open] #projects-auto')", "its projects")
+    run("$$('dialog.rs[open] [role=checkbox]')[3].click(); $('dialog.rs[open] #projects-done').click()")
+    wait("$('dialog.rs[open] #robot-dir')?.innerText.includes('网站')", "one project")
+    run("$('dialog.rs[open] #robot-save').click()")
+    wait("mock.sets.length===3", "saved again")
+    verify("mock.sets[2].auto_dir===false && mock.sets[2].dir==='网站' && !errors.length")
+    run("history.back()")
+    wait(closed, "closed")
+
+    # everything at work and everything that waits, each once
+    run("""window.opened=[]; RemoteCliPage.open=(id,form)=>opened.push([id[0],form].join()); RemoteCliPage.openSession=s=>opened.push(s.id);
+        quietComputer(); mock.teams=[{id:'team',goal:'改版官网',mode:'lead',state:'running',dir:'网站'}];
+        mock.robots=[{...mock.robots[0],on:true,state:'running',next:0,last:{state:'running',note:'',at:Date.now(),session:'talk-robot',terminal:''}}]; RemoteCliPage.refresh(); 0""")
+    run("RemoteTeams.load().then(()=>RemoteRobots.load()).then(()=>RemoteCliPage.refresh()).then(()=>true)")
+    wait("$('#teams .card b')?.textContent==='改版官网' && $('#needs-decision').hidden && $('#busy-talks').hidden", "nothing beside the tasks")
+    for skin in ("paper", "night"):
+        run(f"RemoteCliPaint?.('{skin}'); busyComputer('网站','team'); RemoteCliPage.refresh(); 0")
+        wait("$('#busy-talks')?.offsetHeight>0 && $$('#busy-talks .card').length===2", "conversations at work")
+        verify("$$('#busy-talks b').map(e=>e.textContent).sort().join()==='补文档,重构登录页' && $('#busy-talks').innerText.includes('正在执行') && $('#busy-talks').innerText.includes('正在启动')")
+        verify("$$('#busy-talks .proj-tag').every(e=>e.textContent==='网站') && $('#busy-talks').innerText.includes('Claude Code')")
+        verify("$$('#needs-decision .decision b').map(e=>e.textContent).sort().join()==='升级依赖,整理发布流程' && $('#needs-decision').innerText.includes('允许运行 npm test？') && $('#needs-decision').innerText.includes('覆盖 CHANGELOG 吗？')")
+        verify("!$('#together').innerText.includes('成员的对话') && !$('#together').innerText.includes('巡检的对话')")
+        run("scrollTo(0,0)")
+        pause()
+        capture(f"phone-global-{skin}-390")
+        run("$('#busy-talks').scrollIntoView({block:'center'})")
+        capture(f"phone-global-busy-{skin}-390")
+    run("$$('#busy-talks .open').find(e=>e.innerText.includes('重构登录页')).click(); $$('#busy-talks .open').find(e=>e.innerText.includes('补文档')).click()")
+    run("$$('.decision-open').find(e=>e.innerText.includes('升级依赖')).click(); $$('.decision-open').find(e=>e.innerText.includes('整理发布流程')).click()")
+    verify("opened.join('|')==='talk-busy|d,chat|a,chat|c,chat'")
+    run("quietComputer(); RemoteCliPage.refresh(); 0")
+    wait("$('#busy-talks').hidden && $('#needs-decision').hidden", "both gone")
+    verify("!errors.length")
+    print('Phone: conversations at work and asking beside the tasks, each once, opened by one press, hidden when none', flush=True)
+    print('Phone: automatic projects by default, hints, one-press return, retry ID, form, robots and explicit choice passed', flush=True)
 
 
 def exercise_phone(browser, origin, output):
@@ -717,6 +1060,7 @@ def exercise_phone(browser, origin, output):
     run("$('#robot-save').click()")
     wait("sent.length===1", "saved")
     verify("sent[0].dir==='Remote AI' && sent[0].dirs.join()==='Remote AI'")
+    phone_automatic(browser, origin, verify, capture, closed)
     # an earlier computer: one project, and `dirs` is never sent
     browser.open(f"{origin}/?tab=together&skin=paper&older", "!!window.RemoteTeams && !!$('#quick-dispatch')", "phone page, older computer",
                  width=320, height=740, deviceScaleFactor=2, mobile=True)
@@ -735,6 +1079,8 @@ def exercise_phone(browser, origin, output):
 
 def main():
     output = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+    part = sys.argv[3] if len(sys.argv) > 3 else ""
+    assert part in ("", "phone", "console"), part
     if output:
         output.mkdir(parents=True, exist_ok=True)
     handler = functools.partial(Static, directory=str(ROOT / "web"))
@@ -751,9 +1097,11 @@ def main():
                 assert browser.value("localStorage.getItem('rcli-skin')") == skin
                 if skin == "pixel":
                     browser.value("localStorage.setItem('rcli-skin','paper')")
-            exercise_phone(browser, origin, output)
-            browser.open(origin + '/console/', "!!$('.login input')", 'the console', width=1440, height=900, deviceScaleFactor=1, mobile=False)
-            exercise(browser, output)
+            if part != "console":
+                exercise_phone(browser, origin, output)
+            if part != "phone":
+                browser.open(origin + '/console/', "!!$('.login input')", 'the console', width=1440, height=900, deviceScaleFactor=1, mobile=False)
+                exercise(browser, output)
         except Exception:
             if output:
                 browser.picture(output / "failure.png")

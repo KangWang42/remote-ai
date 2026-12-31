@@ -62,6 +62,7 @@ static class RobotsCheck {
         Require(((string[])robots.Set(edit)["dirs"]).SequenceEqual(dirs), "legacy edits preserve other projects");
         robots.RunNow(id);
         var first = stand.Begun.Single();
+        Require(new[] { "list_conversations", "read_conversation", "send_to_conversation" }.All(first.Words.Contains), "robot coordination instructions");
         Require(first.Dir == "shop" && first.Words.Contains("覆盖项目：shop、探针、论文") && first.Words.Contains("delegate_task") && first.Words.Contains("dir") && first.Words.Contains("按项目"), "separate project assignments and report");
         Require(robots.DirsOf(first.Terminal).SequenceEqual(dirs) && robots.DirsOf("other") == null, "only the robot terminal has the grant");
         edit["dir"] = "论文";
@@ -72,6 +73,62 @@ static class RobotsCheck {
         edit["dir"] = "shop"; edit["dirs"] = dirs;
         robots.Set(edit); edit["dirs"] = new[] { "shop" };
         Require(((string[])robots.Set(edit)["dirs"]).SequenceEqual(new[] { "shop" }), "explicitly reduce the scope without changing dir");
+    }
+
+    static void AutoProjects(string folder) {
+        string file = Path.Combine(folder, "auto.dat"), id = new string('a', 32);
+        var stand = new Stand(); var hands = stand.Hands();
+        string[] dirs = { "shop", "探针", "其他" };
+        hands.Workspaces = () => dirs;
+        hands.ProjectPaths = () => new Dictionary<string, string> { { "探针", @"E:\work\Monitor" } };
+        var robots = new Robots(file, hands) { Clock = () => day };
+        var item = Item(id, "text", "检查MONITOR", "auto_dir", true, "crew", new[] { "claude" }, "check", "echo test", "keep", true);
+        Require(Refused(() => robots.Set(item)).Contains("自动选项目"), "conflicting project selection");
+        item.Remove("dir");
+        var saved = robots.Set(item);
+        Require(saved["auto_dir"].Equals(true) && saved["dir"].Equals("") && ((string[])saved["dirs"]).Length == 0, "automatic schedule has no fixed selection");
+        robots = new Robots(file, hands) { Clock = () => day };
+        Require(Of(robots, id)["auto_dir"].Equals(true), "automatic schedule survives reload");
+        item.Remove("auto_dir");
+        Require(robots.Set(item)["auto_dir"].Equals(true), "a legacy edit without either field preserves automatic dispatch");
+        string checkedDir = "";
+        hands.Precheck = (dir, cmd, token) => { checkedDir = dir; return new Robots.PrecheckResult { Output = "通过" }; };
+        robots.RunNow(id);
+        var first = stand.Begun.Single();
+        Require(checkedDir == "探针" && first.Dir == checkedDir && dirs.All(first.Words.Contains) && first.Words.Contains(@"E:\work\Monitor")
+            && first.Words.Contains("create_project") && first.Words.Contains("通过"), "selection, check and prompt agree");
+        Require(robots.AutoDirOf(first.Terminal) == "探针", "automatic grant for this run");
+        item["text"] = "查看结果";
+        item["autonomy"] = "semi";
+        robots.Set(item);
+        Require(robots.RunAutonomy(first.Terminal) == "auto", "editing a schedule does not change the running grant");
+        robots.Turned(first.Terminal, "done", "已完成");
+        Require(robots.RunAutonomy(first.Terminal) == null, "finished robot has no authority");
+        Require(robots.AutoDirOf(first.Terminal) == null, "automatic grant expires");
+        robots.RunNow(id);
+        var next = stand.Begun.Last();
+        Require(next.Dir == "shop" && checkedDir == "shop" && next.Session == "", "fallback and no reuse of a session in another project");
+        var tasks = new Delegations(new Delegations.Hands(new ToolPolicy(folder, t => "fake")) {
+            AutoDirOf = robots.AutoDirOf, DirsOf = robots.DirsOf, Workspaces = hands.Workspaces, StateOf = hands.StateOf
+        });
+        hands.Adopt = tasks.Adopt;
+        hands.PickFallback = (tool, tried) => "agy";
+        robots.Turned(next.Terminal, "failed", "quota exceeded");
+        var replacement = stand.Begun.Last();
+        Require(robots.RunAutonomy(next.Terminal) == null && robots.RunAutonomy(replacement.Terminal) == "semi", "robot handover moves the original autonomy");
+        Require(replacement.Tool == "agy" && !tasks.IsAutoDir(next.Terminal) && tasks.DirsOf(replacement.Terminal).SequenceEqual(dirs),
+            "robot handover moves the automatic grant even with no children");
+        item["dir"] = "其他";
+        Require(!robots.Set(item).ContainsKey("auto_dir") && robots.AutoDirOf(replacement.Terminal) == "shop", "explicit legacy edit affects only future runs");
+        robots.Turned(replacement.Terminal, "done", "已完成");
+        item.Remove("dir"); item["auto_dir"] = true; item["read"] = true;
+        Require(Refused(() => robots.Set(item)).Contains("预检"), "automatic selection cannot bypass read-only check restrictions");
+        item["read"] = false; robots.Set(item);
+        hands.Precheck = (dir, cmd, token) => { robots.Stop(id); token.ThrowIfCancellationRequested(); return new Robots.PrecheckResult(); };
+        robots.RunNow(id);
+        Require(Last(robots, id)["state"].Equals("stopped") && stand.Begun.Count == 3, "cancellation before opening");
+        dirs = new string[0];
+        Require(Refused(() => robots.RunNow(id)).Contains("至少一个项目"), "no project at run time");
     }
 
     static void Prechecks(string folder) {
@@ -268,7 +325,7 @@ static class RobotsCheck {
     }
 
     static int Main(string[] args) {
-        Projects(args[0]); Prechecks(args[0]); Failover(); Cancellation(args[0]); Dependencies();
+        Projects(args[0]); AutoProjects(args[0]); Prechecks(args[0]); Failover(); Cancellation(args[0]); Dependencies();
         string file = Path.Combine(args[0], "robots.dat");
         string a = new string('a', 32), b = new string('b', 32);
 

@@ -17,6 +17,7 @@
   const hasV2 = () => page.has('robots-v2');
   // Several projects need both ends of it: an earlier computer with robots-v2 would silently keep only the first.
   const manyProjects = () => hasV2() && window.RemoteTeams.manyProjects();
+  const autoProjects = () => hasV2() && window.RemoteTeams.autoProjects();
   const projectsOf = r => window.RemoteTeams.projectsOf(r);
   // the AIs that can be a robot, and be given work by one: those this computer can hold a chat with
   const tools = () => actions.freshTools({ dir: true });
@@ -34,9 +35,10 @@
   const keep = one => { if (one && robots) robots = robots.some(r => r.id === one.id) ? robots.map(r => r.id === one.id ? one : r) : robots.concat(one); };
   const changed = async () => { await load(); redraw(); };
   // what is given of one when it is saved: what its owner chose, not how it stands
-  const itemOf = r => Object.assign({ id: r.id, name: r.name.trim() || words.title(r.text), tool: r.tool, model: r.model || '', effort: r.effort || '', dir: projectsOf(r)[0] || '', text: r.text.trim(),
-    // told whenever it had a list, also for one project: without it the computer keeps the list it has
-    ...(manyProjects() && r.dirs ? { dirs: projectsOf(r) } : {}),
+  const itemOf = r => Object.assign({ id: r.id, name: r.name.trim() || words.title(r.text), tool: r.tool, model: r.model || '', effort: r.effort || '', text: r.text.trim(),
+    // what the computer found by itself (`auto_dir`) is not a choice of its owner's; a list is told whenever it had one,
+    // also for one project: without it the computer keeps the list it has
+    ...(r.auto_dir && autoProjects() ? { auto_dir: true } : { dir: projectsOf(r)[0] || '', ...(manyProjects() && r.dirs ? { dirs: projectsOf(r) } : {}), ...(autoProjects() ? { auto_dir: false } : {}) }),
     ...(hasV2() ? { check: r.read ? '' : (r.check || '').trim(), failover: r.failover !== false, autonomy: r.autonomy || 'auto' } : {}),
     read: !!r.read, quiet: !!r.quiet, keep: !!r.keep, crew: r.read ? [] : (r.crew || []).filter(tool => tool !== r.tool) }, timing.given(r));
 
@@ -62,7 +64,7 @@
     return el('li', { className: 'card rule' + (due(r) || busy ? '' : ' off') }, el('button', { type: 'button', className: 'open', onclick: () => show(r) },
       el('span', { className: 'tool plain rs-tint-' + tint(r.tool), html: kit.icon(mark(r.tool), 20) }),
       el('span', { className: 'text' }, el('b', { textContent: r.name }), meta,
-        el('span', { className: 'peek' + (run && run.state === 'failed' ? ' failed' : ''), textContent: run && run.state !== 'running' ? timing.ago(run.ended || run.at) + ' · ' + run.note : TOOLS[r.tool] }), window.RemoteTeams.projectTags(projectsOf(r)))),
+        el('span', { className: 'peek' + (run && run.state === 'failed' ? ' failed' : ''), textContent: run && run.state !== 'running' ? timing.ago(run.ended || run.at) + ' · ' + run.note : TOOLS[r.tool] }), window.RemoteTeams.projectTags(projectsOf(r), 2, r.auto_dir))),
       el('span', { className: 'switch' }, flip));
   }
   async function switchOn(r, button) {
@@ -104,7 +106,7 @@
       const r = now(), run = r.last, busy = atWork(r);
       if (state.runs === null && !state.busy) { state.busy = true; read(p).finally(() => { state.busy = false; }); }
       p.title = r.name;
-      p.body.append(kit.who({ icon: mark(r.tool), tint: tint(r.tool), title: [TOOLS[r.tool], modelSaid(r)].filter(Boolean).join(' · '), line: projectsOf(r).join('、') + ' · ' + timing.howOften(r) }));
+      p.body.append(kit.who({ icon: mark(r.tool), tint: tint(r.tool), title: [TOOLS[r.tool], modelSaid(r)].filter(Boolean).join(' · '), line: (projectsOf(r).join('、') || window.RemoteTeams.projectLine(r)) + ' · ' + timing.howOften(r) }));
       if (busy) p.body.append(kit.summary(r.state === 'confirm' ? '等你确认' : '正在执行，' + timing.ago(run.at) + '开始', '', r.state === 'confirm' ? 'hand' : 'spark'));
       else if (due(r)) p.body.append(kit.summary('下次：' + timing.when(r.next)));
       p.body.append(kit.section('要做的事', kit.group(kit.row({ label: r.text, wrap: true, id: 'robot-words' }))));
@@ -145,8 +147,8 @@
     const offered = tools(), projects = page.data.device.workspaces || [];
     if (!offered.length) return toast('电脑上没有可以执行自动任务的 AI');
     if (!projects.length) { toast('请先添加一个项目'); return page.go('projects', true); }
-    const fresh = () => ({ id: newId(), name: '', tool: offered[0], model: '', effort: '', dir: projects.includes(page.project) ? page.project : projects.length === 1 ? projects[0] : '', text: '', read: false, quiet: false, keep: false, crew: [] });
-    if (seed?.text) return form(null, null, { ...fresh(), text: seed.text, dir: projectsOf(seed)[0] || '', ...(seed.dirs?.length > 1 ? { dirs: seed.dirs } : {}), autonomy: seed.autonomy });
+    const fresh = () => ({ id: newId(), name: '', tool: offered[0], model: '', effort: '', ...(autoProjects() ? { dir: '', auto_dir: true } : { dir: projects.includes(page.project) ? page.project : projects.length === 1 ? projects[0] : '' }), text: '', read: false, quiet: false, keep: false, crew: [] });
+    if (seed?.text) return form(null, null, { ...fresh(), text: seed.text, ...(projectsOf(seed).length ? { dir: projectsOf(seed)[0], auto_dir: false, ...(seed.dirs?.length > 1 ? { dirs: seed.dirs } : {}) } : {}), autonomy: seed.autonomy });
     const others = offered.slice(1), icons = ['lines', 'play', 'eye', 'many', 'eye', 'clock'];
     window.RemoteSheet.open({ title: '让 AI 自动做什么', build(p) {
       p.body.append(kit.group(...words.examples.map((one, n) => {
@@ -160,6 +162,7 @@
   function edit(from, known) { if (pressed('设置自动任务')) form(from, known, known); }
   function form(from, known, given) {
     const r = Object.assign({}, given, timing.begin(known), { crew: (given.crew || []).slice() });
+    if (r.auto_dir) { r.dir = ''; delete r.dirs; }
     let confirmRemove = false;
     const made = {
       title: known ? '编辑自动任务' : '新建自动任务',
@@ -168,15 +171,18 @@
         if (r.read || !v2) r.check = '';
         const others = tools().filter(tool => tool !== r.tool), offered = tools().includes(r.tool) ? tools() : [r.tool].concat(tools());
         const whole = el('p', { className: 'robot-whole', role: 'status' });
-        const say = () => { whole.textContent = words.sentence({ ...r, dir: projectsOf(r).join('、') }, timing.howOften(r), tool => TOOLS[tool] || tool); };
+        const say = () => { whole.textContent = words.sentence({ ...r, dir: r.auto_dir ? '自动匹配的项目' : projectsOf(r).join('、') }, timing.howOften(r), tool => TOOLS[tool] || tool); };
         const named = tool => [tool, TOOLS[tool] || tool];
-        const text = kit.area({ id: 'robot-text', value: r.text, placeholder: '例如：检查昨天的改动，把问题列出来', max: 4000, rows: 4, label: '要做的事', autofocus: !r.text }, value => { r.text = value; name.placeholder = words.title(value) || '名称'; });
+        const text = kit.area({ id: 'robot-text', value: r.text, placeholder: '例如：检查昨天的改动，把问题列出来', max: 4000, rows: 4, label: '要做的事', autofocus: !r.text }, value => { r.text = value; drawProject(); name.placeholder = words.title(value) || '名称'; });
+        const projectSaid = () => r.auto_dir ? window.RemoteTeams.autoLabel(r.text) : projectsOf(r).length > 1 ? projectsOf(r).length + ' 个项目' : r.dir || '请选择';
+        const project = kit.row({ icon: 'folder', tint: 'file', id: 'robot-dir', label: '项目', value: projectSaid(), go: () => p.sheet.push(projectPage(r)) });
+        const drawProject = () => { project.querySelector('.rs-value').textContent = projectSaid(); };
         const name = kit.input({ id: 'robot-name', value: r.name, placeholder: words.title(r.text) || '名称', max: 40, label: '名称' });
         name.addEventListener('input', () => { r.name = name.value; });
         p.body.append(kit.section('要做的事', text),
           kit.section('谁来做', [kit.chips(offered.map(named), { chosen: r.tool, label: '谁来做' }, tool => { Object.assign(r, words.chosen(r, tool)); p.refresh(); }), kit.group(
             page.has('teams-models') ? kit.row({ icon: 'sliders', tint: 'muted', id: 'robot-model', label: '模型', value: modelSaid(r) || '工具默认', go: () => p.sheet.push(modelPage(r)) }) : null,
-            kit.row({ icon: 'folder', tint: 'file', id: 'robot-dir', label: '项目', value: projectsOf(r).length > 1 ? projectsOf(r).length + ' 个项目' : r.dir || '请选择', go: () => p.sheet.push(projectPage(r)) }))]));
+            project)]));
         if (others.length && !r.read) p.body.append(kit.section('可以指挥', kit.chips(others.map(named), { chosen: r.crew, multi: true, label: '可以指挥' }, crew => { r.crew = crew; say(); })));
         if (v2) p.body.append(window.RemoteTeams.autonomyField(r));
         p.body.append(...timing.fields(p, r, { id: 'robot', title: '什么时候做', next: '下次执行', days: page.has('schedule-days'), toast, changed: say }));
@@ -194,7 +200,7 @@
         say();
         const save = kit.go('保存', async () => {
           if (!r.text.trim()) { text.box.focus(); throw new Error('请写下要做的事'); }
-          if (!r.dir) throw new Error('请选择项目');
+          if (!r.dir && !r.auto_dir) throw new Error('请选择项目');
           if (!known && projectsOf(r).some(dir => !(page.data.device.workspaces || []).includes(dir))) throw new Error('原项目已不可用，请重新选择项目');
           timing.check(r, known);
           keep((await work('robot_set', { item: itemOf(r) })).robot);
@@ -213,8 +219,9 @@
     };
     return from ? from.sheet.push(made) : window.RemoteSheet.open(made);
   }
-  const projectPage = r => window.RemoteTeams.projectsPage({ value: projectsOf(r), multi: manyProjects(), changed: dirs => {
+  const projectPage = r => window.RemoteTeams.projectsPage({ value: projectsOf(r), multi: manyProjects(), auto: autoProjects(), changed: dirs => {
     r.dir = dirs[0] || '';
+    r.auto_dir = autoProjects() && !dirs.length;
     if (manyProjects()) r.dirs = dirs; else delete r.dirs;
   } });
   // its model, and how hard it thinks
@@ -234,7 +241,7 @@
   }
 
   window.RemoteRobots = {
-    connect(given, drawn) { actions = given; redraw = drawn; }, supported, load, show, begin, card, retry, atWork,
+    connect(given, drawn) { actions = given; redraw = drawn; }, supported, autoProjects, load, show, begin, card, retry, atWork,
     signature: () => [robots, [...changing], hasV2()],
     count: () => robots && robots.length ? (robots.some(atWork) ? robots.filter(atWork).length + ' 个执行中 / ' : '') + robots.length + ' 个' : '',
     status: () => failure ? '读取失败，请重试；显示上次读取的自动任务。' : robots === null ? '正在读取自动任务…' : robots.length ? '' : '还没有自动任务。到时间由 AI 自己开始做，并把结果发到手机。',
