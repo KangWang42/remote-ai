@@ -2324,7 +2324,7 @@ class Relay:
     def _robot(self, item):
         """A robot as the phone sets it: who does what in which project, and when (called with the lock held)."""
         if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not _id.fullmatch(item["id"]):
-            raise RemoteError("机器人无效")
+            raise RemoteError("自动任务无效")
         features = self._device.get("features", [])
         chats = [t for t in CHAT_TOOLS if t in self._device["tools"] and "chat" in features and CHAT_FEATURES.get(t, "chat") in features]
         name, text, folder, crew = item.get("name"), item.get("text"), item.get("dir"), item.get("crew", [])
@@ -2336,7 +2336,7 @@ class Relay:
         if not isinstance(folder, str) or folder not in self._device["workspaces"]:
             raise RemoteError("电脑没有报告这个项目")
         if item.get("tool") not in chats:
-            raise RemoteError("这台电脑不能让这个工具担任机器人")
+            raise RemoteError("这台电脑不能让这个工具执行自动任务")
         if not isinstance(crew, list) or len(crew) > len(CHAT_TOOLS) or any(not isinstance(t, str) or t not in chats for t in crew) or len(set(crew)) != len(crew):
             raise RemoteError("可指挥的 AI 无效")
         if not isinstance(model, str) or model.strip() and not _model.fullmatch(model.strip()):
@@ -2344,10 +2344,10 @@ class Relay:
         if not isinstance(effort, str) or effort.strip() and not _effort.fullmatch(effort.strip().lower()):
             raise RemoteError("思考深度无效")
         if (model.strip() or effort.strip()) and "teams-models" not in features:
-            raise RemoteError("这台电脑的电脑端不支持为机器人选择模型")
+            raise RemoteError("这台电脑的电脑端不支持为自动任务选择模型")
         flags = {key: item.get(key) is True for key in ("read", "quiet", "keep")}
         if flags["read"] and crew:
-            raise RemoteError("只读的机器人不能指挥其他 AI")
+            raise RemoteError("只读的自动任务不能指挥其他 AI")
         return dict(_timing(item, features), id=item["id"], name=name.strip(), text=text.strip(), dir=folder, tool=item["tool"],
                     model=model.strip(), effort=effort.strip().lower(), crew=crew, **flags)
 
@@ -2379,7 +2379,7 @@ class Relay:
             if action.startswith("chain") and "chains" not in self._device.get("features", []):
                 raise RemoteError("这台电脑的电脑端不支持接力")
             if action.startswith("robot") and "robots" not in self._device.get("features", []):
-                raise RemoteError("这台电脑的电脑端不支持机器人，请更新电脑端")
+                raise RemoteError("这台电脑的电脑端不支持自动任务，请更新电脑端")
             if action == "brief" and "brief" not in self._device.get("features", []):
                 raise RemoteError("这台电脑的电脑端不支持交给新对话，请更新电脑端")
             if action.startswith("team") and "teams" not in self._device.get("features", []):
@@ -2416,7 +2416,7 @@ class Relay:
                 question["item"] = self._robot(payload.get("item"))
             elif action in ("robot_remove", "robot_run", "robot_stop", "robot_runs"):
                 if not isinstance(payload.get("robot"), str) or not _id.fullmatch(payload["robot"]):
-                    raise RemoteError("机器人无效")
+                    raise RemoteError("自动任务无效")
                 question["robot"] = payload["robot"]
             elif action == "chain_set":
                 # when the first has stopped, what it said last goes to the second, with these words

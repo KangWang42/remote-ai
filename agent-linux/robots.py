@@ -58,7 +58,7 @@ def fold(text, most):
 
 def words_for(robot, trigger, now, before, label):
     """What the AI is told: its work as its owner wrote it, that nobody sits there, what came of the last run, and how to end."""
-    said = "【机器人任务】你是机器人“%s”，现在是 %s，%s\n\n我的要求：\n%s\n" % (
+    said = "【自动任务】这是自动任务“%s”，现在是 %s，%s\n\n我的要求：\n%s\n" % (
         robot["name"], time.strftime("%Y-%m-%d %H:%M", time.localtime(now)), "按设定的时间自动执行。" if trigger == "time" else "由我手动启动。", robot["text"])
     if before:
         said += "\n上一次执行的结果，供对照，不必重复其中没有变化的内容：\n" + fold(before, 1600) + "\n"
@@ -147,7 +147,7 @@ class Robots:
     def _find(self, key):
         robot = next((one for one in self._copies() if one["id"] == key), None)
         if robot is None:
-            raise Refused("没有找到这个机器人")
+            raise Refused("没有找到这个自动任务")
         return robot
 
     def _at_work(self, terminal):
@@ -186,12 +186,12 @@ class Robots:
         if any(tool not in self.chat_tools for tool in [robot["tool"]] + robot["crew"]):
             raise Refused("工具无效")
         if robot["read"] and robot["crew"]:
-            raise Refused("只读的机器人不能指挥其他 AI")
+            raise Refused("只读的自动任务不能指挥其他 AI")
         robot.update(timing.take(given, self.clock()))
         with self.gate:
             known = next((one for one in self.items if one["id"] == robot["id"]), None)
             if known is None and len(self.items) >= MOST:
-                raise Refused("最多保存 %d 个机器人" % MOST)
+                raise Refused("最多保存 %d 个自动任务" % MOST)
             if known is None:
                 self.items.append(robot)
             else:
@@ -208,7 +208,7 @@ class Robots:
         with self.gate:
             robot = next(one for one in self.items if one["id"] == key)
             if working(robot):
-                raise Refused("机器人正在执行，请先停止")
+                raise Refused("自动任务正在执行，请先停止")
             self.items.remove(robot)
             self._save()
         self._close(robot["left"])
@@ -217,7 +217,7 @@ class Robots:
     def run_now(self, key):
         """Begun by its owner, whatever its time says."""
         if working(self._find(key)):
-            raise Refused("机器人正在执行")
+            raise Refused("自动任务正在执行")
         refused = self._launch(key, "hand")
         if refused:
             raise Refused(refused)
@@ -226,7 +226,7 @@ class Robots:
     def stop(self, key):
         run = working(self._find(key))
         if run is None:
-            raise Refused("机器人没有在执行")
+            raise Refused("自动任务没有在执行")
         self.hands.stop(run["terminal"])        # (the turn that ends then ends the run)
 
     # ---- when it is time
@@ -321,7 +321,7 @@ class Robots:
         if how == "done" and progress(said) and run.get("nudged", 0) < MOST_NUDGES:
             run["nudged"] = run.get("nudged", 0) + 1
             try:
-                self.hands.say(terminal, "【机器人任务】请等当前操作返回，做完后给出最终结果。确实无法继续时，写明原因。")
+                self.hands.say(terminal, "【自动任务】请等当前操作返回，做完后给出最终结果。确实无法继续时，写明原因。")
                 return
             except Exception:
                 pass                            # (it is gone: what it said is all there is)

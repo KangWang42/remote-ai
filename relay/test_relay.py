@@ -813,14 +813,14 @@ class TerminalRelayTests(unittest.TestCase):
         ask = lambda action, **more: self.relay.work(dict({"id": "2" * 32, "action": action}, **more), now=1002, wait=0)
         self.relay.agent({"info": info, "sessions": []}, now=1001)
         for action in ("robots", "robot_set", "robot_run", "robot_stop", "robot_remove", "robot_runs"):
-            with self.assertRaisesRegex(RemoteError, "不支持机器人"):
+            with self.assertRaisesRegex(RemoteError, "不支持自动任务"):
                 ask(action, item=robot, robot="a" * 32)
         info["features"].append("robots")
         self.relay.agent({"info": info, "sessions": []}, now=1002)
         self.assertIn("robots", self.relay.overview(now=1002)["device"]["features"])
-        for wrong, said in ((None, "机器人无效"), (dict(robot, id="x"), "机器人无效"), (dict(robot, name=" "), "名称"), (dict(robot, name="x" * 41), "名称"), (dict(robot, text=""), "1 至 4000"), (dict(robot, text="x" * 4001), "1 至 4000"),
+        for wrong, said in ((None, "自动任务无效"), (dict(robot, id="x"), "自动任务无效"), (dict(robot, name=" "), "名称"), (dict(robot, name="x" * 41), "名称"), (dict(robot, text=""), "1 至 4000"), (dict(robot, text="x" * 4001), "1 至 4000"),
                             (dict(robot, dir="elsewhere"), "没有报告这个项目"), (dict(robot, tool="shell"), "不能让这个工具"), (dict(robot, crew=["shell"]), "可指挥的 AI 无效"), (dict(robot, crew=["agy", "agy"]), "可指挥的 AI 无效"),
-                            (dict(robot, crew="agy"), "可指挥的 AI 无效"), (dict(robot, read=True), "只读的机器人不能指挥"), (dict(robot, model="a b\n"), "模型名称无效"), (dict(robot, effort="很高"), "思考深度无效"),
+                            (dict(robot, crew="agy"), "可指挥的 AI 无效"), (dict(robot, read=True), "只读的自动任务不能指挥"), (dict(robot, model="a b\n"), "模型名称无效"), (dict(robot, effort="很高"), "思考深度无效"),
                             (dict(robot, time="9:30"), "时间无效"), (dict(robot, days=[0]), "星期无效"), (dict(robot, kind="every"), "时间无效")):
             with self.assertRaisesRegex(RemoteError, said):
                 ask("robot_set", item=wrong)

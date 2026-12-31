@@ -3173,6 +3173,7 @@ class TeamsQuiet(unittest.TestCase):
         bot = agent.Agent.__new__(agent.Agent)
         bot.teams = store
         bot.delegations = agent.delegations_mod.Delegations(None)
+        bot.robots = agent.robots.Robots(os.path.join(tempfile.mkdtemp(), "robots.json"), None, None)
         bot.team_seen = {}
         bot.team_seen_lock = threading.RLock()
         bot.terminals = {"t1": live}

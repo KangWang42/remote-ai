@@ -36,7 +36,7 @@ interface Props {
   onChanged?: () => void;
 }
 
-/** 机器人: standing work one AI does by itself at its time, in conversations it begins (docs/PROTOCOL.md, `robots`). */
+/** 自动任务: standing work one AI does by itself at its time, in conversations it begins (docs/PROTOCOL.md, `robots`). */
 export function Robots({ robots, device, threads, online, loading, failed, now, count, reload, onOpen, onToast, onChanged }: Props) {
   const [editing, setEditing] = useState<{ robot: RobotEntry | null } | null>(null);
   const [reading, setReading] = useState<RobotEntry | null>(null);
@@ -68,7 +68,7 @@ export function Robots({ robots, device, threads, online, loading, failed, now, 
   const flip = (r: RobotEntry) =>
     !r.on && r.kind === 'once' && !((r.at || 0) > Date.now())
       ? setEditing({ robot: r })
-      : void change(r, 'robot_set', { item: itemOf(r, { ...r, on: !r.on }) }, r.on ? '已停用机器人' : '已启用机器人');
+      : void change(r, 'robot_set', { item: itemOf(r, { ...r, on: !r.on }) }, r.on ? '已停用自动任务' : '已启用自动任务');
   const threadOf = (run: RobotRun | null) =>
     run ? threads.find((t) => (run.terminal && t.terminal?.id === run.terminal) || (run.session && t.session === run.session)) : undefined;
 
@@ -126,17 +126,17 @@ export function Robots({ robots, device, threads, online, loading, failed, now, 
   return (
     <section class="home-sec">
       <div class="home-sec-head">
-        <h2>机器人</h2>
+        <h2>自动任务</h2>
         <span class="sec-count">{count}</span>
         <button type="button" class="link-btn sec-act" disabled={!online || loading} onClick={() => void reload()}>{loading ? '刷新中…' : '刷新'}</button>
-        <button type="button" class="btn primary small" disabled={!online || !ready} onClick={() => setEditing({ robot: null })}>新建机器人</button>
+        <button type="button" class="btn primary small" disabled={!online || !ready} onClick={() => setEditing({ robot: null })}>新建自动任务</button>
       </div>
       {robots.length > 0 ? (
         <PagedGrid key="robots" className="auto-grid" items={robots} render={card} />
       ) : !online || failed || loading ? null : (
         <div class="home-empty-card">
-          <span>还没有机器人。定好时间，AI 自动做事，还能指挥其他 AI。</span>
-          <button type="button" class="link-btn" disabled={!ready} onClick={() => setEditing({ robot: null })}>新建第一个机器人</button>
+          <span>还没有自动任务。定好时间，AI 自动做事，还能指挥其他 AI。</span>
+          <button type="button" class="link-btn" disabled={!ready} onClick={() => setEditing({ robot: null })}>新建第一个自动任务</button>
         </div>
       )}
       {editing && (
@@ -243,13 +243,13 @@ function RobotDialog({ device, editing, onSaved, onClose }: { device: DeviceInfo
   const save = () => {
     const wrong = !robot.text.trim() ? '请写下要做的事' : !robot.dir ? '请选择项目' : timingProblem(timing);
     if (wrong) return setProblem(wrong);
-    void send('robot_set', { item: itemOf(robot, timing) }, '机器人已保存');
+    void send('robot_set', { item: itemOf(robot, timing) }, '自动任务已保存');
   };
-  const remove = () => (confirming ? void send('robot_remove', { robot: robot.id }, '已删除机器人') : setConfirming(true));
+  const remove = () => (confirming ? void send('robot_remove', { robot: robot.id }, '已删除自动任务') : setConfirming(true));
 
   return (
     <Dialog
-      title={editing ? '编辑机器人' : '新建机器人'}
+      title={editing ? '编辑自动任务' : '新建自动任务'}
       wide
       onClose={onClose}
       foot={

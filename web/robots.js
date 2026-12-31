@@ -1,4 +1,4 @@
-/* 机器人: standing work one AI does by itself at its time, in a conversation it begins for it, and may share out to
+/* 自动任务: standing work one AI does by itself at its time, in a conversation it begins for it, and may share out to
    other AIs (docs/PROTOCOL.md, `robots`). The computer keeps the robots, runs them and remembers what came of it; this
    draws them for 协作 (together.js) and sets them in sheets (ui/sheet.js, ui/timing.js).
 
@@ -19,7 +19,7 @@
   const due = r => r.on && r.next > 0;
   const atWork = r => r.state === 'running' || r.state === 'confirm';
   const modelSaid = r => [r.model && defaults.modelLabel(r.tool, r.model, catalog), r.effort && defaults.effortTag(r.effort)].filter(Boolean).join(' · ');
-  const pressed = name => { if (!page.usable()) { toast('电脑离线，暂时不能' + name); return false; } if (!supported()) { toast('电脑端版本不支持机器人，请更新电脑端'); return false; } return true; };
+  const pressed = name => { if (!page.usable()) { toast('电脑离线，暂时不能' + name); return false; } if (!supported()) { toast('电脑端版本不支持自动任务，请更新电脑端'); return false; } return true; };
 
   // ---- what the computer keeps
   async function load() {
@@ -58,7 +58,7 @@
       el('span', { className: 'switch' }, flip));
   }
   async function switchOn(r, button) {
-    if (!pressed('更改机器人')) { button.setAttribute('aria-checked', String(r.on)); return; }
+    if (!pressed('更改自动任务')) { button.setAttribute('aria-checked', String(r.on)); return; }
     if (changing.has(r.id)) return;
     if (!r.on && r.kind === 'once' && r.at <= Date.now()) { button.setAttribute('aria-checked', 'false'); return edit(null, r); }
     changing.add(r.id); button.disabled = true;
@@ -69,7 +69,7 @@
 
   // ---- one of them: how it stands, what it does, what came of its runs
   function show(robot) {
-    if (!pressed('打开机器人')) return;
+    if (!pressed('打开自动任务')) return;
     const state = { runs: null, error: '', busy: false, timer: 0 };
     const now = () => (robots || []).find(r => r.id === robot.id) || robot;
     const read = async p => {
@@ -121,25 +121,25 @@
   // ---- setting one
   /* A new one begins from an example or from nothing. */
   function begin() {
-    if (!pressed('设置机器人')) return;
+    if (!pressed('设置自动任务')) return;
     const offered = tools(), projects = page.data.device.workspaces || [];
-    if (!offered.length) return toast('电脑上没有可以担任机器人的 AI');
+    if (!offered.length) return toast('电脑上没有可以执行自动任务的 AI');
     if (!projects.length) { toast('请先添加一个项目'); return page.go('projects', true); }
     const fresh = () => ({ id: newId(), name: '', tool: offered[0], model: '', effort: '', dir: projects.includes(page.project) ? page.project : projects.length === 1 ? projects[0] : '', text: '', read: false, quiet: false, keep: false, crew: [] });
     const others = offered.slice(1), icons = ['lines', 'play', 'eye', 'many'];
-    window.RemoteSheet.open({ title: '让机器人做什么', build(p) {
+    window.RemoteSheet.open({ title: '让 AI 自动做什么', build(p) {
       p.body.append(kit.group(...words.examples.map((one, n) => !one.crew || others.length ? kit.row({ icon: icons[n] || 'spark', tint: 'codex', label: one.name, detail: one.hint, id: 'robot-example-' + n, go: () => form(p, null, words.begin(fresh(), one, others)) }) : null).filter(Boolean)),
         kit.group(kit.row({ icon: 'plus', tint: 'muted', label: '自己写', id: 'robot-blank', go: () => form(p, null, fresh()) })));
     } });
   }
   /* from: the page of a sheet it is opened from (it goes back there), or null for a sheet of its own */
-  function edit(from, known) { if (pressed('设置机器人')) form(from, known, known); }
+  function edit(from, known) { if (pressed('设置自动任务')) form(from, known, known); }
   function form(from, known, given) {
     const projects = page.data.device.workspaces || [];
     const r = Object.assign({}, given, timing.begin(known), { crew: (given.crew || []).slice() });
     let confirmRemove = false;
     const made = {
-      title: known ? '编辑机器人' : '新建机器人',
+      title: known ? '编辑自动任务' : '新建自动任务',
       build(p) {
         const others = tools().filter(tool => tool !== r.tool), offered = tools().includes(r.tool) ? tools() : [r.tool].concat(tools());
         const whole = el('p', { className: 'robot-whole', role: 'status' });
@@ -202,7 +202,7 @@
     connect(given, drawn) { actions = given; redraw = drawn; }, supported, load, show, begin, card,
     signature: () => [robots, [...changing]],
     count: () => robots && robots.length ? (robots.some(atWork) ? robots.filter(atWork).length + ' 个执行中 / ' : '') + robots.length + ' 个' : '',
-    status: () => failure ? '读取失败，请重试；显示上次读取的机器人。' : robots === null ? '正在读取机器人…' : robots.length ? '' : '还没有机器人。到时间由 AI 自己开始做，并把结果发到手机。',
+    status: () => failure ? '读取失败，请重试；显示上次读取的自动任务。' : robots === null ? '正在读取自动任务…' : robots.length ? '' : '还没有自动任务。到时间由 AI 自己开始做，并把结果发到手机。',
     get robots() { return robots; }, get failure() { return failure; }
   };
 })();

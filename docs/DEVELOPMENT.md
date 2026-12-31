@@ -138,9 +138,9 @@ python tests\side_status_check.py                         # 电脑端窗口左�
 python tests\own_mode_check.py                            # “我的中转”页签：点开不断线，检查不通过不切换也不保存并说明原因，通过才保存并切换，之后记得它；先运行 tools\package_windows.py
 python tests\public_mode_check.py                         # “公共中转”页签：不用配置就列出，选中后自动申请自己的空间，不显示地址和密码；空间被清理后重新申请；电脑端在空间里开终端，别的空间看不到
 python tests\work_check.py                                # 工作统计、定时提问和接力：用编造的 Claude Code 与 Codex 记录逐项核对提问数、工作时长、首次响应和 token，按工具、项目、时段的汇总；定时提问的三种重复方式、到期只问一次、重启后仍在；接力按次数触发
-python tests\robots_check.py                              # 机器人（Robots.cs、Timing.cs）：到点、补做、跳过、同时执行的上限、没有新情况、停止、接着同一段对话、重启后的记录
-python tests\robots_e2e_check.py [RemoteCliAgent.exe 所在文件夹]    # 机器人走真实中转和刚构建的 Windows 电脑端，工具由替身扮演：手动和到点执行，经派工通道指挥另一个 AI 并收回结果，等确认时停止，重启电脑端
-python tests\robots_ui_check.py <chrome.exe> <输出文件夹>   # 手机“协作”页的机器人：从示例新建、选 AI 与项目、执行记录、立即执行和停止、启停、删除，三种宽度
+python tests\robots_check.py                              # 自动任务（Robots.cs、Timing.cs）：到点、补做、跳过、同时执行的上限、没有新情况、停止、接着同一段对话、重启后的记录
+python tests\robots_e2e_check.py [RemoteCliAgent.exe 所在文件夹]    # 自动任务走真实中转和刚构建的 Windows 电脑端，工具由替身扮演：手动和到点执行，经派工通道指挥另一个 AI 并收回结果，等确认时停止，重启电脑端
+python tests\robots_ui_check.py <chrome.exe> <输出文件夹>   # 手机“协作”页的自动任务：从示例新建、选 AI 与项目、执行记录、立即执行和停止、启停、删除，三种宽度
 python tests\tabs_ui_check.py <chrome.exe> <输出文件夹>     # 手机页面底部的四个栏目：各显示自己的内容，320、390、430 三种宽度下没有内容被底栏挡住；在“协作”里添加、修改、删除接力和定时提问，交接对话，同时提问；“我的”里的统计切换时间范围和指标；较早版本的电脑端给出说明。真实页面和真实中转，电脑由 tools\readme_pictures.py 里的替身扮演
 python tests\console_ui_check.py <chrome.exe> <输出文件夹> [RemoteCliAgent.exe 所在文件夹]    # 电脑总控台：真实中转和刚构建的 Windows 电脑端，编造的工具记录和替身工具；核对看板和历史回复的 Markdown 格式、中文引号旁的加粗、嵌套列表和代码块。对话按项目只列一次，右键菜单写明不可用的原因，历史对话发消息后以对话继续，对话与终端界面往返后仍是同一会话，交接、新建对话的项目选择和分支菜单不被遮挡，文件改动在中间显示，窄窗口布局
 python tests\begin_ui_check.py <chrome.exe> <输出文件夹>    # 新建对话：项目页和“任务”的表单是一个列表，能以对话方式运行的 AI 一点即开对话，命令行一点即开终端，上次选的保留；不支持对话的电脑列出桌面版（交出第一句话，电脑上发出后自动进入那段对话）和各工具的终端，没有桌面应用时只有终端；添加项目后直接进入；App 里底栏的四个栏目都交给 App，App 打开的表单和对话窗口离开后回到 App 的列表，较早版本的 App 只接管“协作”和“我的”。真实页面和真实中转，电脑由 tools\readme_pictures.py 里的替身扮演

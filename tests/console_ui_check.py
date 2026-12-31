@@ -315,7 +315,7 @@ def main():
             press(".home-batch-bar button", "完成")
             until("!document.querySelector('.home-batch-bar')", "exited multi-select mode")
             # Schedule creation & management directly in Overview
-            press(".home-task-bar button", "定时任务")
+            press(".home-task-bar button", "定时提问")
             until("!!document.querySelector('.home-sec h2') && document.querySelector('.home-sec h2').textContent.includes('定时提问')", "schedules tab opened")
             press(".home-sec-head button", "新建定时")
             until("!!document.querySelector('.dlg textarea')", "schedule creation dialog")
@@ -924,10 +924,10 @@ def main():
             assert '已核对表图' in edits[0]['text'] and '已核对原稿' in edits[0]['text']
             assert value("((el) => el.scrollWidth <= el.clientWidth + 1)(document.querySelector('.head-main .chip'))")
             browser.picture(out / "promoted-team.png")
-            # 机器人: made from an example, begun at once, its answer read, and removed
+            # 自动任务: made from an example, begun at once, its answer read, and removed
             until("(b => b && (b.click(), true))([...document.querySelectorAll('.side-nav .nav-item')].find(b => b.textContent.trim().startsWith('自动化')))", "open 自动化")
-            until("document.querySelector('.home-sec h2')?.textContent === '机器人'", "the robots are what 自动化 opens")
-            press(".home-sec-head button", "新建机器人")
+            until("document.querySelector('.home-sec h2')?.textContent === '自动任务'", "the robots are what 自动化 opens")
+            press(".home-sec-head button", "新建自动任务")
             until("document.querySelectorAll('.dlg .robot-example').length === 4", "the examples of a new robot")
             value("document.querySelectorAll('.dlg .robot-example')[3].click()")
             until("document.querySelector('.dlg .robot-whole').textContent.includes('可指挥')", "an example that commands another AI")

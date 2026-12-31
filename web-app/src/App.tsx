@@ -1519,7 +1519,7 @@ export function App() {
             { label: '发起多 AI 协作', run: () => newTeam() },
             { label: '总览', keys: 'Ctrl+0', run: goHome },
             { label: '多 AI 协作列表', run: openTeamsHome },
-            { label: '机器人、定时与接力', run: openAutomationsHome },
+            { label: '自动任务、定时提问与接力', run: openAutomationsHome },
             { label: `切换侧栏分组：${groupMode === 'project' ? '按状态' : '按项目'}`, run: () => changeGroupMode(groupMode === 'project' ? 'status' : 'project') },
             { label: sideSelect ? '退出侧栏多选管理' : '侧栏多选管理对话', run: () => setSideSelect((v) => { if (v) setPicked({}); return !v; }) },
             ...(() => {

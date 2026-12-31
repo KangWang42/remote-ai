@@ -26,11 +26,11 @@ export function useAutomations(device: DeviceInfo | null, online: boolean) {
     if (request !== version.current) return;
     const failed: string[] = [];
     if (scheduled.status === 'fulfilled' && Array.isArray(scheduled.value?.schedules)) setSchedules(scheduled.value.schedules);
-    else failed.push('定时任务');
+    else failed.push('定时提问');
     if (chained.status === 'fulfilled' && Array.isArray(chained.value?.chains)) setChains(chained.value.chains);
     else failed.push('对话接力');
     if (standing.status === 'fulfilled' && Array.isArray(standing.value?.robots)) setRobots(standing.value.robots);
-    else failed.push('机器人');
+    else failed.push('自动任务');
     setErrors(failed);
     setLoading(false);
   }, [online, hasWork, hasChains, hasRobots]);

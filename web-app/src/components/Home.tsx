@@ -196,24 +196,24 @@ export function Home({
       await loadAutomations();
       onToast?.(
         postponedOnce
-          ? '已重新启用定时任务（原时间已过，已顺延至 30 分钟后）'
+          ? '已重新启用定时提问（原时间已过，已顺延至 30 分钟后）'
           : nextOn
-            ? '已启用定时任务'
-            : '已暂停定时任务',
+            ? '已启用定时提问'
+            : '已暂停定时提问',
       );
     } catch (err: any) {
-      onToast?.(err?.message || '更新定时任务失败', true);
+      onToast?.(err?.message || '更新定时提问失败', true);
     }
   };
 
   const removeSchedule = async (s: ScheduleEntry) => {
-    if (!window.confirm('删除这个定时任务？')) return;
+    if (!window.confirm('删除这个定时提问？')) return;
     try {
       await workAction('schedule_remove', { schedule: s.id });
       await loadAutomations();
-      onToast?.('已删除定时任务');
+      onToast?.('已删除定时提问');
     } catch (err: any) {
-      onToast?.(err?.message || '删除定时任务失败', true);
+      onToast?.(err?.message || '删除定时提问失败', true);
     }
   };
 
@@ -587,7 +587,7 @@ export function Home({
           <div class="welcome">
             <img class="brand-mark big" src="../apple-touch-icon.png" alt="" />
             <h1>欢迎使用 Remote AI</h1>
-            <p>在一个工作台里集中管理电脑上的 AI 编程对话、多 AI 协作与定时任务，手机扫码也能随时查看和接管。</p>
+            <p>在一个工作台里集中管理电脑上的 AI 编程对话、多 AI 协作与自动任务，手机扫码也能随时查看和接管。</p>
             <div class="welcome-steps">
               <div class="welcome-step">
                 <span class="step-num">1</span>
@@ -627,9 +627,9 @@ export function Home({
                   {view === 'teams'
                     ? '多 AI 协作'
                     : view === 'robots'
-                    ? '机器人'
+                    ? '自动任务'
                     : view === 'schedules'
-                      ? '定时任务'
+                      ? '定时提问'
                       : view === 'chains'
                         ? '对话接力'
                         : '工作台'}
@@ -665,7 +665,7 @@ export function Home({
               </div>
             ) : errors.length > 0 && (
               <div class="home-error" role="alert">
-                <span>{errors.join('、')}读取失败{(errors.includes('定时任务') && schedules.length) || (errors.includes('对话接力') && chains.length) || (errors.includes('机器人') && robots.length) ? '，显示上次读取的内容' : ''}</span>
+                <span>{errors.join('、')}读取失败{(errors.includes('定时提问') && schedules.length) || (errors.includes('对话接力') && chains.length) || (errors.includes('自动任务') && robots.length) ? '，显示上次读取的内容' : ''}</span>
                 <button type="button" class="link-btn" disabled={autoLoading || !device.online} onClick={loadAutomations}>
                   {autoLoading ? '正在重试…' : '重试'}
                 </button>
@@ -769,8 +769,8 @@ export function Home({
               <nav class="home-task-bar" aria-label="任务类型">
                 <button type="button" class="task-tab" onClick={() => onView('all')}>全部概览</button>
                 {hasTeams && <button type="button" class={`task-tab${view === 'teams' ? ' on' : ''}`} aria-pressed={view === 'teams'} onClick={() => onView('teams')}>多 AI 协作</button>}
-                {hasRobots && <button type="button" class={`task-tab${view === 'robots' ? ' on' : ''}`} aria-pressed={view === 'robots'} onClick={() => onView('robots')}>机器人</button>}
-                {hasWork && <button type="button" class={`task-tab${view === 'schedules' ? ' on' : ''}`} aria-pressed={view === 'schedules'} onClick={() => onView('schedules')}>定时任务</button>}
+                {hasRobots && <button type="button" class={`task-tab${view === 'robots' ? ' on' : ''}`} aria-pressed={view === 'robots'} onClick={() => onView('robots')}>自动任务</button>}
+                {hasWork && <button type="button" class={`task-tab${view === 'schedules' ? ' on' : ''}`} aria-pressed={view === 'schedules'} onClick={() => onView('schedules')}>定时提问</button>}
                 {hasChains && <button type="button" class={`task-tab${view === 'chains' ? ' on' : ''}`} aria-pressed={view === 'chains'} onClick={() => onView('chains')}>对话接力</button>}
               </nav>
             )}
@@ -861,9 +861,9 @@ export function Home({
                 threads={model.all}
                 online={online}
                 loading={autoLoading}
-                failed={errors.includes('机器人')}
+                failed={errors.includes('自动任务')}
                 now={now}
-                count={status('机器人', robots.length)}
+                count={status('自动任务', robots.length)}
                 reload={loadAutomations}
                 onOpen={onOpen}
                 onToast={onToast}
@@ -873,7 +873,7 @@ export function Home({
               <section class="home-sec">
                 <div class="home-sec-head">
                   <h2>定时提问任务</h2>
-                  <span class="sec-count">{status('定时任务', schedules.length)}</span>
+                  <span class="sec-count">{status('定时提问', schedules.length)}</span>
                   <button
                     type="button"
                     class="link-btn sec-act"
@@ -893,16 +893,16 @@ export function Home({
                 </div>
                 {schedules.length > 0 ? (
                   <PagedGrid key="schedules" className="auto-grid" items={schedules} render={scheduleCard} />
-                ) : !online || errors.includes('定时任务') || autoLoading ? null : (
+                ) : !online || errors.includes('定时提问') || autoLoading ? null : (
                   <div class="home-empty-card">
-                    <span>还没有定时任务，可按天、按星期、固定间隔或单次定时向对话发消息。</span>
+                    <span>还没有定时提问，可按天、按星期、固定间隔或单次定时向对话发消息。</span>
                     <button
                       type="button"
                       class="link-btn"
                       disabled={automatableCount === 0}
                       onClick={() => setScheduleModal({ open: true, editing: null })}
                     >
-                      新建第一个定时任务
+                      新建第一个定时提问
                     </button>
                   </div>
                 )}
@@ -1100,15 +1100,15 @@ export function Home({
                       )}
                       {hasRobots && (
                         <div class="hub-tile">
-                          <button type="button" class="hub-name" onClick={() => onView('robots')}>机器人</button>
-                          <span class="hub-num">{status('机器人', activeRobots.length)}</span>
+                          <button type="button" class="hub-name" onClick={() => onView('robots')}>自动任务</button>
+                          <span class="hub-num">{status('自动任务', activeRobots.length)}</span>
                           <p class="hub-desc">{robots.some(atWork) ? `${robots.filter(atWork).length} 个执行中` : '定好时间，AI 自动做事'}</p>
                         </div>
                       )}
                       {hasWork && (
                         <div class="hub-tile">
-                          <button type="button" class="hub-name" onClick={() => onView('schedules')}>定时任务</button>
-                          <span class="hub-num">{status('定时任务', activeSchedules.length)}</span>
+                          <button type="button" class="hub-name" onClick={() => onView('schedules')}>定时提问</button>
+                          <span class="hub-num">{status('定时提问', activeSchedules.length)}</span>
                           <p class="hub-desc">{online && activeSchedules.length ? `下次${formatNextDue(nextSchedule, now)}` : '按计划自动提问'}</p>
                         </div>
                       )}
@@ -1138,7 +1138,7 @@ export function Home({
           onSaved={() => {
             setScheduleModal({ open: false, editing: null });
             loadAutomations();
-            onToast?.('定时任务已保存');
+            onToast?.('定时提问已保存');
           }}
         />
       )}

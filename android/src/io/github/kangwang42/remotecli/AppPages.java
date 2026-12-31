@@ -56,7 +56,7 @@ final class AppPages {
             else activity.appPage(tab);
         });
         refreshHolder[0] = refreshAction;
-        page.addView(kit.head(mine ? "我的" : "协作", kit.text(mine ? "设备连接与个人偏好" : "多 AI 协作、转发上下文与定时任务", 14, kit.MUTED), refreshAction));
+        page.addView(kit.head(mine ? "我的" : "协作", kit.text(mine ? "设备连接与个人偏好" : "多 AI 协作、转发上下文与自动任务", 14, kit.MUTED), refreshAction));
         JSONArray computers = activity.computers();
         expected = computers.length();
 
@@ -366,7 +366,7 @@ final class AppPages {
         } else {
             LinearLayout empty = kit.cardBox(22);
             empty.setPadding(kit.dp(20), kit.dp(24), kit.dp(20), kit.dp(24));
-            empty.addView(kit.text("添加电脑后，可发起多 AI 协作任务，转发对话上下文，或安排机器人、接力和定时提问。", 14, kit.MUTED));
+            empty.addView(kit.text("添加电脑后，可发起多 AI 协作任务，转发对话上下文，或安排自动任务、接力和定时提问。", 14, kit.MUTED));
             empty.addView(kit.button("扫码添加电脑", 0, activity::scan), kit.below(16));
             page.addView(empty, kit.below(18));
             return;
@@ -551,11 +551,11 @@ final class AppPages {
         card.setBackground(dashed);
 
         card.addView(kit.semibold("还没有安排的协作", 14.5f, kit.INK));
-        card.addView(kit.text("机器人、定时提问和自动接力会出现在这里", 12.5f, kit.MUTED), kit.below(4));
+        card.addView(kit.text("自动任务、定时提问和自动接力会出现在这里", 12.5f, kit.MUTED), kit.below(4));
 
         LinearLayout pills = kit.row();
         pills.setGravity(Gravity.CENTER_HORIZONTAL);
-        pills.addView(emptyQuickPill("＋ 机器人", () -> activity.together(url, "robot")));
+        pills.addView(emptyQuickPill("＋ 自动任务", () -> activity.together(url, "robot")));
         View second = emptyQuickPill("＋ 定时提问", () -> activity.together(url, "schedule"));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.leftMargin = kit.dp(8);
@@ -760,19 +760,19 @@ final class AppPages {
         return tile;
     }
 
-    /** 机器人, across the whole width: what it is, in one line. */
+    /** 自动任务, across the whole width: what it is, in one line. */
     private View robotAction() {
         LinearLayout tile = kit.cardBox(20);
         tile.setOrientation(LinearLayout.HORIZONTAL);
         tile.setGravity(Gravity.CENTER_VERTICAL);
         tile.setPadding(kit.dp(14), kit.dp(14), kit.dp(14), kit.dp(14));
-        tile.addView(kit.tintedTile(R.drawable.ic_robot, kit.RAISED, kit.INK, 38, 11));
+        tile.addView(kit.tintedTile(R.drawable.ic_auto_task, kit.RAISED, kit.INK, 38, 11));
         LinearLayout words = kit.column();
-        words.addView(kit.semibold("机器人", 15, kit.INK));
+        words.addView(kit.semibold("自动任务", 15, kit.INK));
         words.addView(kit.text("定好时间，AI 自动做事，还能指挥其他 AI", 12.5f, kit.MUTED), kit.below(3));
         LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(0, -2, 1); beside.leftMargin = kit.dp(12);
         tile.addView(words, beside);
-        kit.press(tile, () -> pickTogether("机器人", "robot"));
+        kit.press(tile, () -> pickTogether("自动任务", "robot"));
         Motion.springPress(tile, 0.97f);
         return tile;
     }
@@ -788,7 +788,7 @@ final class AppPages {
                 : robot.optBoolean("on") && robot.optLong("next") > 0 ? "下次 " + android.text.format.DateFormat.format("MM-dd HH:mm", robot.optLong("next")) : "已停用";
             if (!works && !waits && last != null && !last.optString("note").isEmpty()) description += " · " + last.optString("note");
             else description += " · " + robot.optString("dir");
-            kit.setting(body, R.drawable.ic_robot, TINT_AGY, robot.optString("name", "机器人"), description, "",
+            kit.setting(body, R.drawable.ic_auto_task, TINT_AGY, robot.optString("name", "自动任务"), description, "",
                 waits || failed ? kit.BAD : works ? kit.goodInk() : kit.MUTED, () -> activity.together(url, "robot", robot.optString("id")));
         }
     }

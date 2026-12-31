@@ -137,7 +137,7 @@ public sealed class Robots {
     Robot Find(string id) {
         lock (gate) {
             var robot = items.FirstOrDefault(r => r.Id == id);
-            if (robot == null) throw new ArgumentException("没有找到这个机器人");
+            if (robot == null) throw new ArgumentException("没有找到这个自动任务");
             return robot.Copy();
         }
     }
@@ -163,11 +163,11 @@ public sealed class Robots {
         if (robot.Dir.Length == 0) throw new ArgumentException("请选择项目");
         foreach (string tool in new[] { robot.Tool }.Concat(robot.Crew)) { var kind = Tool.Of(tool); if (kind == null || !kind.Chats) throw new ArgumentException("工具无效"); }
         if (robot.Model.Length > 0 && !Models.Valid(robot.Model)) throw new ArgumentException("模型名称无效");
-        if (robot.Read && robot.Crew.Length > 0) throw new ArgumentException("只读的机器人不能指挥其他 AI");
+        if (robot.Read && robot.Crew.Length > 0) throw new ArgumentException("只读的自动任务不能指挥其他 AI");
         robot.Take(given, Clock());
         lock (gate) {
             int known = items.FindIndex(r => r.Id == robot.Id);
-            if (known < 0 && items.Count >= Most) throw new InvalidOperationException("最多保存 " + Most + " 个机器人");
+            if (known < 0 && items.Count >= Most) throw new InvalidOperationException("最多保存 " + Most + " 个自动任务");
             if (known < 0) items.Add(robot);
             else {
                 var before = items[known];
@@ -185,8 +185,8 @@ public sealed class Robots {
         string left;
         lock (gate) {
             var robot = items.FirstOrDefault(r => r.Id == id);
-            if (robot == null) throw new ArgumentException("没有找到这个机器人");
-            if (robot.Working != null) throw new InvalidOperationException("机器人正在执行，请先停止");
+            if (robot == null) throw new ArgumentException("没有找到这个自动任务");
+            if (robot.Working != null) throw new InvalidOperationException("自动任务正在执行，请先停止");
             left = robot.Left;
             items.Remove(robot); Save();
         }
@@ -195,14 +195,14 @@ public sealed class Robots {
     }
     /// Begun by its owner, whatever its time says.
     public Dictionary<string, object> RunNow(string id) {
-        if (Find(id).Working != null) throw new InvalidOperationException("机器人正在执行");
+        if (Find(id).Working != null) throw new InvalidOperationException("自动任务正在执行");
         string refused = Launch(id, "hand");
         if (refused != null) throw new InvalidOperationException(refused);
         return Shown(Find(id));
     }
     public void Stop(string id) {
         var run = Find(id).Working;
-        if (run == null) throw new InvalidOperationException("机器人没有在执行");
+        if (run == null) throw new InvalidOperationException("自动任务没有在执行");
         hands.Stop(run.Terminal);       // (the turn that ends then ends the run)
     }
 
@@ -263,7 +263,7 @@ public sealed class Robots {
     static string When(long ms) { return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(ms).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture); }
     /// What the AI is told: its work as its owner wrote it, that nobody sits there, what came of the last run, and how to end.
     public static string Words(Robot robot, string trigger, DateTime now, string before) {
-        var said = new StringBuilder("【机器人任务】你是机器人“" + robot.Name + "”，现在是 " + now.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + "，" + (trigger == "time" ? "按设定的时间自动执行。" : "由我手动启动。") + "\n\n我的要求：\n" + robot.Text + "\n");
+        var said = new StringBuilder("【自动任务】这是自动任务“" + robot.Name + "”，现在是 " + now.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + "，" + (trigger == "time" ? "按设定的时间自动执行。" : "由我手动启动。") + "\n\n我的要求：\n" + robot.Text + "\n");
         if (before.Length > 0) said.Append("\n上一次执行的结果，供对照，不必重复其中没有变化的内容：\n" + ProcessText.FoldHeadTail(before, 1600) + "\n");
         if (robot.Crew.Length > 0) said.Append("\n你可以用 Remote AI 的 delegate_task 把适合的部分交给下列 AI，结果会自动送回，由你核对后汇总：\n" + String.Join("\n", robot.Crew.Select(tool => "- " + tool + "（" + Tool.LabelOf(tool) + "）" + Strength(tool))) + "\n");
         said.Append("\n执行方式：\n- 我不在电脑旁，直接做完，不要中途反问。需要我决定的事写进结果。\n- " + (robot.Read ? "这次只读，不修改任何文件。" : "只做要求里的事，不提交、不推送、不发布，除非要求里写明。") + "\n- 最后一条回复就是结果，先写结论，再写依据，方便在手机上看。");
@@ -286,7 +286,7 @@ public sealed class Robots {
         if (how == "done" && Teams.QuotaStop(said)) how = "failed";
         if (how == "done" && Delegations.Progress(said) && run.Nudged < MostNudges) {
             run.Nudged++;
-            try { hands.Say(terminal, "【机器人任务】请等当前操作返回，做完后给出最终结果。确实无法继续时，写明原因。"); return; } catch (Exception) { }
+            try { hands.Say(terminal, "【自动任务】请等当前操作返回，做完后给出最终结果。确实无法继续时，写明原因。"); return; } catch (Exception) { }
         }
         string session = "";
         try { session = hands.SessionOf(terminal) ?? ""; } catch (Exception) { }

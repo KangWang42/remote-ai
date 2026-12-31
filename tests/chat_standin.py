@@ -81,7 +81,7 @@ def in_team(text):
 
 def robot_says(text):
     """What a robot's run (agent-windows/Robots.cs) answers at once; None for one that works like any other turn ("慢")."""
-    if "【机器人任务】" not in text or "慢" in text:
+    if "【自动任务】" not in text or "慢" in text:
         return None
     return "NO_REPLY" if "只在有变化时说" in text else "已检查 3 个文件，一切正常。\n\n依据：测试全部通过。"
 

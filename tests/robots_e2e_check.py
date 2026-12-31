@@ -102,7 +102,7 @@ def main():
         shown = until("its conversation is open for an answer", lambda: terminal(run))
         assert shown["dir"] == "web-shop" and shown["form"] == "chat" and shown["tool"] == "codex", shown
         words = said("codex")[-1]["text"]
-        assert words.startswith("【机器人任务】你是机器人“每日检查”") and "看看测试有没有失败。" in words and "由我手动启动" in words and "delegate_task" not in words, words
+        assert words.startswith("【自动任务】这是自动任务“每日检查”") and "看看测试有没有失败。" in words and "由我手动启动" in words and "delegate_task" not in words, words
 
         # agy by itself at its time, with nothing to tell: its conversation is closed again
         due = int(time.time() * 1000) + 2500

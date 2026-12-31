@@ -72,14 +72,14 @@ export function ScheduleDialog({ threads, features, editing, onSaved, onClose }:
       await workAction('schedule_set', { item: { id: editing?.id || opId(), session, text: words, ...timingItem(timing) } });
       onSaved();
     } catch (err: any) {
-      setProblem(err?.message || '保存定时任务失败');
+      setProblem(err?.message || '保存定时提问失败');
       setBusy(false);
     }
   };
 
   return (
     <Dialog
-      title={editing ? '编辑定时任务' : '新建定时任务'}
+      title={editing ? '编辑定时提问' : '新建定时提问'}
       wide
       onClose={onClose}
       foot={
@@ -94,7 +94,7 @@ export function ScheduleDialog({ threads, features, editing, onSaved, onClose }:
       }
     >
       {options.length === 0 ? (
-        <div class="banner">暂无可定时的 Claude Code 或 Codex 对话，请先发起一段对话后再创建定时任务。</div>
+        <div class="banner">暂无可定时的 Claude Code 或 Codex 对话，请先发起一段对话后再创建定时提问。</div>
       ) : (
         <div class="auto-form">
           <div class="field">

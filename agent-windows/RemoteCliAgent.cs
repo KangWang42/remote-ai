@@ -1529,7 +1529,7 @@ public sealed partial class TerminalAgent {
         if (action == "work_robots") return new Dictionary<string, object> { { "robots", Robots.All() } };
         if (action == "work_robot_set") {
             var item = (op.ContainsKey("item") ? op["item"] : null) as Dictionary<string, object>;
-            if (item == null) throw new ArgumentException("机器人无效");
+            if (item == null) throw new ArgumentException("自动任务无效");
             if (!AllDirs(prefs).ContainsKey(Get(item, "dir"))) throw new ArgumentException("目录未获允许");
             return new Dictionary<string, object> { { "robot", Robots.Set(item) } };
         }
