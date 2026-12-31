@@ -125,6 +125,7 @@ python tests\phone_line_check.py [chrome.exe [输出文件夹]]  # 手机切换�
 python tests\copy_ui_check.py <chrome.exe> <输出文件夹>    # 复制：总控台的消息、代码、命令和输出，经 App、浏览器接口和普通 http 三种途径；引用；终端的选中、Ctrl+C、使用鼠标的程序、按住选字和 OSC 52
 node tests\session_state_check.js                         # 运行中的会话与保留的写入锁分开显示
 python tests\android_aggregate_check.py --jdk <JDK 目录>  # 工作台的分组、排序、状态和刷新判定；按“等你确认、正在运行、已打开、置顶记录、最近”分段、搜索、按工具和运行位置筛选、未加入项目的对话
+python tests\ui_reference_check.py <chrome.exe> <输出文件夹>    # 像素主题与参考页的测量值比对：底色层次、描边、圆角、投影、字体、底纹、图标；只剩配色的页面必须不通过
 python tests\workbench_ui_check.py                         # 工作台默认折叠、最近两条和标题可读性
 python tests\android_update_check.py                      # App 更新器关闭安装流的顺序
 python tests\native_owner_check.py                        # 临时进程验证归属，不操作真实 Codex 会话

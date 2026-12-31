@@ -1,0 +1,82 @@
+{
+ "source": "中转站页面（晨光配色），2027-01-01 测量；样式来自同级探针项目的 services/sub2api_theme/station.css",
+ "agreed": {},
+ "widths": {
+  "390": {
+   "canvas": "#f3ede3",
+   "card": {
+    "fill": "#fcf8f2",
+    "edge": "#9f9182",
+    "edge_width": 2,
+    "radius": 4,
+    "cast": "hard"
+   },
+   "primary": {
+    "fill": "#286983",
+    "edge": null,
+    "edge_width": 0,
+    "radius": 4,
+    "cast": "hard",
+    "ink": "#ffffff"
+   },
+   "control": {
+    "fill": "#fcf8f2",
+    "edge": "#9f9182",
+    "edge_width": 1,
+    "radius": 3,
+    "cast": "none"
+   },
+   "heading": {
+    "size": 22,
+    "weight": 400,
+    "own_face": true
+   },
+   "text": {
+    "size": 12.5,
+    "smallest": 12.5,
+    "ink": "#3e3956"
+   },
+   "texture": true,
+   "artwork": 8,
+   "overflow": false
+  },
+  "1440": {
+   "canvas": "#f3ede3",
+   "card": {
+    "fill": "#fcf8f2",
+    "edge": "#9f9182",
+    "edge_width": 2,
+    "radius": 4,
+    "cast": "hard"
+   },
+   "primary": {
+    "fill": "#286983",
+    "edge": null,
+    "edge_width": 0,
+    "radius": 4,
+    "cast": "hard",
+    "ink": "#ffffff"
+   },
+   "control": {
+    "fill": "#fcf8f2",
+    "edge": "#9f9182",
+    "edge_width": 1,
+    "radius": 3,
+    "cast": "none"
+   },
+   "heading": {
+    "size": 30,
+    "weight": 400,
+    "own_face": true
+   },
+   "text": {
+    "size": 14,
+    "smallest": 11,
+    "ink": "#3e3956"
+   },
+   "texture": true,
+   "artwork": 8,
+   "overflow": false
+  }
+ }
+}

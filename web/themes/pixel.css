@@ -17,10 +17,17 @@ html[data-skin="pixel"] {
   --cta-fg: var(--on-accent);
   --elevate: var(--px-card) !important;
 }
-html[data-skin="pixel"] :is(.home, .board-scroll, .new-page, .side-nav, .login-page, #main, .dock) {
+html[data-skin="pixel"] :is(.home, .board-scroll, .new-page, .side-nav, .login-page, .dock),
+html[data-skin="pixel"] body:has(> #home) {
   background-image: var(--px-dots);
   background-size: 7px 7px;
 }
+html[data-skin="pixel"] body:has(> #home) { min-height: 100vh; }
+/* Cards are lifted off a darker page, as in the station. The conversation keeps the plain sheet it is read on. */
+html[data-skin="pixel"] :is(.home, .board-page, .new-page) { background-color: var(--bg); }
+html[data-skin="pixel"] :is(.hub-summary, .kpi-cell) { background-color: var(--panel); }
+html[data-skin="pixel"] :is(.hub-summary, .kpi-cell):hover { background-color: var(--raised); }
+html[data-skin="pixel"] .btn.quiet:not(.is-on, .stop-send, :hover) { background-color: var(--panel); }
 html[data-skin="pixel"] :is(.brand-name, .home h1, .home-sec-head h2, .new-title, .board-head h1,
   .dlg-head h2, .set-sec h3, .login h1, #heading, .section-head h2, .rs-bar h2, #sheet-form h2) {
   font-family: var(--px-face);
@@ -47,9 +54,9 @@ html[data-skin="pixel"] .flip::after {
 }
 html[data-skin="pixel"] :is(.login, .resume-thread, .home-list-card, .auto-card, .board-card,
   .board-empty-card, .new-box, .card, .panel, .tile, .settings-group, .team-compare-card,
-  .rs-group, .rs-preview, .ask-card, .ask, .group, #tabs .inner) {
+  .rs-group, .rs-preview, .ask-card, .ask, .group, .hub-summary, .home-error, .home-offline, .banner, #tabs .inner) {
   border-radius: 5px;
-  border-color: var(--card-border);
+  border-color: var(--px-edge);
   box-shadow: var(--px-card);
 }
 html[data-skin="pixel"] :is(.dlg, .pop, .ctx-menu, .composer-ac, .outline-pop, .rs-card, #sheet-form, #palette) {
@@ -65,7 +72,7 @@ html[data-skin="pixel"] :is(.btn, .new-btn, .kpi-cell, .skin, .cselect, .round-b
   box-shadow: var(--px-key);
   transition: background-color .1s, box-shadow .1s;
 }
-html[data-skin="pixel"] :is(.btn.primary, .new-btn, .round-btn.send.ready, .rs-go, button.solid, #send, #go) {
+html[data-skin="pixel"] :is(.btn.primary, .new-btn, .round-btn.send.ready, .rs-go, button.solid, #send, #go, #new-task) {
   box-shadow: inset 0 2px #ffffff40, inset 0 -2px #0001, 0 2px #11484c;
 }
 html[data-skin="pixel"] :is(.btn, .new-btn, .kpi-cell, .skin, .round-btn, .rs-go, .rs-tile,
@@ -111,6 +118,8 @@ html[data-skin="pixel"] .resume-icon {
 }
 html[data-skin="pixel"] .resume-icon svg { display: none; }
 html[data-skin="pixel"] .home-grid { border-radius: 4px; box-shadow: var(--px-card); }
+html[data-skin="pixel"] :is(.home-card, #opened-list, #pinned-list, #recent-list, #project-list, #results-list, #monitor) { border-color: var(--px-edge); }
+html[data-skin="pixel"] :is(#opened-list, #pinned-list, #recent-list, #project-list, #results-list) .card { border-color: var(--divider); border-radius: 0; }
 html[data-skin="pixel"] .home-card:first-child { border-radius: 4px 4px 0 0; }
 html[data-skin="pixel"] .home-card:last-child { border-radius: 0 0 4px 4px; }
 html[data-skin="pixel"] .home-card:only-child { border-radius: 4px; }

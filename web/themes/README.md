@@ -4,6 +4,8 @@
 
 在总控台设置里选择「像素山谷」后，`terminal/skins.js` 加载 `pixel.css`。样式仅在 `data-skin="pixel"` 时生效。主题沿用探针代理管理界面的白芥猫、山谷和导航图标。标题使用本地 Station UI 字体，许可见 `assets/station-font-license.txt`。对话正文、代码和终端保留原字体。窄屏工作台隐藏宽幅插画，为操作按钮和标题留出空间。
 
+页面底色用 `--bg`，卡片用 `--panel` 加 `--px-edge` 描边和 `--px-card` 实边投影，对话正文保持纯色底。这几项与参考页的测量值比对：`python tests/ui_reference_check.py <chrome.exe> <输出目录>`，参考值在 `.agents/skills/remote-ai-ui/references/station/`。
+
 修改配色后运行 `node tools/sync_palettes.js` 同步 Android 配色。用 `python tests/console_scale_check.py <chrome.exe> <输出目录>` 检查主题切换与工作台布局，用 `python tests/pond_ui_check.py <chrome.exe> <输出目录> <APK>` 检查打包后的对话、终端和电脑页面。
 
 ## 锦鲤池塘
