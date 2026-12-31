@@ -28,13 +28,13 @@ class FakeHands:
 
     tasks, leads = None, ("claude", "codex")
 
-    def begin_in(self, tool, dir_name, words, read, folder_override=None, leads=False):
+    def begin_in(self, tool, dir_name, words, read, folder_override=None, leads=False, session=""):
         if self.fail_open:
             raise self.fail_open
         self.count += 1
         terminal = "t%d" % self.count
         self.opened.append({"tool": tool, "dir": dir_name, "words": words, "read": read,
-                            "folder": folder_override, "terminal": terminal})
+                            "folder": folder_override, "terminal": terminal, "session": session})
         return terminal
 
     def say(self, terminal, words):
@@ -93,6 +93,48 @@ class TeamsTest(unittest.TestCase):
 
     def opened_terminal(self, at):
         return self.hands.opened[at]["terminal"]
+
+    def test_missing_or_rejected_session_never_restarts_fresh(self):
+        team = self.teams.start(self.item())
+        writer = team.members["writer"]
+        attempts = []
+        begin = self.hands.begin_in
+
+        def unavailable(*args):
+            raise teams.OpError("gone")
+
+        def reject(*args, **kwargs):
+            attempts.append(kwargs.get("session"))
+            raise teams.OpError("resume failed")
+
+        self.hands.say, self.hands.begin_in = unavailable, reject
+        again = teams.Teams(self.file, self.hands)
+        again.resume(team.id)
+        self.assertEqual(attempts, [])
+        self.assertIn("原会话编号", again.of(team.id).note)
+        again.learn(writer, "claude", "writer-session")
+        paused = again.say(team.id, "继续核对")
+        self.assertEqual(attempts, ["writer-session"])
+        self.assertEqual((paused.state, paused.awaited, paused.members["writer"]), ("paused", ["writer"], writer))
+        self.assertIn("resume failed", paused.note)
+        self.hands.begin_in = begin
+        retry = teams.Teams(self.file, self.hands)
+        retry.resume(team.id)
+        self.assertEqual((retry.of(team.id).state, self.hands.opened[-1]["session"]), ("running", "writer-session"))
+
+    def test_same_tool_restart_needs_the_original_session(self):
+        team = self.teams.start(self.item())
+        writer = team.members["writer"]
+        with self.assertRaisesRegex(teams.OpError, "原会话编号"):
+            self.teams.swap(team.id, "writer", "claude")
+        self.teams.learn(writer, "claude", "writer-session")
+        self.hands.state_of = lambda terminal: "confirm"
+        with self.assertRaisesRegex(teams.OpError, "仍在使用"):
+            self.teams.swap(team.id, "writer", "claude")
+        self.assertEqual((len(self.hands.opened), self.hands.stopped), (1, []))
+        self.hands.state_of = lambda terminal: ""
+        resumed = self.teams.swap(team.id, "writer", "claude")
+        self.assertEqual((resumed.state, self.hands.opened[-1]["session"]), ("running", "writer-session"))
 
     def test_a_review_team_begins_with_the_writer_and_hands_the_review_to_the_second(self):
         team = self.teams.start(self.item())
@@ -329,7 +371,10 @@ class Computer:
             card=lambda terminal, card: self.teams.board(terminal, card), session_of=lambda terminal: "session-" + terminal,
             available=lambda parent: self.teams.crew_of(parent), limits=limits))
 
-        def lead(tool, dir_name, words, read, folder=None, leads=False):
+        self.sessions = []
+
+        def lead(tool, dir_name, words, read, folder=None, leads=False, session=""):
+            self.sessions.append(session)
             self.made += 1
             self.open("lead%d" % self.made, tool, read, words)
             return "lead%d" % self.made
@@ -474,6 +519,7 @@ class LeadTest(unittest.TestCase):
         a = pc.give(leader, task="写接口", title="接口", tool="claude")
         child = pc.child(leader, a)
         pc.end(leader, "已派出。")
+        pc.teams.learn(leader, "codex", "leader-session")
         pc.states[leader] = ""
         pc.teams.closed(leader)
         pc.tasks.sweep()
@@ -481,7 +527,8 @@ class LeadTest(unittest.TestCase):
         pc.teams.resume(pc.id)
         second = pc.team.members["leader"]
         self.assertNotEqual(second, leader)
-        self.assertIn("已派出的子任务", pc.last(second))
+        self.assertEqual(pc.sessions, ["", "leader-session"])
+        self.assertEqual(pc.last(second), teams.GO_ON)
         pc.end(second, "You've hit your usage limit.")
         third = pc.team.members["leader"]
         self.assertEqual((pc.tools[third], pc.team.state), ("claude", "running"))
@@ -493,11 +540,23 @@ class LeadTest(unittest.TestCase):
         with self.assertRaises(teams.OpError):
             pc.teams.swap(pc.id, "leader", "opencode")
 
+    def test_async_resume_failure_does_not_switch_to_a_new_leader(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude")
+        pc.teams.learn(leader, "codex", "leader-session")
+        pc.states[leader] = ""
+        resumed = pc.teams.say(pc.id, "继续检查").members["leader"]
+        pc.end(resumed, "resume rejected", "failed")
+        self.assertEqual(pc.sessions, ["", "leader-session"])
+        self.assertEqual((pc.team.state, pc.team.awaited), ("paused", ["leader"]))
+        self.assertEqual(pc.team.sessions["leader"]["id"], "leader-session")
+
     def test_kept_over_a_restart(self):
         with tempfile.TemporaryDirectory() as folder:
             file = os.path.join(folder, "teams.json")
             pc = Computer(file)
             leader = pc.start("codex", "claude")
+            pc.teams.learn(leader, "codex", "leader-session")
             a = pc.give(leader, task="写接口", title="接口")
             pc.teams.learn(pc.child(leader, a), "claude", "12345678-2222-4222-8222-123456789abc")
             pc.end(leader, "已派出。")
@@ -507,6 +566,7 @@ class LeadTest(unittest.TestCase):
             self.assertEqual(again.team.tasks[0]["session"], "12345678-2222-4222-8222-123456789abc")
             self.assertEqual(again.teams.team_of_session("claude", "12345678-2222-4222-8222-123456789abc"), pc.id)
             again.teams.resume(pc.id)
+            self.assertEqual(again.sessions, ["leader-session"])
             back = again.team.members["leader"]
             self.assertIn("没做完就停了", again.last(back))
             again.end(back, "全部完成。")

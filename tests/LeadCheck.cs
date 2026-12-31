@@ -184,6 +184,7 @@ public static class LeadCheck {
         // the leader's conversation is closed on the phone while a member works: that one goes on, its result is kept
         string c = pc.Give(leader, "task", "补说明", "title", "说明"), writer = pc.Task(leader, c).Child;
         pc.End(leader, "已派出。");
+        pc.Teams.Learn(leader, "codex", "leader-session");
         pc.States[leader] = ""; pc.Teams.Closed(leader); pc.Tasks.Sweep();
         Require(pc.Team(id).State == "paused" && pc.Card(id, c) == "running", "the leader closed: paused, the member goes on");
         pc.End(writer, "说明补好了"); pc.Teams.Resume(id);
@@ -403,6 +404,16 @@ public static class LeadCheck {
 
     /// The program starts again, and tasks kept by the version that worked in rounds.
     static void Keeping(string folder) {
+        var refused = new Computer(null);
+        const string blocked = "5555555555555556";
+        string original = refused.Teams.Start(Ask(blocked, "codex", "claude")).Members["leader"];
+        refused.Teams.Learn(original, "codex", "leader-session");
+        refused.States[original] = "";
+        string retry = refused.Teams.Say(blocked, "继续检查").Members["leader"];
+        refused.End(retry, "resume rejected", "failed");
+        Require(refused.Leaders.Count == 2 && refused.Tools[retry].EndsWith("=leader-session") &&
+            refused.Team(blocked).State == "paused" && refused.Team(blocked).Awaited.Contains("leader") &&
+            refused.Team(blocked).Sessions["leader"].Id == "leader-session", "asynchronous resume failure cannot switch to a new leader");
         string file = Path.Combine(folder, "lead.dat"), id = "5555555555555555";
         var pc = new Computer(file);
         string leader = pc.Teams.Start(Ask(id, "codex", "claude")).Members["leader"];

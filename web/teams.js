@@ -471,6 +471,14 @@
   const preferredLeader = (automatic, restored) => restored && automatic.includes(restored.tool)
     ? restored.tool : automatic.includes('codex') ? 'codex' : automatic[0] || '';
   async function dispatch({ id, goal, dirs, autonomy }) {
+    const address = window.RemoteFollowUp.address(goal);
+    if (address) {
+      await window.RemoteFollowUp.send(address, work, deviceCards(), page.has('teams') && hasV2());
+      toast('已发送到原目标');
+      await reloadTeams();
+      page.refresh();
+      return;
+    }
     const automatic = able().filter(tool => policy.automatic(page.data.device, tool));
     if (!automatic.length) throw new Error('没有可自动使用的 AI，请先检查电脑端的 AI 设置');
     if (automatic.length === 1) throw new Error('目前只有一个 AI 可自动使用，可点「高级方式」手动安排任务');

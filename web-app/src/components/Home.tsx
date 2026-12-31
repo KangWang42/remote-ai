@@ -195,7 +195,7 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
     setBusy(true);
     try {
       if (address) {
-        await followUp(address, model);
+        await followUp(address, model, device);
         finish();
         void reload();
         onSaved('已发送到原目标');
@@ -276,7 +276,7 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
         </fieldset>
       </div>
       {error ? <span class="dispatch-note auto-bad" role="alert">{error}</span> : address ?
-        <span class="dispatch-note" role="status">跟进「{address.value}」，沿用原项目和执行方式</span> : blocked || (mode === 'lead' && single) ?
+        <span class="dispatch-note" role="status">{address.kind === 'invalid' ? '请核对目标编号或标题引号' : `跟进「${address.value}」，沿用原项目和执行方式`}</span> : blocked || (mode === 'lead' && single) ?
         <span class="dispatch-note" role="status">{blocked || '当前无法自动组队，将新建单 AI 对话'}</span> : null}
       <div class="dispatch-templates" role="group" aria-label="常用模板">
         {templates.filter((t) => t.name !== '多项目并行' || features.includes('teams-multi-dir') || autoProjects(features)).map((t) => (

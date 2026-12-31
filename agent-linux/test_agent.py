@@ -2694,6 +2694,32 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
                 self.assertIn(part, prompt)
             self.assertEqual(list(bot.terminals), [last])
 
+    def test_member_resume_forwards_session_and_rejects_busy_or_missing_records(self):
+        bot = agent.Agent.__new__(agent.Agent)
+        bot.data, bot.work, bot.terminals = "", threading.RLock(), {}
+        bot.projects, bot.policy, bot.sessions, bot.peers = mock.Mock(), mock.Mock(), mock.Mock(), mock.Mock()
+        bot.projects.all.return_value = {"demo": "/tmp/demo"}
+        bot.sessions.open_outside.return_value = False
+        bot.open_member = mock.Mock()
+        session = str(uuid.uuid4())
+        with mock.patch.object(agent, "read_config", return_value={}):
+            bot.begin_member_in("codex", "demo", "继续", True, session=session)
+            self.assertEqual(bot.open_member.call_args.args[5:9], (session, True, "read", None))
+            bot.open_member.reset_mock()
+            with self.assertRaises(agent.OpError):
+                bot.begin_member_in("codex", "demo", "继续", False, session="invalid")
+            bot.sessions.open_outside.return_value = True
+            with self.assertRaises(agent.OpError):
+                bot.begin_member_in("codex", "demo", "继续", False, session=session)
+            bot.sessions.open_outside.return_value = False
+            bot.sessions.read_folder.side_effect = agent.OpError("missing")
+            with self.assertRaises(agent.OpError):
+                bot.begin_member_in("opencode", "demo", "继续", False, session="ses_0123456789abcdef")
+            bot.open_member.assert_not_called()
+            bot.begin_member_in("codex", "demo", "新任务", False, leads=True)
+            self.assertEqual(bot.open_member.call_args.args[5:7], ("", False))
+            self.assertFalse(bot.peers.offer.call_args.kwargs["child"])
+
     def test_work_team_actions_route_without_deadlock_and_preserve_errors(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

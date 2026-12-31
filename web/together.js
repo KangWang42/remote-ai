@@ -239,6 +239,7 @@
   const goneProjects = () => projectsNow().filter(dir => !(page.data.device.workspaces || []).includes(dir));
   function quickDispatch() {
     const goal = el('textarea', { id: 'quick-goal', rows: 2, maxLength: 4000, ariaLabel: '任务内容', placeholder: '要 Agent 完成什么？', oninput: () => {
+      send.textContent = window.RemoteFollowUp.address(goal.value) ? '发送到原目标' : '派给 Agent';
       if (mayAuto()) drawProject(); else if (!picked && goal.value) picked = projectsNow();
       goal.style.height = 'auto'; goal.style.height = goal.scrollHeight + 'px';
     } });
@@ -270,10 +271,13 @@
       if (send.disabled || !ready('派任务')) return;
       const draft = seed();
       if (!draft.goal) { goal.focus(); return toast('请先写下要做的事'); }
-      if (!draft.dirs.length && !draft.auto_dir) return toast((page.data.device.workspaces || []).length ? '请选择项目' : '请先添加一个项目');
-      if (goneProjects().length) return toast('原项目已不可用，请重新选择项目');
-      if (!page.has('teams')) return beginRobot();
-      if (!page.has('teams-roster')) return teams.begin(draft);
+      const follow = window.RemoteFollowUp.address(draft.goal);
+      if (!follow) {
+        if (!draft.dirs.length && !draft.auto_dir) return toast((page.data.device.workspaces || []).length ? '请选择项目' : '请先添加一个项目');
+        if (goneProjects().length) return toast('原项目已不可用，请重新选择项目');
+        if (!page.has('teams')) return beginRobot();
+        if (!page.has('teams-roster')) return teams.begin(draft);
+      }
       const key = JSON.stringify(draft);
       if (last?.key !== key) last = { key, id: newId() };
       send.disabled = goal.readOnly = true;
@@ -284,7 +288,7 @@
         last = picked = null;
         draw();
       } catch (error) { toast(error.message); }
-      finally { send.disabled = goal.readOnly = false; send.textContent = '派给 Agent'; }
+      finally { send.disabled = goal.readOnly = false; send.textContent = goal.value && follow ? '发送到原目标' : '派给 Agent'; }
     });
     goal.addEventListener('keydown', event => {
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }

@@ -152,11 +152,14 @@ public static class TeamsCheck {
         bool badSwap = false;
         try { teams.Swap(chosen, "writer", "codex", "", "a;b"); } catch (ArgumentException) { badSwap = true; }
         Require(badSwap, "a swap with an unsafe name is refused");
-        // a member whose conversation is gone is begun anew with its model, also after a restart
+        // A replacement reviewer keeps its own session, model and read-only mode after restart.
+        teams.Learn(swapped.Members["reviewer"], "agy", "review-session");
         var again = new Teams(Path.Combine(Path.GetDirectoryName(file), "choosing.dat"), new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) { Begin = Hands().Begin, Say = (terminal, words) => { throw new InvalidOperationException("gone"); }, Stop = t => { }, Changes = d => "" });
         Require(again.All().Single(t => t.Id == chosen).Models["agy"] == "gemini-3-pro", "kept");
         again.Say(chosen, "顺便看看金额格式", "reviewer");
-        Require(tools[again.All().Single(t => t.Id == chosen).Members["reviewer"]] == "agy:read#gemini-3-pro", "begun anew with its model");
+        var resumed = Team(again, chosen);
+        Require(resumed.Members["reviewer"] != swapped.Members["reviewer"] && resumed.Sessions["reviewer"].Id == "review-session" &&
+            tools[resumed.Members["reviewer"]] == "agy:read#gemini-3-pro", "resumed with its model");
     }
 
     /// Only 分工协作 goes without a number of rounds; the other ways have theirs, three where none is given.
@@ -454,24 +457,42 @@ public static class TeamsCheck {
             var kept = again.All();
             Require(kept.Any(t => t.Id == review && t.State == "done") && kept.Single(t => t.Id == open).State == "paused" && kept.Single(t => t.Id == open).Note.Contains("重新启动"), "kept, and paused where it was at work");
             Require(!File.ReadAllText(file).Contains("还在做"), "kept encrypted");
-            // its member's conversation is gone: it is begun anew
+            // A missing session cannot turn a resume into a new conversation.
             var restarted = kept.Single(t => t.Id == open);
             Require(restarted.Members["writer"].Length > 0, "its member is known");
             int had = made;
             // (the member's terminal of before no longer answers)
             var gone = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) { Begin = Hands().Begin, Say = (terminal, words) => { throw new InvalidOperationException("这个成员的对话已经结束"); }, Stop = t => { }, Changes = d => "" });
             gone.Resume(open);
-            Require(made == had + 1 && gone.All().Single(t => t.Id == open).State == "running" && gone.All().Single(t => t.Id == open).Members["writer"] == "t" + made, "a member whose conversation is gone is begun anew");
+            Require(made == had && Team(gone, open).State == "paused" && Team(gone, open).Members["writer"] == restarted.Members["writer"]
+                && Team(gone, open).Note.Contains("原会话编号"), "no launch when the original session is missing");
+            bool restartRefused = false;
+            try { gone.Restart(open, "writer"); } catch (InvalidOperationException e) { restartRefused = e.Message.Contains("原会话编号"); }
+            Require(restartRefused && made == had && Team(gone, open).State == "paused", "same-tool restart also refuses a missing session");
+            var attempts = new List<string>();
+            var restore = Hands();
+            restore.Say = (terminal, words) => { throw new InvalidOperationException("gone"); };
+            restore.Begin = one => { attempts.Add(one.Session); throw new InvalidOperationException("resume failed"); };
+            gone.Learn(restarted.Members["writer"], "codex", "writer-session");
+            var rejected = new Teams(file, restore);
+            var pausedTeam = rejected.Say(open, "继续核对");
+            Require(attempts.SequenceEqual(new[] { "writer-session" }) && pausedTeam.State == "paused" && pausedTeam.Note.Contains("resume failed")
+                && pausedTeam.Members["writer"] == restarted.Members["writer"] && pausedTeam.Sessions["writer"].Id == "writer-session"
+                && pausedTeam.Awaited.Contains("writer"), "failed resume keeps member, session and pending role without a second Begin");
+            restore.Begin = one => { attempts.Add(one.Session); return Hands().Begin(one); };
+            rejected.Resume(open);
+            Require(attempts.SequenceEqual(new[] { "writer-session", "writer-session" }) && Team(rejected, open).State == "running", "retry reuses the same session");
 
-            // a reviewer whose conversation is gone gets the diff and verdict format again
+            // A resumed reviewer uses its original instructions and read-only mode.
             string revLost = "0707070707070707";
             teams.Start(new Dictionary<string, object> { { "id", revLost }, { "mode", "review" }, { "dir", "web-shop" }, { "goal", "修缓存" }, { "tools", new object[] { "claude", "codex" } }, { "rounds", 2 } });
             teams.Turned(Team(teams, revLost).Members["writer"], "done", "修好了缓存");
+            teams.Learn(Team(teams, revLost).Members["reviewer"], "codex", "review-session");
             changes = "文件：\n M cache.js\n\n+ ttl()";
             var revAgain = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) { Begin = Hands().Begin, Say = (terminal, words) => { throw new InvalidOperationException("这个成员的对话已经结束"); }, Stop = t => { }, Changes = d => changes });
             revAgain.Resume(revLost);
             string revTerminal = revAgain.All().Single(t => t.Id == revLost).Members["reviewer"];
-            Require(tools[revTerminal] == "codex:read" && Last(revTerminal).Contains("REVIEW: PASS") && Last(revTerminal).Contains("+ ttl()"), "a restarted reviewer keeps read-only mode, diff and format");
+            Require(tools[revTerminal] == "codex:read" && Last(revTerminal) == "继续完成上面的任务。" && Team(revAgain, revLost).Sessions["reviewer"].Id == "review-session", "a restarted reviewer keeps read-only mode and original session");
 
             Require(Teams.Room(new[] { new Quotas.Window { Name = "seven_day", Used = 79.4 } }) == "额度：本周已用 79%" && Teams.Room(new[] { new Quotas.Window { Name = "300m", Used = 79.6 } }) == "额度：300m已用 80%，紧张" && Teams.Room(new[] { new Quotas.Window { Name = "five_hour", Used = 100 } }) == "额度：5 小时窗口已用 100%，已用尽（不可派工）" && Teams.Room(null) == "额度未知", "limits in words, tight from 80% used and exhausted at 100%");
             Require(Teams.IsQuotaError("You've hit your limit · resets 5pm") && Teams.IsQuotaError("HTTP 429 rate_limit_exceeded") && !Teams.IsQuotaError("syntax error on line 3"), "quota error detection");

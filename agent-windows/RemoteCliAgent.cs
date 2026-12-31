@@ -1141,6 +1141,9 @@ public sealed partial class TerminalAgent {
             string widest = Get(prefs, "RemoteMaxMode"), mode = one.Read ? "read" : widest;
             string first = one.Words.Split('\n')[0].Trim();
             bool resume = one.Session.Length > 0;
+            if (resume && !kind.ValidSession(one.Session)) throw new ArgumentException("原会话编号无效");
+            if (resume && HoldingFor(one.Tool, one.Session).Length > 0)
+                throw new InvalidOperationException("原会话仍在使用，请在原对话中继续");
             var live = new LiveTerminal { Id = Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = one.Project, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = first.Length > 60 ? first.Substring(0, 59) + "…" : first };
             string place = one.Folder.Length > 0 ? one.Folder : Place(live, dirs);
             RequireFreeFolder(place);

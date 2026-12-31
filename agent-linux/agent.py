@@ -4908,7 +4908,7 @@ class Agent:
                                      bridge_script=os.path.abspath(__file__), delegations=self.delegations)
         self.worktrees = worktrees.Worktrees(os.path.join(data, "worktrees"))
         self.teams = teams.Teams(os.path.join(data, "teams.json"), teams.Hands(
-            begin_in=self.begin_member_in, say=self.say_to_member,
+            begin_in=self.begin_member_in, say=self.say_to_member, state_of=self.state_of,
             say_with_attachments=self.say_to_member_with_attachments,
             stop=self.stop_member, close=self.close_member,
             changes=self.changes_of, available=self.chat_tools_available, limits=self.quotas.of, policy=self.policy,
@@ -5924,7 +5924,7 @@ class Agent:
                       if one["tool"] == live.tool and one["id"] == live.session), None)
         return int(entry.get("updated") or 0) if entry else 0
 
-    def begin_member_in(self, tool, dir_name, words, read, folder_override=None, leads=False):
+    def begin_member_in(self, tool, dir_name, words, read, folder_override=None, leads=False, session=""):
         cfg = read_config(self.data)
         dirs = self.projects.all(cfg)
         if dir_name not in dirs:
@@ -5938,12 +5938,20 @@ class Agent:
             cwd = folder_override
         else:
             cwd = dirs[dir_name]
+        if session and not session_id_ok(tool, session):
+            raise OpError("原会话编号无效")
         with self.work:
+            if session and (any(t.session == session and not t.closed for t in self.terminals.values())
+                            or self.sessions.open_outside(session, tool, self.terminals.values())):
+                raise OpError("原会话仍在使用，请在原对话中继续")
+            if session and tool == "opencode":
+                # --session also accepts a new ID. Require the original record.
+                self.sessions.read_folder(session, tool, cwd)
             if sum(1 for one in self.terminals.values() if not one.closed) >= MAX_TERMINALS:
                 raise OpError("最多同时运行 %d 个终端，请先结束一个" % MAX_TERMINALS)
             terminal = uuid.uuid4().hex
             mode = "read" if read else str(cfg.get("RemoteMaxMode") or "")
-            self.open_member(terminal, dir_name, cwd, tool, launcher, "", False, mode,
+            self.open_member(terminal, dir_name, cwd, tool, launcher, session, bool(session), mode,
                              None if read or tool not in CHAT_TOOLS else self.peers.offer(tool, cwd, terminal, child=not leads), words)
             return terminal
 

@@ -891,6 +891,14 @@ for `team_resume`.
 - `team_say` lets the owner interject mid-run, resume a paused task with guidance, refine `compare` candidates, or go on with a `review`/`lead` task after `done`/`stopped`.
   In a `lead` task a message without `target` goes to the leader at once; one with a `task_id` goes to that member alone
   (`task_send`), which takes it up in its own conversation also after it had handed in.
+  The phone and desktop quick composers recognize one leading address such as `team_id=abc`, `task_id=def`,
+  `继续协作「原有协作」` or `修改子任务“补回归”` followed by the new instructions. Both read `teams` again and
+  require one exact ID or title match. A subtask must belong to the selected `lead` team and is sent as `target`.
+  Only the instructions go in `team_say.text`. A malformed or ambiguous address, unsupported device, pending
+  confirmation or question, missing target, rejected request or paused response leaves the draft with an explanation.
+  The phone directs `session` addresses to the original chat. The desktop also supports addressed conversations.
+  Addressed drafts never fall through to `team_start`. Similar topics and IDs in the body of an independent request
+  do not affect normal dispatch.
 - `team_swap` lets the owner switch a role's AI, or in a `lead` task give a member's work (`role`: its `task_id`) to another installed AI, at any time; the new one is told what was asked and that part of it may be done. `review` members and leaders that fail switch to an available AI by themselves before falling back to `paused`; a task whose AI was chosen by the computer goes to the next one when an account has run out.
 - Agents supporting `team_say`, `team_pick`, `team_swap`, `discuss` and `compare` advertise `teams-v2`; relays reject those actions with an upgrade prompt when talking to older `teams`-only agents.
 
@@ -905,14 +913,18 @@ Every task given to a member is a conversation of its own, begun with that membe
 ends the program of the member's chat and starts its tool again on the same conversation in the same terminal (Claude
 Code `--resume`, Codex `thread/resume`, ACP `session/load`), with `model` and `effort` where given, so that what the
 tool reads when it starts (the account signed in, a renewed quota, its settings) is read again. The chat's readers see
-a `note` and the new program's events; nothing the ended program still writes is passed on. A member whose terminal
-has ended is gone on with in a new chat of the same conversation; one whose tool never named its conversation is begun
-anew with its task. Where the task waited for that member (running, or paused with rounds left), it goes on: the member
+a `note` and the new program's events; nothing the ended program still writes is passed on. Linux supports restarting
+an awaited member with a closed terminal and refuses a same-tool replacement while its session is in use.
+Where the task waited for that member (running, or paused with rounds left), it goes on: the member
 is told `继续完成上面的任务。`. When the phone itself ends a member's chat and goes on with the conversation (`start`
 with its `session`, `form: "chat"`), the new terminal takes the member's place in the same way (resuming a paused task
 even when the phone opened it with a message). Closing an awaited member's chat pauses the task cleanly rather than
 waiting on a closed terminal; when a later dispatch or resume finds a member's terminal closed, the task reopens that
-member's known `session` (falling back to a new conversation if the session cannot be loaded). Resuming a paused task,
+member's known `session` with the same tool and role. If that ID is missing, invalid or busy, or the tool rejects
+the restore, the request fails or the task pauses with an explanation. The role and any saved session remain available
+for retry. A driver failure on the first restored turn also pauses instead of automatically switching members.
+There is no retry without `session`. A new role's first turn, an explicit switch to another tool and ordinary
+failover after quota exhaustion can still start independent conversations. Resuming a paused task,
 sending follow-up guidance to a paused task, quota window reset, or a member completing a turn clears stale failure
 marks. Sending a message directly in a leader's chat sets its task `running` again, whatever its state, and sending
 directly in the chat of a paused awaited `review` member resumes the task.

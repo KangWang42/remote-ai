@@ -124,6 +124,8 @@ public sealed partial class Teams {
         public bool Discuss;
         public string Guidance = "", QueuedGuidance = "";
         internal HashSet<string> Reviewing = new HashSet<string>();
+        // Drivers may reject a session asynchronously, after Begin has returned a terminal.
+        internal HashSet<string> Restoring = new HashSet<string>();
         public string[] Tools = new string[0];          // review: writer, reviewer; lead: leader + members; compare: candidates
         public RosterMember[] Roster = new RosterMember[0];
         public bool AutoRoster;
@@ -170,6 +172,7 @@ public sealed partial class Teams {
             var copy = (Team)MemberwiseClone();
             copy.Dirs = Dirs.ToArray();
             copy.Reviewing = new HashSet<string>(Reviewing);
+            copy.Restoring = new HashSet<string>(Restoring);
             copy.Log = Log.ToList(); copy.Members = new Dictionary<string, string>(Members); copy.Awaited = Awaited.ToList();
             copy.Tasks = Tasks.Select(t => new Dictionary<string, object>(t)).ToList();
             copy.Answers = new Dictionary<string, string>(Answers); copy.Tools = Tools.ToArray(); copy.Roster = Roster.ToArray();
@@ -899,19 +902,22 @@ public sealed partial class Teams {
             Save();
         }
         foreach (var one in again) {
-            DeliverOrReopen(team, one.Key, one.Value, GoOn + CutOff(team));
+            DeliverOrReopen(team, one.Key, one.Value, GoOn);
         }
         Tell();
     }
     /// The leader's tasks that were stopped without its doing (this program began again, the owner stopped the task),
     /// told to it once with the next words it is given.
-    string CutOff(Team team) {
+    string CutOff(Team team, bool delivered = false) {
         lock (gate) {
             var cut = team.Tasks.Where(t => t.ContainsKey("cut")).ToArray();
-            foreach (var task in cut) task.Remove("cut");
-            if (cut.Length > 0) Save();
-            return cut.Length == 0 ? "" : "\n\n下面的子任务没做完就停了，它们的对话已经结束，已有的改动还在文件夹里。仍然需要的，看过改动后重新派出或自己接着做：\n"
-                + String.Join("\n", cut.Select(t => "- " + Label(Word(t, "tool")) + " · " + Word(t, "title")));
+            if (delivered) {
+                foreach (var task in cut) task.Remove("cut");
+                if (cut.Length > 0) Save();
+                return "";
+            }
+            return cut.Length == 0 ? "" : "\n\n下面的子任务没做完就停了。请核对原任务和已有改动，需跟进时沿用原任务编号，无法续接时说明原因，不要另派：\n"
+                + String.Join("\n", cut.Select(t => "- " + Word(t, "task_id") + " · " + Label(Word(t, "tool")) + " · " + Word(t, "title")));
         }
     }
 
@@ -1055,7 +1061,7 @@ public sealed partial class Teams {
         }
         Running(team, true);
         Log(team, "user", Attachments.WithText(text, attachments));
-        DeliverOrReopen(team, "leader", terminal, (paused ? GoOn + "\n\n" : "") + "【用户补充】\n" + text + CutOff(team), attachments);
+        DeliverOrReopen(team, "leader", terminal, (paused ? GoOn + "\n\n" : "") + "【用户补充】\n" + text, attachments);
         return Of(team.Id);
     }
     /// A lead task is at work: its leader (`leading`), or only the tasks it gave out.
@@ -1177,6 +1183,7 @@ public sealed partial class Teams {
                 int idx = resolved == "writer" ? 0 : 1;
                 team.Tools[idx] = newTool;
                 team.Members.Remove(resolved);
+                team.Sessions.Remove(resolved);
                 if (phase == "discuss") {
                     string oldDiscuss = "discuss:" + oldTool, newDiscuss = "discuss:" + newTool;
                     if (team.Members.ContainsKey(oldDiscuss)) { oldTerminal = team.Members[oldDiscuss]; team.Members.Remove(oldDiscuss); }
@@ -1189,6 +1196,7 @@ public sealed partial class Teams {
             } else if (resolved == "leader") {
                 PromoteLeader(team, newTool);
                 team.Members.Remove("leader");
+                team.Sessions.Remove("leader");
                 if (wasActive) {
                     team.State = "running"; team.Note = ""; team.Phase = "";
                     team.Awaited.Clear(); team.Awaited.Add("leader");
@@ -1238,7 +1246,7 @@ public sealed partial class Teams {
     /// Restarts a member: its tool is started anew and goes on with the same conversation, so that what the tool reads
     /// when it starts (the account signed in, its quota, its settings) is read again. `model` and `effort`, where given,
     /// are what it goes on with ("" for its tool's default). A member whose turn was awaited goes on with its task; one
-    /// whose conversation is not known yet is begun anew for that task.
+    /// whose conversation is not known yet waits for the owner.
     public Team Restart(string id, string role, string model = null, string effort = null, string note = "") {
         if (model != null) model = model.Trim();
         if (effort != null) effort = effort.Trim().ToLowerInvariant();
@@ -1280,13 +1288,16 @@ public sealed partial class Teams {
         bool restarted = false;
         try {
             if (!String.IsNullOrEmpty(terminal) && hands.Restart != null) restarted = hands.Restart(terminal, useModel, useEffort);
-            if (!restarted && seat != null) {
+            if (restarted) {
+                lock (gate) team.Restoring.Add(terminal);
+            } else if (seat != null && seat.Tool == tool && !String.IsNullOrWhiteSpace(seat.Id)) {
                 // its terminal is gone: the conversation is gone on with in a new one
                 string fresh = hands.Begin(new Opening { Leader = role == "leader", AutoDir = team.AutoDir, Tool = tool, Project = team.Dir, Session = seat.Id, Read = read, Folder = folder ?? "", Model = useModel, Effort = useEffort });
-                lock (gate) { team.Members[role] = fresh; if (!team.Opened.Contains(fresh)) team.Opened.Add(fresh); Save(); }
+                if (String.IsNullOrWhiteSpace(fresh)) throw new InvalidOperationException("没有返回成员终端");
+                lock (gate) { team.Members[role] = fresh; team.Restoring.Add(fresh); if (!team.Opened.Contains(fresh)) team.Opened.Add(fresh); Save(); }
                 if (role == "leader") Take(team, fresh, tool);
-                terminal = fresh; restarted = true;
-            }
+                terminal = fresh;
+            } else throw new InvalidOperationException("没有可恢复的原会话编号");
         } catch (Exception problem) {
             string why = problem is ArgumentException || problem is InvalidOperationException ? problem.Message : "电脑端出错";
             lock (gate) {
@@ -1295,12 +1306,6 @@ public sealed partial class Teams {
             }
             Tell();
             throw new InvalidOperationException(Label(tool) + " 没有重启：" + why);
-        }
-        if (!restarted) {
-            if (!go) throw new InvalidOperationException("这个成员还没有可以重启的对话");
-            Log(team, "切换", summary);
-            DeliverOrReopen(team, role, null, GoOn);
-            return Of(id);
         }
         Log(team, "切换", summary);
         if (go) DeliverOrReopen(team, role, terminal, GoOn);
@@ -1343,6 +1348,7 @@ public sealed partial class Teams {
             if (team.Mode == "lead" && !team.Awaited.Contains(role)) team.Awaited.Add(role);
             if (!team.Awaited.Contains(role)) return;
             team.Reviewing.Remove(role);
+            team.Restoring.Remove(terminal);
             team.State = "paused";
             team.Note = Label(ToolOf(team, role)) + " 的对话已中断：点“继续”重新打开接着做";
             Save();
@@ -1417,7 +1423,7 @@ public sealed partial class Teams {
         return "\n\n## 已派出的子任务\n" + String.Join("\n", team.Tasks.Select(t => "- " + Word(t, "task_id") + " · " + Label(Word(t, "tool")) + " · "
             + (Word(t, "dir").Length > 0 ? "【" + Word(t, "dir") + "】" : "") + Word(t, "title") + "：" + Delegations.StateWord(Word(t, "state"))
             + (Word(t, "error").Length > 0 ? "（" + Word(t, "error") + "）" : "") + (Word(t, "said").Length > 0 ? "，" + Word(t, "said") : "")))
-            + "\n还在进行的会把结果送给你；中断的按需要重新派。";
+            + "\n还在进行的会把结果送给你。中断的优先续接原任务，无法续接时说明原因。";
     }
     static bool OpenTask(Dictionary<string, object> task) { string state = Word(task, "state"); return state == "running" || state == "waiting" || state == "queued"; }
     static string Word(IDictionary<string, object> from, string key) { object value; return from.TryGetValue(key, out value) && value != null ? Convert.ToString(value, CultureInfo.InvariantCulture) : ""; }
@@ -1581,91 +1587,81 @@ public sealed partial class Teams {
         else hands.Say(terminal, Attachments.WithText(words, attachments));
     }
     void DeliverOrReopen(Team team, string role, string terminal, string words, IList<Attachment> attachments = null) {
+        string cut = role == "leader" ? CutOff(team) : "";
+        words += cut;
         if (!String.IsNullOrEmpty(terminal)) {
-            try { TellMember(terminal, words, attachments); if (role == "leader") Take(team, terminal, ToolOf(team, role)); return; }
-            catch (Exception) { }
+            try { TellMember(terminal, words, attachments); }
+            catch (Exception) { terminal = null; }
+            if (terminal != null) {
+                if (role == "leader") Take(team, terminal, ToolOf(team, role));
+                if (cut.Length > 0) CutOff(team, true);
+                return;
+            }
         }
         if (role == "leader") Park(team);
         string tool = ToolOf(team, role);
         string wt = null;
         if (team.Mode == "compare") lock (gate) team.Worktrees.TryGetValue(tool, out wt);
         bool read = role == "reviewer" || role.StartsWith("discuss:", StringComparison.Ordinal);
-        string prompt;
-        if (role.StartsWith("discuss:", StringComparison.Ordinal)) prompt = DiscussFirst(team, tool) + "\n\n" + words;
-        else if (team.Mode == "compare") prompt = CompareFirst(team, tool) + "\n\n" + words;
-        else if (team.Mode == "review" && role == "writer") prompt = WriterFirst(team) + (words == GoOn ? "" : "\n\n" + words);
-        else if (team.Mode == "review" && role == "reviewer") {
-            string changes = "";
-            try { changes = hands.Changes(team.Dir) ?? ""; } catch (Exception) { }
-            prompt = ReviewerAsk(team, "（重新接续审查）" + (words == GoOn ? "" : "\n" + words), changes);
-        } else prompt = HandoffPrompt(team, role, tool, "原来的对话无法继续", "", "") + (words == GoOn ? "" : "\n\n" + words);
-        Open(team, role, tool, words, read, wt, attachments, true, prompt);
+        if (Open(team, role, tool, words, read, wt, attachments, true) && cut.Length > 0) CutOff(team, true);
     }
 
     // ---- the members' turns
-    void Open(Team team, string role, string tool, string words, bool read, string folderOverride, IList<Attachment> attachments = null, bool resume = false, string fallbackWords = null) {
-        string model, effort, resumeSession = "";
+    bool Open(Team team, string role, string tool, string words, bool read, string folderOverride, IList<Attachment> attachments = null, bool resume = false) {
+        string model, effort, terminal, resumeSession = "";
         lock (gate) {
             opening++;
-            if (team.Mode != "panel") team.Pending[role] = Cut(Attachments.WithText(fallbackWords ?? words, attachments), 6000);
+            if (team.Mode != "panel" && (!resume || words != GoOn)) team.Pending[role] = Cut(Attachments.WithText(words, attachments), 6000);
             var member = RosterOf(team, role);
             model = member != null ? member.Model : team.Models.ContainsKey(tool) ? team.Models[tool] : "";
             effort = member != null ? member.Effort : team.Efforts.ContainsKey(tool) ? team.Efforts[tool] : "";
             Seat seat;
-            if (resume && team.Sessions.TryGetValue(role, out seat) && seat.Tool == tool && !String.IsNullOrEmpty(seat.Id))
+            if (resume && team.Sessions.TryGetValue(role, out seat) && seat.Tool == tool && !String.IsNullOrWhiteSpace(seat.Id))
                 resumeSession = seat.Id;
         }
         try {
-            string terminal;
-            string usedWords = words;
-            bool resumed = false;
-            if (resumeSession.Length > 0) {
-                try {
-                    terminal = hands.Begin(new Opening { Leader = team.Mode == "lead" && role == "leader", AutoDir = team.AutoDir, Tool = tool, Project = team.Dir, Words = words, Read = read, Folder = folderOverride ?? "", Model = model ?? "", Effort = effort ?? "", Session = resumeSession, Attachments = attachments });
-                    resumed = true;
-                } catch (Exception) {
-                    usedWords = fallbackWords ?? words;
-                    terminal = hands.Begin(new Opening { Leader = team.Mode == "lead" && role == "leader", AutoDir = team.AutoDir, Tool = tool, Project = team.Dir, Words = usedWords, Read = read, Folder = folderOverride ?? "", Model = model ?? "", Effort = effort ?? "", Attachments = attachments });
-                }
-            } else {
-                usedWords = fallbackWords ?? words;
-                terminal = hands.Begin(new Opening { Leader = team.Mode == "lead" && role == "leader", AutoDir = team.AutoDir, Tool = tool, Project = team.Dir, Words = usedWords, Read = read, Folder = folderOverride ?? "", Model = model ?? "", Effort = effort ?? "", Attachments = attachments });
-            }
-            lock (gate) {
-                team.Members[role] = terminal;
-                if (!team.Opened.Contains(terminal)) team.Opened.Add(terminal);
-                if (!resumed) team.Sessions.Remove(role);
-                ClearFailure(team, role, tool);
-                if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
-                opening--; Save(); Monitor.PulseAll(gate);
-            }
-            if (team.Mode == "lead" && role == "leader") Take(team, terminal, tool);
-            Log(team, role, "开始：" + Cut(usedWords, 240));
+            if (resume && resumeSession.Length == 0) throw new InvalidOperationException("没有可恢复的原会话编号");
+            terminal = hands.Begin(new Opening { Leader = team.Mode == "lead" && role == "leader", AutoDir = team.AutoDir, Tool = tool, Project = team.Dir, Words = words, Read = read, Folder = folderOverride ?? "", Model = model ?? "", Effort = effort ?? "", Session = resumeSession, Attachments = attachments });
+            if (String.IsNullOrWhiteSpace(terminal)) throw new InvalidOperationException("没有返回成员终端");
         } catch (Exception problem) {
             lock (gate) {
                 team.Reviewing.Remove(role);
-                team.State = team.Mode != "panel" && team.Members.Count == 0 && team.Log.Count <= 1 ? "failed" : "paused";
-                team.Note = Label(tool) + " 没有开始：" + (problem is ArgumentException || problem is InvalidOperationException ? problem.Message : "电脑端出错");
+                team.State = !resume && team.Mode != "panel" && team.Members.Count == 0 && team.Log.Count <= 1 ? "failed" : "paused";
+                team.Note = Label(tool) + (resume ? " 未能恢复原对话：" : " 没有开始：") + (problem is ArgumentException || problem is InvalidOperationException ? problem.Message : "电脑端出错");
                 if (team.State == "failed") team.Awaited.Remove(role);
                 else if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
                 opening--; Save(); Monitor.PulseAll(gate);
             }
             Tell();
+            return false;
         }
-    }
-    void Ask(Team team, string role, string tool, string words, bool read, string folderOverride = null, IList<Attachment> attachments = null, string fallbackWords = null) {
-        string terminal;
         lock (gate) {
-            team.Members.TryGetValue(role, out terminal);
-            if (team.Mode != "panel") team.Pending[role] = Cut(Attachments.WithText(fallbackWords ?? words, attachments), 6000);
+            team.Members[role] = terminal;
+            if (resume) team.Restoring.Add(terminal);
+            if (!team.Opened.Contains(terminal)) team.Opened.Add(terminal);
+            if (!resume) team.Sessions.Remove(role);
+            ClearFailure(team, role, tool);
+            if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
+            opening--; Save(); Monitor.PulseAll(gate);
+        }
+        if (team.Mode == "lead" && role == "leader") Take(team, terminal, tool);
+        Log(team, role, "开始：" + Cut(words, 240));
+        return true;
+    }
+    void Ask(Team team, string role, string tool, string words, bool read, string folderOverride = null, IList<Attachment> attachments = null) {
+        string terminal; bool resume;
+        lock (gate) {
+            resume = team.Members.TryGetValue(role, out terminal) || team.Sessions.ContainsKey(role);
+            if (team.Mode != "panel") team.Pending[role] = Cut(Attachments.WithText(words, attachments), 6000);
             if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
             Save();
         }
         if (terminal != null) {
-            try { TellMember(terminal, words, attachments); Log(team, role, "收到：" + Cut(words, 240)); return; }
-            catch (Exception) { }       // its conversation was closed: resumed from session or begun anew
+            try { TellMember(terminal, words, attachments); }
+            catch (Exception) { terminal = null; }
+            if (terminal != null) { Log(team, role, "收到：" + Cut(words, 240)); return; }
         }
-        Open(team, role, tool, words, read, folderOverride, attachments, true, fallbackWords);
+        Open(team, role, tool, words, read, folderOverride, attachments, resume);
     }
     void AppendLogLocked(Team team, string who, string text) {
         team.Log.Add(new Step { At = Now(), Who = who, Text = CutKeepingAttachments(text, 4000) });
@@ -1692,6 +1688,7 @@ public sealed partial class Teams {
         Team team; string role;
         // a tool that has run out says so as its answer (Antigravity CLI: "Individual quota reached …") and ends the
         // turn as if it were done: that turn failed
+        bool driverFailed = how == "failed";
         if (how == "done" && QuotaStop(said)) how = "failed";
         bool stayPaused = false;
         lock (gate) {
@@ -1728,11 +1725,17 @@ public sealed partial class Teams {
                     if (how == "done" && ClearFailure(team, role, ToolOf(team, role))) Save();
                     return;
                 }
-                team.Awaited.Remove(role);
+                if (team.Restoring.Remove(terminal) && driverFailed) {
+                    team.State = "paused";
+                    team.Note = Label(ToolOf(team, role)) + " 未能在原对话中继续：" + FailureReason(said);
+                    if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
+                    stayPaused = true;
+                } else team.Awaited.Remove(role);
                 Save();
             }
         }
         if (team.Mode == "panel") { PanelTurn(team, role, how, said ?? ""); return; }
+        if (stayPaused && driverFailed && role == "leader") Park(team);
         if (team.Mode == "lead" && how == "done") {
             lock (gate) if (ClearFailure(team, role, ToolOf(team, role))) Save();
             Led(team, terminal, said ?? "");

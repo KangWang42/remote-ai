@@ -118,8 +118,11 @@ window.fetch = async (input, init) => {
   }
   if (path === '/api/work' && action === 'teams') return Response.json({teams:mock.teams});
   if (path === '/api/work' && action === 'team_say') {
-    (mock.followUps ||= []).push(JSON.parse(init.body));
-    return Response.json({});
+    const op = JSON.parse(init.body);
+    (mock.followUps ||= []).push(op);
+    if (mock.rejectFollow) return Response.json({error:'原成员已不可用'}, {status:409});
+    const team = mock.teams.find(t=>t.id===op.team);
+    return Response.json({team: mock.pauseFollow ? {...team,state:'paused',note:'未能恢复原对话'} : team});
   }
   if (path === '/api/work' && action === 'team_start') {
     const {item} = JSON.parse(init.body);
@@ -268,7 +271,7 @@ def exercise(browser, output):
         """The computer finds the projects from the words; one or several can still be chosen at any time."""
         shown = "projectShown('.quick-dispatch')"
         resize(1360, 900)
-        run("RemoteCliPaint('paper'); mock.failStart=false; mock.features.push('teams-multi-dir','teams-auto-dir'); RemoteAiConsoleRefresh()")
+        run("RemoteCliPaint('paper'); mock.failStart=false; mock.features.push('teams-v2','teams-multi-dir','teams-auto-dir'); RemoteAiConsoleRefresh()")
         run("$('.side-nav button').click(); settled()")
         run("$('.nav-hub').click(); settled()")
         wait(f"{shown}==='自动选项目'", "nothing to choose at first")
@@ -276,13 +279,13 @@ def exercise(browser, output):
           tasks:[{task_id:'original-task',title:'补回归',state:'completed'}]}); mock.chat=null; settled()""")
         before = run("mock.starts.length")
         send_follow = "$('.quick-dispatch textarea').focus(); key('Enter',{ctrlKey:true}); settled()"
-        for i, address in enumerate(('继续协作「原有协作」', 'team_id=existing-team', 'task_id=original-task')):
+        for i, address in enumerate(('继续协作「原有协作」', 'team_id=existing-team', 'task_id=original-task', '跟进子任务“补回归”')):
             run(f"enterText('.quick-dispatch textarea','{address}，继续检查'); settled()")
             verify("$('.quick-dispatch .primary').textContent==='发送到原目标'")
             run(send_follow)
             wait(f"mock.followUps?.length==={i+1} && !$('.quick-dispatch textarea').value", "continued the original team")
             verify("mock.followUps.at(-1).team==='existing-team' && mock.followUps.at(-1).text==='继续检查'")
-            verify("mock.followUps.at(-1).target==='original-task'" if i == 2 else "!mock.followUps.at(-1).target")
+            verify("mock.followUps.at(-1).target==='original-task'" if i >= 2 else "!mock.followUps.at(-1).target")
         run("enterText('.quick-dispatch textarea','session=id1 继续上次检查'); settled()")
         run(send_follow)
         wait("mock.chat?.session==='id1' && !$('.quick-dispatch textarea').value", "continued the saved session")
@@ -290,7 +293,12 @@ def exercise(browser, output):
         run("mock.teams.push({...mock.teams.at(-1),id:'duplicate'}); enterText('.quick-dispatch textarea','继续协作“原有协作”，补测试'); settled()")
         run(send_follow)
         wait("$('.quick-dispatch [role=alert]')?.innerText.includes('多个同名')", "ambiguous follow-up stays a draft")
-        verify(f"mock.starts.length==={before} && mock.followUps.length===3 && !!$('.quick-dispatch textarea').value")
+        verify(f"mock.starts.length==={before} && mock.followUps.length===4 && !!$('.quick-dispatch textarea').value")
+        for draft, hint in [('task_id=unknown 继续', '未找到'), ('team_id=  ', '格式'), ('team_id=existing-team 继续', '确认')]:
+            run(f"mock.teams.at(-2).phase='decision'; enterText('.quick-dispatch textarea','{draft}'); settled()")
+            run(send_follow)
+            wait(f"$('.quick-dispatch [role=alert]')?.innerText.includes('{hint}')", "unsafe follow-up stays a draft")
+            verify(f"mock.starts.length==={before} && mock.followUps.length===4 && !!$('.quick-dispatch textarea').value")
         run("mock.teams.splice(-2); mock.chat=null; enterText('.quick-dispatch textarea',''); settled()")
         verify("$$('.quick-dispatch .dispatch-template').map(b=>b.textContent).join()==='全局跟进,多项目并行,多线开发,文档审查,好价巡检' && !$('.quick-dispatch').innerText.includes('夜间')")
         for words, label in (("整理一下发布说明", "自动选项目"), ("修好 PROJECT-12 的测试", "自动 · project-12"), ("project-12 和 Project-3 都要改", "自动 · 2 个项目")):
@@ -1021,6 +1029,57 @@ def phone_automatic(browser, origin, verify, capture, closed):
     print('Phone: automatic projects by default, hints, one-press return, retry ID, form, robots and explicit choice passed', flush=True)
 
 
+def phone_follow_up(browser, origin, verify):
+    run, wait = browser.value, browser.until
+    browser.open(f"{origin}/?tab=together&skin=paper", "!!window.RemoteTeams && !!$('#quick-dispatch')", "phone follow-up",
+                 width=390, height=844, deviceScaleFactor=2, mobile=True)
+    run("""mock.features.push('teams','teams-v2','claude-team','codex-team'); mock.projects=['网站']; mock.fails=false;
+      mock.teams=[{id:'original',goal:'原有协作',mode:'lead',state:'running',dir:'网站',tools:['codex'],members:{},log:[],
+        tasks:[{task_id:'original-task',title:'补回归',state:'completed',tool:'claude'}]}]; RemoteCliPage.refresh()""")
+    wait("!!$('#quick-goal')?.offsetHeight && RemoteCliPage.has('teams-v2')", "follow without roster support")
+
+    def submit(draft, hint):
+        run(f"$('#toast').hidden=true; enterText('#quick-goal','{draft}'); $('#quick-dispatch').requestSubmit()")
+        wait(f"!$('#quick-send').disabled && !$('#toast').hidden && $('#toast').textContent.includes('{hint}')", draft)
+        expected = '' if hint == '已发送' else draft
+        verify(f"$('#quick-goal').value==='{expected}' && !mock.starts.length && !$('dialog.rs[open]')")
+
+    for i, address in enumerate(('team_id=original', '继续协作「原有协作」', 'task_id=original-task', '修改子任务“补回归”')):
+        submit(address + '，继续检查', '已发送')
+        verify(f"mock.followUps.length==={i+1} && mock.followUps.at(-1).team==='original' && mock.followUps.at(-1).text==='继续检查'")
+        verify("mock.followUps.at(-1).target==='original-task'" if i >= 2 else "!mock.followUps.at(-1).target")
+    run("mock.features.push('teams-roster'); RemoteCliPage.refresh()")
+    wait("RemoteCliPage.has('teams-roster')", "normal dispatch supported")
+    run("mock.teams.push({...mock.teams[0],id:'duplicate'})")
+    submit('继续协作「原有协作」 补测试', '多个同名')
+    submit('task_id=original-task 补测试', '多个同名')
+    run("mock.teams.pop()")
+    submit('session=id1 补测试', '原对话')
+    submit('session_id=id1 补测试', '格式')
+    submit('team_id original 补测试', '格式')
+    submit('team_id=original task_id=original-task 补测试', '格式')
+    submit('team_id=unknown 补测试', '未找到')
+    submit('team_id=original', '补充要求')
+    submit('继续子任务「补回归 补测试', '格式')
+    run("mock.teams[0].tasks[0].state='waiting'")
+    submit('task_id=original-task 补测试', '问题')
+    submit('team_id=original 补测试', '问题')
+    run("mock.teams[0].tasks[0].state='completed'; mock.teams[0].phase='decision'")
+    submit('team_id=original 同意', '确认')
+    verify("mock.followUps.length===4")
+    run("mock.teams[0].phase=''; mock.rejectFollow=true")
+    submit('task_id=original-task 补测试', '不可用')
+    run("mock.rejectFollow=false; mock.pauseFollow=true")
+    submit('team_id=original 补测试', '未能恢复')
+    run("mock.pauseFollow=false; mock.features=mock.features.filter(f=>f!=='teams-v2'); RemoteCliPage.refresh()")
+    wait("!RemoteCliPage.has('teams-v2')", "old agent")
+    submit('team_id=original 补测试', '不支持')
+    run("enterText('#quick-goal','另做原有协作的测试，记录 team_id=original'); $('#quick-dispatch').requestSubmit()")
+    wait("mock.starts.length===1", "independent request starts once")
+    verify("mock.starts[0].goal.includes('另做') && mock.followUps.length===6 && !errors.length")
+    print('Phone: explicit IDs and quoted titles use team_say, refused drafts retained, only independent work starts', flush=True)
+
+
 def exercise_phone(browser, origin, output):
     """The phone's own page of the same work, on a computer that takes several projects and on one that does not."""
     run, wait = browser.value, browser.until
@@ -1085,6 +1144,7 @@ def exercise_phone(browser, origin, output):
     wait("sent.length===1", "saved")
     verify("sent[0].dir==='Remote AI' && sent[0].dirs.join()==='Remote AI'")
     phone_automatic(browser, origin, verify, capture, closed)
+    phone_follow_up(browser, origin, verify)
     # an earlier computer: one project, and `dirs` is never sent
     browser.open(f"{origin}/?tab=together&skin=paper&older", "!!window.RemoteTeams && !!$('#quick-dispatch')", "phone page, older computer",
                  width=320, height=740, deviceScaleFactor=2, mobile=True)

@@ -131,8 +131,9 @@ class Hands:
     def __init__(self, begin=None, begin_in=None, say=None, say_with_attachments=None,
                  stop=None, close=None, changes=None, limits=None, available=None,
                  make_worktree=None, worktree_diff=None, worktree_stat=None,
-                 apply_worktree=None, clean_worktrees=None, tasks=None, leads=None, *, policy):
+                 apply_worktree=None, clean_worktrees=None, tasks=None, leads=None, *, policy, state_of=None):
         self.begin, self.begin_in = begin, begin_in
+        self.state_of = state_of
         self.say, self.say_with_attachments = say, say_with_attachments
         self.stop, self.close = stop, close
         self.changes, self.limits, self.available, self.policy = changes, limits, available, policy
@@ -158,6 +159,7 @@ class Team:
         self.tasks = []             # lead: the cards of the tasks its leader gave out, newest as it stands
         self.lead = ""              # lead: whose tasks they are: the leader's terminal, or ABSENT + the task's id
         self.members = {}           # role -> terminal id
+        self.restoring = {}         # role -> terminal until the resumed driver's first turn ends
         self.opened = []            # all terminal ids started by this task
         self.sessions = {}          # role -> {"id": str, "tool": str}
         self.past = []              # [{"id": str, "tool": str}] (conversations belonging to this task)
@@ -650,19 +652,23 @@ class Teams:
             team.touch()
             self.save()
         for role, terminal in again:
-            self.deliver_or_reopen(team, role, terminal, GO_ON + self.cut_off(team))
+            self.deliver_or_reopen(team, role, terminal, GO_ON)
         self.tell_changed()
 
-    def cut_off(self, team):
+    def cut_off(self, team, delivered=False):
         """The leader's tasks that were stopped without its doing (this program began again, the owner stopped the
         task), told to it once with the next words it is given."""
         with self.gate:
-            lost = [task for task in team.tasks if task.pop("cut", None)]
+            lost = [task for task in team.tasks if task.get("cut")]
             if not lost:
                 return ""
-            self.save()
-            return "\n\n下面的子任务没做完就停了，它们的对话已经结束，已有的改动还在文件夹里。仍然需要的，看过改动后重新派出或自己接着做：\n" + \
-                "\n".join("- " + self.label(task["tool"]) + " · " + task["title"] for task in lost)
+            if delivered:
+                for task in lost:
+                    task.pop("cut")
+                self.save()
+                return ""
+            return "\n\n下面的子任务没做完就停了。请核对原任务和已有改动，需跟进时沿用原任务编号，无法续接时说明原因，不要另派：\n" + \
+                "\n".join("- " + task["task_id"] + " · " + self.label(task["tool"]) + " · " + task["title"] for task in lost)
 
     def closed(self, terminal):
         """A member terminal closed while awaited: pause cleanly instead of hanging forever. A leader is always waited
@@ -679,6 +685,7 @@ class Teams:
             if role not in team.awaited:
                 return
             team.state = "paused"
+            team.restoring.pop(role, None)
             team.note = self.label(self.tool_of(team, role)) + " 的对话已中断：点“继续”重新打开接着做，或点“换 AI 接手”"
             team.touch()
             self.save()
@@ -798,7 +805,7 @@ class Teams:
             team.failed.clear()
         self.running(team, True)
         self.log(team, "user", said)
-        self.deliver_or_reopen(team, "leader", terminal, (GO_ON + "\n\n" if paused else "") + "【用户补充】\n" + text + self.cut_off(team), attachments)
+        self.deliver_or_reopen(team, "leader", terminal, (GO_ON + "\n\n" if paused else "") + "【用户补充】\n" + text, attachments)
         return self.of(team.id)
 
     def done_or_refused(self, team, task_id, act, gone):
@@ -900,13 +907,17 @@ class Teams:
             old_tool = self.tool_of(team, resolved)
             old_terminal = team.members.get(resolved)
             pending = team.pending.get(resolved, "")
-            team.failed.pop(new_tool, None)
             was_active = resolved in team.awaited or prev_state != "running"
             launch_now = False
-            if team.mode == "review":
+            if old_tool == new_tool:
+                # The phone uses the role's own tool for "restart", not a handoff.
+                if resolved not in team.awaited or prev_state not in ("paused", "running"):
+                    raise OpError("请在原对话中继续这个成员的任务")
+            elif team.mode == "review":
                 slot = 0 if resolved == "writer" else 1
                 team.tools[slot] = new_tool
                 team.members.pop(resolved, None)
+                team.sessions.pop(resolved, None)
                 if team.phase == "discuss":
                     old_discuss = "discuss:" + old_tool
                     new_discuss = "discuss:" + new_tool
@@ -930,8 +941,21 @@ class Teams:
                 team.state, team.note, team.phase = "running", "", ""
                 team.awaited[:] = ["leader"]
                 launch_now = True
-            team.touch()
-            self.save()
+            if old_tool != new_tool:
+                team.failed.pop(new_tool, None)
+                team.touch()
+                self.save()
+        if old_tool == new_tool:
+            if old_terminal and getattr(self.hands, "state_of", None) and self.hands.state_of(old_terminal):
+                raise OpError("原会话仍在使用，请在原对话中继续")
+            with self.gate:
+                if team.members.get(resolved) != old_terminal or resolved not in team.awaited or team.state != prev_state:
+                    raise OpError("成员状态已改变，请刷新后重试")
+                team.state, team.note = "running", ""
+            self.deliver_or_reopen(team, resolved, "", GO_ON)
+            if team.state == "paused":
+                raise OpError(team.note)
+            return self.of(id)
         if team.mode == "lead":
             self.park(team)         # (its tasks go on, and are the next leader's)
         if old_terminal and self.hands.stop:
@@ -963,9 +987,9 @@ class Teams:
         return "writer" if team.mode == "review" else "leader"
 
     def promote_leader(self, team, new_leader):
+        team.sessions.pop("leader", None)
         if team.roster:
             self.set_roster_tool(team, "leader", new_leader)
-            team.sessions.pop("leader", None)
             return
         team.tools = [new_leader] + [one for one in team.tools if one != new_leader]
 
@@ -1047,60 +1071,51 @@ class Teams:
         self.hands.say(terminal, words)
 
     def deliver_or_reopen(self, team, role, terminal, words, attachments=None):
+        cut_notice = self.cut_off(team) if role == "leader" else ""
+        words += cut_notice
         if terminal:
             try:
                 self._tell_member(terminal, words, attachments)
-                return
             except Exception:
                 pass
+            else:
+                if role == "leader":
+                    self.take(team, terminal, self.tool_of(team, role))
+                if cut_notice:
+                    self.cut_off(team, delivered=True)
+                return
+        if role == "leader":
+            self.park(team)
         tool = self.tool_of(team, role)
         with self.gate:
             wt = team.worktrees.get(tool) if team.mode == "compare" else None
         read = role == "reviewer" or role.startswith("discuss:")
-        if role.startswith("discuss:"):
-            prompt = self.discuss_first(team, tool) + "\n\n" + words
-        elif team.mode == "compare":
-            prompt = self.compare_first(team, tool) + "\n\n" + words
-        elif team.mode == "review" and role == "writer":
-            prompt = self.writer_first(team) + ("" if words == GO_ON else "\n\n" + words)
-        elif team.mode == "review" and role == "reviewer":
-            prompt = self.reviewer_ask(team, "（重新接续审查）" + ("" if words == GO_ON else "\n" + words),
-                                       self.safe_changes(team))
-        else:
-            prompt = self.leader_first(team) + ("" if words == GO_ON else "\n\n" + words) + self.board_words(team)
-        if attachments:
-            suffix = "\n".join(one["reference"] for one in attachments)
-            prompt = prompt + "\n\n" + suffix
-        self.open(team, role, tool, prompt, read, wt)
+        if self.open(team, role, tool, _with_references(words, attachments), read, wt, resume=True) and cut_notice:
+            self.cut_off(team, delivered=True)
 
     # ---- the members' turns
-    def open(self, team, role, tool, words, read, folder_override):
+    def open(self, team, role, tool, words, read, folder_override, resume=False):
         with self.gate:
             self.opening += 1
-            team.pending[role] = cut(words, 6000)
+            seat = team.sessions.get(role, {})
+            if not resume or words != GO_ON:
+                team.pending[role] = cut(words, 6000)
         try:
             begin_in = self.hands.begin_in or self.hands.begin
             how = {"leads": True} if team.mode == "lead" else {}
-            terminal = (begin_in(tool, team.dir, words, read, folder_override) if self.hands.begin_in and folder_override
+            if resume:
+                if seat.get("tool") != tool or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", seat.get("id", "")):
+                    raise OpError("没有可恢复的原会话编号")
+                how["session"] = seat["id"]
+            terminal = (begin_in(tool, team.dir, words, read, folder_override, **how) if self.hands.begin_in and folder_override
                         else begin_in(tool, team.dir, words, read, **how))
-            with self.gate:
-                team.members[role] = terminal
-                if terminal and terminal not in team.opened:
-                    team.opened.append(terminal)
-                if role not in team.awaited:
-                    team.awaited.append(role)
-                self.opening -= 1
-                team.touch()
-                self.save()
-                self.gate.notify_all()
-            if team.mode == "lead":
-                self.take(team, terminal, tool)
-            self.log(team, role, "开始：" + cut(words, 240))
+            if not terminal:
+                raise OpError("没有返回成员终端")
         except Exception as problem:
             with self.gate:
-                team.state = "failed" if not team.members and len(team.log) <= 1 else "paused"
+                team.state = "failed" if not resume and not team.members and len(team.log) <= 1 else "paused"
                 detail = str(problem) if isinstance(problem, self.error_types) else "电脑端出错"
-                team.note = self.label(tool) + " 没有开始：" + detail
+                team.note = self.label(tool) + (" 未能恢复原对话：" if resume else " 没有开始：") + detail
                 if team.state == "failed":
                     if role in team.awaited:
                         team.awaited.remove(role)
@@ -1111,10 +1126,31 @@ class Teams:
                 self.save()
                 self.gate.notify_all()
             self.tell_changed()
+            return False
+        with self.gate:
+            team.members[role] = terminal
+            if resume:
+                team.restoring[role] = terminal
+            else:
+                team.restoring.pop(role, None)
+                team.sessions.pop(role, None)
+            if terminal not in team.opened:
+                team.opened.append(terminal)
+            if role not in team.awaited:
+                team.awaited.append(role)
+            self.opening -= 1
+            team.touch()
+            self.save()
+            self.gate.notify_all()
+        if team.mode == "lead":
+            self.take(team, terminal, tool)
+        self.log(team, role, "开始：" + cut(words, 240))
+        return True
 
     def ask(self, team, role, tool, words, read, folder_override=None, attachments=None):
         with self.gate:
             terminal = team.members.get(role)
+            resume = role in team.members or role in team.sessions
             team.pending[role] = cut(words, 6000)
             if role not in team.awaited:
                 team.awaited.append(role)
@@ -1123,14 +1159,12 @@ class Teams:
         if terminal:
             try:
                 self._tell_member(terminal, words, attachments)
+            except Exception:
+                pass
+            else:
                 self.log(team, role, "收到：" + cut(words, 240))
                 return
-            except Exception:
-                pass            # its conversation was closed: begun anew
-        if attachments:
-            suffix = "\n".join(one["reference"] for one in attachments)
-            words = words + "\n\n" + suffix
-        self.open(team, role, tool, words, read, folder_override)
+        self.open(team, role, tool, _with_references(words, attachments), read, folder_override, resume=resume)
 
     def end(self, team, state, note):
         with self.gate:
@@ -1154,10 +1188,21 @@ class Teams:
             role = next(key for key, value in team.members.items() if value == terminal)
             if role not in team.awaited and team.mode != "lead":
                 return          # (a turn of its own owner's, from the phone)
-            if role in team.awaited:
+            restore_failed = team.restoring.pop(role, None) == terminal and how == "failed"
+            if restore_failed:
+                team.state = "paused"
+                team.note = self.label(self.tool_of(team, role)) + " 未能在原对话中继续：" + failure_reason(said)
+                if role not in team.awaited:
+                    team.awaited.append(role)
+            elif role in team.awaited:
                 team.awaited.remove(role)
             team.touch()
             self.save()
+        if restore_failed:
+            if role == "leader":
+                self.park(team)
+            self.tell_changed()
+            return
         if how == "done" and delegations_mod.quota_stop(said) and verdict(said) is None:
             how = "failed"
         if team.mode == "lead" and how == "done":
@@ -1239,6 +1284,7 @@ class Teams:
             with self.gate:
                 team.tools[slot] = replacement
                 team.members.pop(role, None)
+                team.sessions.pop(role, None)
                 team.awaited.clear()
                 team.awaited.append(role)
                 team.touch()
@@ -1451,7 +1497,7 @@ class Teams:
             return "\n\n## 已派出的子任务\n" + "\n".join(
                 "- " + one["task_id"] + " · " + self.label(one["tool"]) + " · " + one["title"] + "：" + delegations_mod.STATES.get(one["state"], one["state"])
                 + ("（" + one["error"] + "）" if one.get("error") else "") + ("，" + one["said"] if one.get("said") else "") for one in team.tasks) + \
-                "\n还在进行的会把结果送给你；中断的按需要重新派。"
+                "\n还在进行的会把结果送给你。中断的优先续接原任务，无法续接时说明原因。"
 
     def leader_first(self, team):
         """The leader's first words: the goal, whom it may give work to, and how the work goes. How the tools are used
