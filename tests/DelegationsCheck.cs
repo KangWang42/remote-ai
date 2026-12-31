@@ -258,8 +258,21 @@ public static class DelegationsCheck {
     /// More for a task: at work it hears it, over it goes on in the same conversation; given to another AI; taken over
     /// with the conversation that gave it out.
     static void Continuing() {
+        var unknown = new Stand();
+        var lost = new Delegations(unknown.Hands());
+        string lostId = Id(lost.Start("parent", "codex", Args("task", "检查", "tool", "claude")));
+        lost.Turned(lost.Given("parent").Single().Child, "done", "已检查");
+        var refused = lost.Send("parent", lostId, "继续检查");
+        Require(false.Equals(refused["ok"]) && ((string)refused["error"]).Contains("会话编号") &&
+            unknown.Opened.Count == 1 && lost.Given("parent").Single().State == "completed", "no silent fresh start when original session is unavailable");
         var stand = new Stand(); var hands = stand.Hands(); hands.SessionOf = t => "session-" + t; var tasks = new Delegations(hands); stand.States["parent"] = "idle";
         string id = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "写接口"))), child = tasks.Given("parent")[0].Child;
+        var follow = tasks.Start("parent", "codex", Args("task", "改接口", "session", "session-" + child));
+        Require(Id(follow) == id && stand.Said.Last()[0] == child && Delegations.Said(Peers.DelegateToolName, follow).Contains("已转告"), "address a live child by session");
+        foreach (string key in new[] { "task_id", "session", "team_id" }) {
+            Require(!true.Equals(tasks.Start("parent", "codex", Args("task", "继续", key, "missing"))["ok"]), "no implicit new work on unknown " + key);
+        }
+        Require(!true.Equals(tasks.Start("other", "codex", Args("task", "继续", "task_id", id))["ok"]) && stand.Opened.Count == 1, "another parent cannot resume or clone");
         var back = tasks.Send("parent", id, "用 REST");
         Require((string)back["how"] == "told" && stand.Said.Last()[0] == child && stand.Said.Last()[1].Contains("用 REST"), "at work, it hears it");
         tasks.Turned(child, "done", "写好了");
@@ -268,6 +281,10 @@ public static class DelegationsCheck {
         string again = tasks.Given("parent")[0].Child; int said = stand.Said.Count;
         tasks.Turned(again, "done", "补好了");
         Require(stand.Said.Count == said + 1 && stand.Said.Last()[1].Contains("补好了"), "and reports again");
+        Require(Id(tasks.Start("parent", "codex", Args("task", "继续", "task_id", id))) == id && stand.Last.Session == "session-" + again, "completed task id reused");
+        string cancelled = tasks.Given("parent")[0].Child;
+        tasks.Cancel("parent", id, "暂停");
+        Require(Id(tasks.Send("parent", id, "接着做")) == id && stand.Last.Session == "session-" + cancelled && tasks.Given("parent").Length == 1, "cancel preserves the last session");
         Require(!true.Equals(tasks.Send("parent", id, " ")["ok"]) && !true.Equals(tasks.Send("other", id, "x")["ok"]), "empty words, and another's task");
         tasks.Swap("parent", id, "agy", "", "", "换个思路");
         Require(stand.Last.Tool == "agy" && stand.Last.Session == "" && stand.Last.Words.Contains("写接口") && stand.Last.Words.Contains("换个思路"), "another AI begins with the whole task");

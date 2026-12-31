@@ -1193,7 +1193,10 @@ A conversation the phone runs (a chat with a terminal id, not one in read mode) 
 same `remote_ai` server (`agent-windows/Delegations.cs`, `agent-linux/delegations.py`; capability `tasks`). A
 conversation that is itself such a task can consult peers (`ask_ai`, plus `list_models` on Windows), so work is given out one level deep.
 
-- `delegate_task(task, kind?, tool?, files?, after?, read_only?, title?, model?, effort?, isolation?)`: begins a new
+- `delegate_task(task, task_id?, session?, kind?, tool?, files?, after?, read_only?, title?, model?, effort?, isolation?)`
+  with `task_id` or `session` resolves exactly one task owned by the caller and passes `task` to `task_send`.
+  An optional `tool` must match. Only `title` is also accepted. Unknown or ambiguous targets and conflicting options
+  fail without dispatching. An ended task needs a recoverable session to continue. Without a target this starts a new
   conversation in the caller's folder, or with `isolation: "worktree"` in a new Git worktree of the project
   (`Worktrees.CreateSessionWorktree` on Windows, a detached worktree on Linux). Its permission mode is the caller's,
   never wider than `RemoteMaxMode`. Its first words are `【子任务】<caller> 在另一段对话里把这项工作派给你…` followed by
@@ -1223,12 +1226,17 @@ conversation that is itself such a task can consult peers (`ask_ai`, plus `list_
   an existing workspace's parent directory (rejecting path separators, traversal, invalid names, and the 30-project cap),
   registers it in `terminal-projects.json`, and immediately makes it available to `delegate_task(dir=...)`. If `parent`
   is omitted and multiple parent directories tie for highest frequency, returns candidate roots instead of guessing.
-- `list_conversations(project?, active_only?, limit?)` and `read_conversation(tool, session, turns?, query?)` (Windows,
-  read-only): lets an Agent leader inspect active and recent conversations on the computer (excluding itself) and read
+- `list_conversations(project?, team_id?, active_only?, limit?)` and `read_conversation(tool, session, turns?, query?)` (Windows,
+  read-only) let standalone project chats, Agent leaders and active robots inspect other visible conversations.
+  Rows include `team_id`, `team_role`, `task_id` and `can_send`. Use the current `leader` row for an existing Agent task.
+  A delegated child can only inspect its own parent via `read_parent_context`. The read operation returns
   bounded `user`/`assistant` excerpts (up to 8,000 characters) strictly for sessions present in the computer's inventory.
-- `send_to_conversation(tool, session, text)` (Windows, Agent leaders and robots outside `read` mode): delivers a
-  `【Agent 代理跟进】` message to an open, reachable, non-`confirm` conversation (excluding itself) and logs the dispatch
-  in the team timeline. Allowed directly in `auto` autonomy; in `semi`/`manual` autonomy returns `requires_confirmation`
+- `send_to_conversation(tool, session, text)` on Windows delivers a `【Agent 代理跟进】` message to a reachable
+  conversation or resumes the exact saved session in its registered project. No takeover or fork is requested.
+  Self, hidden, pending-confirmation and delegated child targets are excluded. Read-only callers cannot send.
+  Each standalone send requires an owner confirmation for that session and text, followed by another permission
+  and target check. A caller cannot grant approval through tool arguments. Leaders log dispatches in the team timeline.
+  `auto` leaders and robots can send directly. `semi`/`manual` leaders receive `requires_confirmation`
   until the owner approves that specific target and message via `TEAM: WAIT` confirmation.
 
 When a task's turn ends (`done` → completed, `stopped` → cancelled, `failed`), its conversation is closed and its

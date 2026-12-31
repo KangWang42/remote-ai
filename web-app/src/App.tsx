@@ -1472,7 +1472,7 @@ export function App() {
       )}
       {settings && <SettingsDialog onRefresh={refresh} device={device} skin={skin} syncHealth={syncHealth} onSkin={setSkin} onToast={say} onClose={() => setSettings(false)} />}
       {device && (
-        <QuickDispatch device={device} online={connected && device.online}
+        <QuickDispatch device={device} model={model} online={connected && device.online}
           dialog={{ open: dispatchOpen, project: current?.project, close: () => setDispatchOpen(false) }}
           onOpenTeam={(team) => { refresh(); say('已派给 Agent', false, team.id); }}
           onStarted={() => { refresh(); say('已新建对话'); }}

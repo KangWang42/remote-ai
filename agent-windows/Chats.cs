@@ -763,7 +763,7 @@ public sealed class ClaudeChat : Chat {
         Dispose();
     }
 
-    const string DelegateHint = "如需派工，先查找 mcp__remote_ai__delegate_task。" + Peers.Dispatch;
+    const string DelegateHint = "跟进已有对话或协作时先查找 mcp__remote_ai__list_conversations。新工作才查找 mcp__remote_ai__delegate_task。" + Peers.Dispatch;
     public static string Arguments(string session, bool resume, string mode, string mcpConfig = null, string model = "", string effort = "", bool canDelegate = false) {
         return "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages --permission-prompt-tool stdio"
             + (resume ? " --resume " : " --session-id ") + session

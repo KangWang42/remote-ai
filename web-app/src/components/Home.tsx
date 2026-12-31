@@ -1,6 +1,7 @@
 import { createContext, type ComponentChildren } from 'preact';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { opId, terminalOp, workAction } from '../runtime/api';
+import { followAddress, followUp } from '../runtime/followUp';
 import { Dialog } from './Dialog';
 import { pickHealthyPeerTool, remainingLabel, summarizeAllQuotas } from '../runtime/quota';
 import { formatExactTime, formatRelativeTime, getRecencyTier } from '../runtime/time';
@@ -107,9 +108,10 @@ const templates = [
 type DispatchMode = 'lead' | 'single' | 'robot';
 
 /** Keep the dialog mounted while closed so a failed draft retains its operation ID. */
-export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, onSaved }: {
+export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onStarted, onSaved }: {
   dialog?: { open: boolean; project?: string; close: () => void };
   device: DeviceInfo;
+  model: ThreadModel;
   online: boolean;
   onOpenTeam: Props['onOpenTeam'];
   onStarted: (terminal: string) => void;
@@ -156,11 +158,12 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
   const chosen = auto ? [] : picked ?? (standing ? [standing] : []);
   const dirs = multi ? chosen : chosen.slice(0, 1);
   const projectMissing = dirs.some((dir) => !projects.includes(dir));
+  const address = mode !== 'robot' ? followAddress(text) : null;
   const idle = !online || (!projects.length && !dirs.length);
-  const blocked = !online ? '电脑离线，连接后可派任务' : idle ? '请先添加项目文件夹' : !dirs.length && !auto ? '请选择项目'
+  const blocked = !online ? '电脑离线，连接后可派任务' : address ? '' : idle ? '请先添加项目文件夹' : !dirs.length && !auto ? '请选择项目'
     : single && !chats.length ? '没有可用的对话工具' : mode === 'robot' && !canSchedule ? '当前电脑不支持自动任务' : '';
-  const disabled = busy || projectMissing || !!blocked || !text.trim() || (single && !tool);
-  const error = projectMissing ? PROJECT_UNAVAILABLE : problem;
+  const disabled = busy || !!blocked || !text.trim() || (!address && (projectMissing || (single && !tool)));
+  const error = !address && projectMissing ? PROJECT_UNAVAILABLE : problem;
 
   // Pin the default once there is a draft. Opening an empty dialog in a new chat follows that chat.
   useLayoutEffect(() => {
@@ -191,7 +194,12 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
     if (mode === 'robot') return setScheduling(true);
     setBusy(true);
     try {
-      if (single) {
+      if (address) {
+        await followUp(address, model);
+        finish();
+        void reload();
+        onSaved('已发送到原目标');
+      } else if (single) {
         const payload = JSON.stringify([dirs[0], tool, goal]);
         if (chatAttempt.current?.payload !== payload) chatAttempt.current = { payload, id: opId() };
         const { terminal } = await terminalOp({ id: chatAttempt.current.id, action: 'start', history: false, form: 'chat', dir: dirs[0], tool, text: goal });
@@ -233,7 +241,7 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
       }}>
       <div class="dispatch-card">
         <textarea ref={input} rows={dialog ? 4 : 3} maxLength={4000} aria-label="任务内容" disabled={busy || idle}
-          placeholder="要 Agent 完成什么？" value={text} onInput={(e) => {
+          placeholder="要 Agent 完成什么？也可输入「继续对话“标题”，补充要求」" value={text} onInput={(e) => {
             setText(e.currentTarget.value);
             setProblem('');
           }} />
@@ -263,11 +271,12 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
             </select>
           )}
           <button type="button" class="btn primary" title="Ctrl+Enter" disabled={disabled} onClick={submit}>
-            {busy ? '正在派出…' : mode === 'robot' ? '设置时间' : '派给 Agent'}
+            {busy ? '正在派出…' : address ? '发送到原目标' : mode === 'robot' ? '设置时间' : '派给 Agent'}
           </button>
         </fieldset>
       </div>
-      {error ? <span class="dispatch-note auto-bad" role="alert">{error}</span> : blocked || (mode === 'lead' && single) ?
+      {error ? <span class="dispatch-note auto-bad" role="alert">{error}</span> : address ?
+        <span class="dispatch-note" role="status">跟进「{address.value}」，沿用原项目和执行方式</span> : blocked || (mode === 'lead' && single) ?
         <span class="dispatch-note" role="status">{blocked || '当前无法自动组队，将新建单 AI 对话'}</span> : null}
       <div class="dispatch-templates" role="group" aria-label="常用模板">
         {templates.filter((t) => t.name !== '多项目并行' || features.includes('teams-multi-dir') || autoProjects(features)).map((t) => (
@@ -930,7 +939,7 @@ export function Home({
           </>
         )}
         {hub && (
-          <QuickDispatch device={device} online={online}
+          <QuickDispatch device={device} model={model} online={online}
             onOpenTeam={(team) => { onOpenTeam(team); onChanged?.(); }}
             onStarted={(terminal) => { setPendingTerminal(terminal); onChanged?.(); onToast?.('已新建对话'); }}
             onSaved={(message) => onToast?.(message)} />

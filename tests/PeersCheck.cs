@@ -81,7 +81,7 @@ public static class PeersCheck {
     static object[] Tools(Process bridge) {
         return Rows(At(Rpc(bridge, new { jsonrpc = "2.0", id = 44, method = "tools/list" }), "result"), "tools");
     }
-    static void Conversations(string root, string workDir, string selfExe) {
+    static void Conversations(string root, string workDir, string selfExe, string resumeId) {
         string data = Directory.CreateDirectory(Path.Combine(root, "coordination")).FullName;
         string oldPath = Environment.GetEnvironmentVariable("PATH");
         File.WriteAllText(Path.Combine(data, "config.json"), Json.Serialize(new {
@@ -126,17 +126,38 @@ public static class PeersCheck {
             Private<RecentEntries<string>>(agent, "codexFiles")[archived] = file;
             tasks["001"] = new Delegations.Task { Id = "001", Parent = leader.Id, Child = child.Id, Tool = "codex", Read = true };
             var send = new { tool = "codex", session = target.Session, text = "请汇总" };
+            var hooks = new Peers.CollabHooks { Conversation = agent.ConversationTool };
             using (var server = new Peers(Peers.PipeName(data + "-test"), new ToolPolicy(data, t => null), agent.Quotas,
-                Path.Combine(data, "mcp-test"), selfExe, collab: new Peers.CollabHooks {
-                    Conversation = agent.ConversationTool, CanCoordinate = id => agent.Teams.LeaderAutonomy(id) != null
-                }, delegations: agent.Delegations))
+                Path.Combine(data, "mcp-test"), selfExe, collab: hooks, delegations: agent.Delegations))
             using (var seat = server.Offer("codex", workDir, leader.Id, "demo"))
             using (var readSeat = server.Offer("codex", workDir, child.Id, "other", child: true, readOnly: true))
             using (var b = OpenBridge(seat))
             using (var c = OpenBridge(readSeat)) {
                 Require(Denied(b, "read_parent_context", new {}).Contains("不是子任务"), "ordinary chat has no parent");
-                Require(Denied(b, "send_to_conversation", send).Contains("领队"), "ordinary chat cannot direct another");
-                Denied(b, "list_conversations", new {});
+                var tools = Tools(b).Select(t => Text(t, "name")).ToArray();
+                Require(new[] { "list_conversations", "read_conversation", "send_to_conversation" }.All(tools.Contains), "ordinary chat offers coordination");
+                Require(Call(b, "list_conversations", new {}).Contains(target.Session) &&
+                    Call(b, "read_conversation", new { tool = "codex", session = archived, query = "原文" }).Contains("历史回答"), "ordinary chat can locate and read");
+                var pending = Json.DeserializeObject(Denied(b, "send_to_conversation", new { tool = "codex", session = target.Session, text = "请汇总", approved = true }));
+                Require(true.Equals(At(pending, "requires_confirmation")) && chat.ReceivedText == "进度", "client cannot grant approval");
+                bool allow = false;
+                int approvals = 0;
+                hooks.Confirm = (from, kind, title, detail, cancel) => {
+                    approvals++;
+                    return allow && from == leader.Id && detail.Contains(target.Session) && detail.Contains("请汇总");
+                };
+                Denied(b, "send_to_conversation", send);
+                Require(approvals == 1 && chat.ReceivedText == "进度", "decline delivers nothing");
+                allow = true;
+                Call(b, "send_to_conversation", send);
+                Require(approvals == 2 && chat.ReceivedText == "【Agent 代理跟进】\n请汇总", "confirmed delivery to original terminal");
+                allow = false; chat.ReceivedText = "进度";
+                Denied(b, "send_to_conversation", send);
+                Require(approvals == 3 && chat.ReceivedText == "进度", "no standing authorization");
+                hooks.Confirm = (from, kind, title, detail, cancel) => { chat.StatusIs("confirm"); return true; };
+                Denied(b, "send_to_conversation", send);
+                Require(chat.ReceivedText == "进度", "target state rechecked after approval");
+                chat.StatusIs("busy");
                 var only = Tools(c).Single();
                 Require(Text(only, "name") == "read_parent_context" && true.Equals(At(At(only, "annotations"), "readOnlyHint")), "read-only child gets parent context only");
                 var recent = Json.DeserializeObject(Call(c, "read_parent_context", new { turns = 1 }));
@@ -156,6 +177,8 @@ public static class PeersCheck {
                 Denied(c, "delegate_task", new { task = "禁止" });
                 tasks.Clear();
                 Denied(c, "read_parent_context", new {});
+                Denied(c, "list_conversations", new {});
+                Denied(c, "read_conversation", new { tool = "codex", session = archived });
                 string teamId = promote("auto", leader);
                 string[] names = Tools(b).Select(t => Text(t, "name")).ToArray();
                 Require(new[] { "list_conversations", "read_conversation", "send_to_conversation" }.All(names.Contains), "promotion unlocks coordination");
@@ -181,13 +204,19 @@ public static class PeersCheck {
                 Denied(b, "read_conversation", new { tool = "codex", session = file });
                 Denied(b, "read_conversation", new { tool = "shell", session = archived });
                 Denied(b, "send_to_conversation", new { tool = "codex", session = archived, text = "关闭" });
-                Denied(b, "send_to_conversation", new { tool = "codex", session = child.Session, text = "无法接收" });
+                Require(TerminalAgent.FindTool("codex") == Path.Combine(Path.GetDirectoryName(selfExe), "codex.cmd"), "isolated Codex stand-in");
+                saved.Add(new TerminalAgent.SessionInfo { Id = resumeId, Tool = "codex", Title = "已关闭的原对话", Dir = "demo" });
+                Call(b, "send_to_conversation", new { tool = "codex", session = resumeId, text = "恢复并跟进" });
+                var resumed = live.Values.Single(t => t.Session == resumeId);
+                Require(SpinWait.SpinUntil(() => resumed.Chat.Session == resumeId && resumed.Chat.Status != "starting", 5000), "saved session resumed without a fork");
+                Call(b, "send_to_conversation", new { tool = "codex", session = child.Session, text = "尚未进入历史清单" });
+                Require(((SampleChat)child.Chat).ReceivedText.Contains("尚未进入历史清单"), "live chat ahead of saved inventory");
                 Denied(b, "send_to_conversation", new { tool = "codex", session = leader.Session, text = "自己" });
                 Denied(b, "send_to_conversation", new { tool = "codex", session = "unknown", text = "未知" });
                 Denied(b, "send_to_conversation", new { tool = "codex", session = target.Session, text = new string('字', 2001) });
                 leader.Mode = "read"; Denied(b, "send_to_conversation", send); leader.Mode = "edit";
                 chat.StatusIs("confirm");
-                var waiting = list(new { limit = 1 }).Single();
+                var waiting = list(new { active_only = true }).Single(row => Text(row, "session") == target.Session);
                 Require(Text(waiting, "state") == "confirm" && false.Equals(At(waiting, "can_send")), "confirmation is never addressable");
                 Denied(b, "send_to_conversation", send);
                 Require(chat.ReceivedText == "进度", "refusals delivered nothing");
@@ -199,6 +228,11 @@ public static class PeersCheck {
                     var other = add("lead-" + level);
                     string id = promote(level, other);
                     Require(list(new {}).Any(row => Text(row, "team_id") == id), "list reports team");
+                    var leaderRow = list(new { team_id = id }).Single();
+                    Require(Text(leaderRow, "team_role") == "leader" && Text(leaderRow, "session") == other.Session, "team ID resolves to its current leader");
+                    Call(b, "send_to_conversation", new { tool = other.Tool, session = other.Session, text = "继续原协作" });
+                    Require(((SampleChat)other.Chat).ReceivedText == "【Agent 代理跟进】\n继续原协作" &&
+                        agent.Teams.All().Single(t => t.Id == id).Lead == other.Id, "follow-up stays with original team leader");
                     using (var otherSeat = server.Offer("codex", workDir, other.Id, "demo", coordinator: true))
                     using (var bridge = OpenBridge(otherSeat)) {
                         chat.ReceivedText = "";
@@ -250,7 +284,7 @@ public static class PeersCheck {
 
         string root = args[0], claudeCmd = args[1], codexCmd = args[2], agyCmd = args[3], workDir = args[4];
         string selfExe = System.Reflection.Assembly.GetEntryAssembly().Location;
-        Conversations(root, workDir, selfExe);
+        Conversations(root, workDir, selfExe, args[5]);
         var launchers = new Dictionary<string, string> { { "claude", claudeCmd }, { "codex", codexCmd }, { "agy", agyCmd } };
         var quotas = new Quotas(root, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake"));
         quotas.Note("codex", new List<Quotas.Window> { new Quotas.Window { Name = "five_hour", Used = 15, Resets = 0 } });

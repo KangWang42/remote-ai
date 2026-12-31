@@ -39,7 +39,9 @@ def main():
             if case not in ("continue", "read"):
                 assert not log.exists()
             else:
-                text = json.loads(log.read_text(encoding="utf-8").splitlines()[0])["text"]
+                # The original AGY request is also logged. Check the receiving Codex turn.
+                entries = map(json.loads, log.read_text(encoding="utf-8").splitlines())
+                text, = [entry["text"] for entry in entries if entry["tool"] == "codex"]
                 assert "【对话交接】" in text and "first request" in text and "agy只读回复" in text
 
 

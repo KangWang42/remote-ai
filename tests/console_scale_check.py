@@ -117,6 +117,10 @@ window.fetch = async (input, init) => {
     return Response.json({robot:item});
   }
   if (path === '/api/work' && action === 'teams') return Response.json({teams:mock.teams});
+  if (path === '/api/work' && action === 'team_say') {
+    (mock.followUps ||= []).push(JSON.parse(init.body));
+    return Response.json({});
+  }
   if (path === '/api/work' && action === 'team_start') {
     const {item} = JSON.parse(init.body);
     mock.starts.push(item);
@@ -268,6 +272,26 @@ def exercise(browser, output):
         run("$('.side-nav button').click(); settled()")
         run("$('.nav-hub').click(); settled()")
         wait(f"{shown}==='自动选项目'", "nothing to choose at first")
+        run("""mock.teams.push({id:'existing-team',goal:'原有协作',mode:'lead',state:'running',dir:'project-1',
+          tasks:[{task_id:'original-task',title:'补回归',state:'completed'}]}); mock.chat=null; settled()""")
+        before = run("mock.starts.length")
+        send_follow = "$('.quick-dispatch textarea').focus(); key('Enter',{ctrlKey:true}); settled()"
+        for i, address in enumerate(('继续协作「原有协作」', 'team_id=existing-team', 'task_id=original-task')):
+            run(f"enterText('.quick-dispatch textarea','{address}，继续检查'); settled()")
+            verify("$('.quick-dispatch .primary').textContent==='发送到原目标'")
+            run(send_follow)
+            wait(f"mock.followUps?.length==={i+1} && !$('.quick-dispatch textarea').value", "continued the original team")
+            verify("mock.followUps.at(-1).team==='existing-team' && mock.followUps.at(-1).text==='继续检查'")
+            verify("mock.followUps.at(-1).target==='original-task'" if i == 2 else "!mock.followUps.at(-1).target")
+        run("enterText('.quick-dispatch textarea','session=id1 继续上次检查'); settled()")
+        run(send_follow)
+        wait("mock.chat?.session==='id1' && !$('.quick-dispatch textarea').value", "continued the saved session")
+        verify("mock.chat.tool==='claude' && mock.chat.dir==='project-1' && mock.chat.text==='继续上次检查' && !mock.chat.fork")
+        run("mock.teams.push({...mock.teams.at(-1),id:'duplicate'}); enterText('.quick-dispatch textarea','继续协作“原有协作”，补测试'); settled()")
+        run(send_follow)
+        wait("$('.quick-dispatch [role=alert]')?.innerText.includes('多个同名')", "ambiguous follow-up stays a draft")
+        verify(f"mock.starts.length==={before} && mock.followUps.length===3 && !!$('.quick-dispatch textarea').value")
+        run("mock.teams.splice(-2); mock.chat=null; enterText('.quick-dispatch textarea',''); settled()")
         verify("$$('.quick-dispatch .dispatch-template').map(b=>b.textContent).join()==='全局跟进,多项目并行,多线开发,文档审查,好价巡检' && !$('.quick-dispatch').innerText.includes('夜间')")
         for words, label in (("整理一下发布说明", "自动选项目"), ("修好 PROJECT-12 的测试", "自动 · project-12"), ("project-12 和 Project-3 都要改", "自动 · 2 个项目")):
             run(f"enterText('.quick-dispatch textarea','{words}'); settled()")

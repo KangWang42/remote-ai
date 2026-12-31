@@ -210,6 +210,33 @@ class DelegationsTest(unittest.TestCase):
         self.assertFalse(self.tasks.pending("parent"))
         self.assertEqual(self.tasks.given("other")[0]["parent_tool"], "claude")
 
+    def test_missing_session_cannot_silently_start_a_fresh_conversation(self):
+        self.tasks.hands.session_of = lambda terminal: ""
+        task_id = self.start(task="检查", tool="claude")
+        self.tasks.turned(self.child(task_id), "done", "已检查")
+        refused = self.tasks.send("parent", task_id, "继续检查")
+        self.assertFalse(refused["ok"])
+        self.assertIn("会话编号", refused["error"])
+        self.assertEqual(self.stand.next, 1)
+        self.assertEqual(self.tasks.status("parent", task_id)["state"], "completed")
+
+    def test_explicit_follow_up_never_allocates_another_task(self):
+        task_id = self.start(task="写接口", tool="claude")
+        child = self.child(task_id)
+        follow = self.tasks.start("parent", "codex", dict(task="用 REST", session="s-" + child))
+        self.assertEqual((follow["task_id"], follow["how"]), (task_id, "told"))
+        self.assertIn("已转告", self.tasks.said(delegations.DELEGATE, follow))
+        for key in ("task_id", "session", "team_id"):
+            self.assertFalse(self.tasks.start("parent", "codex", {"task": "继续", key: "missing"})["ok"])
+        self.assertFalse(self.tasks.start("other", "codex", dict(task="继续", task_id=task_id))["ok"])
+        self.assertEqual(self.stand.next, 1)
+        self.tasks.cancel("parent", task_id)
+        self.assertEqual(task_id, self.start(task_id=task_id, task="继续"))
+        self.assertEqual(self.stand.last["session"], "s-" + child)
+        self.tasks.turned(self.child(task_id), "done", "写好了")
+        self.assertEqual(task_id, self.start(task_id=task_id, task="补测试"))
+        self.assertEqual(len(self.tasks.given("parent")), 1)
+
     def test_progress_or_result(self):
         for said in ("测试正在运行，等它结束后再汇报", "I'll report once it finishes", "Checking the build now"):
             self.assertTrue(delegations.progress(said), said)

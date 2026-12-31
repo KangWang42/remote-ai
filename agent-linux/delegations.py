@@ -148,6 +148,19 @@ class Delegations:
             return _fail("请在 task 里写清子任务：背景、范围、负责的文件和要交回的验收证据")
         if len(words) > TASK_CHARS:
             return _fail("子任务说明太长（最多 %d 字），请精简或改为指向项目里的文件" % TASK_CHARS)
+        if "team_id" in args:
+            return _fail("请跟进原协作的领队，不能将协作编号用作新子任务")
+        if "task_id" in args or "session" in args:
+            task_id, session = word("task_id"), word("session")
+            if args.keys() - {"task", "task_id", "session", "tool", "title"}:
+                return _fail("续派沿用原任务的范围、权限和依赖，请用 task_send 补充要求")
+            if ("task_id" in args and not task_id) or ("session" in args and not session):
+                return _fail("请提供原任务或会话编号")
+            matches = [t for t in self.given(parent) if (not task_id or t["id"] == task_id) and (not tool or t["tool"] == tool)
+                       and (not session or session.lower() == (t["session"] or t["child"] and self.hands.session_of(t["child"]) or "").lower())]
+            if len(matches) != 1:
+                return _fail("无法唯一定位本对话派出的子任务，请核对原任务编号，不要另派")
+            return self.send(parent, matches[0]["id"], words)
         if isolation not in ISOLATIONS:
             return _fail("isolation 只能是 shared 或 worktree")
         if kind and kind not in crew.KINDS:
@@ -248,6 +261,9 @@ class Delegations:
             return _fail("请在 message 里写要对子任务说的话")
         if len(message) > TASK_CHARS:
             return _fail("要说的话太长（最多 %d 字）" % TASK_CHARS)
+        with self.gate:
+            recover_for = task["child"] if not _open(task) and not task["session"] else ""
+        recovered = self.hands.session_of(recover_for) if recover_for else ""
         words = ("【用户补充】\n" if from_user else "【派工方补充】\n") + message
         with self.gate:
             child = task["child"]
@@ -257,6 +273,10 @@ class Delegations:
             elif _open(task):
                 how = "told"
             else:
+                if not task["session"] and child == recover_for and recovered:
+                    task["session"] = recovered
+                if not task["session"]:
+                    return _fail("原子任务没有可核验的会话编号，不能安全续接；请先核对原任务，不要另派")
                 if sum(1 for t in self.tasks.values() if t["parent"] == parent and _open(t)) >= MOST_OPEN:
                     return _fail("未结束的子任务太多，请等其中一些完成后再续派")
                 # (one that never began still wants the results it was to be given; those that were lost are not waited for)
@@ -636,13 +656,19 @@ class Delegations:
             pass
 
     def _halt(self, task):
-        if not task["child"]:
+        child = task["child"]
+        if not child:
             return
+        # A cancelled turn no longer reaches turned() as an open task.
+        session = self.hands.session_of(child)
+        with self.gate:
+            if session and task["child"] == child:
+                task["session"] = session
         try:
-            self.hands.stop(task["child"])
+            self.hands.stop(child)
         except Exception:
             pass
-        self._close(task["child"])
+        self._close(child)
 
     def _deliver(self, parent):
         with self.gate:
@@ -751,13 +777,13 @@ class Delegations:
         word = lambda key: str(back.get(key) or "")
         who = self.hands.label(word("tool")) + " · " + word("title")
         state = word("state")
-        if tool == DELEGATE:
+        if tool == DELEGATE and not word("how"):
             text = ("子任务已排队 " if state == "queued" else "已派出子任务 ") + word("task_id") + "（" + who + "）。"
             if state == "queued":
                 text += word("note") + "，之后自动开始。"
             if word("worktree"):
                 text += "它在独立工作树 %s（分支 %s）里工作。" % (word("worktree"), word("branch"))
-        elif tool == SEND:
+        elif tool in (SEND, DELEGATE):
             text = {"told": "已转告子任务 %s（%s）。", "queued": "子任务 %s（%s）还在排队，开始时会一并看到。"}.get(
                 word("how"), "子任务 %s（%s）已在原来的对话里接着做。") % (word("task_id"), who)
         elif tool == ANSWER:

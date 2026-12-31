@@ -136,6 +136,21 @@ public sealed class Delegations {
         if (isolation.Length == 0) isolation = "shared";
         if (words.Length == 0) return Fail("请在 task 里写清子任务：背景、范围、负责的文件和要交回的验收证据");
         if (words.Length > TaskChars) return Fail("子任务说明太长（最多 " + TaskChars + " 字），请精简或改为指向项目里的文件");
+        // Resolve an explicit follow-up before choosing a worker or allocating a task. Never
+        // infer identity from a similar brief, title or overlapping file list.
+        if (args.ContainsKey("team_id")) return Fail("请跟进原协作的领队，不能将协作编号用作新子任务");
+        if (args.ContainsKey("task_id") || args.ContainsKey("session")) {
+            string id = Word(args, "task_id"), session = Word(args, "session");
+            if (args.Keys.Except(new[] { "task", "task_id", "session", "tool", "title" }).Any())
+                return Fail("续派沿用原任务的范围、权限和依赖，请用 task_send 补充要求");
+            if (args.ContainsKey("task_id") && id.Length == 0 || args.ContainsKey("session") && session.Length == 0)
+                return Fail("请提供原任务或会话编号");
+            var matches = Given(parent).Where(t => (id.Length == 0 || t.Id == id) && (tool.Length == 0 || t.Tool == tool)
+                && (session.Length == 0 || String.Equals(t.Session.Length > 0 ? t.Session :
+                    t.Child.Length > 0 && hands.SessionOf != null ? hands.SessionOf(t.Child) : "", session, StringComparison.OrdinalIgnoreCase))).ToArray();
+            if (matches.Length != 1) return Fail("无法唯一定位本对话派出的子任务，请核对原任务编号，不要另派");
+            return Send(parent, matches[0].Id, words);
+        }
         if (Array.IndexOf(Isolations, isolation) < 0) return Fail("isolation 只能是 shared 或 worktree");
         if (kind.Length > 0 && Array.IndexOf(Crew.Kinds, kind) < 0) return Fail("kind 只能是 " + String.Join("、", Crew.Kinds));
         var task = new Task { Id = NewId(), Parent = parent, ParentTool = parentTool ?? "", Kind = kind, Words = words, Isolated = isolation == "worktree",
@@ -231,12 +246,18 @@ public sealed class Delegations {
         if (task == null) return Fail("没有找到这个子任务：" + id);
         if (message.Length == 0) return Fail("请在 message 里写要对子任务说的话");
         if (message.Length > TaskChars) return Fail("要说的话太长（最多 " + TaskChars + " 字）");
+        // Query the terminal outside the task lock, then recheck its identity and state before reopening.
+        string recoverFor;
+        lock (gate) recoverFor = !Open(task) && task.Session.Length == 0 ? task.Child : "";
+        string recovered = recoverFor.Length == 0 || hands.SessionOf == null ? "" : hands.SessionOf(recoverFor);
         string words = (fromUser ? "【用户补充】\n" : "【派工方补充】\n") + message, child, how;
         lock (gate) {
             child = task.Child;
             if (task.State == "queued") { if (task.Next.Length > 0) task.Next += "\n\n" + words; else task.Words += "\n\n" + words; how = "queued"; }
             else if (Open(task)) how = "told";
             else {
+                if (task.Session.Length == 0 && child == recoverFor && !String.IsNullOrEmpty(recovered)) task.Session = recovered;
+                if (task.Session.Length == 0) return Fail("原子任务没有可核验的会话编号，不能安全续接；请先核对原任务，不要另派");
                 if (tasks.Values.Count(t => t.Parent == parent && Open(t)) >= MostOpen) return Fail("未结束的子任务太多，请等其中一些完成后再续派");
                 task.Next = words + "\n\n请在原来的范围内继续，做完后写清这次的结果、改动的文件和验证证据。";
                 task.Turns++; task.Nudged = 0; task.Delivered = false; task.Error = ""; task.Ended = 0; task.Started = Now();
@@ -671,9 +692,13 @@ public sealed class Delegations {
         foreach (var task in stopping) { Halt(task); Show(task); }
     }
     void Halt(Task task) {
-        if (task.Child.Length == 0) return;
-        try { hands.Stop(task.Child); } catch (Exception) { }
-        try { hands.Close(task.Child); } catch (Exception) { }
+        string child = task.Child;
+        if (child.Length == 0) return;
+        // Cancellation marks the task ended before Turned can record its session.
+        string session = hands.SessionOf == null ? "" : hands.SessionOf(child);
+        lock (gate) if (task.Child == child && !String.IsNullOrEmpty(session)) task.Session = session;
+        try { hands.Stop(child); } catch (Exception) { }
+        try { hands.Close(child); } catch (Exception) { }
     }
     void RetryNudge(Task task, string terminal, int step) {
         lock (gate) {
@@ -767,11 +792,11 @@ public sealed class Delegations {
         if (word("dir").Length > 0) who = "【" + word("dir") + "】" + who;
         string stateWords = States.ContainsKey(state) ? States[state] : state;
         var text = new StringBuilder();
-        if (tool == Peers.DelegateToolName) {
+        if (tool == Peers.DelegateToolName && word("how").Length == 0) {
             text.Append((state == "queued" ? "子任务已排队 " : "已派出子任务 ") + id + "（" + who + "）。");
             if (state == "queued") text.Append(word("note") + "，之后自动开始。");
             if (word("worktree").Length > 0) text.Append("它在独立工作树 " + word("worktree") + "（分支 " + word("branch") + "）里工作。");
-        } else if (tool == Peers.SendToolName) {
+        } else if (tool == Peers.SendToolName || tool == Peers.DelegateToolName) {
             string how = word("how");
             text.Append(how == "told" ? "已转告子任务 " + id + "（" + who + "）。" : how == "queued" ? "子任务 " + id + "（" + who + "）还在排队，开始时会一并看到。" : "子任务 " + id + "（" + who + "）已在原来的对话里接着做。");
         } else if (tool == Peers.AnswerToolName) {

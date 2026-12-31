@@ -290,8 +290,7 @@ public sealed partial class TerminalAgent {
         Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), Policy, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
             ConsultationCard = CardIn, CanPromote = CanPromoteTerminal,
             Confirm = ConfirmInTerminal,
-            Promote = PromoteFromMcp, CreateProject = CreateProject, Conversation = ConversationTool,
-            CanCoordinate = terminal => Teams.LeaderAutonomy(terminal) != null || Robots.RunAutonomy(terminal) != null
+            Promote = PromoteFromMcp, CreateProject = CreateProject, Conversation = ConversationTool
         }, Delegations, Models);
         Reach = new Reach(RemoteCli.Reach.PipeName(dataDir), null, KeptForPhone, InOwnTerminal, new Outbox(Path.Combine(dataDir, "outbox"))); Reach.Changed += RequestScan; Reach.Outbox.Changed += () => { sessionsDirty = true; Wake(); };
         Stats = new Stats(() => ClaudeSessions.Home, () => CodexSessions.Home, () => Antigravity.Home, Path.Combine(dataDir, "stats-ledger.json"));
@@ -1484,7 +1483,7 @@ public sealed partial class TerminalAgent {
     }
 
     sealed class ConversationView {
-        public string Tool, Session, Project, Title, State, Said, Team;
+        public string Tool, Session, Project, Title, State, Said, Team, Role, TaskId;
         public long Updated;
         public bool Live, CanSend;
         public SessionInfo Saved;
@@ -1492,7 +1491,7 @@ public sealed partial class TerminalAgent {
         public bool Active { get { return Live && (State == "running" || State == "confirm" || State == "waiting"); } }
         public object Listed() {
             return new { tool = Tool, session = Session, project = Project, title = Title, state = State, live = Live,
-                can_send = CanSend, updated = Updated, team_id = Team, said = Said };
+                can_send = CanSend, updated = Updated, team_id = Team, team_role = Role, task_id = TaskId, said = Said };
         }
     }
     static string CurrentSession(LiveTerminal live) {
@@ -1523,12 +1522,19 @@ public sealed partial class TerminalAgent {
         string said = chat == null ? "" : chat.Said;
         if (String.IsNullOrWhiteSpace(said) && known != null) said = known.Last;
         if (String.IsNullOrWhiteSpace(said) && chat != null) said = chat.LastRequest;
+        string terminal = live == null ? "" : live.Id;
+        string team = Teams.TeamOf(terminal, tool, id);
+        string role = team.Length == 0 ? "" : Teams.CurrentRole(team, terminal, tool, id);
+        var link = taskLinks.Of(tool, id, active);
+        string taskId = link != null ? link.task_id : TaskOf(terminal, "id");
         return new ConversationView {
             Tool = tool, Session = id, Updated = updated, Terminal = live, Saved = saved,
             Project = !String.IsNullOrEmpty(project) ? project : saved == null ? "" : saved.Dir ?? "",
             Title = ProcessText.TruncateSafe(!String.IsNullOrWhiteSpace(title) ? title : saved == null ? "" : saved.Title, 160),
-            Team = Teams.TeamOf(live == null ? "" : live.Id, tool, id), State = state, Live = active,
-            CanSend = active && !confirm && ConversationId(tool, id) && Taking(tool, id) != null,
+            Team = team, Role = role, TaskId = taskId, State = state, Live = active,
+            CanSend = !confirm && ConversationId(tool, id) && String.IsNullOrEmpty(taskId) &&
+                (team.Length == 0 || role == "leader") && (active ? chat != null || Taking(tool, id) != null :
+                    saved != null && !String.IsNullOrEmpty(saved.Dir) && !AgyAppSession(saved)),
             Said = ProcessText.TruncateSafe((said ?? "").Trim(), 160)
         };
     }
@@ -1571,25 +1577,30 @@ public sealed partial class TerminalAgent {
             throw new InvalidOperationException("当前对话已结束");
         return caller;
     }
-    string Coordinator(string terminal, bool sending, out bool leader) {
+    string Coordinator(LiveTerminal caller, bool sending, bool personal, out bool leader) {
+        string terminal = caller.Id;
         string level = Teams.LeaderAutonomy(terminal);
         leader = level != null;
         if (!leader) level = Robots.RunAutonomy(terminal, sending);
+        if (level == null && personal && Individual(caller) && taskLinks.Of(caller.Tool, CurrentSession(caller)) == null)
+            return "personal";
         if (level == null || Delegations.Of(terminal) != null)
-            throw new InvalidOperationException("仅正在执行的领队或自动任务可以查看和跟进其他对话");
+            throw new InvalidOperationException("仅独立对话、正在执行的领队或自动任务可以查看和跟进其他对话");
         return level;
     }
-    Dictionary<string, object> ListConversations(string terminal, Dictionary<string, object> args, Dictionary<string, object> prefs) {
+    Dictionary<string, object> ListConversations(string terminal, Dictionary<string, object> args, Dictionary<string, object> prefs, bool personal) {
         int limit = ConversationNumber(args, "limit", 25, 50);
         string project = ConversationText(args, "project", 60);
+        string team = ConversationText(args, "team_id", 64);
         object filter;
         if (args.TryGetValue("active_only", out filter) && !(filter is bool)) throw new ArgumentException("active_only 必须是布尔值");
         ConversationView[] rows;
         lock (work) {
             var caller = ConversationCaller(terminal);
             bool leader;
-            Coordinator(terminal, false, out leader);
+            Coordinator(caller, false, personal, out leader);
             rows = Conversations().Where(c => c.Terminal != caller && !SameConversation(caller, c.Tool, c.Session))
+                .Where(c => team.Length == 0 || c.Team == team)
                 .Where(c => (project.Length == 0 || c.Project == project) && (!true.Equals(filter) || c.Active))
                 .OrderByDescending(c => c.Active).ThenByDescending(c => c.Updated).Take(limit).ToArray();
         }
@@ -1612,11 +1623,11 @@ public sealed partial class TerminalAgent {
         return new Dictionary<string, object> { { "conversations", rows.Select(c => c.Listed()).ToArray() } };
     }
 
-    internal Dictionary<string, object> ConversationTool(string terminal, string name, Dictionary<string, object> args) {
+    internal Dictionary<string, object> ConversationTool(string terminal, string name, Dictionary<string, object> args, bool personal, bool approved) {
         bool parent = name == RemoteCli.Peers.ParentToolName, send = name == RemoteCli.Peers.SendConversationToolName;
         var prefs = Preferences();
         if (Get(prefs, "RemoteEnabled") != "True") throw new InvalidOperationException("电脑远控已关闭");
-        if (name == RemoteCli.Peers.ConversationsToolName) return ListConversations(terminal, args, prefs);
+        if (name == RemoteCli.Peers.ConversationsToolName) return ListConversations(terminal, args, prefs, personal);
         ConversationView target;
         lock (work) {
             var caller = ConversationCaller(terminal);
@@ -1629,26 +1640,29 @@ public sealed partial class TerminalAgent {
                 target = ConversationOf(source, sessions.FirstOrDefault(s => s.Tool == source.Tool && String.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)));
             } else {
                 bool leader;
-                string level = Coordinator(terminal, send, out leader);
+                string level = Coordinator(caller, send, personal, out leader);
                 if (!send && name != RemoteCli.Peers.ReadConversationToolName) throw new ArgumentException("不支持的对话工具");
                 string tool = ConversationText(args, "tool", 32, true), session = ConversationText(args, "session", 128, true);
                 if (!ConversationId(tool, session)) throw new ArgumentException("工具或会话编号无效，请使用对话清单中的编号");
                 if (send && ClampMode(caller.Mode, Get(prefs, "RemoteMaxMode")) == "read") throw new InvalidOperationException("只读对话不能发送指令");
                 if (send && SameConversation(caller, tool, session)) throw new InvalidOperationException("不能向当前对话自身发送指令");
                 target = Conversations().FirstOrDefault(c => c.Tool == tool && String.Equals(c.Session, session, StringComparison.OrdinalIgnoreCase));
-                if (target == null) throw new ArgumentException("未找到这段对话，请用户打开对话或改用 delegate_task");
+                if (target == null) throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派");
                 if (send) {
                     string text = ConversationText(args, "text", 2000, true);
-                    var to = Taking(tool, target.Session);
-                    if (to == null || !target.Live) throw new InvalidOperationException("目标已关闭或无法接收，请用户打开对话或改用 delegate_task");
                     if (target.State == "confirm") throw new InvalidOperationException("目标正在等待用户确认，不能代为确认或发送指令");
-                    if (!(leader ? Teams.PermitSend(terminal, tool, target.Session, text) : level == "auto"))
+                    if (!String.IsNullOrEmpty(target.TaskId)) throw new InvalidOperationException("请由原派工方用 task_send 跟进子任务 " + target.TaskId);
+                    if (!target.CanSend) throw new InvalidOperationException("目标无法接收，请核对原协作的当前领队或请用户打开原对话");
+                    if (approved && level != "personal") throw new InvalidOperationException("发起对话身份已改变，请重新确认");
+                    if (level == "personal" && !approved)
+                        return new Dictionary<string, object> { { "ok", false }, { "requires_confirmation", true },
+                            { "error", "普通对话需要用户逐次确认，未发送" },
+                            { "confirm_detail", tool + " (" + target.Session + ")\n项目：" + target.Project + "\n" + target.Title + "\n\n发送内容：\n" + text } };
+                    if (!(leader ? Teams.PermitSend(terminal, tool, target.Session, text) : level == "auto" || level == "personal" && approved))
                         return new Dictionary<string, object> { { "ok", false }, { "requires_confirmation", true },
                             { "error", leader ? "请先用 TEAM: WAIT 在「待我拍板」列明目标和发送内容。用户确认继续后，原样重试一次。"
                                 : "此自动任务不能直接发送。请在「待我拍板」列出目标和原文交由用户决定。领队任务可用 TEAM: WAIT 等待确认。" } };
-                    bool ok;
-                    string note = Tell(to, "【Agent 代理跟进】\n" + text, prefs, out ok);
-                    if (!ok) throw new InvalidOperationException(note);
+                    string note = FollowConversation(target, "【Agent 代理跟进】\n" + text, prefs);
                     if (leader) Teams.Sent(terminal, tool + "「" + target.Title + "」(" + target.Session + ")", text);
                     return new Dictionary<string, object> { { "ok", true }, { "note", note } };
                 }
@@ -1680,6 +1694,36 @@ public sealed partial class TerminalAgent {
         }
         if (parent && messages.Count == 0) throw new InvalidOperationException("父对话暂无可读取的消息");
         return Transcripts.Excerpt(meta, messages, turns, query, more);
+    }
+
+    // The same checked start/resume operation as the console. No takeover, fork or fresh fallback.
+    string FollowConversation(ConversationView target, string text, Dictionary<string, object> prefs) {
+        var live = target.Terminal;
+        if (!target.Live) {
+            string id = Guid.NewGuid().ToString("N"), terminal = Guid.NewGuid().ToString("N");
+            ExecuteCore(new Dictionary<string, object> {
+                { "id", id }, { "terminal", terminal }, { "action", "start" }, { "form", "chat" },
+                { "tool", target.Tool }, { "session", target.Session }, { "dir", target.Project },
+                { "at", (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds }
+            }, prefs, following: true);
+            Dictionary<string, object> done;
+            completed.TryGetValue(id, out done);
+            completed.Remove(id); reported.Remove(id);
+            if (done != null && Get(done, "error").Length > 0) throw new InvalidOperationException(Get(done, "error"));
+            if (done == null || !terminals.TryGetValue(terminal, out live) || live.Chat == null)
+                throw new InvalidOperationException("原会话未能恢复");
+        }
+        if (live != null && live.Chat != null) {
+            SayToMember(live.Id, text);
+            live.AutomaticHop = false;
+            lastInput = DateTime.UtcNow;
+            if (target.Role == "leader") Teams.OwnerSpoke(live.Id);
+            return target.Live ? "已发到原对话" : "已恢复原会话并发送";
+        }
+        bool ok;
+        string note = Tell(target.Saved, text, prefs, out ok);
+        if (!ok) throw new InvalidOperationException(note);
+        return note;
     }
     /// Says something to a conversation, as the phone would. One that runs in a terminal of the phone's is told
     /// there, the way its page sends a message: the words as pasted text, then Enter. One that a program on this
@@ -3147,6 +3191,9 @@ public sealed partial class TerminalAgent {
         return problem is InvalidOperationException || problem is ArgumentException ? problem.Message : "桌面操作结果无法确认，请检查电脑上的应用";
     }
     void Execute(Dictionary<string, object> op, Dictionary<string, object> prefs) {
+        ExecuteCore(op, prefs, false);
+    }
+    void ExecuteCore(Dictionary<string, object> op, Dictionary<string, object> prefs, bool following) {
         string id = Get(op, "id"), terminal = Get(op, "terminal"), action = Get(op, "action");
         string transport = Get(op, "transport");
         bool agyControl = (action == "session_say" || action == "session_stop" || action == "session_answer")
@@ -3679,7 +3726,10 @@ public sealed partial class TerminalAgent {
                     }
                     if (first.Length > 0) written = live.Chat.Submit(first, id, null);
                     // a team's member gone on with here is that member again (Teams.Rejoin)
-                    if (resume && handed == null) { string chatSession = session; bool told = first.Length > 0; Task.Run(() => Teams.Rejoin(terminal, tool, chatSession, told)); }
+                    if (resume && handed == null) {
+                        if (following) Teams.Rejoin(terminal, tool, session, true);
+                        else { string chatSession = session; bool told = first.Length > 0; Task.Run(() => Teams.Rejoin(terminal, tool, chatSession, told)); }
+                    }
                 } else {
                     live.Model = Get(op, "model").Trim();
                     live.Effort = Models.CleanEffort(Get(op, "effort"));
