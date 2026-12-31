@@ -32,7 +32,7 @@ import { EndThreadsDialog } from './components/EndThreadsDialog';
 import { FilePreviewBody } from './components/FileExplorer';
 import { HandoffDialog } from './components/HandoffDialog';
 import { PromoteDialog } from './components/PromoteDialog';
-import { Home, type HomeView } from './components/Home';
+import { Home, QuickDispatch, TaskProvider, type HomeView } from './components/Home';
 import { Inspector, type InspectorTab } from './components/Inspector';
 import { NewThread, type NewThreadDraft } from './components/NewThread';
 import { SettingsDialog } from './components/SettingsDialog';
@@ -73,7 +73,7 @@ export function App() {
   const newDraft = useRef<NewThreadDraft | null>(null);
   const [center, setCenter] = useState<Center>({ kind: 'home' });
   const [homeView, setHomeView] = useState<HomeView>('all');
-  const [autoCount, setAutoCount] = useState(0);
+  const [dispatchOpen, setDispatchOpen] = useState(false);
   const [groupMode, setGroupMode] = useState<SideGroupMode>(() => {
     try {
       return localStorage.getItem('rcli-console-group-v1') === 'status' ? 'status' : 'project';
@@ -105,7 +105,7 @@ export function App() {
   const [settings, setSettings] = useState(false);
   const [palette, setPalette] = useState(false);
   const [adding, setAdding] = useState(false);
-  const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [toast, setToast] = useState<{ text: string; bad?: boolean; team?: string } | null>(null);
   const [narrowList, setNarrowList] = useState(true);
   const [sideWidth, setSideWidth] = useState(() => Number(localStorage.getItem('rcli-side-w')) || 284);
   const [inspWidth, setInspWidth] = useState(() => Number(localStorage.getItem('rcli-insp-w')) || 380);
@@ -230,15 +230,6 @@ export function App() {
             setDevice(snap.device);
             setTerminals(snap.terminals || []);
             setRecords(snap.sessions || []);
-            if (snap.device.online) {
-              const supported = snap.device.features || [];
-              setHomeView((v) => {
-                if (v === 'robots' && !supported.includes('robots')) return supported.includes('work') ? 'schedules' : 'all';
-                if (v === 'schedules' && !supported.includes('work')) return supported.includes('chains') ? 'chains' : 'all';
-                if (v === 'chains' && !supported.includes('chains')) return supported.includes('work') ? 'schedules' : 'all';
-                return v;
-              });
-            }
           }
         } catch (err: any) {
           if (!alive) return;
@@ -461,9 +452,10 @@ export function App() {
     return () => document.removeEventListener('visibilitychange', ackVisible);
   }, [center.kind, narrowList, current, splitThread, markSeen]);
 
-  const say = (text: string, bad = false) => {
-    setToast({ text, bad });
-    window.setTimeout(() => setToast((t) => (t?.text === text ? null : t)), 3200);
+  const say = (text: string, bad = false, team?: string) => {
+    const message = { text, bad, team };
+    setToast(message);
+    window.setTimeout(() => setToast((t) => (t === message ? null : t)), team ? 8000 : 3200);
   };
 
   // ---- going places
@@ -498,31 +490,19 @@ export function App() {
     }
   };
 
-  const goHome = () => {
+  const showHome = (view: HomeView) => {
     setBrowse('');
-    setHomeView('all');
+    setHomeView(view);
     setCenter({ kind: 'home' });
     setSplit('');
     setNarrowList(false);
   };
+  const goHome = () => showHome('all');
+  const openHub = () => showHome('hub');
+  const dispatch = () => setDispatchOpen(true);
   const openBoard = () => {
     setBrowse('');
     setCenter({ kind: 'board' });
-    setSplit('');
-    setNarrowList(false);
-  };
-  const openTeamsHome = () => {
-    setBrowse('');
-    setHomeView('teams');
-    setCenter({ kind: 'home' });
-    setSplit('');
-    setNarrowList(false);
-  };
-  const openAutomationsHome = () => {
-    setBrowse('');
-    const offered = ([['robots', 'robots'], ['schedules', 'work'], ['chains', 'chains']] as const).filter(([, feature]) => features.includes(feature)).map(([one]) => one);
-    setHomeView((v) => offered.find((one) => one === v) || offered[0] || 'schedules');
-    setCenter({ kind: 'home' });
     setSplit('');
     setNarrowList(false);
   };
@@ -946,6 +926,11 @@ export function App() {
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e: KeyboardEvent) => {
     if (!signedIn || e.defaultPrevented || e.isComposing || menu || modalOpen()) return;
+    if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      dispatch();
+      return;
+    }
     if (e.key === 'F6') {
       e.preventDefault();
       const regions = Array.from(document.querySelectorAll<HTMLElement>('[data-focus-region]')).filter((el) => el.getClientRects().length);
@@ -1213,14 +1198,12 @@ export function App() {
   } else {
     middle = (
       <Home
-        key={envId}
         device={device}
         connected={connected}
         model={model}
         view={homeView}
         picked={picked}
         onView={setHomeView}
-        onAutoCount={setAutoCount}
         onOpen={open}
         onPick={pick}
         onPickMany={pickMany}
@@ -1239,22 +1222,15 @@ export function App() {
     );
   }
 
-  const activeNav: SideNavSection =
-    center.kind === 'board'
-      ? 'board'
-      : center.kind === 'team' || (center.kind === 'home' && homeView === 'teams')
-        ? 'teams'
-        : center.kind === 'home' && (homeView === 'robots' || homeView === 'schedules' || homeView === 'chains')
-          ? 'automations'
-          : center.kind === 'home'
-            ? 'overview'
-            : '';
+  const activeNav: SideNavSection = center.kind === 'board' ? 'board'
+    : center.kind === 'team' || (center.kind === 'home' && homeView === 'hub') ? 'hub'
+    : center.kind === 'home' ? 'overview' : '';
 
   const pendingConfirmOther = current
     ? model.attention.find((t) => t.needs === 'confirm' && t.key !== current.key) || null
     : null;
 
-  return (
+  const shell = (
     <div class={`shell${narrowList ? ' show-list' : ' show-main'}`}>
       <div class="col-side" style={{ width: `calc(${sideWidth}px + var(--rail-width))` }}>
         <Sidebar
@@ -1263,7 +1239,6 @@ export function App() {
           selectedKey={center.kind === 'thread' ? current?.key || '' : ''}
           teamOpen={center.kind === 'team' ? center.id : ''}
           activeNav={activeNav}
-          autoCount={autoCount}
           groupMode={groupMode}
           selectMode={sideSelect}
           picked={picked}
@@ -1285,25 +1260,23 @@ export function App() {
           onProjectMenu={(name, e) => showMenu(projectMenu(name), e)}
           onOpenTeam={openTeam}
           onNew={newThread}
-          onNewTeam={newTeam}
+          onDispatch={dispatch}
           onAddProject={addProject}
           onSeenAll={() => markSeen([...model.done, ...model.urgent.filter((t) => t.needs === 'failed')])}
           onSettings={() => setSettings(true)}
           onHome={goHome}
           onOpenBoard={openBoard}
-          onOpenTeams={openTeamsHome}
-          onOpenAutomations={openAutomationsHome}
+          onOpenHub={openHub}
           onPalette={() => setPalette(true)}
         />
       </div>
       <div class="col-grip" onMouseDown={(e) => dragWidth(e, 'left')} />
 
       <div class="col-main">
-        {!current && (
-          <button type="button" class="back-to-list" onClick={() => setNarrowList(true)}>
-            ← 对话列表
-          </button>
-        )}
+        <div class="compact-actions">
+          {!current && <button type="button" class="back-to-list" onClick={() => setNarrowList(true)}>← 对话列表</button>}
+          <button type="button" class="link-btn" aria-haspopup="dialog" onClick={dispatch}>交代</button>
+        </div>
         {(() => {
           if (center.kind !== 'thread' || activePool.length < 1) return null;
           const visibleTopTabs = activePool.filter((t) => !dismissedTabs[t.key] || current?.key === t.key);
@@ -1505,6 +1478,13 @@ export function App() {
         />
       )}
       {settings && <SettingsDialog onRefresh={refresh} device={device} skin={skin} syncHealth={syncHealth} onSkin={setSkin} onToast={say} onClose={() => setSettings(false)} />}
+      {device && (
+        <QuickDispatch device={device} online={connected && device.online}
+          dialog={{ open: dispatchOpen, project: current?.project, close: () => setDispatchOpen(false) }}
+          onOpenTeam={(team) => { refresh(); say('已发起协作', false, team.id); }}
+          onStarted={() => { refresh(); say('已新建对话'); }}
+          onSaved={say} />
+      )}
       {palette && (
         <CommandPalette
           model={model}
@@ -1516,10 +1496,9 @@ export function App() {
               ? [{ label: '重启当前对话（重读 MCP / 规则等冷加载配置）', run: () => attempt(() => restartThread(current)) }]
               : []),
             { label: '并行看板（多对话同屏监控）', run: openBoard },
-            { label: '发起多 AI 协作', run: () => newTeam() },
+            { label: '交代一件事', keys: 'Ctrl+Shift+N', run: dispatch },
             { label: '总览', keys: 'Ctrl+0', run: goHome },
-            { label: '多 AI 协作列表', run: openTeamsHome },
-            { label: '自动任务、定时提问与接力', run: openAutomationsHome },
+            { label: '托管中心', run: openHub },
             { label: `切换侧栏分组：${groupMode === 'project' ? '按状态' : '按项目'}`, run: () => changeGroupMode(groupMode === 'project' ? 'status' : 'project') },
             { label: sideSelect ? '退出侧栏多选管理' : '侧栏多选管理对话', run: () => setSideSelect((v) => { if (v) setPicked({}); return !v; }) },
             ...(() => {
@@ -1567,9 +1546,17 @@ export function App() {
           }}
         />
       )}
-      {toast && <div class={`toast${toast.bad ? ' bad' : ''}`}>{toast.text}</div>}
+      {toast && <div role="status" class={`toast${toast.bad ? ' bad' : ''}`}>
+        {toast.text}
+        {toast.team && <button type="button" onClick={() => { if (toast.team) openTeam(toast.team); setToast(null); }}>打开任务</button>}
+      </div>}
       <SharedTooltipHost />
     </div>
+  );
+  return (
+    <TaskProvider key={envId} device={device} online={connected && !!device?.online} home={center.kind === 'home'}>
+      {shell}
+    </TaskProvider>
   );
 }
 

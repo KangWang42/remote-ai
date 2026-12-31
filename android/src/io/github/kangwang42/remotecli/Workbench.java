@@ -40,9 +40,42 @@ final class Workbench {
         final List<AggregateSessions.Project> projects;
         final boolean marks;        // the computer keeps what is said of single conversations: pinned, hidden
         final Set<String> can = new HashSet<>();        // what else the computer says it does: "delete", "projects"
+        final List<String> workspaces = new ArrayList<>(), chatTools = new ArrayList<>();
+        final Map<String, String> confirmations = new HashMap<>(), questions = new HashMap<>();
+        final Map<String, String> teamSignatures = new HashMap<>();
+        String origin;
         final List<Long> agyStarts = new ArrayList<>();
         final List<QuotaLines.Reading> quotas = new ArrayList<>();      // how much of each tool's limits is used (device.quotas)
         Snapshot(String state, String line, List<AggregateSessions.Project> projects, boolean marks) { this.state = state; this.line = line; this.projects = projects; this.marks = marks; }
+    }
+    String originOf(String savedUrl) {
+        String origin = activity.activeOrigin(savedUrl);
+        return origin == null || origin.isEmpty() ? savedUrl : origin;
+    }
+    List<String> workspacesOf(String url) {
+        Snapshot one = snapshots.get(url);
+        return one == null ? Collections.emptyList() : Collections.unmodifiableList(one.workspaces);
+    }
+    Set<String> featuresOf(String url) {
+        Snapshot one = snapshots.get(url);
+        return one == null ? Collections.emptySet() : Collections.unmodifiableSet(one.can);
+    }
+    List<String> chatToolsOf(String url) {
+        Snapshot one = snapshots.get(url);
+        return one == null ? Collections.emptyList() : Collections.unmodifiableList(one.chatTools);
+    }
+    /** Null while connecting, empty when ready, otherwise the reason the device is unavailable. */
+    String connectionProblem(String url) {
+        Snapshot one = snapshots.get(url);
+        return one == null ? null : "on".equals(one.state) ? "" : one.line;
+    }
+    boolean teamNeedsConfirmation(String url, String id, String state) {
+        Snapshot one = snapshots.get(url);
+        return one != null && state.equals(one.confirmations.get(id));
+    }
+    String questionOf(String url, String id) {
+        Snapshot one = snapshots.get(url);
+        return one == null ? "" : one.questions.getOrDefault(id, "");
     }
     private boolean shown() { return activity.showing("home") || activity.showing("projects"); }
     /** The computers that answer now; all of them while none has been heard of yet. */
@@ -307,6 +340,7 @@ final class Workbench {
                 topBar.addView(pillHolder, new LinearLayout.LayoutParams(0, -2, 1));
                 View searchBtn = kit.circleAction(R.drawable.ic_search, "搜索对话、终端和项目", false, this::toggleSearch);
                 topBar.addView(searchBtn);
+                topBar.addView(filterChip("交代", "", false, () -> activity.appPage("together")));
                 View addBtn = kit.circleAction(R.drawable.ic_plus, "新建对话", true, this::newConversation);
                 LinearLayout.LayoutParams addLp = (LinearLayout.LayoutParams) addBtn.getLayoutParams();
                 addLp.leftMargin = kit.dp(2);
@@ -504,7 +538,7 @@ final class Workbench {
         pillName.setSingleLine(true);
         pillName.setEllipsize(android.text.TextUtils.TruncateAt.END);
         pillName.setMaxWidth(kit.dp(135));
-        pill.addView(pillName);
+        pill.addView(pillName, new LinearLayout.LayoutParams(-2, -2, 1));
 
         pillState = kit.medium("连接中", 12.5f, kit.MUTED);
         pillState.setSingleLine(true);
@@ -607,7 +641,7 @@ final class Workbench {
             activity.net.execute(() -> {
                 String state = "off", line = "无法连接：电脑未开机，或地址已变更";
                 JSONObject data = null;
-                String origin = activity.activeOrigin(url);
+                String origin = originOf(url);
                 for (int attempt = 0; attempt < 2; attempt++) {
                     String cookie = CookieManager.getInstance().getCookie(origin);
                     HttpURLConnection connection = null;
@@ -651,12 +685,22 @@ final class Workbench {
                 // Parse and group the inventory on the network worker. Read marks belong to the UI thread.
                 Set<String> alive = new HashSet<>();
                 Snapshot answer = data == null ? new Snapshot(state, line, Collections.emptyList(), false) : read(data, alive);
+                answer.origin = origin;
                 activity.runOnUiThread(() -> {
                     pending.remove(url);
                     if ("on".equals(answer.state)) prune(url, alive);
-                    snapshots.put(url, answer);
+                    Snapshot before = snapshots.put(url, answer);
                     activity.waiting(waiting());
                     if (activity.showing("me")) activity.appPages.drawQuotas();
+                    if (activity.showing("together")) {
+                        boolean reload = before == null || !before.state.equals(answer.state) || !before.can.equals(answer.can)
+                            || !answer.origin.equals(before.origin);
+                        boolean teamsChanged = !reload && !before.teamSignatures.equals(answer.teamSignatures);
+                        if (reload || teamsChanged || !before.workspaces.equals(answer.workspaces) || !before.chatTools.equals(answer.chatTools)
+                                || !before.confirmations.equals(answer.confirmations) || !before.questions.equals(answer.questions)) {
+                            activity.appPages.deviceChanged(url, reload, teamsChanged);
+                        }
+                    }
                     if (!shown()) return;
                     drawComputer(computer); draw();
                 });
@@ -665,6 +709,22 @@ final class Workbench {
         activity.ticker.postDelayed(tick, 6000);
     }
     void stop() { activity.ticker.removeCallbacks(tick); }
+
+    /** Compare by team ID and fixed field order so reordering cards or count keys cannot trigger a reload. */
+    private static String teamSignature(JSONObject card, boolean confirm) {
+        JSONArray values = new JSONArray().put(card.optString("state")).put(card.optString("phase"))
+            .put(confirm).put(card.optLong("updated"));
+        JSONObject counts = card.optJSONObject("task_counts");
+        for (String key : new String[]{"running", "waiting", "failed", "done", "total"}) {
+            values.put(counts == null ? -1 : counts.optInt(key, -1));
+        }
+        JSONObject question = card.optJSONObject("waiting_question");
+        if (question != null) {
+            values.put(question.optString("task_id")).put(question.optString("ask_id"))
+                .put(question.optString("question")).put(question.optJSONArray("choices"));
+        }
+        return values.toString();
+    }
 
     private static Snapshot read(JSONObject data, Set<String> alive) {
         JSONObject device = data.optJSONObject("device");
@@ -752,6 +812,7 @@ final class Workbench {
                 entries.add(made);
             }
         }
+        Map<String, String> teamSignatures = new HashMap<>();
         JSONArray teamCards = device.optJSONArray("team_cards");
         for (int i = 0; teamCards != null && i < teamCards.length(); i++) {
             JSONObject card = teamCards.optJSONObject(i);
@@ -760,6 +821,7 @@ final class Workbench {
             boolean confirm = rawConfirm instanceof Boolean ? (Boolean) rawConfirm
                 : rawConfirm instanceof String ? !((String) rawConfirm).isEmpty()
                 : rawConfirm instanceof JSONObject;
+            teamSignatures.put(card.optString("id"), teamSignature(card, confirm));
             Map<String, String> models = new java.util.LinkedHashMap<>();
             JSONObject rawModels = card.optJSONObject("models");
             if (rawModels != null) {
@@ -815,12 +877,32 @@ final class Workbench {
         if (counts[2] > 0) parts.add(counts[2] + " 个在执行");
         String line = !parts.isEmpty() ? android.text.TextUtils.join(" · ", parts) : counts[3] > 0 ? "在线 · " + counts[3] + " 个终端等待输入" : "在线 · 没有任务在运行";
         Snapshot read = new Snapshot("on", line, groups, marks);
+        read.teamSignatures.putAll(teamSignatures);
         JSONArray starts = device.optJSONArray("agy_external");
         for (int i = 0; starts != null && i < starts.length(); i++) {
             long at = starts.optLong(i);
             if (at > 0) read.agyStarts.add(at);
         }
         for (int i = 0; features != null && i < features.length(); i++) read.can.add(features.optString(i));
+        // The overview is GET /api/terminal. Only registered workspaces are valid team_start targets.
+        read.workspaces.addAll(strings(folders));
+        JSONObject policies = device.optJSONObject("tool_policy");
+        for (String tool : strings(device.optJSONArray("tools"))) {
+            boolean chat = read.can.contains("chat") && ("claude".equals(tool) || "codex".equals(tool)
+                || read.can.contains("chat-" + tool));
+            if (!chat) continue;
+            JSONObject policy = policies == null ? null : policies.optJSONObject(tool);
+            if (policy != null && (!"auto".equals(policy.optString("mode")) || !"ready".equals(policy.optString("state")))) continue;
+            if (!read.chatTools.contains(tool)) read.chatTools.add(tool);
+        }
+        // Windows reports member approvals on team_cards, separately from the full work_teams list.
+        for (AggregateSessions.Entry entry : entries) {
+            if (entry.team && entry.teamConfirm) read.confirmations.put(entry.id, entry.state);
+            if (!entry.askText.isEmpty() && entry.open() && "confirm".equals(entry.kind(null))) {
+                if (entry.terminal) read.questions.put(entry.id, entry.askText);
+                if (!entry.teamId.isEmpty()) read.questions.put(entry.teamId, entry.askText);
+            }
+        }
         JSONArray quotas = device.optJSONArray("quotas");
         for (int i = 0; quotas != null && i < quotas.length(); i++) {
             JSONObject one = quotas.optJSONObject(i);
@@ -1848,7 +1930,7 @@ final class Workbench {
     }
     /** Posts to the active origin and retries once on an alternate route if the current origin fails with a transport IOException. */
     private JSONObject postWithFailover(String computerUrl, String path, JSONObject payload, int patience) throws Exception {
-        String origin = activity.activeOrigin(computerUrl);
+        String origin = originOf(computerUrl);
         try {
             return post(origin + path, CookieManager.getInstance().getCookie(origin), payload, patience);
         } catch (IOException unreachable) {

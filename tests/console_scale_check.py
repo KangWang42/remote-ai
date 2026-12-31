@@ -37,10 +37,15 @@ window.inside = (selector, container) => {
   const box = $(selector)?.getBoundingClientRect(), area = $(container)?.getBoundingClientRect();
   return !!box && !!area && box.height > 0 && box.top >= area.top-1 && box.bottom <= area.bottom+1;
 };
+window.choose = (s, value) => {
+  const select = $(s);
+  select.value = value;
+  select.dispatchEvent(new Event('change', {bubbles:true}));
+};
 window.errors = [];
 addEventListener('error', e => errors.push(e.message));
 addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
-window.mock = {login:0, revision:0, reads:0, fails:true, online:true, features:['chat','work','chains']};
+window.mock = {teams:[], robots:[], starts:[], actions:[], login:0, revision:0, reads:0, fails:true, online:true, features:['chat','work','chains']};
 const projects = Array.from({length:20}, (_, i) => `project-${i}`);
 const start = new Date().setHours(0,0,0,0);
 const sessions = Array.from({length:5000}, (_, i) => ({
@@ -63,12 +68,35 @@ window.fetch = async (input, init) => {
     mock.login++;
     return new Promise(resolve => {mock.unlock = () => resolve(Response.json({ok:true}))});
   }
+  if (path === '/api/terminal' && action === 'start') {
+    mock.chat = JSON.parse(init.body);
+    return Response.json({terminal:'new-terminal'});
+  }
   if (path === '/api/terminal') {
     if (url.searchParams.has('rev')) return new Promise((resolve, reject) => {
       init.signal.addEventListener('abort', () => reject(new DOMException('cancel','AbortError')), {once:true});
     });
     return Response.json({rev:++mock.revision, device:{online:mock.online, enabled:true, tools:['claude','codex'],
-      workspaces:projects, features:mock.features, environment_id:mock.env || 'test'}, terminals:[], sessions});
+      team_cards:mock.teams, workspaces:mock.projects ?? projects, features:mock.features, environment_id:mock.env || 'test'}, terminals:[], sessions});
+  }
+  if (path === '/api/work' && action === 'robots') return Response.json({robots:mock.robots});
+  if (path === '/api/work' && action === 'robot_set') {
+    const {item} = JSON.parse(init.body);
+    mock.robots.push({...item,state:'idle',last:null});
+    return Response.json({robot:item});
+  }
+  if (path === '/api/work' && action === 'teams') return Response.json({teams:mock.teams});
+  if (path === '/api/work' && action === 'team_start') {
+    const {item} = JSON.parse(init.body);
+    mock.starts.push(item);
+    if (mock.failStart) return Response.json({error:'连接中断'}, {status:503});
+    const team = {...item,state:'running'};
+    mock.teams.push(team);
+    return Response.json({team});
+  }
+  if (path === '/api/work' && ['team_answer','team_resume','robot_run'].includes(action)) {
+    mock.actions.push(JSON.parse(init.body));
+    return Response.json({});
   }
   if (path === '/api/work' && action === 'schedules') {
     if (mock.hold) return new Promise(resolve => {
@@ -100,7 +128,9 @@ def exercise(browser, output):
 
     def capture(name):
         run("settled()")
-        verify("document.documentElement.scrollWidth <= innerWidth")
+        verify("Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) <= innerWidth")
+        if run("!!$('main.home,main.new-page')"):
+            verify("$$('main').length===1 && $$('main h1').length===1")
         if output:
             browser.picture(output / (name + ".png"))
 
@@ -119,14 +149,24 @@ def exercise(browser, output):
         browser.ask("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
         run("settled()")
 
+    def check_missing_project(scope, goal, project):
+        before = run("mock.starts.length")
+        run("mock.projects=['project-0']; RemoteAiConsoleRefresh()")
+        wait(f"$('{scope} [role=alert]')?.textContent==='原项目已不可用，请重新选择项目'", "unavailable project warning")
+        verify(f"$('{scope} textarea').value==={goal!r} && $('{scope} .primary').disabled")
+        verify(project)
+        run(f"$('{scope} .primary').click(); $('{scope} textarea').focus(); key('Enter',{{ctrlKey:true}}); settled()")
+        verify(f"mock.starts.length==={before} && !errors.length")
+
     run("enterText('.login input','test'); settled()")
     run("$('.login').requestSubmit(); $('.login').requestSubmit(); settled()")
     verify("mock.login === 1 && $('.login button').disabled && $('.login input').readOnly")
     run("mock.unlock()")
     wait("!!$('.home-error')", "the failed schedule must not hide the other tasks")
-    verify("$$('.hub-name').length===2 && $$('.kpi-val')[3].textContent==='4999'")
+    verify("$$('.side-nav .nav-label').map(b=>b.textContent).join(',')==='总览,并行看板,托管中心'")
+    verify("!!$('.hub-summary button') && $$('.kpi-val')[3].textContent==='4999' && !!$('.resume-thread')")
     run("mock.fails=false; $('.home-error button').click()")
-    wait("!$('.home-error') && $$('.hub-num')[0]?.textContent==='1'", "retry updates only the current view")
+    wait("!$('.home-error') && $('.hub-summary')?.innerText.includes('旧版规则 1')", "retry updates only the current view")
     capture("overview")
     verify("!$('link[href*=\"themes/pixel.css\"]')")
     run("$('.side-foot button').click(); settled()")
@@ -146,7 +186,13 @@ def exercise(browser, output):
         verify("$('.home-kpi-strip').scrollWidth <= $('.home-kpi-strip').clientWidth")
         capture(f"pixel-overview-{width}")
     verify("document.fonts.check('18px Valley') && getComputedStyle($('.home h1')).fontFamily.includes('Valley')")
-    run("$('.hub-name').click()")
+    positions = run("$$('.nav-item').map(b=>getComputedStyle(b,'::before').backgroundPosition.replaceAll('0px','0%'))")
+    assert positions == ['25% 0%', '100% 0%', '0% 50%'], positions
+    run("$('.nav-hub').click(); settled()")
+    verify("$('.home h1').innerText==='托管中心' && !$('.task-tab,.home-task-bar') && !$('.legacy-rules').open")
+    verify("$('.legacy-rules summary').innerText==='旧版定时提问与接力 (1)' && !$('.legacy-schedules').checkVisibility()")
+    run("$('.legacy-rules summary').click(); settled()")
+    verify("$('.legacy-rules').open && $('.legacy-chains').offsetHeight>0 && $('.legacy-schedules').offsetHeight>0")
     wait("$('.auto-card')?.innerText.includes('每小时检查')", "loaded schedule")
     run("mock.online=false; RemoteAiConsoleRefresh()")
     wait("!!$('.home-offline')", "offline state")
@@ -157,14 +203,17 @@ def exercise(browser, output):
     run("mock.hold=true; $('.home-error button').click()")
     wait("!!mock.release", "pending request")
     run("mock.hold=false; mock.fails=false; mock.features=['chat','chains']; RemoteAiConsoleRefresh()")
-    wait("!document.body.innerText.includes('定时提问') && !$('.auto-card')", "removed feature")
+    wait("!document.body.innerText.includes('定时提问') && !$('.legacy-schedules,.auto-card') && !!$('.legacy-chains')", "removed feature")
     run("mock.features.push('work'); RemoteAiConsoleRefresh()")
-    wait("$$('.hub-name').length===2 || $$('.task-tab').length===3", "work restored")
-    run("$$('.hub-name,.task-tab').find(b=>b.textContent==='定时提问').click()")
-    wait("!!$('.auto-card')", "updated schedule")
+    wait("!!$('.legacy-schedules') && $('.legacy-rules').open && !!$('.legacy-chains')", "work restored")
+    wait("$('.legacy-schedules .auto-card')?.innerText.includes('每小时检查')", "updated schedule")
     run("mock.release(); settled()")
-    verify("!!$('.auto-card') && !$('.home-error')")
-    run("$('.task-tab').click(); settled()")
+    verify("$('.legacy-schedules .auto-card').innerText.includes('每小时检查') && !$('.home-error')")
+    run("mock.features=['chat']; RemoteAiConsoleRefresh()")
+    wait("!$('.legacy-rules') && !!$('.home-hub') && !$('.home-error')", "no legacy capabilities")
+    run("mock.features.push('work','chains'); RemoteAiConsoleRefresh()")
+    wait("$('.legacy-rules summary')?.innerText==='旧版定时提问与接力 (1)' && !$('.legacy-rules').open", "restored rules collapsed")
+    run("$('.side-nav button').click(); settled()")
     print("Login, pinned dates, partial failure, retry, recovery and stale responses passed", flush=True)
 
     run("enterText('.side-search','检索任务'); settled()")
@@ -219,6 +268,13 @@ def exercise(browser, output):
     run("$('.home-card').click()")
     wait("!!$('[data-msg-idx=\"2999\"]') && !!$('.branch')", "end of long transcript")
     verify("$$('.tl-item').length<70 && $$('.tl-tick').length===40")
+    run("window.openChat=$('.timeline'); $('.side-sub-cta').click(); settled()")
+    verify("!!$('.dlg textarea') && $('.timeline')===openChat")
+    run("choose('.dlg [aria-label=执行方式]','single'); settled()")
+    run("choose('.dlg select[aria-label=\"AI 工具\"]','codex'); enterText('.dlg textarea','只检查这个项目'); settled()")
+    run("key('Enter',{ctrlKey:true}); settled()")
+    wait("mock.chat?.tool==='codex' && mock.chat.text==='只检查这个项目' && !!mock.chat.id", "single-AI dispatch")
+    verify("!$('.dlg') && $('.timeline')===openChat && !!$('[data-msg-idx=\"2999\"]')")
     run("key('f',{ctrlKey:true}); settled()")
     verify("document.activeElement === $('.find-bar input')")
     run("enterText('.find-bar input','#1500#')")
@@ -313,6 +369,204 @@ def exercise(browser, output):
     verify("$('.home-kpi-strip').scrollWidth <= $('.home-kpi-strip').clientWidth")
     verify("!errors.length")
     print("Compact desktop, 720, 430, 390, 320 px, modal shortcuts, dark theme and touch navigation passed")
+
+    run("""mock.features.push('teams','teams-roster','teams-autonomy','teams-panel','teams-answer','robots','robots-v2');
+    mock.teams = [
+      {id:'old',goal:'已完成的任务',mode:'lead',state:'done',dir:'project-0'},
+      {id:'busy',goal:'正在完成的任务',mode:'lead',state:'running',dir:'project-1'},
+      {id:'question',goal:'审查变更',mode:'lead',state:'running',dir:'project-1',waiting_question:{
+       task_id:'t1',ask_id:'ask2',title:'选择方案',tool:'codex',question:'采用哪种方式？',choices:['第一种','第二种']}}
+    ];
+    mock.robots = [false,true].map(on=>({id:on?'active':'inactive',name:on?'自动巡检':'停用巡检',dir:'project-1',
+      text:'检查站点状态',on,kind:'every',minutes:60,tool:'claude',crew:[],state:'idle',next:Date.now()+3600000,
+      last:on?{state:'failed',note:'连接失败',ended:Date.now()}:null}));
+    RemoteAiConsoleRefresh()""")
+    wait("$('.nav-hub .is-bad')?.textContent==='3' && $$('.decision-queue .auto-card').length===2", "combined inbox and distinct badge")
+    verify("$$('.th-team .th-preview').some(el=>el.textContent==='分工') && !$$('.th-team .th-preview').some(el=>el.textContent.includes('0 位 AI'))")
+    run("key('k',{ctrlKey:true}); settled()")
+    verify("$('.palette').innerText.includes('交代一件事') && $('.palette').innerText.includes('托管中心')")
+    run("enterText('.palette input','托管中心'); settled()")
+    run("key('Enter'); settled()")
+    wait("!!$('.hub-teams') && !!$('.hub-robots')", "hub command")
+    verify("$('.hub-teams .hc-title').textContent==='正在完成的任务' && $('.hub-robots .hc-title').textContent==='自动巡检'")
+    verify("$('.decision-queue h2').textContent==='待我拍板' && !$('.legacy-rules').open && !$('.home-task-bar,.task-tab')")
+    verify("$$('.quick-dispatch .dispatch-template').map(b=>b.textContent).join(',')==='多线开发,论文文档审查,好价状态巡检,夜间托管'")
+    for skin in ('paper', 'night', 'pixel'):
+        resize(1360, 900)
+        run(f"RemoteCliPaint('{skin}'); settled()")
+        if skin == 'pixel':
+            wait("getComputedStyle($('.nav-hub'),'::before').backgroundImage.includes('station-icons')", "pixel hub icon")
+        else:
+            verify("$$('.nav-item > svg').every(el=>el.getBoundingClientRect().width>0)")
+        verify("$$('.nav-item').length===3 && $$('.nav-label').every(el=>el.offsetWidth<=el.parentElement.clientWidth)")
+        for width in (1360, 390):
+            resize(width, 900 if width == 1360 else 844)
+            verify("$$('.home,.home-inner,.quick-dispatch,.hub-lists,.auto-card').every(el=>el.scrollWidth<=el.clientWidth)")
+            verify("$('.home').clientWidth>0 && $('.hub-teams').offsetWidth>0 && $('.hub-robots').offsetWidth>0")
+            if width == 1360:
+                verify("$('.hub-teams').offsetTop===$('.hub-robots').offsetTop")
+            capture(f"hub-{skin}-{width}")
+            tap('.side-sub-cta' if width == 1360 else '.compact-actions .link-btn')
+            verify("$('.dlg').ariaLabel==='交代一件事' && document.activeElement===$('.dlg textarea')")
+            verify("$$('.dlg,.dlg-body,.dlg .quick-dispatch,.dlg .dispatch-options').every(el=>el.scrollWidth<=el.clientWidth)")
+            capture(f"dispatch-{skin}-{width}")
+            run("key('Escape'); settled()")
+            verify("!$('.dlg') && !!$('.home-hub')")
+    print('Three navigation items, hub, dispatch dialog, pixel/paper/night at 1360 and 390 px passed', flush=True)
+    resize(1360, 900)
+    run("$$('.decision-actions button')[1].click(); settled()")
+    wait("mock.actions.length===1 && !$('.decision-actions button').disabled", "answered")
+    verify("mock.actions[0].answer==='2' && mock.actions[0].ask_id==='ask2' && mock.actions[0].task==='t1'")
+    run("$$('.decision-queue button').find(b=>b.textContent==='立即重试').click(); settled()")
+    wait("mock.actions[1]?.action==='robot_run' && mock.actions[1].robot==='active'", "retry")
+    run("mock.teams[2]={...mock.teams[2],state:'paused',waiting_question:null}; RemoteAiConsoleRefresh()")
+    wait("$$('.decision-queue button').some(b=>b.textContent==='继续' && !b.disabled)", "resume available")
+    run("$$('.decision-queue button').find(b=>b.textContent==='继续').click(); settled()")
+    verify("mock.actions[2].action==='team_resume' && mock.actions[2].team==='question'")
+    run("mock.teams.pop(); RemoteAiConsoleRefresh()")
+    wait("$('.nav-hub .is-bad')?.textContent==='2' && !$('.decision-queue .team-card')", "robot alone needs attention")
+    run("mock.robots[1].last=null; $('.hub-robots .sec-act').click(); settled()")
+    wait("!$('.decision-queue') && $('.nav-hub .is-busy')?.textContent==='2'", "empty inbox hidden")
+    run("$('.hub-teams .sec-act').click(); settled()")
+    for width in (1360, 390):
+        resize(width, 844)
+        verify("!$('.team-mode-bar') && $('.team-advanced').ariaExpanded==='false' && $('.new-page [aria-label=自治档位] .on').innerText==='全托管'")
+        verify("$('.new-page').scrollWidth<=$('.new-page').clientWidth && $('.new-inner').scrollWidth<=$('.new-inner').clientWidth")
+        capture(f'new-team-{width}')
+        run("$('.team-advanced').click(); settled()")
+        verify("$$('.team-mode-bar button').map(b=>b.textContent.trim()).join(',')==='分工,写审,会审,比稿'")
+        verify("$('.new-page').scrollWidth<=$('.new-page').clientWidth && !!$('.team-rules input')")
+        capture(f'advanced-{width}')
+        run("$('.crew-options input').click(); settled()")
+        verify("!!$('.crew-options .chip')")
+        run("$('.crew-options input').click(); $$('.team-mode-bar button')[2].click(); settled()")
+        verify("$$('.team-plan .team-row .seg button').length===5 && $('.team-plan').innerText.includes('只读审查')")
+        run("$('.team-mode-bar button').click(); settled()")
+        run("$('.team-advanced').click(); settled()")
+    run("mock.features=mock.features.filter(f=>f!=='teams-roster'); RemoteAiConsoleRefresh()")
+    wait("!!$('.team-mode-bar') && !!$('.crew-options .chip') && !$('.team-advanced')", "legacy fixed members")
+    run("mock.features.push('teams-roster'); RemoteAiConsoleRefresh()")
+    wait("!$('.team-mode-bar') && !!$('.team-advanced')", "roster restored")
+    print('One-based answer with ask_id, retry, resume, automatic roster, advanced modes and legacy host passed', flush=True)
+    resize(1360, 900)
+    run("enterText('.new-box textarea','未提交的草稿'); settled()")
+    browser.ask("Input.dispatchKeyEvent", type="rawKeyDown", key="N", code="KeyN", modifiers=10, windowsVirtualKeyCode=78)
+    browser.ask("Input.dispatchKeyEvent", type="keyUp", key="N", code="KeyN", windowsVirtualKeyCode=78)
+    run("settled()")
+    verify("document.activeElement===$('.dlg textarea')")
+    run("choose('.dlg [aria-label=项目]', 'project-1'); choose('.dlg [aria-label=指定领队]', 'codex'); enterText('.dlg textarea','并行检查变更'); mock.failStart=true; settled()")
+    run("key('Enter',{ctrlKey:true})")
+    wait("!!$('.dlg [role=alert]') && mock.starts.length===1", "uncertain submission")
+    run("key('Escape'); settled()")
+    run("$('.side-sub-cta').click(); settled()")
+    verify("$('.dlg textarea').value==='并行检查变更' && $('.new-box textarea').value==='未提交的草稿'")
+    check_missing_project('.dlg', '并行检查变更', "$('.dlg [aria-label=项目]').value==='project-1' && $('.dlg [aria-label=项目] :checked').disabled")
+    capture('dispatch-project-missing')
+    run("delete mock.projects; RemoteAiConsoleRefresh()")
+    wait("!$('.dlg .primary').disabled && $('.dlg [aria-label=项目]').value==='project-1'", "original dialog project restored")
+    run("mock.failStart=false; key('Enter',{ctrlKey:true})")
+    wait("!$('.dlg') && !!$('.toast button') && mock.starts.length===2", "successful retry")
+    verify("mock.starts[0].id===mock.starts[1].id && !!mock.starts[0].id && mock.starts[1].auto_roster && mock.starts[1].tools.join(',')==='codex'")
+    verify("mock.starts[0].dir==='project-1' && mock.starts[1].dir==='project-1'")
+    verify("$('.new-box textarea').value==='未提交的草稿' && !errors.length")
+    print('Ctrl+Shift+N, Ctrl+Enter, draft retention, selected leader and same-ID retry passed', flush=True)
+
+    run("$('.toast button').click(); settled()")
+    wait("$('.team-detail h1')?.textContent==='并行检查变更'", "open the created team")
+    resize(390, 844)
+    tap('.compact-actions .link-btn')
+    run("$$('.dlg .dispatch-template')[2].click(); settled()")
+    verify("$('.dlg [aria-label=执行方式]').value==='robot' && $('.dlg textarea').value.includes('巡检')")
+    run("key('Enter',{ctrlKey:true}); settled()")
+    verify("$('.dlg').ariaLabel==='新建自动任务' && $('.auto-form textarea').value.includes('巡检')")
+    capture('schedule-390')
+    verify("$$('.dlg,.dlg-body,.dlg-foot,.auto-form').every(el=>el.scrollWidth<=el.clientWidth)")
+    tap('.dlg-foot .primary')
+    wait("!$('.dlg') && $('.nav-hub .is-busy')?.textContent==='4'", "refresh badge after creating a robot outside Home")
+    verify("!!$('.team-detail') && !errors.length")
+    print('Toast opens the created team, scheduled template, 390 px scheduling and live badge outside Home passed', flush=True)
+    resize(1360, 900)
+    run("$('.nav-hub').click(); settled()")
+    run("$('.hub-teams .sec-act').click(); settled()")
+    verify("$('.new-box textarea').value==='未提交的草稿' && !$('.team-mode-bar')")
+    run("$('.new-foot .primary').click(); settled()")
+    wait("$('.team-detail h1')?.textContent==='未提交的草稿'", "minimal team form starts collaboration")
+    verify("mock.starts[2].mode==='lead' && mock.starts[2].autonomy==='auto' && mock.starts[2].auto_roster && mock.starts[2].roster.length===1 && !errors.length")
+    print('Single AI keeps the current conversation, manual members, panel rounds and minimal team start passed', flush=True)
+
+    # Fail at the network boundary so the same draft can be retried after a workspace refresh.
+    revision = run("mock.revision")
+    run("mock.failStart=true; mock.projects=['project-1','project-0']; RemoteAiConsoleRefresh()")
+    wait(f"mock.revision>{revision}", "updated workspace order")
+    run("$('.nav-hub').click(); settled()")
+    wait("$('.quick-dispatch [aria-label=项目]')?.value==='project-1'", "implicit project selected")
+    run("enterText('.quick-dispatch textarea','检查原项目'); settled()")
+    run("key('Enter',{ctrlKey:true}); settled()")
+    wait("mock.starts.length===4 && !!$('.quick-dispatch [role=alert]')", "inline dispatch failed")
+    check_missing_project('.quick-dispatch', '检查原项目', "$('.quick-dispatch [aria-label=项目]').value==='project-1'")
+    run("choose('.quick-dispatch [aria-label=项目]','project-0'); settled()")
+    verify("!$('.quick-dispatch [role=alert]') && !$('.quick-dispatch .primary').disabled")
+    run("$('.quick-dispatch .primary').click(); settled()")
+    wait("mock.starts.length===5 && !!$('.quick-dispatch [role=alert]')", "manual project switch")
+    verify("mock.starts[3].dir==='project-1' && mock.starts[4].dir==='project-0' && mock.starts[3].id!==mock.starts[4].id")
+    print('Missing projects block click and Ctrl+Enter in the dialog and hub. Restore keeps ID, explicit project change creates a new ID.', flush=True)
+
+    run("delete mock.projects; RemoteAiConsoleRefresh()")
+    wait("$('.quick-dispatch [aria-label=项目]').options.length===20", "all projects restored")
+    run("$('.hub-teams .sec-act').click(); settled()")
+    run("$('.new-field .cselect-trigger').click(); settled()")
+    run("$('.cselect-item[data-value=project-1]').click(); $('.team-advanced').click(); settled()")
+    run("$$('.team-mode-bar button')[3].click(); enterText('.new-box textarea','保留比稿隔离'); settled()")
+    run("$('.team-advanced').click(); settled()")
+    verify("!$('.team-mode-bar') && $('.team-advanced').textContent.includes('已选：并行比稿 · 2 个 AI') && $('.team-reset').textContent==='恢复自动分工'")
+    for width in (1360, 390):
+        resize(width, 844)
+        verify("$$('.new-page,.new-inner,.team-advanced-row').every(el=>el.scrollWidth<=el.clientWidth)")
+        capture(f'compare-collapsed-{width}')
+    run("$('.new-foot .primary').click(); settled()")
+    wait("mock.starts.length===6 && !!$('.new-box [role=alert]')", "compare request")
+    verify("mock.starts[5].mode==='compare' && mock.starts[5].dir==='project-1' && mock.starts[5].tools.length===2 && !('auto_roster' in mock.starts[5])")
+    check_missing_project('.new-box', '保留比稿隔离', "$('.new-field .cselect-val').textContent==='project-1（不可用）'")
+    capture('new-project-missing-390')
+    run("delete mock.projects; RemoteAiConsoleRefresh()")
+    wait("!$('.new-foot .primary').disabled && $('.new-field .cselect-val').textContent==='project-1'", "original new team project restored")
+    run("$('.team-advanced').click(); settled()")
+    verify("$('.team-mode-bar .on').textContent==='比稿'")
+    run("$('.new-box textarea').focus(); key('Enter',{ctrlKey:true}); settled()")
+    wait("mock.starts.length===7 && !!$('.new-box [role=alert]')", "compare retry")
+    verify("!!mock.starts[5].id && JSON.stringify(mock.starts[5])===JSON.stringify(mock.starts[6])")
+    print('Collapsed compare submitted two AIs, missing project blocked both paths, restored retry kept identical payload and ID.', flush=True)
+
+    check_missing_project('.new-box', '保留比稿隔离', "$('.new-field .cselect-val').textContent==='project-1（不可用）'")
+    run("$('.new-field .cselect-trigger').click(); settled()")
+    run("$('.cselect-item[data-value=project-0]').click(); settled()")
+    verify("!$('.new-box [role=alert]') && !$('.new-foot .primary').disabled")
+    run("$('.new-foot .primary').click(); settled()")
+    verify("mock.starts.length===8 && mock.starts[7].mode==='compare' && mock.starts[7].dir==='project-0' && mock.starts[7].id!==mock.starts[6].id")
+    run("$$('.team-mode-bar button')[1].click(); settled()")
+    run("$('.team-advanced').click(); settled()")
+    verify("$('.team-advanced').innerText.includes('写审') && $('.team-advanced').innerText.includes('3 轮')")
+    run("$('.new-foot .primary').click(); settled()")
+    verify("mock.starts.at(-1).mode==='review' && mock.starts.at(-1).rounds===3 && mock.starts.at(-1).tools.join(',')==='claude,codex'")
+    run("$('.team-advanced').click(); settled()")
+    run("$$('.team-mode-bar button')[2].click(); settled()")
+    run("$$('.team-row .seg button')[3].click(); $('.team-advanced').click(); settled()")
+    verify("$('.team-advanced').innerText.includes('会审') && $('.team-advanced').innerText.includes('5 轮')")
+    run("$('.new-foot .primary').click(); settled()")
+    verify("mock.starts.at(-1).mode==='panel' && mock.starts.at(-1).rounds===5")
+    run("$('.team-advanced').click(); settled()")
+    run("$('.team-mode-bar button').click(); settled()")
+    run("$$('.team-row .chips .chip')[1].click(); $('.crew-options input').click(); enterText('.team-rules input','附测试结果'); settled()")
+    run("$('.team-advanced').click(); settled()")
+    verify("$('.team-advanced').innerText.includes('手动分工') && $('.team-advanced').innerText.includes('已设分工偏好')")
+    run("$('.new-foot .primary').click(); settled()")
+    verify("mock.starts.at(-1).mode==='lead' && mock.starts.at(-1).auto_roster===false && mock.starts.at(-1).tools.join(',')==='codex,claude' && mock.starts.at(-1).rules==='附测试结果'")
+    run("$('.team-reset').click(); settled()")
+    verify("!$('.team-reset,.team-mode-bar') && $('.new-box textarea').value==='保留比稿隔离' && $('.new-field .cselect-val').textContent==='project-0'")
+    run("$('.new-foot .primary').click(); settled()")
+    verify("mock.starts.at(-1).auto_roster===true && mock.starts.at(-1).tools.join(',')==='claude' && !mock.starts.at(-1).rules && !errors.length")
+    print('New team project change, collapsed review and panel rounds, leader, manual crew, preferences and explicit reset passed.', flush=True)
+    print('Rendered overview, hub and new team each have one main and one h1. No uncaught browser errors.', flush=True)
 
 
 def main():

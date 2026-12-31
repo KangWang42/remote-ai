@@ -18,6 +18,7 @@ export interface NewThreadDraft {
   branch: string;
   together: boolean;
   teamMode: TeamMode;
+  advanced?: boolean;
   teamAttempt?: TeamAttempt;
   leader: string;
   autoRoster?: boolean;
@@ -44,6 +45,7 @@ interface Props {
 
 type TeamMode = 'lead' | 'review' | 'compare' | 'panel';
 const ADD = '\u0000add';
+export const PROJECT_UNAVAILABLE = '原项目已不可用，请重新选择项目';
 
 /** The work request has its own transport ID. Keep the team's ID across uncertain deliveries. */
 export function useTeamStart(text: string, saved?: TeamAttempt) {
@@ -103,10 +105,12 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const chatTools = tools.filter((t) => isChatTool(t, features));
   const teamTools = teamToolsFor(device);
   const params = features.includes('chat-params');
-  const teams = features.includes('teams') && teamTools.length >= 2;
+  const roster = features.includes('teams-roster');
+  const teams = features.includes('teams') && teamTools.length >= (roster ? 1 : 2);
 
   const saved = draft.current;
   const [dir, setDir] = useState(initialDir || saved?.dir || workspaces[0] || '');
+  const projectMissing = !!dir && !workspaces.includes(dir);
   const [selected, setTool] = useState(saved?.tool || '');
   const tool = tools.includes(selected) ? selected : tools.includes('claude') ? 'claude' : tools[0] || '';
   const [text, setText] = useState(saved?.text || '');
@@ -126,10 +130,14 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const [catalog, setCatalog] = useState<Record<string, ToolModelOption[]>>({});
   const [wantTeam, setTogether] = useState(initialTogether || saved?.together || false);
   const together = wantTeam && teams;
+  const automatic = teamTools.filter((t) => toolPolicy.automatic(device, t));
+  const [advanced, setAdvanced] = useState(saved?.advanced ?? false);
+  const needsMembers = !roster || !automatic.length;
+  const expanded = advanced || needsMembers;
   const [teamMode, setTeamMode] = useState<TeamMode>(saved?.teamMode || 'lead');
   const [selectedLeader, setLeader] = useState(saved?.leader || '');
   const [autoRoster, setAutoRoster] = useState(saved?.autoRoster ?? true);
-  const automaticRoster = features.includes('teams-roster') && autoRoster;
+  const automaticRoster = roster && autoRoster;
   const [autonomy, setAutonomy] = useState<Autonomy>(saved?.autonomy || 'auto');
   const [rules, setRules] = useState(saved?.rules || '');
   const [selectedMembers, setMembers] = useState(saved?.members);
@@ -137,8 +145,8 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const [selectedReviewer, setReviewer] = useState(saved?.reviewer || '');
   const [selectedReviewers, setReviewers] = useState(saved?.reviewers);
   const [rounds, setRounds] = useState(saved?.rounds || 3);
+  const flexibleRounds = teamMode === 'panel' || (teamMode === 'review' && features.includes('teams-flex-rounds'));
   const [selectedRacers, setRacers] = useState(saved?.racers);
-  const automatic = teamTools.filter((t) => toolPolicy.automatic(device, t));
   const leader = teamTools.includes(selectedLeader) ? selectedLeader : automatic[0] || '';
   const writer = teamTools.includes(selectedWriter) ? selectedWriter : automatic[0] || '';
   const reviewer = teamTools.includes(selectedReviewer) ? selectedReviewer : automatic[1] || '';
@@ -146,8 +154,29 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const members = selectedMembers?.filter(available) ?? automatic.filter((t) => t !== leader).slice(0, 1);
   const reviewers = selectedReviewers?.filter(available) ?? [...automatic.slice(1), ...automatic.slice(0, 1)].slice(0, 2);
   const racers = selectedRacers?.filter(available) ?? automatic.slice(0, 2);
+  const crew = [leader, ...members.filter((m) => m !== leader)];
+  const summary = teamMode === 'compare' ? `并行比稿 · ${racers.length} 个 AI`
+    : teamMode === 'panel' ? `会审 · ${reviewers.length} 位审查员 · 最多 ${rounds} 轮`
+    : teamMode === 'review' ? `写审 · 最多 ${flexibleRounds ? rounds : 3} 轮`
+    : [selectedLeader && `领队 ${toolLabel(leader)}`, !automaticRoster && `手动分工 · ${crew.length} 个 AI`,
+      rules.trim() && '已设分工偏好'].filter(Boolean).join(' · ');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
+  const blocked = projectMissing ? PROJECT_UNAVAILABLE
+    : together && teamMode === 'panel' && !features.includes('teams-panel') ? '当前电脑不支持会审，请重新选择协作方式' : '';
+  const resetPlan = () => {
+    setTeamMode('lead');
+    setLeader('');
+    setMembers(undefined);
+    setAutoRoster(true);
+    setRules('');
+    setWriter('');
+    setReviewer('');
+    setReviewers(undefined);
+    setRacers(undefined);
+    setRounds(3);
+    setProblem('');
+  };
   const box = useRef<HTMLTextAreaElement | null>(null);
   const lastLoadedAt = useRef(0);
   const refreshModels = (force = false, target = '') => {
@@ -217,13 +246,13 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   useLayoutEffect(() => {
     draft.current = {
       dir, tool, text, model, effort: depth, mode: device && params ? mode : requestedMode, worktree, branch,
-      together: wantTeam, teamMode, teamAttempt: attempt.current, rounds, leader, writer, reviewer, autoRoster, autonomy, rules,
+      together: wantTeam, teamMode, advanced, teamAttempt: attempt.current, rounds, leader: selectedLeader, writer, reviewer, autoRoster, autonomy, rules,
       members: selectedMembers, reviewers: selectedReviewers, racers: selectedRacers,
     };
   });
 
   const start = async () => {
-    if (busy) return;
+    if (busy || blocked) return;
     if (!dir) {
       setProblem('先选一个项目');
       return;
@@ -235,14 +264,14 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
         const goal = text.trim();
         if (!goal) throw new Error('写下要几个 AI 一起完成什么');
         const chosen =
-          teamMode === 'panel' ? [writer, ...reviewers] : teamMode === 'review' ? [writer, reviewer] : teamMode === 'lead' ? [leader, ...members.filter((m) => m !== leader)] : racers;
+          teamMode === 'panel' ? [writer, ...reviewers] : teamMode === 'review' ? [writer, reviewer] : teamMode === 'lead' ? crew : racers;
         if (chosen.some((t) => !t)) throw new Error('请选择协作工具');
         if (teamMode === 'compare' && chosen.length < 2) throw new Error('比稿至少选 2 个 AI');
         if (teamMode === 'panel' && reviewers.length < 2) throw new Error('请选择 2 至 3 个审查工具');
         const team = await startTeam({
           mode: teamMode, dir, goal,
           ...(teamMode === 'lead' ? leadPlan(features, chosen, automaticRoster, autonomy, rules) : { tools: chosen }),
-          ...(teamMode === 'review' ? { rounds: 3 } : teamMode === 'panel' ? { rounds } : {}),
+          ...(flexibleRounds ? { rounds } : teamMode === 'review' ? { rounds: 3 } : {}),
         });
         draft.current = null;
         onTeamStarted(team.id);
@@ -299,7 +328,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
         <h1 class="new-title">{together ? '发起多 AI 协作' : '新建对话'}</h1>
         <p class="new-sub">
           {together
-            ? '选择项目和协作方式，再写下各位成员共同遵循的要求。'
+            ? expanded || summary ? '选择协作方式和成员，写下共同目标。' : '自动分工 · AI 拆派任务、选模型，额度耗尽自动换人。'
             : '选好项目和 AI 工具即可开始；进行中可随时切换模型、切到终端或手机接管。'}
         </p>
 
@@ -310,8 +339,13 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
               <SelectPopover
                 label="项目"
                 value={dir}
+                placeholder={projectMissing ? `${dir}（不可用）` : undefined}
                 options={projectOptions}
-                onChange={(v) => (v === ADD ? onAddProject() : setDir(v))}
+                onChange={(v) => {
+                  if (v === ADD) return onAddProject();
+                  setDir(v);
+                  setProblem('');
+                }}
               />
             ) : (
               <button type="button" class="btn quiet" onClick={onAddProject}>
@@ -338,98 +372,13 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
               </div>
             </div>
           )}
-        </div>
-
-        {together && (
-          <div class="team-plan">
-            <div class="team-mode-bar">
-              <div class="seg">
-                {(
-                  [
-                    ['lead', '分工', '领队拆分任务，成员各做一部分'],
-                    ['review', '写审', '一个写，一个审，轮流改到通过'],
-                    ['panel', '会审', '按相同要求独立审查，主笔汇总修改后自动复审'],
-                    ['compare', '比稿', '几个 AI 各做一版，比较后选用'],
-                  ] as Array<[TeamMode, string, string]>
-                ).filter(([id]) => id !== 'panel' || features.includes('teams-panel')).map(([id, label, hint]) => (
-                  <button key={id} type="button" class={teamMode === id ? 'on' : ''} title={hint} onClick={() => setTeamMode(id)}>
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <span class="team-mode-hint">
-                {teamMode === 'lead'
-                  ? '领队拆分任务，成员各做一部分'
-                  : teamMode === 'panel' ? '选 2 至 3 个工具独立审查，主笔按授权修改后自动复审'
-                  : teamMode === 'review'
-                    ? '一个写，一个审，轮流改到通过'
-                    : '几个 AI 各做一版，比较后选用'}
-              </span>
+          {together && teamMode === 'lead' && features.includes('teams-autonomy') && (
+            <div class="new-field">
+              <span>自治档位</span>
+              <AutonomyPicker value={autonomy} onChange={setAutonomy} />
             </div>
-            {teamMode === 'lead' && (
-              <div class="team-row">
-                <span class="team-k">领队</span>
-                <ToolChips device={device} tools={teamTools} on={[leader]} pick={(t) => setLeader(t)} />
-                <span class="team-k">成员</span>
-                <div class="crew-options">
-                  {features.includes('teams-roster') && (
-                    <label class="check">
-                      <input type="checkbox" checked={autoRoster} onChange={() => setAutoRoster(!autoRoster)} />
-                      自动组队
-                    </label>
-                  )}
-                  {!automaticRoster && (
-                    <ToolChips
-                      device={device}
-                      tools={teamTools.filter((t) => t !== leader)}
-                      on={members}
-                      pick={(t) => toggleIn(members.filter((m) => m !== leader), t, setMembers, 3)}
-                    />
-                  )}
-                </div>
-                {features.includes('teams-autonomy') && (
-                  <>
-                    <span class="team-k">自治档位</span>
-                    <AutonomyPicker value={autonomy} onChange={setAutonomy} />
-                  </>
-                )}
-                <label class="field team-rules">
-                  <span>分工偏好 / 验收要求（选填）</span>
-                  <input type="text" maxLength={1000} value={rules} placeholder="例如，开发和测试分开，交付时附测试结果和回滚点"
-                    onInput={(e) => setRules(e.currentTarget.value)} />
-                </label>
-              </div>
-            )}
-            {teamMode === 'panel' && (
-              <>
-                <div class="team-row">
-                  <span class="team-k">主笔</span>
-                  <ToolChips device={device} tools={teamTools} on={[writer]} pick={setWriter} />
-                  <span class="team-k">只读审查</span>
-                  <ToolChips device={device} tools={teamTools} on={reviewers} pick={(t) => toggleIn(reviewers, t, setReviewers, 3)} />
-                  <span class="team-k">最多轮数</span>
-                  <div class="seg">
-                    {[1, 2, 3, 5, 10].map(n => <button key={n} type="button" class={rounds === n ? 'on' : ''} aria-pressed={rounds === n} onClick={() => setRounds(n)}>{n} 轮</button>)}
-                  </div>
-                </div>
-              </>
-            )}
-            {teamMode === 'review' && (
-              <div class="team-row">
-                <span class="team-k">写</span>
-                <ToolChips device={device} tools={teamTools} on={[writer]} pick={setWriter} />
-                <span class="team-k">审</span>
-                <ToolChips device={device} tools={teamTools} on={[reviewer]} pick={setReviewer} />
-              </div>
-            )}
-            {teamMode === 'compare' && (
-              <div class="team-row">
-                <span class="team-k">参与</span>
-                <ToolChips device={device} tools={teamTools} on={racers} pick={(t) => toggleIn(racers, t, setRacers, 3)} />
-              </div>
-            )}
-          </div>
-        )}
+          )}
+        </div>
 
         <form
           class="new-box"
@@ -442,10 +391,12 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
             <textarea
               ref={box}
               value={text}
-              placeholder={together ? '要一起完成什么' : `要 ${toolLabel(tool)} 做什么（可以先不写，直接开始）`}
+              maxLength={together ? 4000 : undefined}
+              aria-label={together ? '协作目标' : '对话内容'}
+              placeholder={together ? '写下一句话目标，也可以补充要求和验收标准' : `要 ${toolLabel(tool)} 做什么（可以先不写，直接开始）`}
               onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                if (!e.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                   e.preventDefault();
                   start();
                 }
@@ -520,7 +471,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
             </div>
           )}
 
-          {problem && <div class="banner bad">{problem}</div>}
+          {(blocked || problem) && <div class="banner bad" role="alert">{blocked || problem}</div>}
 
           <div class="new-foot">
             <span class="muted small">{asChat || together ? 'Ctrl+Enter 开始' : ''}</span>
@@ -528,11 +479,103 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
             <button type="button" class="btn quiet" onClick={() => { draft.current = null; onBack(); }}>
               取消
             </button>
-            <button type="submit" class="btn primary" disabled={busy || !dir || (!together && !tool)}>
+            <button type="submit" class="btn primary" disabled={busy || !!blocked || !dir || (!together && !tool)}>
               {busy ? '正在开始…' : '开始'}
             </button>
           </div>
         </form>
+
+        {together && !needsMembers && (
+          <div class="team-advanced-row">
+            <button type="button" class="team-advanced" aria-expanded={expanded} onClick={() => setAdvanced(!advanced)}>
+              <span>{!expanded && summary ? `高级协作方式 · 已选：${summary}` : <>高级协作方式（写审 / {features.includes('teams-panel') && '会审 / '}比稿 / 手动指定成员）</>}</span>
+              <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+            </button>
+            {!expanded && summary && (
+              <button type="button" class="btn quiet small team-reset" disabled={busy} onClick={resetPlan}>恢复自动分工</button>
+            )}
+          </div>
+        )}
+        {together && expanded && (
+          <div class="team-plan">
+            <div class="team-mode-bar">
+              <div class="seg">
+                {(
+                  [
+                    ['lead', '分工', '领队拆分任务，成员各做一部分'],
+                    ['review', '写审', '一个写，一个审，轮流改到通过'],
+                    ['panel', '会审', '按相同要求独立审查，主笔汇总修改后自动复审'],
+                    ['compare', '比稿', '几个 AI 各做一版，比较后选用'],
+                  ] as Array<[TeamMode, string, string]>
+                ).filter(([id]) => id !== 'panel' || features.includes('teams-panel')).map(([id, label, hint]) => (
+                  <button key={id} type="button" class={teamMode === id ? 'on' : ''} title={hint} onClick={() => setTeamMode(id)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span class="team-mode-hint">
+                {teamMode === 'lead'
+                  ? '领队拆分任务，成员各做一部分'
+                  : teamMode === 'panel' ? '选 2 至 3 个工具独立审查，主笔按授权修改后自动复审'
+                  : teamMode === 'review'
+                    ? '一个写，一个审，轮流改到通过'
+                    : '几个 AI 各做一版，比较后选用'}
+              </span>
+            </div>
+            {teamMode === 'lead' && (
+              <div class="team-row">
+                <span class="team-k">领队</span>
+                <ToolChips device={device} tools={teamTools} on={[leader]} pick={(t) => setLeader(t)} />
+                <span class="team-k">成员</span>
+                <div class="crew-options">
+                  {roster && (
+                    <label class="check">
+                      <input type="checkbox" checked={autoRoster} onChange={() => setAutoRoster(!autoRoster)} />
+                      自动组队
+                    </label>
+                  )}
+                  {!automaticRoster && (
+                    <ToolChips
+                      device={device}
+                      tools={teamTools.filter((t) => t !== leader)}
+                      on={members}
+                      pick={(t) => toggleIn(members.filter((m) => m !== leader), t, setMembers, 3)}
+                    />
+                  )}
+                </div>
+                <label class="field team-rules">
+                  <span>分工偏好 / 验收要求（选填）</span>
+                  <input type="text" maxLength={1000} value={rules} placeholder="例如，开发和测试分开，交付时附测试结果和回滚点"
+                    onInput={(e) => setRules(e.currentTarget.value)} />
+                </label>
+              </div>
+            )}
+            {(teamMode === 'panel' || teamMode === 'review') && (
+              <div class="team-row">
+                <span class="team-k">{teamMode === 'panel' ? '主笔' : '写'}</span>
+                <ToolChips device={device} tools={teamTools} on={[writer]} pick={setWriter} />
+                <span class="team-k">{teamMode === 'panel' ? '只读审查' : '审'}</span>
+                {teamMode === 'panel'
+                  ? <ToolChips device={device} tools={teamTools} on={reviewers} pick={(t) => toggleIn(reviewers, t, setReviewers, 3)} />
+                  : <ToolChips device={device} tools={teamTools} on={[reviewer]} pick={setReviewer} />}
+                {flexibleRounds && (
+                  <>
+                    <span class="team-k">最多轮数</span>
+                    <div class="seg">
+                      {[1, 2, 3, 5, 10].map(n => <button key={n} type="button" class={rounds === n ? 'on' : ''} aria-pressed={rounds === n} onClick={() => setRounds(n)}>{n} 轮</button>)}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            {teamMode === 'compare' && (
+              <div class="team-row">
+                <span class="team-k">参与</span>
+                <ToolChips device={device} tools={teamTools} on={racers} pick={(t) => toggleIn(racers, t, setRacers, 3)} />
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </main>
   );

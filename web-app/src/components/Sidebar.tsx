@@ -1,3 +1,4 @@
+import { useRobotStatus } from './Home';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AgentAttentionState } from '@remote-ai/contracts';
 import { formatExactTime, formatRelativeTime, getRecencyTier, isToday, startOfToday } from '../runtime/time';
@@ -7,7 +8,6 @@ import {
   canArchive,
   canEnd,
   canStop,
-  isChatTool,
   isOpenIdleThread,
   isRunningThread,
   runtimeLabel,
@@ -29,7 +29,7 @@ function toAttentionState(t: Thread): AgentAttentionState {
 
 export type SideFilter = 'all' | 'attention' | 'running' | 'open' | 'today';
 export type SideGroupMode = 'project' | 'status';
-export type SideNavSection = 'overview' | 'board' | 'teams' | 'automations' | '';
+export type SideNavSection = 'overview' | 'board' | 'hub' | '';
 
 interface Props {
   device: DeviceInfo | null;
@@ -37,7 +37,6 @@ interface Props {
   selectedKey: string;
   teamOpen: string;
   activeNav: SideNavSection;
-  autoCount: number;
   groupMode: SideGroupMode;
   selectMode: boolean;
   picked: Record<string, boolean>;
@@ -56,14 +55,13 @@ interface Props {
   onProjectMenu: (name: string, e: MouseEvent) => void;
   onOpenTeam: (card: TeamCardEntry) => void;
   onNew: (dir?: string) => void;
-  onNewTeam: (dir?: string) => void;
+  onDispatch: () => void;
   onAddProject: () => void;
   onSeenAll: () => void;
   onSettings: () => void;
   onHome: () => void;
   onOpenBoard: () => void;
-  onOpenTeams: () => void;
-  onOpenAutomations: () => void;
+  onOpenHub: () => void;
   onPalette: () => void;
 }
 
@@ -92,19 +90,13 @@ export function Sidebar(p: Props) {
     setFilterFolded({});
   };
 
-  const features = p.device?.features || [];
-  const hasWork = features.includes('work');
-  const hasChains = features.includes('chains');
-  const tools = (p.device?.tools || []).filter((t) => t !== 'shell');
-  const flaggedTeamTools = tools.filter((t) => features.includes(`${t}-team`));
-  const chatTools = tools.filter((t) => isChatTool(t, features));
-  const canTeam = features.includes('teams') && (flaggedTeamTools.length >= 2 || chatTools.length >= 2);
   const teamCards = p.device?.team_cards || [];
   const attentionTeams = useMemo(() => teamCards.filter(teamNeedsAttention), [teamCards]);
-  const activeTeamCount = useMemo(
-    () => teamCards.filter((c) => c.state === 'running' || c.confirm || c.state === 'choose').length,
-    [teamCards],
-  );
+  // A running team waiting for an answer belongs to the inbox only once.
+  const runningTeams = teamCards.filter((c) => c.state === 'running' && !teamNeedsAttention(c)).length;
+  const robots = useRobotStatus();
+  const hubCount = attentionTeams.length + runningTeams + robots.active;
+  const needsDecision = attentionTeams.length > 0 || robots.pending;
 
   const today = startOfToday(now);
   const matchesFilter = (t: Thread) => {
@@ -341,12 +333,14 @@ export function Sidebar(p: Props) {
     const active = p.teamOpen === card.id;
     const tc = card.task_counts;
     const state = teamNeedsAttention(card) ? 'confirm' : card.state === 'running' ? 'busy' : 'idle';
+    const aiCount = Math.max(members.length, card.tools?.length || 0, card.roster?.length || 0);
     const progress = tc && tc.total > 0
       ? card.state === 'done' && tc.running === 0
         ? `已完成 (${tc.total}子线)`
         : `${tc.running}进行中/${tc.total}子线${tc.waiting ? ` · ${tc.waiting}待拍板` : ''}${tc.failed ? ` · ${tc.failed}失败` : ''}`
-      : `${Math.max(members.length, card.tools?.length || 0, card.roster?.length || 0)} 位 AI`;
-    const summary = `${TEAM_MODE[card.mode] || '协作'} · ${progress}${card.confirm ? ' · 待确认' : ''}${card.state === 'paused' ? ' · 已暂停' : ''}`;
+      : aiCount ? `${aiCount} 位 AI` : '';
+    const summary = [TEAM_MODE[card.mode] || '协作', progress, card.confirm && '待确认', card.state === 'paused' && '已暂停']
+      .filter(Boolean).join(' · ');
     const tier = getRecencyTier(card.updated, now);
     const todayHit = tier === 'recent' || tier === 'today';
     return (
@@ -675,31 +669,15 @@ export function Sidebar(p: Props) {
 
         <button
           type="button"
-          class={`nav-item${p.activeNav === 'teams' ? ' on' : ''}`}
-          aria-current={p.activeNav === 'teams' ? 'page' : undefined}
-          onClick={p.onOpenTeams}
+          class={`nav-item nav-hub${p.activeNav === 'hub' ? ' on' : ''}`}
+          aria-current={p.activeNav === 'hub' ? 'page' : undefined}
+          onClick={p.onOpenHub}
+          title={`${attentionTeams.length} 个协作待拍板，${runningTeams} 个协作运行中，${robots.active} 个活跃自动任务`}
         >
           <TeamIcon />
-          <span class="nav-label">多 AI 协作</span>
-          {activeTeamCount > 0 ? (
-            <span class="nav-badge is-busy">{activeTeamCount}</span>
-          ) : teamCards.length > 0 ? (
-            <span class="nav-badge">{teamCards.length}</span>
-          ) : null}
+          <span class="nav-label">托管中心</span>
+          {hubCount > 0 && <span class={`nav-badge ${needsDecision ? 'is-bad' : 'is-busy'}`}>{hubCount}</span>}
         </button>
-
-        {(hasWork || hasChains || features.includes('robots')) && (
-          <button
-            type="button"
-            class={`nav-item${p.activeNav === 'automations' ? ' on' : ''}`}
-            aria-current={p.activeNav === 'automations' ? 'page' : undefined}
-            onClick={p.onOpenAutomations}
-          >
-            <ClockIcon />
-            <span class="nav-label">自动化</span>
-            {p.autoCount > 0 ? <span class="nav-badge">{p.autoCount}</span> : null}
-          </button>
-        )}
       </nav>
 
       <div class="side-top">
@@ -720,17 +698,11 @@ export function Sidebar(p: Props) {
             <span>新建对话</span>
             <kbd class="btn-kbd">Ctrl+N</kbd>
           </button>
-          {canTeam && (
-            <button
-              type="button"
-              class="side-sub-cta"
-              onClick={() => p.onNewTeam()}
-              title="发起多 AI 协作（分工、写审、比稿）"
-            >
-              <TeamIcon />
-              <span>协作</span>
-            </button>
-          )}
+          <button type="button" class="side-sub-cta" onClick={p.onDispatch} aria-haspopup="dialog"
+            title="随手交代一件事，AI 自动分工或定时托管 (Ctrl+Shift+N)">
+            <TeamIcon />
+            <span>交代</span>
+          </button>
         </div>
 
         <div class={`side-search-wrap${query ? ' has-query' : ''}`}>
@@ -1199,12 +1171,6 @@ const TeamIcon = () => (
     <path d="M3.2 15.5c.6-2.2 2.1-3.3 4.3-3.3s3.7 1.1 4.3 3.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
     <circle cx="13.8" cy="7.5" r="2" fill="none" stroke="currentColor" stroke-width="1.5" />
     <path d="M13 12.5c1.7.2 3 1.2 3.6 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-  </svg>
-);
-const ClockIcon = () => (
-  <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
-    <circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5" />
-    <path d="M10 6.5V10l2.4 1.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
   </svg>
 );
 const BoardIcon = () => (
