@@ -422,6 +422,14 @@ html[data-theme="dark"] .collaboration-actions .act.team .team-flow .n-cc { back
 html[data-theme="dark"] .collaboration-actions .act.team .team-flow .n-cx { background: #17284a; color: #9dbbf7; }
 html[data-theme="dark"] .collaboration-actions .act.team .team-flow .n-ag { background: #261d4a; color: #bca9f8; }
 html[data-theme="dark"] .collaboration-actions .act.team .team-flow .flow { background-image: linear-gradient(90deg, rgba(255, 255, 255, .30) 50%, transparent 50%); }
+.collaboration-actions .act.wide { grid-column: 1 / -1; grid-template-columns: auto minmax(0, 1fr); align-content: center; align-items: center; min-height: 0; }
+#robots .card.rule .tool { background: color-mix(in srgb, var(--tint) 14%, transparent); color: var(--tint); }
+#robots .card.rule .peek.failed { color: var(--bad); }
+#robot-words .rs-text b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; white-space: pre-wrap; font-weight: 450; }
+.robot-whole { margin: 0 4px; color: var(--ink); font-size: .9rem; line-height: 1.45; text-align: center; }
+.robot-result { font-size: .94rem; line-height: 1.6; overflow-wrap: anywhere; }
+.robot-result .plain { white-space: pre-wrap; }
+.robot-result .wide { overflow-x: auto; }
 #schedules .card.rule .tool { background: var(--busy-soft); color: var(--busy-ink, var(--busy)); }
 #chains .card.rule .tool { background: #ece8fd; color: #5536c9; }
 html[data-theme="dark"] #chains .card.rule .tool { background: #261d4a; color: #bca9f8; }

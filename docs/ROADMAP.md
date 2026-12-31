@@ -26,6 +26,7 @@
 | 底部栏目 | `web/index.html`、`web/app.js`、`web/app.css`；记住上次的栏目，`?tab=` 可指定；输入时收起；等确认的数量显示在“任务”上 | `tests/tabs_ui_check.py`（三种宽度下不遮挡内容） |
 | 工作统计 | `agent-windows/Stats.cs`、`agent-linux/agent.py` 的 `Stats`：读两个工具自己的记录，只给数字和文件夹名 | `tests/work_check.py`、`agent-linux/test_agent.py`（同一组编造的记录，数字逐项核对） |
 | 定时提问 | `agent-windows/Schedules.cs`、`agent-linux/agent.py` 的 `Schedules` | 同上 |
+| 机器人（`robots`） | `agent-windows/Robots.cs`、`Timing.cs`，`agent-linux/robots.py`、`timing.py`；手机 `web/robots.js`，总控台 `web-app/src/components/Robots.tsx`，两端共用示例和说法 `web/ui/robot-words.js` | `tests/robots_check.py`、`tests/robots_e2e_check.py`、`tests/robots_ui_check.py`、`agent-linux/test_robots.py` |
 | 接力 | `agent-windows/Chains.cs`；`Reach.Finished` 在对话自己停下时触发。只有 Windows（功能名 `chains`） | `tests/work_check.py` |
 | 交接对话 | `RemoteCliAgent.cs` 的 `Brief`、`Tell`；`agent-linux/agent.py` 的 `handover`、`Agent.tell` | `agent-linux/test_agent.py`、`tests/tabs_ui_check.py` |
 | 同时提问 | 只在页面里：对每段对话各发一次现有的发送请求 | `tests/tabs_ui_check.py` |
@@ -111,11 +112,11 @@
 
 下一轮的分阶段计划（工具适配层、agy 补齐、额度、多 AI 协作）见 `docs/PLAN.md`。以下按“省时间”排序，都还没有做：
 
-1. **中转服务更新。** 交给新对话（`brief`）和按星期提问（`schedule-days`）要中转认识这两项；电脑端自带的中转随安装包更新，公共中转和自建中转要单独更新，之前面板会写明需要更新。
-2. **定时提问的新对话目标。** 到点在某个项目里新开一个 Claude Code 或 Codex 终端并发出第一句话。
+1. **中转服务更新。** 交给新对话（`brief`）、按星期提问（`schedule-days`）和机器人（`robots`）要中转认识这几项；电脑端自带的中转随安装包更新，公共中转和自建中转要单独更新，之前面板会写明需要更新。
+2. **机器人的事件触发。** 有新提交、测试失败或收到消息时开始，而不只是按时间；以及执行前先用一条命令判断要不要做，省下额度。
 3. **同时提问后的并排对比。** 把几段对话对同一问题的回答放在一页里对照。
 4. **快捷指令。** 常用的话存成按钮，在对话页输入框上方一点就发；定时提问和交接的面板已经有固定的几句，还不能自己添加。
-5. **每日简报。** 每天固定时间把各对话做了什么整理成一页，配合任务提醒推送。
+5. **跨项目的简报。** 机器人的“每日简报”只看一个项目，还不能把所有项目和对话做了什么整理成一页。
 6. **超时提醒。** 一段对话连续执行超过设定时间、或等确认超过设定时间时提醒。
 7. **用量预警。** 当天 token 用量超过设定值时在“我的”和通知里提示。
 8. **接力的条件。** 只有回答里出现某个词（例如“测试未通过”）时才触发，或交给不同的对话。

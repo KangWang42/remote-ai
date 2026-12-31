@@ -60,10 +60,13 @@ import delegations as delegations_mod
 import ownership
 import peers as peers_mod
 import quotas as quotas_store
+import robots
 import teams
+import timing
 import tool_policy
 import limit_recovery as limits
 from task_links import TaskLinks, first_request, internal
+from timing import week_days
 import worktrees
 
 VERSION = "0.8.0"
@@ -88,23 +91,6 @@ SCHEDULE_KEYS = ("id", "tool", "session", "title", "text", "kind", "time", "at",
                  "on", "next", "runs", "last_at", "last_ok", "last_note")
 SCHEDULE_NUMBERS = ("at", "minutes", "next", "runs", "last_at")
 SCHEDULE_FLAGS = ("on", "last_ok")
-
-
-def week_days(given):
-    """Days of the week as they are given ("1,2,3,4,5", or a list of numbers): each of 1 (Monday) to 7 (Sunday)
-    once, in order; all seven are every day, and so none. None where one is not a day of the week."""
-    if given is None or given == "":
-        return []
-    words = given.split(",") if isinstance(given, str) else given if isinstance(given, list) else [given]
-    days = set()
-    for word in words:
-        if isinstance(word, bool) or not (type(word) is int or isinstance(word, str) and word.strip().isdigit()):
-            return None
-        day = int(word)
-        if not 1 <= day <= 7:
-            return None
-        days.add(day)
-    return [] if len(days) == 7 else sorted(days)
 
 
 def kept_rules(read, keys, numbers, flags):
@@ -197,7 +183,7 @@ FILE_ACTIONS = ("file_list", "file_read", "file_find") + UPLOAD_ACTIONS
 FILE_PIECE = 737280     # bytes of a file in one answer, as the Windows agent cuts them
 FILE_ENTRIES = 3000     # entries of a folder in one answer
 TOOL_LABELS = tool_policy.LABELS
-FEATURES = ["terminal-exit", "files", "file-upload", "file-find", "tasks", "attachments", "file-attachments", "peek", "marks", "delete", "end", "work", "chat", "osc-7501", "chains", "brief", "schedule-days", "handover", "reopen", "teams", "teams-v2", "teams-grouped",
+FEATURES = ["terminal-exit", "files", "file-upload", "file-find", "tasks", "attachments", "file-attachments", "peek", "marks", "delete", "end", "work", "chat", "osc-7501", "chains", "brief", "schedule-days", "robots", "handover", "reopen", "teams", "teams-v2", "teams-grouped",
             "teams-roster", "chat-empty"]
 CLAUDE_READ_ONLY_TOOLS = frozenset(("Read", "Glob", "Grep", "LS", "NotebookRead"))
 ATTACHMENT_LIMIT = 20 * 1024 * 1024
@@ -206,6 +192,7 @@ ATTACHMENT_PATH = re.compile(r'^\.remote-ai/attachments/[0-9]{8}-[0-9]{6}-[0-9a-
 # ("chains") is seen by watching the conversation's record grow and then go quiet — the tools' own hooks, which
 # tell the Windows program of it at once, are not there on Linux.
 WORK_ACTIONS = ("work_stats", "work_schedules", "work_schedule_set", "work_schedule_remove", "work_handoff", "work_brief",
+                "work_robots", "work_robot_set", "work_robot_remove", "work_robot_run", "work_robot_stop", "work_robot_runs",
                 "work_chains", "work_chain_set", "work_chain_remove",
                 "work_teams", "work_team_start", "work_team_stop", "work_team_resume",
                 "work_team_remove", "work_team_say", "work_team_pick", "work_team_swap")
@@ -4619,28 +4606,6 @@ class Schedules:
             pass
 
     @staticmethod
-    def next_of(item, now):
-        """When an item is due next after `now` (seconds), in milliseconds: 0 for a single one whose time has
-        passed, or one that is off."""
-        if not item["on"]:
-            return 0
-        if item["kind"] == "once":
-            return item["at"] if item["at"] > now * 1000 else 0
-        if item["kind"] == "every":
-            return int((now + item["minutes"] * 60) * 1000)
-        try:
-            hour, minute = (int(part) for part in item["time"].split(":"))
-        except (ValueError, AttributeError, TypeError):
-            return 0                        # a hand-edited time must not take the report down
-        at = datetime.datetime.fromtimestamp(now).replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if at.timestamp() <= now:
-            at += datetime.timedelta(days=1)
-        days = week_days(item.get("days", "")) or []
-        while days and at.isoweekday() not in days:      # on the first of its days of the week from then on
-            at += datetime.timedelta(days=1)
-        return int(at.timestamp() * 1000)
-
-    @staticmethod
     def shown(item):
         """As the phone is told of one."""
         out = {key: item[key] for key in ("id", "tool", "session", "title", "text", "kind", "time", "at", "minutes", "on", "next", "runs")}
@@ -4654,14 +4619,8 @@ class Schedules:
     def set(self, given, now):
         """Sets one: a new one under a new number, or the one of that number anew. Says in words what is wrong with it."""
         word = lambda name: given.get(name) if isinstance(given.get(name), str) else ""
-        whole = lambda name: given.get(name) if type(given.get(name)) in (int, float) else 0
-        item = {"id": word("id"), "tool": word("tool"), "session": word("session"), "title": word("title")[:80], "text": word("text").strip(), "kind": word("kind"),
-                "time": word("time"), "at": int(whole("at")), "minutes": int(whole("minutes")), "on": given.get("on") is not False,
-                "next": 0, "runs": 0, "last_at": 0, "last_ok": False, "last_note": ""}
-        days = week_days(given.get("days"))
-        if days is None:
-            raise OpError("星期需在周一到周日之间")
-        item["days"] = ",".join(str(day) for day in days) if item["kind"] == "daily" else ""
+        item = {"id": word("id"), "tool": word("tool"), "session": word("session"), "title": word("title")[:80], "text": word("text").strip(),
+                "runs": 0, "last_at": 0, "last_ok": False, "last_note": ""}
         if not ID_RE.match(item["id"]):
             raise OpError("编号无效")
         if item["tool"] not in ("claude", "codex", "opencode", "qoder", "cline", "pi"):
@@ -4670,18 +4629,10 @@ class Schedules:
             raise OpError("请选择要提问的对话")
         if not 0 < len(item["text"]) <= 2000:
             raise OpError("要问的话需为 1 至 2000 字")
-        if item["kind"] == "once":
-            if item["on"] and not now * 1000 < item["at"] <= (now + 366 * 86400) * 1000:
-                raise OpError("时间需在现在之后、一年之内")
-        elif item["kind"] == "daily":
-            if not re.match(r"\A([01]\d|2[0-3]):[0-5]\d\Z", item["time"]):
-                raise OpError("每天的时间需写成 09:30 这样")
-        elif item["kind"] == "every":
-            if not 5 <= item["minutes"] <= 10080:
-                raise OpError("间隔需在 5 分钟到 7 天之间")
-        else:
-            raise OpError("重复方式无效")
-        item["next"] = self.next_of(item, now)
+        try:
+            item.update(timing.take(given, now))
+        except timing.Refused as refused:
+            raise OpError(str(refused))
         known = next((one for one in self.items if one["id"] == item["id"]), None)
         if known is None and len(self.items) >= MAX_SCHEDULES:
             raise OpError("最多保存 %d 个定时提问" % MAX_SCHEDULES)
@@ -4708,10 +4659,7 @@ class Schedules:
         for item in self.items:
             if item["on"] and 0 < item["next"] <= now * 1000:
                 due.append(dict(item))
-                if item["kind"] == "once":
-                    item["on"], item["next"] = False, 0
-                else:
-                    item["next"] = self.next_of(item, now)
+                timing.passed(item, now)
         if due:
             self._save()
         return due
@@ -4941,6 +4889,10 @@ class Agent:
         self.stats = Stats(self.sessions.claude_home, lambda: os.environ.get("CODEX_HOME") or os.path.join(self.sessions.home, ".codex"))
         self.schedules = Schedules(os.path.join(data, "schedules.json"))
         self.chains = Chains(os.path.join(data, "chains.json"))
+        self.robots = robots.Robots(os.path.join(data, "robots.json"), robots.Hands(
+            begin=self.begin_robot, holding=self.holding_for, say=self.say_to_member, state_of=self.state_of, session_of=self.session_of,
+            pending=lambda terminal: self.delegations.pending(terminal), stop=self.stop_member, close=self.close_member,
+            label=peers_mod.peers_label), CHAT_TOOLS, changed=lambda: self.wake())
         self.limits = limits.Journal(data)
         self.policy = tool_policy.Policy(data, find_tool)
         self.quotas = quotas_store.Quotas(data)
@@ -5349,6 +5301,7 @@ class Agent:
                         live.say(text, op_id, attachments)
                         live.auto_hop = False
                         self.limits.clear(live)
+                        self.robots.owner_spoke(live.id)
                     elif action == "stop":
                         live.stop_turn()
                     elif action == "answer":
@@ -5363,6 +5316,7 @@ class Agent:
                         self.limits.clear(live)
                         live.begin_close()
                         self.teams.closed(live.id)
+                        self.robots.closed(live.id)
                     else:
                         raise OpError("对话不接受这个操作")
                 elif action == "input":
@@ -5442,6 +5396,27 @@ class Agent:
             except OpError as refused:
                 ok, note = False, str(refused)
             self.schedules.done(due["id"], ok, note, now)
+        self.robots.step()
+
+    def robot_work(self, action, op, dirs):
+        """What the phone asks of the robots (robots.py)."""
+        key = str(op.get("robot") or "")
+        if action == "work_robots":
+            return {"robots": self.robots.all()}
+        if action == "work_robot_set":
+            item = op.get("item")
+            if not isinstance(item, dict) or item.get("dir") not in dirs:
+                raise OpError("目录未获允许")
+            return {"robot": self.robots.set(item)}
+        if action == "work_robot_run":
+            return {"robot": self.robots.run_now(key)}
+        if action == "work_robot_runs":
+            return {"runs": self.robots.runs(key)}
+        if action == "work_robot_stop":
+            self.robots.stop(key)
+        else:
+            self.robots.remove(key)
+        return {}
 
     def owner_work(self, action, op, dirs):
         listed = lambda tool, session: next((s for s in self.sessions.found if s["tool"] == tool and s["id"] == session), None)
@@ -5458,6 +5433,11 @@ class Agent:
             if not self.schedules.remove(str(op.get("schedule") or "")):
                 raise OpError("没有找到这个定时提问")
             return {}
+        if action.startswith("work_robot"):
+            try:
+                return self.robot_work(action, op, dirs)
+            except timing.Refused as refused:
+                raise OpError(str(refused))
         if action == "work_teams":
             return {"teams": [teams.Teams.shown(one) for one in self.teams.all()]}
         if action == "work_team_start":
@@ -5547,7 +5527,7 @@ class Agent:
     def individual(self, chat):
         return (isinstance(chat, Chat) and chat.project and chat.session and not chat.closed
                 and self.terminals.get(chat.id) is chat and not self.teams.team_of(chat.id, chat.tool, chat.session)
-                and not self.task_of(chat.id, "id") and not self.task_of(chat.id, "parent"))
+                and not self.task_of(chat.id, "id") and not self.task_of(chat.id, "parent") and self.robots.crew_of(chat.id) is None)
 
     def ended_chat(self, chat, how, said):
         if not isinstance(chat, Chat) or not chat.limit_failure:
@@ -5779,6 +5759,7 @@ class Agent:
     def heard(self, terminal, how, said):
         """A turn ended. (The teams first: whether a leader's task is done is judged before what is owed to it is told.)"""
         self.teams.turned(terminal, how, said)
+        self.robots.turned(terminal, how, said)
         self.delegations.turned(terminal, how, said)
 
     def say_to_giver(self, terminal, words):
@@ -5794,6 +5775,8 @@ class Agent:
     def crew_of(self, terminal):
         """The tools a conversation may give work to: its team's where it leads one, else those run as conversations."""
         crew = self.teams.crew_of(terminal)
+        if crew is None:
+            crew = self.robots.crew_of(terminal)
         if crew is None:
             return [tool for tool in CHAT_TOOLS if self.policy.allows(tool, True)]
         return [tool for tool in crew if self.policy.allows(tool)]
@@ -5963,6 +5946,32 @@ class Agent:
             self.open_member(terminal, dir_name, cwd, tool, launcher, "", False, mode,
                              None if read or tool not in CHAT_TOOLS else self.peers.offer(tool, cwd, terminal, child=not leads), words)
             return terminal
+
+    # ---- the runs of a robot: conversations this program begins (robots.py Hands)
+    def begin_robot(self, one):
+        cfg = read_config(self.data)
+        cwd = self.projects.all(cfg).get(one["dir"])
+        if not cwd:
+            raise OpError("项目“%s”不在允许的目录里" % one["dir"])
+        launcher = self.policy.require(one["tool"])
+        with self.work:
+            if sum(1 for live in self.terminals.values() if not live.closed) >= MAX_TERMINALS:
+                raise OpError("最多同时运行 %d 个终端，请先结束一个" % MAX_TERMINALS)
+            mode = "read" if one["read"] else str(cfg.get("RemoteMaxMode") or "")
+            # (it may give work out only where its owner said to whom)
+            self.open_member(one["terminal"], one["dir"], cwd, one["tool"], launcher, one["session"], bool(one["session"]), mode,
+                             None if mode == "read" else self.peers.offer(one["tool"], cwd, one["terminal"], child=not one["commands"]), one["words"])
+        self.wake()
+
+    def holding_for(self, tool, session):
+        """The phone's terminal that has a conversation and is idle; "" where none has it. Refuses where it is in use."""
+        with self.work:
+            own = next((live for live in self.terminals.values() if not live.closed and live.tool == tool and live.session == session), None)
+            if isinstance(own, Chat) and own.status == "idle":
+                return own.id
+            if own is not None or any(one.get("live") and one["tool"] == tool and one["id"] == session for one in self.sessions.found):
+                raise OpError("它的对话正在使用")
+            return ""
 
     def member(self, terminal):
         with self.work:

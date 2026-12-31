@@ -79,6 +79,13 @@ def in_team(text):
     return bool(os.environ.get("STANDIN_TEAM_AUTO")) and any(mark in text for mark in ("【协作任务", "【子任务", "【用户"))
 
 
+def robot_says(text):
+    """What a robot's run (agent-windows/Robots.cs) answers at once; None for one that works like any other turn ("慢")."""
+    if "【机器人任务】" not in text or "慢" in text:
+        return None
+    return "NO_REPLY" if "只在有变化时说" in text else "已检查 3 个文件，一切正常。\n\n依据：测试全部通过。"
+
+
 def give_out(args, task):
     """Calls `delegate_task` as Codex does: through the bridge its command line names (Peers.cs). What it answered."""
     given = {}
@@ -213,6 +220,10 @@ def claude(args):
             return
         if "只读请教" in text or "继续请教" in text:
             return peer_reply(text)
+        if robot_says(text):
+            said(robot_says(text))
+            put({"type": "result", "subtype": "success", "is_error": False, "result": robot_says(text), "session_id": session})
+            return
         if in_team(text):
             record_standin("STANDIN_CLAUDE_LOG", {"event": "turn", "args": args, "text": text[:160]})
             reply = ("REVIEW: PASS\n已核对原稿。" if text.startswith("【协作任务 · 独立会审") else
@@ -411,12 +422,14 @@ def codex(args):
             note("item/started", item={"type": "agentMessage", "id": msg_id, "text": ""}, threadId=state["thread"], turnId=turn_id)
             note("item/completed", item={"type": "agentMessage", "id": msg_id, "text": reply}, threadId=state["thread"], turnId=turn_id)
             return ended("completed", None)
-        if in_team(text):
+        if in_team(text) or robot_says(text):
             msg_id = "msg_" + uuid.uuid4().hex[:10]
             if text.startswith("【协作任务 · 独立会审"):
                 reply = "REVIEW: PASS\n已核对表图。"
             elif text.startswith("【协作任务 · 会审主笔"):
                 reply = "PANEL: DONE\n已在原对话汇总。"
+            elif robot_says(text):
+                reply = give_out(args, {"task": "实现并自测目标改动", "title": "实现", "tool": "agy"}) if "delegate_task" in text else robot_says(text)
             elif text.startswith("【子任务结果】"):
                 reply = "成员的改动已合并，检查全部通过。"
             elif "【协作任务 · 领队】" in text or "【用户补充】" in text:
@@ -610,8 +623,9 @@ def agy(args):
         put({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": state["session"], "update": what}})
 
     def turn(number, text):
-        if in_team(text):
-            update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "已完成执行成员子任务并自测通过。"})
+        record_standin("STANDIN_PROMPT_LOG", {"tool": "agy", "session": state["session"], "text": text})
+        if in_team(text) or robot_says(text):
+            update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": robot_says(text) or "已完成执行成员子任务并自测通过。"})
             return ended(number, "end_turn", None)
         if "只读请教" in text or "继续请教" in text:
             state["peer_turns"] += 1

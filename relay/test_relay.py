@@ -806,6 +806,46 @@ class TerminalRelayTests(unittest.TestCase):
         with self.assertRaisesRegex(RemoteError, "不支持撤回"):
             self.relay.conversation({"id": "6" * 32, "session": sid, "action": "withdraw", "message": "b" * 32}, now=1004, wait=0)
 
+    def test_robots_are_checked_and_passed_on(self):
+        import threading
+        info = dict(self.info, tools=["claude", "codex", "agy", "shell"], features=["work", "chat", "chat-agy", "schedule-days", "teams-models"])
+        robot = {"id": "a" * 32, "name": " 每日检查 ", "tool": "codex", "dir": "demo", "text": "看看改动", "kind": "daily", "time": "09:30", "days": [3, 1], "crew": ["agy"], "quiet": True, "next": 5}
+        ask = lambda action, **more: self.relay.work(dict({"id": "2" * 32, "action": action}, **more), now=1002, wait=0)
+        self.relay.agent({"info": info, "sessions": []}, now=1001)
+        for action in ("robots", "robot_set", "robot_run", "robot_stop", "robot_remove", "robot_runs"):
+            with self.assertRaisesRegex(RemoteError, "不支持机器人"):
+                ask(action, item=robot, robot="a" * 32)
+        info["features"].append("robots")
+        self.relay.agent({"info": info, "sessions": []}, now=1002)
+        self.assertIn("robots", self.relay.overview(now=1002)["device"]["features"])
+        for wrong, said in ((None, "机器人无效"), (dict(robot, id="x"), "机器人无效"), (dict(robot, name=" "), "名称"), (dict(robot, name="x" * 41), "名称"), (dict(robot, text=""), "1 至 4000"), (dict(robot, text="x" * 4001), "1 至 4000"),
+                            (dict(robot, dir="elsewhere"), "没有报告这个项目"), (dict(robot, tool="shell"), "不能让这个工具"), (dict(robot, crew=["shell"]), "可指挥的 AI 无效"), (dict(robot, crew=["agy", "agy"]), "可指挥的 AI 无效"),
+                            (dict(robot, crew="agy"), "可指挥的 AI 无效"), (dict(robot, read=True), "只读的机器人不能指挥"), (dict(robot, model="a b\n"), "模型名称无效"), (dict(robot, effort="很高"), "思考深度无效"),
+                            (dict(robot, time="9:30"), "时间无效"), (dict(robot, days=[0]), "星期无效"), (dict(robot, kind="every"), "时间无效")):
+            with self.assertRaisesRegex(RemoteError, said):
+                ask("robot_set", item=wrong)
+        for action in ("robot_run", "robot_stop", "robot_remove", "robot_runs"):
+            with self.assertRaisesRegex(RemoteError, "无效"):
+                ask(action, robot="x")
+
+        def carried(number, answer, **payload):
+            got = {}
+            asking = threading.Thread(target=lambda: got.update(value=self.relay.work(dict(payload, id=number), now=1002, wait=5)))
+            asking.start()
+            asked = self.relay.pull({"instance": self.info["instance"], "wait": 3})["operations"]
+            self.relay.agent({"info": info, "acks": [{"id": number, "error": "", "result": answer}]}, now=1003)
+            asking.join(5)
+            return {k: v for k, v in asked[0].items() if k not in ("at", "terminal", "id")}, got.get("value")
+
+        asked, got = carried("3" * 32, {"robot": {"id": "a" * 32}}, action="robot_set", item=robot)
+        self.assertEqual((asked, got), ({"action": "work_robot_set", "item": {"id": "a" * 32, "name": "每日检查", "tool": "codex", "dir": "demo", "text": "看看改动", "model": "", "effort": "", "crew": ["agy"], "read": False, "quiet": True, "keep": False,
+                                                                              "kind": "daily", "time": "09:30", "days": [1, 3], "on": True, "at": 0, "minutes": 0}}, {"robot": {"id": "a" * 32}}))
+        asked, got = carried("4" * 32, {"robots": []}, action="robots")
+        self.assertEqual((asked, got), ({"action": "work_robots"}, {"robots": []}))
+        for number, action in (("5", "robot_run"), ("6", "robot_stop"), ("7", "robot_runs"), ("8", "robot_remove")):
+            asked, got = carried(number * 32, {}, action=action, robot="a" * 32)
+            self.assertEqual(asked, {"action": "work_" + action, "robot": "a" * 32})
+
     def test_the_owners_work_is_asked_of_the_computer(self):
         import threading
         a, b = "11111111-2222-3333-4444-555555555555", "66666666-7777-8888-9999-000000000000"

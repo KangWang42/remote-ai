@@ -3066,7 +3066,8 @@ class LeadWiring(unittest.TestCase):
         def begin_close(self):
             self.closed = True
 
-    def test_a_leader_gives_work_to_a_conversation_and_to_a_terminal(self):
+    def played(self):
+        """The program with one project, its conversations played; and the project's folder."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         place = os.path.join(folder.name, "demo")
@@ -3078,6 +3079,46 @@ class LeadWiring(unittest.TestCase):
         bot = agent.Agent(folder.name, "")
         self.addCleanup(bot.peers.dispose_all)
         bot.projects.all = lambda cfg: {"demo": place}
+        return bot, place
+
+    def test_a_robot_begins_its_conversation_and_commands_another_ai(self):
+        bot, place = self.played()
+        dirs = {"demo": place}
+        ask = lambda chat, name, **args: bot.peers.handle_request({"op": "task", "token": chat.mcp.args[-1], "name": name, "args": args})
+        item = {"id": "a" * 32, "name": "夜间分工", "tool": "codex", "dir": "demo", "text": "做完第一件待办。", "kind": "daily", "time": "03:00", "crew": ["claude"], "on": True}
+        with self.assertRaisesRegex(agent.OpError, "目录未获允许"):
+            bot.owner_work("work_robot_set", {"item": dict(item, dir="other")}, dirs)
+        self.assertEqual(bot.owner_work("work_robot_set", {"item": item}, dirs)["robot"]["state"], "idle")
+        self.assertEqual(bot.owner_work("work_robot_run", {"robot": item["id"]}, dirs)["robot"]["state"], "running")
+        with self.assertRaisesRegex(agent.OpError, "正在执行"):
+            bot.owner_work("work_robot_run", {"robot": item["id"]}, dirs)
+        shown = lambda: bot.owner_work("work_robots", {}, dirs)["robots"][0]
+        chat = bot.terminals[shown()["last"]["terminal"]]
+        self.assertIn("做完第一件待办。", chat.words[0])
+        self.assertIn("delegate_task", chat.words[0])
+        # only whom its owner named may be given work, and the run waits for what was given out
+        self.assertTrue(ask(chat, "delegate_task", task="写接口", title="接口", tool="claude")["ok"])
+        member = next(live for live in bot.terminals.values() if live is not chat)
+        chat.ends("已派出。")
+        self.assertEqual(shown()["state"], "running")
+        member.ends("接口好了")
+        self.assertIn("接口好了", chat.words[-1])
+        chat.ends("待办已完成，接口通过检查。")
+        run = bot.owner_work("work_robot_runs", {"robot": item["id"]}, dirs)["runs"][0]
+        self.assertEqual((shown()["state"], run["state"], run["result"], chat.closed), ("idle", "done", "待办已完成，接口通过检查。", False))
+        # one with nothing to tell closes its conversation; the one left open before goes too
+        bot.owner_work("work_robot_set", {"item": dict(item, crew=[], quiet=True, read=True)}, dirs)
+        bot.owner_work("work_robot_run", {"robot": item["id"]}, dirs)
+        again = bot.terminals[shown()["last"]["terminal"]]
+        self.assertTrue(chat.closed)
+        self.assertNotIn("delegate_task", again.words[0])
+        again.ends("NO_REPLY")
+        self.assertEqual((shown()["last"]["state"], again.closed), ("quiet", True))
+        bot.owner_work("work_robot_remove", {"robot": item["id"]}, dirs)
+        self.assertEqual(bot.owner_work("work_robots", {}, dirs)["robots"], [])
+
+    def test_a_leader_gives_work_to_a_conversation_and_to_a_terminal(self):
+        bot, place = self.played()
         team = bot.owner_work("work_team_start", {"item": {"id": "d" * 24, "mode": "lead", "dir": "demo", "goal": "修好购物车",
                                                            "tools": ["codex", "claude", "opencode"]}}, {"demo": place})["team"]
         leader = bot.terminals[team["members"]["leader"]]

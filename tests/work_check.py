@@ -10,5 +10,5 @@ compiler = Path(os.environ['WINDIR']) / 'Microsoft.NET/Framework64/v4.0.30319/cs
 with tempfile.TemporaryDirectory(prefix='remote-ai-work-') as folder:
     exe = Path(folder) / 'check.exe'
     subprocess.run([str(compiler), '/nologo', '/target:exe', '/platform:x64', '/codepage:65001', '/reference:System.Web.Extensions.dll', '/reference:System.Security.dll',
-                    '/main:WorkCheck', '/out:' + str(exe), *[str(ROOT / 'agent-windows' / (name + '.cs')) for name in ('Stats', 'Schedules', 'Chains')], str(ROOT / 'tests/WorkCheck.cs')], check=True)
+                    '/main:WorkCheck', '/out:' + str(exe), *[str(ROOT / 'agent-windows' / (name + '.cs')) for name in ('Stats', 'Timing', 'Schedules', 'Chains')], str(ROOT / 'tests/WorkCheck.cs')], check=True)
     subprocess.run([str(exe), str(Path(folder) / 'made-up')], check=True, timeout=60)

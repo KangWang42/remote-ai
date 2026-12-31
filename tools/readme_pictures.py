@@ -103,7 +103,7 @@ class Played:
         self.relay = Relay(str(Path(temporary) / "relay.json"))
         self.now = int(time.time() * 1000)
         self.info = {"instance": "d" * 32, "enabled": True, "tools": ["claude", "codex", "shell"], "workspaces": ["web-shop", "thesis", "data-tools"], "name": "办公室的电脑", "version": "1.6.0", "shell": "PowerShell",
-                     "features": ["peek", "reach", "end", "outbox", "marks", "files", "projects", "work", "chains", "brief", "schedule-days", "codex-desktop-control", "codex-desktop-open", "claude-desktop-open"]}
+                     "features": ["peek", "reach", "end", "outbox", "marks", "files", "projects", "work", "chains", "brief", "schedule-days", "robots", "codex-desktop-control", "codex-desktop-open", "claude-desktop-open"]}
         self.sessions, self.said = story(self.now)
         self.teams = []          # several AIs at one piece of work (Teams.cs)
         self.team_models = {}    # optional model catalog per tool for work_team_models
@@ -112,6 +112,7 @@ class Played:
                         "text": "按上面整理好的文献，核对正文里的引用编号有没有对上。", "left": 2, "rounds": 3, "runs": 1, "last": {"at": self.now - 14 * 60000, "ok": True, "note": "已交给对话"}}]
         self.schedules = [{"id": "f" * 32, "tool": "codex", "session": EXPORT, "title": "把导出脚本改成增量", "text": "跑一遍夜间导出，把失败的记录列出来。", "kind": "daily", "time": "08:30", "at": 0, "minutes": 0,
                            "on": True, "next": self.now + 9 * 3600000, "runs": 4, "last": {"at": self.now - 15 * 3600000, "ok": True, "note": "已交给对话"}}]
+        self.robots, self.robot_runs = [], {}
         self.asked = []
         self.relay.agent({"info": self.info, "sessions": self.sessions})
         threading.Thread(target=self.compute, daemon=True).start()
@@ -212,6 +213,28 @@ class Played:
         if action == "work_schedule_remove":
             self.schedules[:] = [one for one in self.schedules if one["id"] != op["schedule"]]
             return {}
+        if action == "work_robots":
+            return {"robots": self.robots}
+        if action == "work_robot_runs":
+            return {"runs": self.robot_runs.get(op["robot"], [])}
+        if action == "work_robot_set":
+            given, known = op["item"], next((one for one in self.robots if one["id"] == op["item"]["id"]), {})
+            due = 0 if not given["on"] else given["at"] if given["kind"] == "once" else now + (given["minutes"] * 60000 if given["kind"] == "every" else 9 * 3600000)
+            item = dict(given, next=due, state=known.get("state", "idle"), runs=known.get("runs", 0), last=known.get("last"))
+            self.robots[:] = [item if one["id"] == item["id"] else one for one in self.robots] if known else self.robots + [item]
+            return {"robot": item}
+        if action == "work_robot_remove":
+            self.robots[:] = [one for one in self.robots if one["id"] != op["robot"]]
+            return {}
+        if action in ("work_robot_run", "work_robot_stop"):
+            robot, starts = next(one for one in self.robots if one["id"] == op["robot"]), action == "work_robot_run"
+            runs = self.robot_runs.setdefault(robot["id"], [])
+            if starts:
+                runs.insert(0, {"at": now, "ended": 0, "state": "running", "trigger": "hand", "tool": robot["tool"], "session": "", "terminal": "", "note": "", "times": 1, "result": ""})
+            else:
+                runs[0].update(state="stopped", ended=now, note="已停止")
+            robot.update(state="running" if starts else "idle", runs=robot["runs"] + starts, last={k: v for k, v in runs[0].items() if k != "result"})
+            return {"robot": robot} if starts else {}
         if action == "work_teams":
             return {"teams": self.teams}
         if action == "work_team_models":

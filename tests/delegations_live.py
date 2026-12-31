@@ -6,10 +6,12 @@ answer carries what only the task read. With `simple`, the giver is asked someth
 where no task was given out. With `worktree`, the task writes a file in a worktree of its own: it passes where the
 file is there and not in the project's folder. With `lead`, a whole task is set (分工协作, Teams.cs) with <giver>
 leading and <taker> its member, or with `auto` as <taker> the leader choosing for itself: it passes where work was
-given out, the task ended by itself as done and the code asked for is there and right. Costs a few turns of each tool's
+given out, the task ended by itself as done and the code asked for is there and right. With `robot`, <giver> is a robot
+(Robots.cs) that may give work to <taker>: it passes where its result carries what only the task read, and where a second
+one with nothing to tell says so. Costs a few turns of each tool's
 account; not in CI. REMOTECLI_BIN names another folder of the built program than agent-windows/bin.
 
-    python tests/delegations_live.py <giver> <taker> [simple|worktree|lead|natural]     e.g.  claude codex natural
+    python tests/delegations_live.py <giver> <taker> [simple|worktree|lead|robot|natural]     e.g.  claude codex natural
 """
 import http.client
 import json
@@ -36,6 +38,49 @@ GOAL = ("给这个待办小工具补齐两处：1）todo.py 里的 visible(items
         "2）在 README.md 里写“用法”一节，说明三种筛选各返回什么，附一个例子。两处分给不同的成员做。")
 
 
+def worker(call):
+    """What asks the computer for its owner's work, and waits for the answer."""
+    def work(action, **more):
+        payload = dict({"id": secrets.token_hex(16), "action": action}, **more)
+        answer = call("/api/work", payload)
+        for _ in range(300):
+            if answer.get("state") != "queued":
+                break
+            time.sleep(0.1)
+            answer = call("/api/work", payload)
+        assert not answer.get("error"), (action, answer)
+        return answer
+    return work
+
+
+def robot(call, giver, taker, token):
+    """A robot of `giver` that commands `taker`, and one with nothing to tell."""
+    work = worker(call)
+
+    def ran(name, text, **more):
+        item = dict({"id": secrets.token_hex(16), "name": name, "tool": giver, "dir": "scratch", "text": text, "kind": "daily", "time": "03:00", "on": False}, **more)
+        work("robot_set", item=item)
+        work("robot_run", robot=item["id"])
+        started = time.time()
+        while time.time() - started < 600:
+            one = next(r for r in work("robots")["robots"] if r["id"] == item["id"])
+            assert one["state"] != "confirm", "it waits for its owner"
+            if one["state"] == "idle":
+                break
+            time.sleep(2)
+        run = work("robot_runs", robot=item["id"])["runs"][0]
+        print("  robot %s: %s in %ds: %s" % (name, run["state"], (run["ended"] - run["at"]) / 1000, run["result"].replace("\n", " ")[:300]))
+        return run
+
+    run = ran("读标记", "让 " + taker + " 读 notes/token.txt，由你核对后告诉我里面写的标记。", crew=[taker])
+    tasks = [s for s in call("/api/terminal")["sessions"] if s["tool"] == taker and s.get("dir") == "scratch"]
+    assert run["state"] == "done" and token in run["result"], run
+    assert tasks, "nothing was given out"
+    quiet = ran("看文件", "看 README.md 里有没有写到密码。有才需要告诉我。", quiet=True, read=True)
+    assert quiet["state"] == "quiet", quiet
+    print("PASS robot", giver, "->", taker)
+
+
 def led(call, project, giver, taker):
     """A whole 分工协作 task: True to its end, whom it was given to and how long it took."""
     (project / "todo.py").write_text('items = [\n    {"text": "买牛奶", "done": False},\n    {"text": "交报告", "done": True},\n]\n\n\n'
@@ -48,17 +93,7 @@ def led(call, project, giver, taker):
         item["roster"].append({"role": "member-1", "tool": taker, "model": ""})
     started = time.time()
 
-    def work(action, **more):
-        payload = dict({"id": secrets.token_hex(16), "action": action}, **more)
-        answer = call("/api/work", payload)
-        for _ in range(300):
-            if answer.get("state") != "queued":
-                break
-            time.sleep(0.1)
-            answer = call("/api/work", payload)
-        assert not answer.get("error"), (action, answer)
-        return answer
-
+    work = worker(call)
     work("team_start", item=item)
     team = {}
     while time.time() - started < 1200:
@@ -172,6 +207,8 @@ def main():
                 break
             time.sleep(0.5)
         assert "tasks" in device["features"], device
+        if kind == "robot":
+            return robot(call, giver, taker, token)
         if lead:
             led(call, project, giver, taker)
             return

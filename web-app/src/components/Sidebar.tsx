@@ -685,7 +685,7 @@ export function Sidebar(p: Props) {
             onClick={p.onOpenAutomations}
           >
             <ClockIcon />
-            <span class="nav-label">定时与接力</span>
+            <span class="nav-label">自动化</span>
             {p.autoCount > 0 ? <span class="nav-badge">{p.autoCount}</span> : null}
           </button>
         )}

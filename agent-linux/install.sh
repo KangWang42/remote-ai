@@ -255,6 +255,8 @@ install() {
     cp "$repo/agent-linux/ownership.py" "$share/ownership.py"
     cp "$repo/agent-linux/peers.py" "$share/peers.py"
     cp "$repo/agent-linux/quotas.py" "$share/quotas.py"
+    cp "$repo/agent-linux/robots.py" "$share/robots.py"
+    cp "$repo/agent-linux/timing.py" "$share/timing.py"
     cp "$repo/agent-linux/teams.py" "$share/teams.py"
     cp "$repo/agent-linux/worktrees.py" "$share/worktrees.py"
     cp "$repo/agent-linux/install.sh" "$share/install.sh"

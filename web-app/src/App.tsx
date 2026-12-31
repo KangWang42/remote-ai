@@ -233,6 +233,7 @@ export function App() {
             if (snap.device.online) {
               const supported = snap.device.features || [];
               setHomeView((v) => {
+                if (v === 'robots' && !supported.includes('robots')) return supported.includes('work') ? 'schedules' : 'all';
                 if (v === 'schedules' && !supported.includes('work')) return supported.includes('chains') ? 'chains' : 'all';
                 if (v === 'chains' && !supported.includes('chains')) return supported.includes('work') ? 'schedules' : 'all';
                 return v;
@@ -519,7 +520,8 @@ export function App() {
   };
   const openAutomationsHome = () => {
     setBrowse('');
-    setHomeView((v) => (features.includes('chains') && (v === 'chains' || !features.includes('work')) ? 'chains' : 'schedules'));
+    const offered = ([['robots', 'robots'], ['schedules', 'work'], ['chains', 'chains']] as const).filter(([, feature]) => features.includes(feature)).map(([one]) => one);
+    setHomeView((v) => offered.find((one) => one === v) || offered[0] || 'schedules');
     setCenter({ kind: 'home' });
     setSplit('');
     setNarrowList(false);
@@ -1242,7 +1244,7 @@ export function App() {
       ? 'board'
       : center.kind === 'team' || (center.kind === 'home' && homeView === 'teams')
         ? 'teams'
-        : center.kind === 'home' && (homeView === 'schedules' || homeView === 'chains')
+        : center.kind === 'home' && (homeView === 'robots' || homeView === 'schedules' || homeView === 'chains')
           ? 'automations'
           : center.kind === 'home'
             ? 'overview'
@@ -1517,7 +1519,7 @@ export function App() {
             { label: '发起多 AI 协作', run: () => newTeam() },
             { label: '总览', keys: 'Ctrl+0', run: goHome },
             { label: '多 AI 协作列表', run: openTeamsHome },
-            { label: '定时与接力任务', run: openAutomationsHome },
+            { label: '机器人、定时与接力', run: openAutomationsHome },
             { label: `切换侧栏分组：${groupMode === 'project' ? '按状态' : '按项目'}`, run: () => changeGroupMode(groupMode === 'project' ? 'status' : 'project') },
             { label: sideSelect ? '退出侧栏多选管理' : '侧栏多选管理对话', run: () => setSideSelect((v) => { if (v) setPicked({}); return !v; }) },
             ...(() => {

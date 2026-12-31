@@ -622,7 +622,8 @@ _GIT_REF = re.compile(r"^[A-Za-z0-9._/-]{1,120}$")
 _GIT_PATH = re.compile(r"^[^\x00-\x1f]{1,260}$")
 # What the phone asks about its owner's work on the computer (the computer needs the feature "work"): the numbers of
 # it, the questions set to be asked at a time, and one conversation handed over to another.
-WORK_ACTIONS = ("stats", "schedules", "schedule_set", "schedule_remove", "handoff", "brief", "chains", "chain_set", "chain_remove",
+WORK_ACTIONS = ("stats", "schedules", "schedule_set", "schedule_remove", "handoff", "brief",
+                "robots", "robot_set", "robot_remove", "robot_run", "robot_stop", "robot_runs", "chains", "chain_set", "chain_remove",
                 "teams", "team_start", "team_stop", "team_resume", "team_remove", "team_say", "team_pick", "team_swap", "team_models")
 # What the phone can do to a conversation that a program on the computer has open, where its tool lets it be reached.
 REACH = ("say", "answer", "stop")
@@ -648,7 +649,7 @@ ALLOWED_FEATURES = frozenset(
         "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage",
         "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes",
         "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work",
-        "chains", "brief", "schedule-days", "codex-desktop-control", "agy-desktop-control",
+        "chains", "brief", "schedule-days", "robots", "codex-desktop-control", "agy-desktop-control",
         "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped",
         "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote",
         "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy", "limit-handover", "task-links",
@@ -657,6 +658,30 @@ ALLOWED_FEATURES = frozenset(
     + tuple(tool + "-desktop-open" for tool in DESKTOP_TOOLS)
     + tuple(tool + "-team" for tool in TEAM_TOOLS)
 )
+
+
+def _timing(item, features):
+    """When something is done by itself, as the phone gives it: once, daily (on some days of the week) or every so
+    many minutes. The fields the computer is given; the others are left empty."""
+    kind = item.get("kind")
+    if kind not in ("once", "daily", "every"):
+        raise RemoteError("重复方式无效")
+    if kind == "once" and type(item.get("at")) not in (int, float) or kind == "every" and type(item.get("minutes")) is not int \
+            or kind == "daily" and not (isinstance(item.get("time"), str) and re.fullmatch(r"[0-2][0-9]:[0-5][0-9]", item["time"])):
+        raise RemoteError("时间无效")
+    timing = {"kind": kind, "on": item.get("on") is not False, "at": int(item["at"]) if kind == "once" else 0,
+              "minutes": item["minutes"] if kind == "every" else 0, "time": item["time"] if kind == "daily" else ""}
+    # a daily one on some days of the week only: 1 Monday to 7 Sunday (a computer without the days asks every day)
+    days = item.get("days", [])
+    if not isinstance(days, list) or len(days) > 7 or any(type(day) is not int or not 1 <= day <= 7 for day in days) or len(set(days)) != len(days):
+        raise RemoteError("星期无效")
+    if days and kind == "daily":
+        if "schedule-days" not in features:
+            raise RemoteError("这台电脑的电脑端不支持按星期提问，请更新电脑端")
+        timing["days"] = sorted(days)
+    return timing
+
+
 CHAT_ACTIONS = ("say", "stop", "answer", "close", "rename", "limit")
 
 
@@ -2296,9 +2321,40 @@ class Relay:
         runs += [t for t in self._device.get("tools", []) if t in TEAM_TOOLS and t not in runs and t + "-team" in features]
         return runs
 
+    def _robot(self, item):
+        """A robot as the phone sets it: who does what in which project, and when (called with the lock held)."""
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not _id.fullmatch(item["id"]):
+            raise RemoteError("机器人无效")
+        features = self._device.get("features", [])
+        chats = [t for t in CHAT_TOOLS if t in self._device["tools"] and "chat" in features and CHAT_FEATURES.get(t, "chat") in features]
+        name, text, folder, crew = item.get("name"), item.get("text"), item.get("dir"), item.get("crew", [])
+        model, effort = item.get("model", ""), item.get("effort", "")
+        if not isinstance(name, str) or not 0 < len(name.strip()) <= 40 or "\0" in name:
+            raise RemoteError("名称需为 1 至 40 字")
+        if not isinstance(text, str) or not 0 < len(text.strip()) <= 4000 or "\0" in text:
+            raise RemoteError("要做的事需为 1 至 4000 字")
+        if not isinstance(folder, str) or folder not in self._device["workspaces"]:
+            raise RemoteError("电脑没有报告这个项目")
+        if item.get("tool") not in chats:
+            raise RemoteError("这台电脑不能让这个工具担任机器人")
+        if not isinstance(crew, list) or len(crew) > len(CHAT_TOOLS) or any(not isinstance(t, str) or t not in chats for t in crew) or len(set(crew)) != len(crew):
+            raise RemoteError("可指挥的 AI 无效")
+        if not isinstance(model, str) or model.strip() and not _model.fullmatch(model.strip()):
+            raise RemoteError("模型名称无效")
+        if not isinstance(effort, str) or effort.strip() and not _effort.fullmatch(effort.strip().lower()):
+            raise RemoteError("思考深度无效")
+        if (model.strip() or effort.strip()) and "teams-models" not in features:
+            raise RemoteError("这台电脑的电脑端不支持为机器人选择模型")
+        flags = {key: item.get(key) is True for key in ("read", "quiet", "keep")}
+        if flags["read"] and crew:
+            raise RemoteError("只读的机器人不能指挥其他 AI")
+        return dict(_timing(item, features), id=item["id"], name=name.strip(), text=text.strip(), dir=folder, tool=item["tool"],
+                    model=model.strip(), effort=effort.strip().lower(), crew=crew, **flags)
+
     def work(self, payload, now=None, wait=FILE_SECONDS):
         """The owner's work on the computer: its numbers by day ("stats"), the questions set to be asked at a time
-        ("schedules", "schedule_set", "schedule_remove"), a conversation handed over to another ("handoff"), and what such
+        ("schedules", "schedule_set", "schedule_remove"), the robots that work by themselves at theirs ("robots",
+        "robot_set", "robot_run", …), a conversation handed over to another ("handoff"), and what such
         a hand-over says ("brief"), to be read first or to begin a new conversation with.
         The computer keeps and does all of it; the relay checks the question, passes it on and keeps nothing."""
         now = time.time() if now is None else now
@@ -2322,6 +2378,8 @@ class Relay:
             # (passing on when a conversation stops needs its tool's own word that it has: a computer says whether it has that)
             if action.startswith("chain") and "chains" not in self._device.get("features", []):
                 raise RemoteError("这台电脑的电脑端不支持接力")
+            if action.startswith("robot") and "robots" not in self._device.get("features", []):
+                raise RemoteError("这台电脑的电脑端不支持机器人，请更新电脑端")
             if action == "brief" and "brief" not in self._device.get("features", []):
                 raise RemoteError("这台电脑的电脑端不支持交给新对话，请更新电脑端")
             if action.startswith("team") and "teams" not in self._device.get("features", []):
@@ -2345,29 +2403,21 @@ class Relay:
                 of = listed.get(item.get("session"))
                 if not of:
                     raise RemoteError("电脑上没有找到这个对话，请刷新后重试")
-                text, kind = item.get("text"), item.get("kind")
+                text = item.get("text")
                 if not isinstance(text, str) or not 0 < len(text.strip()) <= 2000:
                     raise RemoteError("要问的话需为 1 至 2000 字")
-                if kind not in ("once", "daily", "every"):
-                    raise RemoteError("重复方式无效")
-                if kind == "once" and type(item.get("at")) not in (int, float) or kind == "every" and type(item.get("minutes")) is not int \
-                        or kind == "daily" and not (isinstance(item.get("time"), str) and re.fullmatch(r"[0-2][0-9]:[0-5][0-9]", item["time"])):
-                    raise RemoteError("时间无效")
                 # (the tool is the one the computer listed the conversation with, whatever the phone says)
-                question["item"] = {"id": item["id"], "session": of["id"], "tool": of["tool"], "text": text, "kind": kind, "on": item.get("on") is not False,
-                                    "at": int(item["at"]) if kind == "once" else 0, "minutes": item["minutes"] if kind == "every" else 0, "time": item["time"] if kind == "daily" else ""}
-                # a daily one on some days of the week only: 1 Monday to 7 Sunday (a computer without the days asks every day)
-                days = item.get("days", [])
-                if not isinstance(days, list) or len(days) > 7 or any(type(day) is not int or not 1 <= day <= 7 for day in days) or len(set(days)) != len(days):
-                    raise RemoteError("星期无效")
-                if days and kind == "daily":
-                    if "schedule-days" not in self._device.get("features", []):
-                        raise RemoteError("这台电脑的电脑端不支持按星期提问，请更新电脑端")
-                    question["item"]["days"] = sorted(days)
+                question["item"] = dict(_timing(item, self._device.get("features", [])), id=item["id"], session=of["id"], tool=of["tool"], text=text)
             elif action == "schedule_remove":
                 if not isinstance(payload.get("schedule"), str) or not _id.fullmatch(payload["schedule"]):
                     raise RemoteError("定时提问无效")
                 question["schedule"] = payload["schedule"]
+            elif action == "robot_set":
+                question["item"] = self._robot(payload.get("item"))
+            elif action in ("robot_remove", "robot_run", "robot_stop", "robot_runs"):
+                if not isinstance(payload.get("robot"), str) or not _id.fullmatch(payload["robot"]):
+                    raise RemoteError("机器人无效")
+                question["robot"] = payload["robot"]
             elif action == "chain_set":
                 # when the first has stopped, what it said last goes to the second, with these words
                 item = payload.get("item")

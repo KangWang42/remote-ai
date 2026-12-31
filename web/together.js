@@ -1,7 +1,7 @@
 /* 协作: conversations working together. One conversation's progress can be forwarded to another open conversation;
    one question can be put to several at once; when a conversation stops, what it said last goes on to another (接力);
-   a question can be asked of a conversation at a set time; and several AIs do one piece of work together (协作任务,
-   teams.js). The computer keeps the rules and does the passing on (docs/PROTOCOL.md, `/api/work`); this draws them,
+   a question can be asked of a conversation at a set time; an AI does standing work by itself at its time (机器人,
+   robots.js); and several AIs do one piece of work together (协作任务, teams.js). The computer keeps the rules and does the passing on (docs/PROTOCOL.md, `/api/work`); this draws them,
    and sets them in sheets (ui/sheet.js; forwarding and scheduled questions are ui/work.js, shared with each
    conversation's own menu). */
 (() => {
@@ -10,6 +10,7 @@
   const kit = window.RemoteSheet.ui;
   const box = $('together'), APP = 'codex-desktop', MOST_ROUNDS = [1, 2, 3, 5, 10];
   const CLOCK = svg('<circle cx="12" cy="12" r="8.6"/><path d="M12 7.300V12l3.1 2"/>');
+  const ROBOT = svg('<rect x="4.500" y="8" width="15" height="11" rx="3.500"/><path d="M12 8V4.500M2.500 12.500v3M21.500 12.500v3M9.500 16h5"/><circle cx="12" cy="3.800" r=".9"/><circle cx="9" cy="12.300" r=".9"/><circle cx="15" cy="12.300" r=".9"/>');
   const HAND = svg('<path d="M4 8.500h11.500M12 5l3.500 3.500L12 12M20 15.500H8.500M12 12l-3.500 3.500L12 19"/>'), MANY = svg('<path d="M4.500 6.500h15M4.500 12h15M4.500 17.500h9"/><circle cx="18" cy="17.500" r="1.6"/>');
   const TEMPLATES = [['审查改动', '审查上述改动，指出影响正确性和使用体验的问题，并给出具体修改建议。'], ['补充测试', '根据上述实现补充有意义的测试，验证关键行为和失败路径。'], ['整理文档', '根据上述工作更新使用说明，写清功能、操作步骤和必要限制。']];
   let chains = null, schedules = null, asked = 0, asking = false, reload = false;
@@ -33,6 +34,8 @@
   const sayable = c => c.t ? page.phaseOf(c.t) !== 'confirm' : !!page.wayOf(c.s, 'say') && !c.s.ask;
   const titled = (id, kept) => { const now = page.data ? conversations().find(c => c.id === id) : null; return now ? now.title : kept || '已不在列表里的对话'; };
   const actions = new window.RemoteWork({ base: '', toast, data: () => page.data, reload: () => page.refresh(), list: conversations, sayable });
+  const robots = window.RemoteRobots;
+  robots.connect(actions, () => draw());
   const ready = what => {
     if (!page.usable()) { toast('电脑离线，暂时不能' + what); return false; }
     if (!page.has('work')) { toast('电脑端版本不支持' + what + '，请更新电脑端'); return false; }
@@ -187,7 +190,7 @@
     asking = true;
     try {
       // (接力 needs the tools' own word that a conversation has stopped: a computer says whether it has that)
-      const [first, second] = await Promise.allSettled([page.has('chains') ? work('chains') : { chains: [] }, work('schedules'), window.RemoteTeams.load()]);
+      const [first, second] = await Promise.allSettled([page.has('chains') ? work('chains') : { chains: [] }, work('schedules'), window.RemoteTeams.load(), robots.load()]);
       if (first.status === 'fulfilled') { chains = first.value.chains || []; failures.chains = ''; }
       else failures.chains = first.reason.message;
       if (second.status === 'fulfilled') { schedules = second.value.schedules || []; failures.schedules = ''; }
@@ -229,7 +232,9 @@
     parts.passing = el('section', { id: 'chains' }, el('div', { className: 'section-head' }, el('h2', { textContent: '自动接力' }), parts.chainCount), parts.chainStatus, parts.chains);
     parts.teams = el('ul', { className: 'cards' }); parts.teamCount = el('p'); parts.teamStatus = el('p', { className: 'hint', role: 'status' });
     parts.working = el('section', { id: 'teams' }, el('div', { className: 'section-head' }, el('h2', { textContent: '协作任务' }), parts.teamCount), parts.teamStatus, parts.teams);
-    parts.lists = el('div', null, parts.working,
+    parts.robots = el('ul', { className: 'cards' }); parts.robotCount = el('p'); parts.robotStatus = el('p', { className: 'hint', role: 'status' });
+    parts.standing = el('section', { id: 'robots' }, el('div', { className: 'section-head' }, el('h2', { textContent: '机器人' }), parts.robotCount), parts.robotStatus, parts.robots);
+    parts.lists = el('div', null, parts.working, parts.standing,
       el('section', { id: 'schedules' }, el('div', { className: 'section-head' }, el('h2', { textContent: '定时提问' }), parts.scheduleCount), parts.scheduleStatus, parts.schedules), parts.passing);
     parts.addTeam = el('button', { type: 'button', id: 'add-team', className: 'act team', onclick: () => window.RemoteTeams.begin() },
       el('span', { className: 'team-flow', ariaHidden: 'true' },
@@ -238,8 +243,9 @@
         el('span', { className: 'node n-ag', textContent: 'AG' })),
       el('span', { className: 'collab-action' }, el('b', { textContent: '协作任务' }), el('small', { textContent: '写审循环或分工协作，多 AI 配合完成' })),
       el('span', { className: 'team-cta', textContent: '＋ 新建协作任务' }));
+    parts.addRobot = act('add-robot', '机器人', '定好时间，AI 自动做事，还能指挥其他 AI', ROBOT, 'robot wide', () => robots.begin());
     box.append(el('div', { className: 'acts collaboration-actions' },
-      parts.addTeam,
+      parts.addTeam, parts.addRobot,
       act('handoff', '转发给其他对话', '把进展摘要发给开着的对话', HAND, 'hand', () => handoff()),
       act('ask-many', '同时提问', '一个问题发给几段对话', MANY, 'many', () => askMany()),
       act('add-schedule', '定时提问', '到时间由电脑替你问', CLOCK, 'time', () => editSchedule()),
@@ -263,6 +269,7 @@
     parts.passing.hidden = !page.has('chains');
     parts.working.hidden = !page.has('teams');
     if (parts.addTeam) parts.addTeam.hidden = !page.has('teams');
+    parts.standing.hidden = parts.addRobot.hidden = !robots.supported();
     const teams = window.RemoteTeams;
     fill(parts.teams, teams.cards(), JSON.stringify([teams.teams, Math.floor(Date.now() / 60000), page.data.device.tools, page.data.device.features]));
     parts.teamCount.textContent = teams.count(); parts.teamStatus.textContent = teams.status(); parts.teamStatus.hidden = !parts.teamStatus.textContent;
@@ -270,6 +277,8 @@
     const tick = Math.floor(Date.now() / 60000), names = (page.data.sessions || []).map(s => s.id + s.title).join();
     fill(parts.chains, (chains || []).map(chainCard).concat(adding('添加接力', () => editChain(), 'chain-new')), JSON.stringify([chains, tick, names]));
     fill(parts.schedules, (schedules || []).map(scheduleCard).concat(adding('添加定时提问', () => editSchedule(), 'schedule-new')), JSON.stringify([schedules, tick, names, [...changing]]));
+    fill(parts.robots, (robots.robots || []).map(robots.card).concat(adding('添加机器人', () => robots.begin(), 'robot-new')), JSON.stringify([robots.signature(), tick, page.data.device.tools]));
+    parts.robotCount.textContent = robots.count(); parts.robotStatus.textContent = robots.status(); parts.robotStatus.hidden = !parts.robotStatus.textContent;
     parts.chainCount.textContent = chains && chains.length ? chains.filter(c => c.left > 0).length + ' 条待触发 / ' + chains.length + ' 条' : '';
     parts.scheduleCount.textContent = schedules && schedules.length ? schedules.filter(s => s.on && s.next > 0).length + ' 个待执行 / ' + schedules.length + ' 个' : '';
     parts.chainStatus.textContent = failures.chains ? '读取失败，请重试；显示上次读取的规则。' : chains === null ? '正在读取接力…' : chains.length ? '' : '还没有接力。可以让 Claude Code 做完实现后，交给 Codex 审查。';
@@ -280,7 +289,7 @@
 
   // ?do=<name> comes from the app's own 协作, which lists every computer: what was pressed there is begun here at
   // once, on this computer. (?newchain=1 is how the app of an earlier version asks for a new rule.)
-  const DO = { handoff: () => handoff(), many: askMany, chain: () => editChain(), schedule: () => editSchedule(), team: () => window.RemoteTeams.begin() };
+  const DO = { handoff: () => handoff(), many: askMany, chain: () => editChain(), schedule: () => editSchedule(), team: () => window.RemoteTeams.begin(), robot: () => robots.begin() };
   const asks = new URLSearchParams(location.search);
   let wanted = asks.get('do') || (asks.get('newchain') === '1' ? 'chain' : '');
   const wantedItem = asks.get('item');
@@ -288,14 +297,15 @@
     if (!wanted || page.tab !== 'together' || !page.usable()) return;
     const action = wanted;
     if (!DO[action]) { wanted = ''; return; }
-    if (wantedItem && (action === 'chain' || action === 'schedule' || action === 'team')) {
-      const list = action === 'chain' ? chains : action === 'schedule' ? schedules : window.RemoteTeams.teams;
-      const failed = action === 'chain' ? failures.chains : action === 'schedule' ? failures.schedules : window.RemoteTeams.failure;
+    const kept = { chain: () => [chains, failures.chains, editChain], schedule: () => [schedules, failures.schedules, editSchedule], robot: () => [robots.robots, robots.failure, robots.show],
+      team: () => [window.RemoteTeams.teams, window.RemoteTeams.failure, window.RemoteTeams.show] }[action];
+    if (wantedItem && kept) {
+      const [list, failed, show] = kept();
       if (list === null || asking || failed) return;
       wanted = '';
       const known = list.find(item => item.id === wantedItem);
       if (!known) return toast(action === 'team' ? '这个协作任务已不存在，请刷新协作列表' : '这条安排已不存在，请刷新协作列表');
-      if (action === 'chain') editChain(known); else if (action === 'schedule') editSchedule(known); else window.RemoteTeams.show(known);
+      show(known);
     } else { wanted = ''; DO[action](); }
   }
   page.view('together', { open: () => {

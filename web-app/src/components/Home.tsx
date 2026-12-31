@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { workAction } from '../runtime/api';
 import { pickHealthyPeerTool, remainingLabel, summarizeAllQuotas } from '../runtime/quota';
 import { formatExactTime, formatRelativeTime, getRecencyTier, startOfToday } from '../runtime/time';
+import { formatNextDue, formatTimingRule, timingItem } from '../runtime/timing';
 import { useAutomations } from '../runtime/useAutomations';
 import { PagedGrid } from './PagedGrid';
 import { canArchive, canEnd, canStop, isChatTool, runtimeLabel, type Thread, type ThreadModel } from '../runtime/threads';
@@ -15,8 +16,9 @@ import {
   type TeamCardEntry,
 } from '../runtime/types';
 import { ChainDialog, ScheduleDialog, automatableThreads } from './AutomationModals';
+import { Robots, atWork } from './Robots';
 
-export type HomeView = 'all' | 'history' | 'attention' | 'running' | 'open' | 'today' | 'teams' | 'schedules' | 'chains';
+export type HomeView = 'all' | 'history' | 'attention' | 'running' | 'open' | 'today' | 'teams' | 'robots' | 'schedules' | 'chains';
 
 interface Props {
   device: DeviceInfo | null;
@@ -58,8 +60,6 @@ const TEAM_STATE: Record<string, { label: string; cls: string; pulse?: boolean }
   failed: { label: '出错', cls: 'st-bad' },
 };
 
-const DAY_NAMES: Record<number, string> = { 1: '周一', 2: '周二', 3: '周三', 4: '周四', 5: '周五', 6: '周六', 7: '周日' };
-
 /** What a conversation is doing; nothing for one that only lies saved, whose time says the rest. */
 function threadStatus(t: Thread): { label: string; cls: string; pulse?: boolean } | null {
   if (t.waitingTask) return { label: '子任务等待确认', cls: NEED_STATUS.confirm.cls };
@@ -68,37 +68,6 @@ function threadStatus(t: Thread): { label: string; cls: string; pulse?: boolean 
   if (t.busy) return { label: '正在执行', cls: 'st-busy', pulse: true };
   if (t.runtime !== 'idle') return { label: runtimeLabel(t) || '已打开', cls: 'st-open' };
   return null;
-}
-
-function formatScheduleRule(s: ScheduleEntry): string {
-  if (s.kind === 'every') {
-    const mins = s.minutes || 0;
-    if (mins >= 1440 && mins % 1440 === 0) return `每 ${mins / 1440} 天`;
-    if (mins >= 60 && mins % 60 === 0) return `每 ${mins / 60} 小时`;
-    return `每隔 ${mins} 分钟`;
-  }
-  if (s.kind === 'daily') {
-    const days = s.days || [];
-    let dayLabel = '每天';
-    if (days.length === 5 && days.join(',') === '1,2,3,4,5') dayLabel = '工作日';
-    else if (days.length === 2 && days.join(',') === '6,7') dayLabel = '周末';
-    else if (days.length > 0 && days.length < 7) dayLabel = days.map((d) => DAY_NAMES[d] || String(d)).join('、');
-    return `${dayLabel} ${s.time || ''}`.trim();
-  }
-  return s.at ? `单次 · ${formatExactTime(s.at)}` : '单次执行';
-}
-
-function formatNextDue(ms?: number, now = Date.now()): string {
-  if (!ms || ms <= 0) return '未排期';
-  const diff = ms - now;
-  if (diff <= 0) return '即将执行';
-  const mins = Math.round(diff / 60000);
-  if (mins < 1) return '1 分钟内';
-  if (mins < 60) return `${mins} 分钟后`;
-  const hours = Math.floor(mins / 60);
-  const rem = mins % 60;
-  if (hours < 24) return rem > 0 ? `${hours} 小时 ${rem} 分后` : `${hours} 小时后`;
-  return formatExactTime(ms);
 }
 
 /** Command-center overview: KPI filters, multi-select batch bar, conversations, collaborations, schedules and chains. */
@@ -129,7 +98,7 @@ export function Home({
   const [now, setNow] = useState(() => Date.now());
   const home = useRef<HTMLElement>(null);
   const online = connected && !!device?.online;
-  const { schedules, chains, loading: autoLoading, errors, reload: loadAutomations } = useAutomations(device, online);
+  const { schedules, chains, robots, loading: autoLoading, errors, reload: loadAutomations } = useAutomations(device, online);
   const [scheduleModal, setScheduleModal] = useState<{ open: boolean; editing: ScheduleEntry | null }>({
     open: false,
     editing: null,
@@ -142,6 +111,7 @@ export function Home({
   const features = device?.features || [];
   const hasWork = features.includes('work');
   const hasChains = features.includes('chains');
+  const hasRobots = features.includes('robots');
   const tools = (device?.tools || []).filter((t) => t !== 'shell');
   const flaggedTeamTools = tools.filter((t) => features.includes(`${t}-team`));
   const chatTools = tools.filter((t) => isChatTool(t, features));
@@ -178,6 +148,7 @@ export function Home({
     return { todayIdleCount, todayIdle, earlier };
   }, [model.saved, today]);
   const activeSchedules = useMemo(() => schedules.filter((s) => s.on), [schedules]);
+  const activeRobots = useMemo(() => robots.filter((r) => r.on || atWork(r)), [robots]);
   const activeChains = useMemo(() => chains.filter((c) => c.left > 0), [chains]);
   const runningTeams = useMemo(() => teamCards.filter((t) => t.state === 'running' || t.confirm || t.state === 'choose'), [teamCards]);
   const quotaSummaries = useMemo(() => summarizeAllQuotas(device, now), [device?.quotas, now]);
@@ -187,8 +158,8 @@ export function Home({
     [hotQuota?.tool, device, now],
   );
   useEffect(() => {
-    onAutoCount?.(activeSchedules.length + activeChains.length);
-  }, [onAutoCount, activeSchedules, activeChains]);
+    onAutoCount?.(activeSchedules.length + activeChains.length + activeRobots.length);
+  }, [onAutoCount, activeSchedules, activeChains, activeRobots]);
 
   const pickedThreads = useMemo(() => model.all.filter((t) => picked[t.key]), [model.all, picked]);
   const pickingActive = selectMode || pickedThreads.length > 0;
@@ -217,27 +188,9 @@ export function Home({
 
   const toggleScheduleOn = async (s: ScheduleEntry) => {
     const nextOn = !s.on;
-    const item: Record<string, unknown> = {
-      id: s.id,
-      session: s.session,
-      kind: s.kind,
-      text: s.text,
-      on: nextOn,
-    };
-    let postponedOnce = false;
-    if (s.kind === 'daily') {
-      item.time = s.time || '09:30';
-      if (s.days && s.days.length > 0 && s.days.length < 7) item.days = s.days;
-    } else if (s.kind === 'every') {
-      item.minutes = s.minutes || 60;
-    } else if (s.kind === 'once') {
-      if (s.at && s.at > Date.now()) {
-        item.at = s.at;
-      } else {
-        item.at = Date.now() + 30 * 60 * 1000;
-        if (nextOn) postponedOnce = true;
-      }
-    }
+    const postponedOnce = nextOn && s.kind === 'once' && !((s.at || 0) > Date.now());
+    const at = (s.at || 0) > Date.now() ? s.at : Date.now() + 30 * 60 * 1000;
+    const item = { id: s.id, session: s.session, text: s.text, ...timingItem({ ...s, at, on: nextOn }) };
     try {
       await workAction('schedule_set', { item });
       await loadAutomations();
@@ -516,7 +469,7 @@ export function Home({
 
         <div class="hc-foot">
           <span class="hc-where">
-            <span class="hc-proj">{formatScheduleRule(s)}</span>
+            <span class="hc-proj">{formatTimingRule(s)}</span>
             {s.runs ? (
               <>
                 <span class="hc-sep">·</span>
@@ -610,8 +563,8 @@ export function Home({
     );
   };
 
-  const tasks = view === 'teams' || view === 'schedules' || view === 'chains';
-  const empty = online && !tasks && !autoLoading && !errors.length && !model.all.length && !teamCards.length && !schedules.length && !chains.length;
+  const tasks = view === 'teams' || view === 'robots' || view === 'schedules' || view === 'chains';
+  const empty = online && !tasks && !autoLoading && !errors.length && !model.all.length && !teamCards.length && !schedules.length && !chains.length && !robots.length;
   const filters: { view: HomeView; label: string; count: number; tone: string }[] = [
     { view: 'attention', label: '待处理', count: attention.length, tone: urgent.length ? 'bad' : 'done' },
     { view: 'running', label: '运行中', count: running.length, tone: 'busy' },
@@ -621,7 +574,7 @@ export function Home({
   ];
   const nextThread = urgent[0] || doneThreads[0] || running[0] || openThreads[0] || todayIdle[0] || earlier[0];
   const hasTeams = canTeam || teamCards.length > 0;
-  const hasTasks = hasTeams || hasWork || hasChains;
+  const hasTasks = hasTeams || hasWork || hasChains || hasRobots;
   const nextSchedule = activeSchedules.reduce((next, s) => s.next && (!next || s.next < next) ? s.next : next, 0);
   const status = (label: string, count: number) => !online ? '待同步' : errors.includes(label) ? '读取失败' : autoLoading && !count ? '读取中…' : count;
 
@@ -673,6 +626,8 @@ export function Home({
                 <h1>
                   {view === 'teams'
                     ? '多 AI 协作'
+                    : view === 'robots'
+                    ? '机器人'
                     : view === 'schedules'
                       ? '定时任务'
                       : view === 'chains'
@@ -710,7 +665,7 @@ export function Home({
               </div>
             ) : errors.length > 0 && (
               <div class="home-error" role="alert">
-                <span>{errors.join('、')}读取失败{(errors.includes('定时任务') && schedules.length) || (errors.includes('对话接力') && chains.length) ? '，显示上次读取的内容' : ''}</span>
+                <span>{errors.join('、')}读取失败{(errors.includes('定时任务') && schedules.length) || (errors.includes('对话接力') && chains.length) || (errors.includes('机器人') && robots.length) ? '，显示上次读取的内容' : ''}</span>
                 <button type="button" class="link-btn" disabled={autoLoading || !device.online} onClick={loadAutomations}>
                   {autoLoading ? '正在重试…' : '重试'}
                 </button>
@@ -814,6 +769,7 @@ export function Home({
               <nav class="home-task-bar" aria-label="任务类型">
                 <button type="button" class="task-tab" onClick={() => onView('all')}>全部概览</button>
                 {hasTeams && <button type="button" class={`task-tab${view === 'teams' ? ' on' : ''}`} aria-pressed={view === 'teams'} onClick={() => onView('teams')}>多 AI 协作</button>}
+                {hasRobots && <button type="button" class={`task-tab${view === 'robots' ? ' on' : ''}`} aria-pressed={view === 'robots'} onClick={() => onView('robots')}>机器人</button>}
                 {hasWork && <button type="button" class={`task-tab${view === 'schedules' ? ' on' : ''}`} aria-pressed={view === 'schedules'} onClick={() => onView('schedules')}>定时任务</button>}
                 {hasChains && <button type="button" class={`task-tab${view === 'chains' ? ' on' : ''}`} aria-pressed={view === 'chains'} onClick={() => onView('chains')}>对话接力</button>}
               </nav>
@@ -898,6 +854,21 @@ export function Home({
                   </div>
                 )}
               </section>
+            ) : view === 'robots' ? (
+              <Robots
+                robots={robots}
+                device={device}
+                threads={model.all}
+                online={online}
+                loading={autoLoading}
+                failed={errors.includes('机器人')}
+                now={now}
+                count={status('机器人', robots.length)}
+                reload={loadAutomations}
+                onOpen={onOpen}
+                onToast={onToast}
+                onChanged={onChanged}
+              />
             ) : view === 'schedules' ? (
               <section class="home-sec">
                 <div class="home-sec-head">
@@ -1125,6 +1096,13 @@ export function Home({
                           <button type="button" class="hub-name" onClick={() => onView('teams')}>多 AI 协作</button>
                           <span class="hub-num">{teamCards.length}</span>
                           <p class="hub-desc">{runningTeams.length ? `${runningTeams.length} 个进行中或待确认` : '分工、写审与比稿'}</p>
+                        </div>
+                      )}
+                      {hasRobots && (
+                        <div class="hub-tile">
+                          <button type="button" class="hub-name" onClick={() => onView('robots')}>机器人</button>
+                          <span class="hub-num">{status('机器人', activeRobots.length)}</span>
+                          <p class="hub-desc">{robots.some(atWork) ? `${robots.filter(atWork).length} 个执行中` : '定好时间，AI 自动做事'}</p>
                         </div>
                       )}
                       {hasWork && (

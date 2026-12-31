@@ -196,7 +196,7 @@ and `why` (see "The ways into a conversation, and stopping one"): by which way e
 computer's words for what cannot be done. `activity` is `active` for a conversation in a
 command-line window of its own or one with `reach`, `locked` for another that a program holds, `history` otherwise.
 
-Agents may advertise `info.features`: `codex-fork`, `codex-takeover`, `terminal-exit`, `files`, `file-upload`, `file-manage`, `attachments`, `file-attachments`, `update`, `peek`, `organize`, `settings`, `work`, `chains`, `brief`, `schedule-days`, `chat`, `chat-agy`, `chat-params`, `teams`, `teams-v2`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort`, `teams-flex-rounds`, `teams-panel`, `teams-promote`, `chat-model`, `chat-empty`, `handover`, `reopen`, `<tool>-team` (one per tool that can join a collaboration task on this computer, such as `opencode-team`, `qoder-team`, `cline-team`, `pi-team`), and `<tool>-desktop-open` for desktop hand-off. Agents with `chat-params` also report `info.max_mode` (`full`, `edit`, or `read`) and each terminal's effective `model`, `effort`, and `mode`.
+Agents may advertise `info.features`: `codex-fork`, `codex-takeover`, `terminal-exit`, `files`, `file-upload`, `file-manage`, `attachments`, `file-attachments`, `update`, `peek`, `organize`, `settings`, `work`, `chains`, `brief`, `schedule-days`, `robots`, `chat`, `chat-agy`, `chat-params`, `teams`, `teams-v2`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort`, `teams-flex-rounds`, `teams-panel`, `teams-promote`, `chat-model`, `chat-empty`, `handover`, `reopen`, `<tool>-team` (one per tool that can join a collaboration task on this computer, such as `opencode-team`, `qoder-team`, `cline-team`, `pi-team`), and `<tool>-desktop-open` for desktop hand-off. Agents with `chat-params` also report `info.max_mode` (`full`, `edit`, or `read`) and each terminal's effective `model`, `effort`, and `mode`.
 (the work capabilities are described in "The owner's work", below; `organize` is described in "Conversation organization"). These are forwarded
 under `device.features`. Sessions may include `can_takeover`, `ownership_known`, and `takeover_reason`.
 Every session and every terminal carries `team`: the id of the collaboration task it is or was a member of, `""` for
@@ -691,7 +691,7 @@ at the computer.
 `/api/work` 的 `team_models` 不带 `tool` 时只读自动可用工具。用户选中仅手动或未登录的工具时，界面带上 `tool`。中转校验该工具在设备支持的协作工具中，将 `tool` 和 `refresh` 转发给 `work_team_models`。`refresh=true` 强制重读指定范围。结果仍是 `models` 映射，界面合并各次读取的目录，也接受旧电脑端返回的完整映射。Linux 当前不声明 `teams-models`。
 
 The Android collaboration overview links stored items to `/?tab=together&do=team&item=<id>`,
-`/?tab=together&do=chain&item=<id>` or `do=schedule&item=<id>`. The page waits for that list to load before opening its existing
+`/?tab=together&do=chain&item=<id>`, `do=schedule&item=<id>` or `do=robot&item=<id>`. The page waits for that list to load before opening its existing
 item; a missing id is reported and never treated as a request to create a new one. Omitting
 `item` opens the creation form. `do=handoff` and `do=many` open immediate actions.
 Chains and schedules are loaded independently, with failures and explicit retry shown per
@@ -701,7 +701,7 @@ switches ignore repeated taps while saving; a requested refresh is queued if one
 
 `POST /api/work` `{"id": "<16 to 32 hex digits>", "action": "..."}` is held like `/api/files` and needs the `work`
 capability, which the Windows program and the Linux agent have. The three actions that begin with `chain` need
-`chains` besides; the actions that begin with `team` need `teams`. The Windows program hears that a conversation has stopped from the tools' own hooks; the Linux
+`chains` besides; the actions that begin with `team` need `teams`; those that begin with `robot` need `robots`. The Windows program hears that a conversation has stopped from the tools' own hooks; the Linux
 agent has none, and sees a finished turn by watching the source conversation's record grow and then stay quiet
 for a little while (45 seconds, measured against real opencode turns: 11% of in-turn record-write gaps exceed it —
 the longest a tool thought without writing its record was 24 minutes — so a chain may pass on while the source is
@@ -716,6 +716,12 @@ on as the operation `work_<action>` and keeps nothing.
 | `schedules` | none | `{"schedules": [...]}`: the questions set to be asked at a time |
 | `schedule_set` | `item`: `id` (16 to 32 hex digits; a known one is set anew), `session`, `text` (1 to 2,000 characters), `kind`, and for `once` `at` (milliseconds since 1970, later than now, within a year), for `daily` `time` (`"09:30"`, the computer's own time) and optional `days` (the days of the week it is asked on, 1 Monday to 7 Sunday, each once; none or all seven for every day; needs `schedule-days`), for `every` `minutes` (5 to 10,080); optional `on` | `{"schedule": {...}}` |
 | `schedule_remove` | `schedule`: its `id` | `{}` |
+| `robots` | none; needs `robots` | `{"robots": [...]}`: the standing work an AI does by itself, below |
+| `robot_set` | `item`: `id` (16 to 32 hex digits; a known one is set anew), `name` (1 to 40 characters), `text` (what it does, 1 to 4,000 characters), `tool` (one the computer can hold a chat with), `dir` (a workspace name), the timing of `schedule_set` (`kind`, `at`, `time`, `days`, `minutes`, `on`), optional `model` and `effort` (need `teams-models`), optional `crew` (the tools it may give work to; not with `read`), and the booleans `read`, `quiet`, `keep` | `{"robot": {...}}` |
+| `robot_run` | `robot`: its `id` (not while it is at work) | `{"robot": {...}}`: begun now, whatever its time says |
+| `robot_stop` | `robot`: its `id` (at work) | `{}` |
+| `robot_runs` | `robot`: its `id` | `{"runs": [...]}`: its last 20 runs, the newest first, each with its `result` |
+| `robot_remove` | `robot`: its `id` (not while it is at work) | `{}` |
 | `chains` | none | `{"chains": [...]}`: what is passed on when a conversation stops |
 | `chain_set` | `item`: `id`, `from`, `to` (two different conversations the computer lists), `text` (1 to 1,000 characters), `rounds` (1 to 10) | `{"chain": {...}}` |
 | `chain_remove` | `chain`: its `id` | `{}` |
@@ -808,6 +814,30 @@ refused by the relay ("请更新电脑端"). (In-place cross-AI continuation use
 those days only; `next` is the first of them from now on. The phone offers the days only where the computer says
 `schedule-days`; the relay refuses `days` for a computer without it rather than let it ask every day. `days` is
 given back as set (an empty list for every day), for `daily` only.
+
+**Robots** (`robots`, `agent-windows/Robots.cs` and `Timing.cs`, `agent-linux/robots.py` and `timing.py`): a robot is a
+piece of work one AI does by itself in a project, at its time or when its owner starts it. Each run is a chat of the
+phone's the computer begins for it (`read`: with the permission `read`, otherwise the computer's own), named after the robot.
+With `keep` a run goes on in the conversation of the last one. Otherwise it begins a new one, and is told what the last
+run came to.
+
+- A listed robot has the fields it was set with and `next` (0: not due), `state` (`idle`, `running`, `confirm`: its
+  conversation waits for the owner), `runs` (how often it was begun) and `last` (its newest run without `result`, or null).
+- A run is `{at, ended, state, trigger, tool, session, terminal, note, times, result}`. `state` is `running`, `done`,
+  `quiet` (nothing to tell), `failed`, `stopped` or `skipped`; `trigger` is `time` or `hand`; `note` is one line for a
+  list; `result` is the last answer, at most 4,000 characters; `times` counts what was skipped again for the same reason.
+- `crew` names whom the run may give work to with `delegate_task` ("Tasks a conversation gives out"). The run ends with
+  the answer that follows the last result, not with the turn that gave the work out.
+- With `quiet` the AI is told to answer only `NO_REPLY` where its owner needs to know nothing. Such a run is `quiet`:
+  its conversation is closed at once, so the phone is not told that an answer came.
+- After any other run its conversation stays open for 30 minutes, or until the next run, so that it can be answered. One
+  the owner has written into is left alone.
+- At most 20 robots are kept and 3 work at the same time; another that is due waits. One due while its last run is still
+  at work is `skipped`. One with an hour (`once`, `daily`) that the computer slept through is begun up to 12 hours late,
+  once; later it is `skipped`. A run the program was ended in is `failed` when it starts anew.
+
+The Windows program keeps them in `robots.dat`, encrypted for the Windows account; the Linux agent in `robots.json`,
+readable by its user only. The Linux agent has no `teams-models`, so a robot there uses its tool's default model.
 
 **How a conversation is told** any of this: one that runs in a terminal of the phone's has it typed there, as the
 operation `say` puts a message (pasted text, then Enter; not while its tool says that it asks a question). Any
@@ -1782,7 +1812,7 @@ Members are conversations the agent begins in an allowed folder, shown on the ph
 
 ## App-wide navigation and optional Windows tools
 
-Android opens its aggregate lists even with one saved computer: four tabs over every computer (`tasks`, `projects`, `together`, `me`), the same four a computer's page draws at its foot. Its native `AppPages` reads `stats`, `teams`, `chains` and `schedules` from each computer’s existing `/api/work`, with that computer’s cookie only. Failures remain local to each computer; partial totals state their coverage and sum per-computer active time. Collaboration remains scoped to one computer. No new relay operation is introduced.
+Android opens its aggregate lists even with one saved computer: four tabs over every computer (`tasks`, `projects`, `together`, `me`), the same four a computer's page draws at its foot. Its native `AppPages` reads `stats`, `teams`, `robots`, `chains` and `schedules` from each computer’s existing `/api/work`, with that computer’s cookie only. Failures remain local to each computer; partial totals state their coverage and sum per-computer active time. Collaboration remains scoped to one computer. No new relay operation is introduced.
 
 Between a computer's page and the app that shows it (`window.RemoteCliNative`):
 
@@ -1792,7 +1822,7 @@ Between a computer's page and the app that shows it (`window.RemoteCliNative`):
 - `forgetCurrent()` confirms and removes the currently opened computer from the phone's saved list without requiring the computer to be online or asking for its password (offered directly on the login screen when a saved computer's session has expired or is no longer used).
 - `copy(text)` puts text on the phone's clipboard and returns whether it did (a promise of it on iOS). It is refused without a recent touch in the app (Android: 8 seconds) and above 300,000 characters. The page asks for it through `window.RemoteCopy(text)` (`web/ui/copy.js`), which falls back on `navigator.clipboard`, and then on a selection copied by the document, as plain-http pages have no `navigator.clipboard`. Nothing reads the clipboard for a page.
 - `pref(name)` / `setPref(name, value)` keep what is the same for every computer: the look, and `newkind` (`app` or `term`), the kind of conversation the owner begins.
-- The app opens a computer's page by links: `?tab=<name>` (that computer's part of a tab), `?project=<name>`, and `?tab=together&do=team|handoff|many|chain|schedule`, which opens that sheet of 协作 at once (`?tab=together&newchain=1` is the same as `do=chain`, from the app of 1.6.1).
+- The app opens a computer's page by links: `?tab=<name>` (that computer's part of a tab), `?project=<name>`, and `?tab=together&do=team|handoff|many|chain|schedule|robot`, which opens that sheet of 协作 at once (`?tab=together&newchain=1` is the same as `do=chain`, from the app of 1.6.1).
 
 Windows offers optional Claude Code and Codex CLI installation on first visible startup, and from settings. Only locally accepted, selected tools are installed. It downloads the official Windows PowerShell installers from `https://claude.ai/install.ps1` and `https://chatgpt.com/codex/install.ps1` (redirecting to `downloads.claude.ai` and `releases.openai.com`, respectively), then executes a saved script without elevation. There is no remote install API. Installed tools are detected again; native executables must pass `--version`. Logs are in the computer data folder’s `tool-install` directory. Official instructions: <https://code.claude.com/docs/en/setup> and <https://learn.chatgpt.com/docs/codex/cli>.
 

@@ -356,6 +356,7 @@ final class AppPages {
             quickLabel.setPadding(kit.dp(4), 0, kit.dp(4), 0);
             page.addView(quickLabel, kit.below(20));
 
+            page.addView(robotAction(), kit.below(10));
             actions(page,
                 "转发给其他对话", "把进展摘要发给开着的对话", "handoff",
                 "同时提问", "一个问题发给多段对话", "many");
@@ -365,7 +366,7 @@ final class AppPages {
         } else {
             LinearLayout empty = kit.cardBox(22);
             empty.setPadding(kit.dp(20), kit.dp(24), kit.dp(20), kit.dp(24));
-            empty.addView(kit.text("添加电脑后，可发起多 AI 协作任务，转发对话上下文，或安排接力和定时提问。", 14, kit.MUTED));
+            empty.addView(kit.text("添加电脑后，可发起多 AI 协作任务，转发对话上下文，或安排机器人、接力和定时提问。", 14, kit.MUTED));
             empty.addView(kit.button("扫码添加电脑", 0, activity::scan), kit.below(16));
             page.addView(empty, kit.below(18));
             return;
@@ -470,6 +471,9 @@ final class AppPages {
                         result = new JSONObject();
                         try { result.put("teams", ask(url, cookie, "teams").optJSONArray("teams")); }
                         catch (Exception ignored) { }
+                        // (a computer whose program does not know robots says so: nothing is shown of them there)
+                        try { result.put("robots", ask(url, cookie, "robots").optJSONArray("robots")); }
+                        catch (Exception ignored) { }
                         try { result.put("chains", ask(url, cookie, "chains").optJSONArray("chains")); }
                         catch (Exception unavailable) { result.put("chain_error", unavailable.getMessage() == null ? "连接失败" : unavailable.getMessage()); }
                         try { result.put("schedules", ask(url, cookie, "schedules").optJSONArray("schedules")); }
@@ -513,16 +517,18 @@ final class AppPages {
                         body.addView(errCard);
                     } else {
                         JSONArray teams = data.optJSONArray("teams");
+                        JSONArray robots = data.optJSONArray("robots");
                         JSONArray chains = data.optJSONArray("chains");
                         JSONArray schedules = data.optJSONArray("schedules");
                         String chainErr = data.optString("chain_error");
                         String schedErr = data.optString("schedule_error");
-                        int count = (teams == null ? 0 : teams.length()) + (chains == null ? 0 : chains.length()) + (schedules == null ? 0 : schedules.length());
+                        int count = (teams == null ? 0 : teams.length()) + (robots == null ? 0 : robots.length()) + (chains == null ? 0 : chains.length()) + (schedules == null ? 0 : schedules.length());
                         if (count == 0 && chainErr.isEmpty() && schedErr.isEmpty()) {
                             body.addView(emptyScheduledCard(url));
                         } else {
                             LinearLayout card = kit.cardBox(22);
                             if (teams != null && teams.length() > 0) teamRows(card, url, teams);
+                            if (robots != null && robots.length() > 0) robotRows(card, url, robots);
                             if (!schedErr.isEmpty()) addRowMessage(card, "定时提问暂不可用：" + schedErr, kit.BAD);
                             else if (schedules != null && schedules.length() > 0) rows(card, url, schedules, false);
                             if (!chainErr.isEmpty()) addRowMessage(card, "接力暂不可用：" + chainErr, kit.BAD);
@@ -545,12 +551,12 @@ final class AppPages {
         card.setBackground(dashed);
 
         card.addView(kit.semibold("还没有安排的协作", 14.5f, kit.INK));
-        card.addView(kit.text("定时提问和自动接力会出现在这里", 12.5f, kit.MUTED), kit.below(4));
+        card.addView(kit.text("机器人、定时提问和自动接力会出现在这里", 12.5f, kit.MUTED), kit.below(4));
 
         LinearLayout pills = kit.row();
         pills.setGravity(Gravity.CENTER_HORIZONTAL);
-        pills.addView(emptyQuickPill("＋ 定时提问", () -> activity.together(url, "schedule")));
-        View second = emptyQuickPill("＋ 自动接力", () -> activity.together(url, "chain"));
+        pills.addView(emptyQuickPill("＋ 机器人", () -> activity.together(url, "robot")));
+        View second = emptyQuickPill("＋ 定时提问", () -> activity.together(url, "schedule"));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.leftMargin = kit.dp(8);
         pills.addView(second, lp);
@@ -752,6 +758,39 @@ final class AppPages {
         kit.press(tile, () -> pickTogether(title, what));
         Motion.springPress(tile, 0.96f);
         return tile;
+    }
+
+    /** 机器人, across the whole width: what it is, in one line. */
+    private View robotAction() {
+        LinearLayout tile = kit.cardBox(20);
+        tile.setOrientation(LinearLayout.HORIZONTAL);
+        tile.setGravity(Gravity.CENTER_VERTICAL);
+        tile.setPadding(kit.dp(14), kit.dp(14), kit.dp(14), kit.dp(14));
+        tile.addView(kit.tintedTile(R.drawable.ic_robot, kit.RAISED, kit.INK, 38, 11));
+        LinearLayout words = kit.column();
+        words.addView(kit.semibold("机器人", 15, kit.INK));
+        words.addView(kit.text("定好时间，AI 自动做事，还能指挥其他 AI", 12.5f, kit.MUTED), kit.below(3));
+        LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(0, -2, 1); beside.leftMargin = kit.dp(12);
+        tile.addView(words, beside);
+        kit.press(tile, () -> pickTogether("机器人", "robot"));
+        Motion.springPress(tile, 0.97f);
+        return tile;
+    }
+
+    /** The robots of a computer: how each stands, and what came of its last run. */
+    private void robotRows(LinearLayout body, String url, JSONArray robots) {
+        for (int i = 0; i < robots.length(); i++) {
+            JSONObject robot = robots.optJSONObject(i); if (robot == null) continue;
+            String stands = robot.optString("state");
+            JSONObject last = robot.optJSONObject("last");
+            boolean waits = "confirm".equals(stands), works = "running".equals(stands), failed = last != null && "failed".equals(last.optString("state"));
+            String description = waits ? "等你确认" : works ? "执行中"
+                : robot.optBoolean("on") && robot.optLong("next") > 0 ? "下次 " + android.text.format.DateFormat.format("MM-dd HH:mm", robot.optLong("next")) : "已停用";
+            if (!works && !waits && last != null && !last.optString("note").isEmpty()) description += " · " + last.optString("note");
+            else description += " · " + robot.optString("dir");
+            kit.setting(body, R.drawable.ic_robot, TINT_AGY, robot.optString("name", "机器人"), description, "",
+                waits || failed ? kit.BAD : works ? kit.goodInk() : kit.MUTED, () -> activity.together(url, "robot", robot.optString("id")));
+        }
     }
 
     private void rows(LinearLayout body, String url, JSONArray items, boolean chain) {

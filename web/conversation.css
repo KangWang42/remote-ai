@@ -3,42 +3,42 @@
    editorial reader, rounded tool-operation cards, cobalt connection banner, and pill composer. */
 
 /* ---- Shared Markdown typography ---- */
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md { overflow-wrap: anywhere; min-width: 0; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md > :first-child { margin-top: 0; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md > :last-child { margin-bottom: 0; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md p,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md ul,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md ol,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md pre,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md blockquote,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md .wide { margin: 0 0 .65em; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md h1,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md h2,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md h3,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md h4 { margin: .95em 0 .35em; font-size: 1em; font-weight: 700; line-height: 1.4; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md h1,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md h2 { font-size: 1.06em; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md ul,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md ol { padding-left: 1.35em; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md li { margin: .18em 0; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md li > p { margin: 0; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md code { font-family: var(--mono, ui-monospace, "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", monospace); font-size: .85em; padding: .12em .42em; border-radius: 6px; background: var(--chat-code-bg, var(--raised)); border: 1px solid var(--chat-code-border, transparent); }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md pre { padding: 12px 14px; border-radius: 14px; border: 1px solid var(--chat-code-border, var(--card-border, var(--line))); background: var(--chat-code-bg, var(--surface-sub, var(--bg))); overflow-x: auto; line-height: 1.55; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md pre code { padding: 0; border: 0; background: none; font-size: .82em; white-space: pre; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md pre.md-pre { padding: 0; overflow: hidden; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md pre.md-pre > code { display: block; padding: 10px 14px 12px; overflow-x: auto; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md { overflow-wrap: anywhere; min-width: 0; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md > :first-child { margin-top: 0; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md > :last-child { margin-bottom: 0; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md p,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md ul,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md ol,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md pre,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md blockquote,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md .wide { margin: 0 0 .65em; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md h1,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md h2,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md h3,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md h4 { margin: .95em 0 .35em; font-size: 1em; font-weight: 700; line-height: 1.4; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md h1,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md h2 { font-size: 1.06em; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md ul,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md ol { padding-left: 1.35em; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md li { margin: .18em 0; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md li > p { margin: 0; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md code { font-family: var(--mono, ui-monospace, "Cascadia Mono", Consolas, "Noto Sans Mono CJK SC", monospace); font-size: .85em; padding: .12em .42em; border-radius: 6px; background: var(--chat-code-bg, var(--raised)); border: 1px solid var(--chat-code-border, transparent); }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md pre { padding: 12px 14px; border-radius: 14px; border: 1px solid var(--chat-code-border, var(--card-border, var(--line))); background: var(--chat-code-bg, var(--surface-sub, var(--bg))); overflow-x: auto; line-height: 1.55; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md pre code { padding: 0; border: 0; background: none; font-size: .82em; white-space: pre; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md pre.md-pre { padding: 0; overflow: hidden; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md pre.md-pre > code { display: block; padding: 10px 14px 12px; overflow-x: auto; }
 .md-pre-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px 0 14px; border-bottom: 1px solid var(--chat-code-border, var(--line)); font-family: var(--mono, ui-monospace, monospace); font-size: .72rem; color: var(--muted); user-select: none; -webkit-user-select: none; }
 .md-pre-head [data-lang]::before { content: attr(data-lang); }
 .md-copy { min-height: 36px; padding: 0 12px; border: 0; background: none; color: var(--accent-ink, var(--accent)); font-size: .76rem; font-weight: 600; }
 .md-copy::before { content: attr(data-copy); }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md blockquote { padding-left: 12px; border-left: 2.5px solid color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--muted); }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md hr { border: 0; border-top: 1px solid var(--divider, var(--line)); margin: .9em 0; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md .wide { overflow-x: auto; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md table { border-collapse: collapse; font-size: .88em; white-space: nowrap; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md th,
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md td { padding: 6px 10px; border: 1px solid var(--divider, var(--line)); text-align: left; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md th { background: var(--surface-sub, var(--raised)); font-weight: 600; }
-:is(#said, #sheet-form .said, .team-stream, .team-compare-card) .md strong { font-weight: 700; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md blockquote { padding-left: 12px; border-left: 2.5px solid color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--muted); }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md hr { border: 0; border-top: 1px solid var(--divider, var(--line)); margin: .9em 0; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md .wide { overflow-x: auto; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md table { border-collapse: collapse; font-size: .88em; white-space: nowrap; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md th,
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md td { padding: 6px 10px; border: 1px solid var(--divider, var(--line)); text-align: left; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md th { background: var(--surface-sub, var(--raised)); font-weight: 600; }
+:is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md strong { font-weight: 700; }
 
 /* ---- Unified floating "back to latest" pill ---- */
 #latest,

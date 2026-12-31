@@ -1,37 +1,17 @@
 import { useState } from 'preact/hooks';
 import { opId, workAction } from '../runtime/api';
 import type { Thread } from '../runtime/threads';
+import { timingItem, type Timing } from '../runtime/timing';
 import { toolBadgeStyle, toolLabel, toolMeta, type ChainEntry, type ScheduleEntry } from '../runtime/types';
 import { Dialog } from './Dialog';
 import { SelectPopover } from './SelectPopover';
+import { TimingFields, beginTiming, timingProblem } from './TimingFields';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const WEEKDAYS: Array<[number, string]> = [
-  [1, '周一'],
-  [2, '周二'],
-  [3, '周三'],
-  [4, '周四'],
-  [5, '周五'],
-  [6, '周六'],
-  [7, '周日'],
-];
 
 /** Threads that support scheduled prompts and automated relay chains (Claude Code & Codex with UUID sessions). */
 export function automatableThreads(threads: Thread[]): Thread[] {
   return threads.filter((t) => (t.tool === 'claude' || t.tool === 'codex') && UUID_RE.test(t.session || ''));
-}
-
-function defaultOnceLocalValue(): string {
-  const d = new Date(Date.now() + 30 * 60 * 1000);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function msToLocalInput(ms?: number): string {
-  if (!ms || ms <= Date.now()) return defaultOnceLocalValue();
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 interface ScheduleDialogProps {
@@ -47,13 +27,8 @@ export function ScheduleDialog({ threads, features, editing, onSaved, onClose }:
   const candidates = automatableThreads(threads);
   const supportsDays = features.includes('schedule-days');
   const [session, setSession] = useState(editing?.session || candidates[0]?.session || '');
-  const [kind, setKind] = useState<'once' | 'daily' | 'every'>(editing?.kind || 'daily');
-  const [time, setTime] = useState(editing?.time || '09:30');
-  const [days, setDays] = useState<number[]>(editing?.days || []);
-  const [minutes, setMinutes] = useState(String(editing?.minutes || 60));
-  const [onceAt, setOnceAt] = useState(() => msToLocalInput(editing?.at));
+  const [timing, setTiming] = useState<Timing>(() => beginTiming(editing));
   const [text, setText] = useState(editing?.text || '');
-  const [on, setOn] = useState(editing ? editing.on : true);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
 
@@ -74,10 +49,6 @@ export function ScheduleDialog({ threads, features, editing, onSaved, onClose }:
     });
   }
 
-  const toggleDay = (day: number) => {
-    setDays((prev) => (prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort((a, b) => a - b)));
-  };
-
   const save = async () => {
     if (busy) return;
     const words = text.trim();
@@ -89,36 +60,16 @@ export function ScheduleDialog({ threads, features, editing, onSaved, onClose }:
       setProblem('请输入到点自动发送的提问内容');
       return;
     }
-    const item: Record<string, unknown> = {
-      id: editing?.id || opId(),
-      session,
-      kind,
-      text: words,
-      on,
-    };
-    if (kind === 'daily') {
-      item.time = time.trim();
-      if (supportsDays && days.length > 0 && days.length < 7) item.days = days;
-    } else if (kind === 'every') {
-      const m = Number.parseInt(minutes, 10);
-      if (!Number.isFinite(m) || m < 5 || m > 10080) {
-        setProblem('间隔需在 5 分钟到 10080 分钟（7 天）之间');
-        return;
-      }
-      item.minutes = m;
-    } else {
-      const at = Date.parse(onceAt);
-      if (!Number.isFinite(at) || at <= Date.now()) {
-        setProblem('请选择未来的执行时间');
-        return;
-      }
-      item.at = at;
+    const wrong = timingProblem(timing);
+    if (wrong) {
+      setProblem(wrong);
+      return;
     }
 
     setBusy(true);
     setProblem('');
     try {
-      await workAction('schedule_set', { item });
+      await workAction('schedule_set', { item: { id: editing?.id || opId(), session, text: words, ...timingItem(timing) } });
       onSaved();
     } catch (err: any) {
       setProblem(err?.message || '保存定时任务失败');
@@ -151,72 +102,7 @@ export function ScheduleDialog({ threads, features, editing, onSaved, onClose }:
             <SelectPopover label="目标对话" value={session} options={options} onChange={setSession} />
           </div>
 
-          <div class="field">
-            <span>触发频率</span>
-            <div class="seg">
-              {(
-                [
-                  ['daily', '每天定时'],
-                  ['every', '固定间隔'],
-                  ['once', '单次执行'],
-                ] as const
-              ).map(([id, label]) => (
-                <button key={id} type="button" class={kind === id ? 'on' : ''} onClick={() => setKind(id)}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {kind === 'daily' && (
-            <>
-              <label class="field">
-                <span>执行时间</span>
-                <input type="time" value={time} onInput={(e) => setTime((e.target as HTMLInputElement).value)} />
-              </label>
-              {supportsDays && (
-                <div class="field">
-                  <span>重复星期（不选则每天执行）</span>
-                  <div class="day-chips">
-                    {WEEKDAYS.map(([num, label]) => (
-                      <button
-                        key={num}
-                        type="button"
-                        class={`chip${days.includes(num) ? ' on' : ''}`}
-                        onClick={() => toggleDay(num)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-
-          {kind === 'every' && (
-            <label class="field">
-              <span>间隔分钟数（5 – 10080）</span>
-              <input
-                type="number"
-                min={5}
-                max={10080}
-                value={minutes}
-                onInput={(e) => setMinutes((e.target as HTMLInputElement).value)}
-              />
-            </label>
-          )}
-
-          {kind === 'once' && (
-            <label class="field">
-              <span>执行时间</span>
-              <input
-                type="datetime-local"
-                value={onceAt}
-                onInput={(e) => setOnceAt((e.target as HTMLInputElement).value)}
-              />
-            </label>
-          )}
+          <TimingFields timing={timing} days={supportsDays} onChange={setTiming} />
 
           <label class="field">
             <span>到点发送的内容</span>
@@ -229,7 +115,7 @@ export function ScheduleDialog({ threads, features, editing, onSaved, onClose }:
           </label>
 
           <label class="check">
-            <input type="checkbox" checked={on} onChange={() => setOn((v) => !v)} />
+            <input type="checkbox" checked={timing.on} onChange={() => setTiming((t) => ({ ...t, on: !t.on }))} />
             <span>保存后立即启用</span>
           </label>
 

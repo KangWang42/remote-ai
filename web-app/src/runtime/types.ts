@@ -1,4 +1,6 @@
 import '../../../web/ui/tool-policy.js';
+import '../../../web/ui/robot-words.js';
+import type { Timing } from './timing';
 
 export interface RouteEntry {
   kind: 'lan' | 'tailscale' | 'tunnel' | 'own' | 'public' | string;
@@ -61,19 +63,46 @@ export interface TeamCardEntry {
   roster?: Array<{ role: string; tool: string }>;
 }
 
-export interface ScheduleEntry {
+export interface RobotRun {
+  at: number;
+  ended: number;
+  state: 'running' | 'done' | 'quiet' | 'failed' | 'stopped' | 'skipped';
+  trigger: 'time' | 'hand';
+  tool: string;
+  session: string;
+  terminal: string;
+  note: string;
+  times: number;
+  result?: string;
+}
+
+/** What its owner chooses of a robot beside its time. */
+export type RobotDraft = Pick<RobotEntry, 'id' | 'name' | 'tool' | 'model' | 'effort' | 'dir' | 'text' | 'read' | 'quiet' | 'keep' | 'crew'>;
+export interface RobotExample { name: string; hint: string; text: string; quiet?: boolean; read?: boolean; crew?: boolean }
+
+export interface RobotEntry extends Timing {
+  id: string;
+  name: string;
+  tool: string;
+  model: string;
+  effort: string;
+  dir: string;
+  text: string;
+  read: boolean;
+  quiet: boolean;
+  keep: boolean;
+  crew: string[];
+  state: 'idle' | 'running' | 'confirm';
+  runs: number;
+  last: RobotRun | null;
+}
+
+export interface ScheduleEntry extends Timing {
   id: string;
   tool: string;
   session: string;
   title?: string;
   text: string;
-  kind: 'once' | 'daily' | 'every';
-  time?: string;
-  at?: number;
-  minutes?: number;
-  days?: number[];
-  on: boolean;
-  next?: number;
   runs?: number;
   last?: { at: number; ok: boolean; note?: string } | null;
 }
@@ -110,6 +139,15 @@ export type ToolState = 'missing' | 'signed_out' | 'ready';
 export type ToolPolicy = Record<string, { mode: ToolMode; state: ToolState }>;
 
 declare global {
+  var RemoteRobotWords: {
+    states: Record<RobotRun['state'], string>;
+    examples: RobotExample[];
+    line(run: RobotRun): string;
+    title(text: string): string;
+    sentence(robot: RobotDraft, often: string, label: (tool: string) => string): string;
+    begin<T extends RobotDraft>(robot: T, example: RobotExample, others: string[]): T;
+    chosen<T extends RobotDraft>(robot: T, tool: string): T;
+  };
   var RemoteToolPolicy: {
     limitText(limit: LimitStatus, label: (tool: string) => string): string;
     modes: Record<ToolMode, string>;
@@ -121,6 +159,7 @@ declare global {
   };
 }
 export const toolPolicy = globalThis.RemoteToolPolicy;
+export const robotWords = globalThis.RemoteRobotWords;
 
 export interface DeviceInfo {
   limit_auto?: boolean;
