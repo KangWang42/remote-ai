@@ -2,10 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { fetchTeamModels, opId, workAction } from '../runtime/api';
 import { isChatTool, teamToolsFor } from '../runtime/threads';
-import { TOOL_CATALOG, toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type DeviceInfo, type ToolModelOption } from '../runtime/types';
+import { TOOL_CATALOG, autonomyLabels, toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type Autonomy, type DeviceInfo, type TeamCardEntry, type ToolModelOption } from '../runtime/types';
 import { SelectPopover } from './SelectPopover';
 
 type Mode = 'full' | 'edit' | 'read';
+interface TeamAttempt { id: string; goal: string; payload: string }
 export interface NewThreadDraft {
   dir: string;
   tool: string;
@@ -17,7 +18,11 @@ export interface NewThreadDraft {
   branch: string;
   together: boolean;
   teamMode: TeamMode;
+  teamAttempt?: TeamAttempt;
   leader: string;
+  autoRoster?: boolean;
+  autonomy?: Autonomy;
+  rules?: string;
   members?: string[];
   writer: string;
   reviewer: string;
@@ -40,6 +45,52 @@ interface Props {
 type TeamMode = 'lead' | 'review' | 'compare' | 'panel';
 const ADD = '\u0000add';
 
+/** The work request has its own transport ID. Keep the team's ID across uncertain deliveries. */
+export function useTeamStart(text: string, saved?: TeamAttempt) {
+  const attempt = useRef(saved);
+  useLayoutEffect(() => {
+    if (attempt.current?.goal !== text.trim()) attempt.current = undefined;
+  }, [text]);
+
+  const startTeam = async (plan: Pick<TeamCardEntry, 'mode' | 'dir' | 'goal'> & { tools: string[] }) => {
+    const payload = JSON.stringify(plan);
+    if (attempt.current?.payload !== payload) attempt.current = { id: opId(), goal: plan.goal, payload };
+    const item = { id: attempt.current.id, ...plan };
+    const made = await workAction<{ team?: TeamCardEntry }>('team_start', { item });
+    attempt.current = undefined;
+    return made.team || { ...item, state: 'running' };
+  };
+  return { attempt, startTeam };
+}
+
+export function AutonomyPicker({ value, onChange }: { value: Autonomy; onChange: (value: Autonomy) => void }) {
+  return (
+    <div class="seg" role="group" aria-label="自治档位">
+      {(Object.keys(autonomyLabels) as Autonomy[]).map((id) => (
+        <button key={id} type="button" class={id === value ? 'on' : ''} aria-pressed={id === value} onClick={() => onChange(id)}>
+          {autonomyLabels[id]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Older teams-only hosts require a fixed tools list and reject roster entries. */
+export function leadPlan(features: string[], tools: string[], automatic: boolean, autonomy: Autonomy, rules = '') {
+  const auto_roster = automatic && features.includes('teams-roster');
+  const chosen = auto_roster ? tools.slice(0, 1) : tools;
+  if (!chosen[0]) throw new Error('请选择领队');
+  if (!auto_roster && chosen.length < 2) throw new Error('至少选一个执行成员');
+  return {
+    tools: chosen, rules: rules.trim(),
+    ...(features.includes('teams-autonomy') ? { autonomy } : {}),
+    ...(features.includes('teams-roster') ? {
+      auto_roster,
+      roster: chosen.map((tool, i) => ({ role: i ? `member-${i}` : 'leader', tool })),
+    } : {}),
+  };
+}
+
 /**
  * Begins a conversation: what to do is the main thing on the page; where (project), with which AI and how widely
  * it may work sit on one line above it. An AI that has a chat mode is begun as a chat (it can be shown on its own
@@ -59,6 +110,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const [selected, setTool] = useState(saved?.tool || '');
   const tool = tools.includes(selected) ? selected : tools.includes('claude') ? 'claude' : tools[0] || '';
   const [text, setText] = useState(saved?.text || '');
+  const { attempt, startTeam } = useTeamStart(text, saved?.teamAttempt);
   const [model, setModel] = useState(saved?.model || '');
   const [depth, setEffort] = useState(saved?.effort || '');
   const [requestedMode, setMode] = useState<Mode | undefined>(saved?.mode);
@@ -76,6 +128,10 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const together = wantTeam && teams;
   const [teamMode, setTeamMode] = useState<TeamMode>(saved?.teamMode || 'lead');
   const [selectedLeader, setLeader] = useState(saved?.leader || '');
+  const [autoRoster, setAutoRoster] = useState(saved?.autoRoster ?? true);
+  const automaticRoster = features.includes('teams-roster') && autoRoster;
+  const [autonomy, setAutonomy] = useState<Autonomy>(saved?.autonomy || 'auto');
+  const [rules, setRules] = useState(saved?.rules || '');
   const [selectedMembers, setMembers] = useState(saved?.members);
   const [selectedWriter, setWriter] = useState(saved?.writer || '');
   const [selectedReviewer, setReviewer] = useState(saved?.reviewer || '');
@@ -161,7 +217,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   useLayoutEffect(() => {
     draft.current = {
       dir, tool, text, model, effort: depth, mode: device && params ? mode : requestedMode, worktree, branch,
-      together: wantTeam, teamMode, rounds, leader, writer, reviewer,
+      together: wantTeam, teamMode, teamAttempt: attempt.current, rounds, leader, writer, reviewer, autoRoster, autonomy, rules,
       members: selectedMembers, reviewers: selectedReviewers, racers: selectedRacers,
     };
   });
@@ -181,13 +237,15 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
         const chosen =
           teamMode === 'panel' ? [writer, ...reviewers] : teamMode === 'review' ? [writer, reviewer] : teamMode === 'lead' ? [leader, ...members.filter((m) => m !== leader)] : racers;
         if (chosen.some((t) => !t)) throw new Error('请选择协作工具');
-        if (teamMode === 'lead' && chosen.length < 2) throw new Error('至少选一个执行成员');
         if (teamMode === 'compare' && chosen.length < 2) throw new Error('比稿至少选 2 个 AI');
         if (teamMode === 'panel' && reviewers.length < 2) throw new Error('请选择 2 至 3 个审查工具');
-        const item = { id: opId(), mode: teamMode, dir, goal, tools: chosen, ...(teamMode === 'review' ? { rounds: 3 } : teamMode === 'panel' ? { rounds } : {}) };
-        const made = await workAction<{ team?: { id: string } }>('team_start', { item });
+        const team = await startTeam({
+          mode: teamMode, dir, goal,
+          ...(teamMode === 'lead' ? leadPlan(features, chosen, automaticRoster, autonomy, rules) : { tools: chosen }),
+          ...(teamMode === 'review' ? { rounds: 3 } : teamMode === 'panel' ? { rounds } : {}),
+        });
         draft.current = null;
-        onTeamStarted(made.team?.id || item.id);
+        onTeamStarted(team.id);
         return;
       }
       if (!tool) throw new Error('这台电脑上还没有可用的 AI 工具');
@@ -313,12 +371,33 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
                 <span class="team-k">领队</span>
                 <ToolChips device={device} tools={teamTools} on={[leader]} pick={(t) => setLeader(t)} />
                 <span class="team-k">成员</span>
-                <ToolChips
-                  device={device}
-                  tools={teamTools.filter((t) => t !== leader)}
-                  on={members}
-                  pick={(t) => toggleIn(members, t, setMembers, 3)}
-                />
+                <div class="crew-options">
+                  {features.includes('teams-roster') && (
+                    <label class="check">
+                      <input type="checkbox" checked={autoRoster} onChange={() => setAutoRoster(!autoRoster)} />
+                      自动组队
+                    </label>
+                  )}
+                  {!automaticRoster && (
+                    <ToolChips
+                      device={device}
+                      tools={teamTools.filter((t) => t !== leader)}
+                      on={members}
+                      pick={(t) => toggleIn(members.filter((m) => m !== leader), t, setMembers, 3)}
+                    />
+                  )}
+                </div>
+                {features.includes('teams-autonomy') && (
+                  <>
+                    <span class="team-k">自治档位</span>
+                    <AutonomyPicker value={autonomy} onChange={setAutonomy} />
+                  </>
+                )}
+                <label class="field team-rules">
+                  <span>分工偏好 / 验收要求（选填）</span>
+                  <input type="text" maxLength={1000} value={rules} placeholder="例如，开发和测试分开，交付时附测试结果和回滚点"
+                    onInput={(e) => setRules(e.currentTarget.value)} />
+                </label>
               </div>
             )}
             {teamMode === 'panel' && (

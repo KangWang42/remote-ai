@@ -6,17 +6,19 @@ import { formatNextDue, formatTimingRule, timingItem, type Timing } from '../run
 import { robotWords, toolBadgeStyle, toolLabel, toolMeta, toolPolicy, type DeviceInfo, type RobotDraft, type RobotEntry, type RobotRun, type ToolModelOption } from '../runtime/types';
 import { Dialog } from './Dialog';
 import { MarkdownView } from './MarkdownView';
+import { AutonomyPicker } from './NewThread';
 import { PagedGrid } from './PagedGrid';
 import { SelectPopover } from './SelectPopover';
 import { TimingFields, beginTiming, timingProblem } from './TimingFields';
 
 export const atWork = (r: RobotEntry) => r.state !== 'idle';
 
-const draftOf = (r: RobotDraft): RobotDraft => ({
+const draftOf = (r: RobotDraft, v2: boolean): RobotDraft => ({
   id: r.id, name: r.name, tool: r.tool, model: r.model, effort: r.effort, dir: r.dir, text: r.text, read: r.read, quiet: r.quiet, keep: r.keep, crew: r.crew,
+  ...(v2 ? { check: r.read ? '' : r.check?.trim(), failover: r.failover, autonomy: r.autonomy } : {}),
 });
-const itemOf = (r: RobotDraft, timing: Timing) => ({
-  ...draftOf(r), name: r.name.trim() || robotWords.title(r.text), text: r.text.trim(), crew: r.read ? [] : r.crew.filter((tool) => tool !== r.tool), ...timingItem(timing),
+const itemOf = (r: RobotDraft, timing: Timing, v2: boolean) => ({
+  ...draftOf(r, v2), name: r.name.trim() || robotWords.title(r.text), text: r.text.trim(), crew: r.read ? [] : r.crew.filter((tool) => tool !== r.tool), ...timingItem(timing),
 });
 const chatTools = (device: DeviceInfo | null) =>
   (device?.tools || []).filter((tool) => isChatTool(tool, device?.features || []) && toolPolicy.visible(device, tool));
@@ -43,6 +45,7 @@ export function Robots({ robots, device, threads, online, loading, failed, now, 
   const [busy, setBusy] = useState('');
   const ready = chatTools(device).length > 0 && (device?.workspaces || []).length > 0;
   const working = robots.some(atWork);
+  const v2 = !!device?.features?.includes('robots-v2');
 
   // while one is at work, how it goes is asked for often enough to be told when it is done
   useEffect(() => {
@@ -68,7 +71,7 @@ export function Robots({ robots, device, threads, online, loading, failed, now, 
   const flip = (r: RobotEntry) =>
     !r.on && r.kind === 'once' && !((r.at || 0) > Date.now())
       ? setEditing({ robot: r })
-      : void change(r, 'robot_set', { item: itemOf(r, { ...r, on: !r.on }) }, r.on ? '已停用自动任务' : '已启用自动任务');
+      : void change(r, 'robot_set', { item: itemOf(r, { ...r, on: !r.on }, v2) }, r.on ? '已停用自动任务' : '已启用自动任务');
   const threadOf = (run: RobotRun | null) =>
     run ? threads.find((t) => (run.terminal && t.terminal?.id === run.terminal) || (run.session && t.session === run.session)) : undefined;
 
@@ -82,6 +85,7 @@ export function Robots({ robots, device, threads, online, loading, failed, now, 
         <div class="hc-head">
           <span class="tool-mark hc-mark" style={toolBadgeStyle(r.tool)} title={meta.label}>{meta.mono}</span>
           <span class="hc-title" title={r.name}>{r.name}</span>
+          {v2 && !r.read && r.check && <span class="check-tag">带预检</span>}
           <span class={`hc-status ${state[0]}`}>
             <span class={`hc-dot${atWork(r) ? ' pulse' : ''}`} aria-hidden="true" />
             {online ? state[1] : '待同步'}
@@ -198,21 +202,35 @@ function RunsDialog({ robot, threadOf, onOpen, onClose }: { robot: RobotEntry; t
 }
 
 /** To make a robot or change one. */
-function RobotDialog({ device, editing, onSaved, onClose }: { device: DeviceInfo | null; editing: RobotEntry | null; onSaved: (done: string) => void; onClose: () => void }) {
+export function RobotDialog({ device, editing, initial, onSaved, onClose }: {
+  device: DeviceInfo | null;
+  editing: RobotEntry | null;
+  initial?: Pick<RobotDraft, 'dir' | 'text' | 'autonomy'>;
+  onSaved: (done: string) => void;
+  onClose: () => void;
+}) {
   const features = device?.features || [];
+  const v2 = features.includes('robots-v2');
   const workspaces = device?.workspaces || [];
   const offered = chatTools(device);
   const tools = editing && !offered.includes(editing.tool) ? [editing.tool, ...offered] : offered;
   const [robot, setRobot] = useState<RobotDraft>(() =>
-    editing ? draftOf(editing) : { id: opId(), name: '', tool: offered[0] || '', model: '', effort: '', dir: workspaces[0] || '', text: '', read: false, quiet: false, keep: false, crew: [] },
+    editing ? draftOf(editing, v2) : {
+      id: opId(), name: '', tool: offered[0] || '', model: '', effort: '', dir: initial?.dir || workspaces[0] || '', text: initial?.text || '',
+      read: false, quiet: false, keep: false, crew: [],
+      ...(v2 ? { failover: true, autonomy: initial?.autonomy || 'auto' } : {}),
+    },
   );
   const [timing, setTiming] = useState<Timing>(() => beginTiming(editing));
   const [catalog, setCatalog] = useState<Record<string, ToolModelOption[]>>({});
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [moreExamples, setMoreExamples] = useState(false);
   const [problem, setProblem] = useState('');
 
-  const change = (part: Partial<RobotDraft>) => setRobot((r) => ({ ...r, ...part }));
+  const change = (part: Partial<RobotDraft>) => setRobot((r) => ({
+    ...r, ...part, ...(part.read ? { crew: [], check: '' } : {}),
+  }));
 
   useEffect(() => {
     if (!features.includes('teams-models') || !robot.tool) return;
@@ -222,6 +240,7 @@ function RobotDialog({ device, editing, onSaved, onClose }: { device: DeviceInfo
   }, [robot.tool]);
 
   const others = tools.filter((tool) => tool !== robot.tool);
+  const examples = robotWords.examples.filter((one) => (!one.crew || others.length > 0) && (!one.precheck || v2));
   const models = catalog[robot.tool] || [];
   const model = models.find((m) => (robot.model ? m.id === robot.model : m.isDefault));
   const efforts = [...new Set([...(model?.efforts || []), ...(robot.effort ? [robot.effort] : [])])];
@@ -243,7 +262,7 @@ function RobotDialog({ device, editing, onSaved, onClose }: { device: DeviceInfo
   const save = () => {
     const wrong = !robot.text.trim() ? '请写下要做的事' : !robot.dir ? '请选择项目' : timingProblem(timing);
     if (wrong) return setProblem(wrong);
-    void send('robot_set', { item: itemOf(robot, timing) }, '自动任务已保存');
+    void send('robot_set', { item: itemOf(robot, timing, v2) }, '自动任务已保存');
   };
   const remove = () => (confirming ? void send('robot_remove', { robot: robot.id }, '已删除自动任务') : setConfirming(true));
 
@@ -254,7 +273,7 @@ function RobotDialog({ device, editing, onSaved, onClose }: { device: DeviceInfo
       onClose={onClose}
       foot={
         <>
-          <p class="robot-whole" role="status">{robotWords.sentence(robot, formatTimingRule(timing), toolLabel)}</p>
+          <p class="robot-whole" role="status">{robotWords.sentence(draftOf(robot, v2), formatTimingRule(timing), toolLabel)}</p>
           {editing && (
             <button type="button" class="btn quiet danger-link" disabled={busy} onClick={remove}>{confirming ? '确认删除' : '删除'}</button>
           )}
@@ -266,12 +285,17 @@ function RobotDialog({ device, editing, onSaved, onClose }: { device: DeviceInfo
       <div class="auto-form">
         {!editing && (
           <div class="robot-examples">
-            {robotWords.examples.filter((one) => !one.crew || others.length > 0).map((one) => (
-              <button key={one.name} type="button" class={`robot-example${robot.text === one.text ? ' on' : ''}`} aria-pressed={robot.text === one.text} onClick={() => setRobot((r) => robotWords.begin(r, one, others))}>
+            {(moreExamples ? examples : examples.slice(0, 4)).map((one) => (
+              <button key={one.name} type="button" class={`robot-example${robot.text === one.text ? ' on' : ''}`} aria-pressed={robot.text === one.text} onClick={() => change(robotWords.begin(robot, one, others))}>
                 <strong>{one.name}</strong>
                 <span>{one.hint}</span>
               </button>
             ))}
+            {examples.length > 4 && (
+              <button type="button" class="link-btn" aria-expanded={moreExamples} onClick={() => setMoreExamples(!moreExamples)}>
+                {moreExamples ? '收起模板' : '更多模板'}
+              </button>
+            )}
           </div>
         )}
         <label class="field">
@@ -322,8 +346,23 @@ function RobotDialog({ device, editing, onSaved, onClose }: { device: DeviceInfo
           </div>
         )}
         <TimingFields timing={timing} days={features.includes('schedule-days')} onChange={setTiming} />
+        {v2 && (
+          <>
+            <label class="field">
+              <span>条件预检命令（选填）{robot.read && ' · 只读任务不执行命令'}</span>
+              <input type="text" maxLength={400} disabled={robot.read} value={robot.check || ''}
+                placeholder="例如：git diff --quiet && exit 1 || exit 0（返回 0 才唤醒 AI）"
+                onInput={(e) => change({ check: e.currentTarget.value })} />
+            </label>
+            <div class="new-field">
+              <span>自治档位</span>
+              <AutonomyPicker value={robot.autonomy || 'auto'} onChange={(autonomy) => change({ autonomy })} />
+            </div>
+          </>
+        )}
         <div class="robot-ways">
-          <label class="check"><input type="checkbox" checked={robot.read} onChange={() => change({ read: !robot.read, crew: robot.read ? robot.crew : [] })} /><span>只看，不改文件</span></label>
+          {v2 && <label class="check"><input type="checkbox" checked={robot.failover !== false} onChange={(e) => change({ failover: e.currentTarget.checked })} /><span>额度用尽自动换 AI</span></label>}
+          <label class="check"><input type="checkbox" checked={robot.read} onChange={(e) => change({ read: e.currentTarget.checked })} /><span>只看，不改文件</span></label>
           <label class="check"><input type="checkbox" checked={robot.quiet} onChange={() => change({ quiet: !robot.quiet })} /><span>有新情况才提醒我</span></label>
           <label class="check"><input type="checkbox" checked={robot.keep} onChange={() => change({ keep: !robot.keep })} /><span>每次接着同一段对话</span></label>
           <label class="check"><input type="checkbox" checked={timing.on} onChange={() => setTiming((t) => ({ ...t, on: !t.on }))} /><span>启用</span></label>

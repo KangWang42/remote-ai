@@ -4,6 +4,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using RemoteCli;
 
 static class RobotsCheck {
@@ -39,7 +43,200 @@ static class RobotsCheck {
     static Robots Made(string file, Stand stand) { clock = day; return new Robots(file, stand.Hands()) { Clock = () => clock }; }
     static void Step(Robots robots, DateTime at) { clock = at; robots.Step(); }
 
+    static void Prechecks(string folder) {
+        var actual = TerminalAgent.RunPrecheck(folder, "echo %CD% & echo diagnostic 1>&2 & exit /b 7");
+        Require(actual.ExitCode == 7 && actual.Output.Contains(folder) && actual.Output.Contains("diagnostic"), "cmd in the project with both output streams");
+        actual = TerminalAgent.RunPrecheck(folder, "for /L %i in (1,1,2000) do @echo abcdefghijklmnop");
+        Require(actual.ExitCode == 0 && actual.Output.Length == 2000, "long output is drained and bounded");
+        Require(Refused(() => TerminalAgent.RunPrecheck(folder, "ping -n 5 127.0.0.1 >nul", timeoutMs: 250)).Contains("超时"), "precheck timeout");
+        string id = new string('a', 32), file = Path.Combine(folder, "checked.dat");
+        var stand = new Stand(); var hands = stand.Hands();
+        var old = Encoding.UTF8.GetBytes("[{\"id\":\"" + id + "\",\"name\":\"晨检\",\"tool\":\"codex\",\"dir\":\"shop\",\"text\":\"检查\",\"kind\":\"daily\",\"time\":\"09:00\"}]");
+        File.WriteAllBytes(file, ProtectedData.Protect(old, null, DataProtectionScope.CurrentUser));
+        var loaded = new Robots(file, hands).All().Single();
+        Require(loaded["autonomy"].Equals("auto") && loaded["check"].Equals("") && loaded["failover"].Equals(true), "legacy robots default to auto and failover");
+        clock = day;
+        var robots = new Robots(file, hands) { Clock = () => clock };
+        Require(Refused(() => robots.Set(Item(id, "check", new string('x', 401)))).Contains("预检"), "check length");
+        Require(Refused(() => robots.Set(Item(id, "failover", "false"))).Contains("换 AI"), "boolean only");
+        Require(Refused(() => robots.Set(Item(id, "autonomy", "other"))).Contains("自治"), "invalid autonomy");
+        Require(Refused(() => robots.Set(Item(id, "read", true, "check", "echo bad"))) == "只读自动任务不能设置预检命令", "no precheck for read-only");
+        var defaults = robots.Set(Item(id));
+        Require(defaults["check"].Equals("") && defaults["failover"].Equals(true) && defaults["autonomy"].Equals("auto"), "compatible defaults");
+        robots.Set(Item(id, "check", "git diff", "autonomy", "semi", "failover", false));
+        robots.Set(Item(id, "name", "旧客户端改名"));
+        Require(Refused(() => robots.Set(Item(id, "read", true))).Contains("只读自动任务"), "inherited check is validated after merging");
+        robots = new Robots(file, hands) { Clock = () => clock };
+        var saved = Of(robots, id);
+        Require(saved["check"].Equals("git diff") && saved["autonomy"].Equals("semi") && saved["failover"].Equals(false), "precheck settings persisted");
+        int calls = 0;
+        hands.Precheck = (dir, command, ct) => {
+            calls++;
+            if (dir != "shop" || command != "git diff") throw new Exception("wrong project or check");
+            return new Robots.PrecheckResult { ExitCode = calls < 4 ? 1 : 0, Output = "命中内容" };
+        };
+        Step(robots, day.AddHours(1));
+        robots.RunNow(id);
+        Require(calls == 2 && stand.Begun.Count == 0 && stand.Said.Count == 0 && Last(robots, id)["state"].Equals("quiet")
+            && Last(robots, id)["note"].Equals("预检未命中，未消耗 AI 额度") && Of(robots, id)["state"].Equals("idle"), "scheduled and manual miss consume no AI");
+        robots.RunNow(id);
+        Require(robots.History(id).Length == 2 && Last(robots, id)["times"].Equals(2), "consecutive misses of the same trigger are combined");
+        robots.RunNow(id);
+        var opening = stand.Begun.Single();
+        Require(opening.Words.Contains("【预检命中输出】\n命中内容") && opening.Words.Contains("半托管") && opening.Words.Contains("【回滚点】"), "matching excerpt and rules");
+        Require(robots.Owns(opening.Terminal) && !robots.Owns("outside"), "running without a crew is still owned");
+        hands.PickFallback = (tool, tried) => "claude";
+        robots.Turned(opening.Terminal, "done", "quota exceeded");
+        Require(!robots.Owns(opening.Terminal) && Last(robots, id)["state"].Equals("failed") && stand.Begun.Count == 1, "disabled failover");
+        hands.Precheck = (dir, command, ct) => { robots.Step(); robots.Stop(id); return new Robots.PrecheckResult(); };
+        robots.RunNow(id);
+        Require(Last(robots, id)["state"].Equals("stopped") && stand.Begun.Count == 1, "sweep and stop during precheck");
+        hands.Precheck = (dir, command, ct) => { throw new InvalidOperationException("预检超时"); };
+        Require(Refused(() => robots.RunNow(id)).Contains("超时") && Last(robots, id)["state"].Equals("failed") && Last(robots, id)["terminal"].Equals("") && stand.Begun.Count == 1, "a timeout is not a match");
+        var cleared = robots.Set(Item(id, "check", "", "read", true));
+        Require(cleared["check"].Equals("") && cleared["autonomy"].Equals("semi") && cleared["failover"].Equals(false), "only explicit fields are reset");
+        var reset = robots.Set(Item(id, "autonomy", "auto", "failover", true));
+        Require(reset["autonomy"].Equals("auto") && reset["failover"].Equals(true), "explicit defaults replace previous settings");
+        var mixed = Encoding.UTF8.GetBytes("[{\"id\":\"aaaaaaaaaaaaaaaa\",\"autonomy\":\"future\"},{\"id\":\"bad\"},{\"id\":\"bbbbbbbbbbbbbbbb\",\"autonomy\":\"manual\"}]");
+        File.WriteAllBytes(file, ProtectedData.Protect(mixed, null, DataProtectionScope.CurrentUser));
+        Require(new Robots(file, hands).All().Select(r => (string)r["autonomy"]).SequenceEqual(new[] { "auto", "manual" }), "unknown saved autonomy does not hide later robots");
+    }
+
+    static void Failover() {
+        string id = new string('b', 32);
+        var stand = new Stand(); var hands = stand.Hands();
+        var robots = new Robots(null, hands) { Clock = () => day };
+        var attempts = new List<string>(); int checksRun = 0;
+        hands.Precheck = (dir, check, ct) => { checksRun++; return new Robots.PrecheckResult { Output = "变更摘要" }; };
+        hands.PickFallback = (tool, tried) => {
+            attempts.Add(tool + ":" + String.Join(",", tried));
+            return tool == "codex" ? "claude" : tool == "claude" ? "agy" : "";
+        };
+        robots.Set(Item(id, "check", "echo ok", "keep", true, "model", "gpt-test", "effort", "high"));
+        robots.RunNow(id);
+        string first = stand.Begun.Single().Terminal;
+        stand.Owing.Add(first);
+        robots.Turned(first, "done", "You've hit your usage limit.");
+        var second = stand.Begun.Last();
+        Require(stand.Closed.Contains(first) && !robots.Owns(first) && robots.Owns(second.Terminal) && second.Tool == "claude" && !second.Read, "quota before pending, new owner");
+        Require(second.Words.Contains("git diff") && second.Words.Contains("变更摘要") && second.Words.Contains("全托管") && second.Words.Contains("绑卡")
+            && second.Words.Contains("【改动与证据】") && second.Model == "" && second.Effort == "" && second.Session == "", "original work, new tool defaults");
+        Require(((string)Last(robots, id)["note"]).Contains("已自动由 Claude Code 接手"), "handover note");
+        robots.Closed(first);
+        robots.Turned(second.Terminal, "failed", "HTTP 429");
+        var third = stand.Begun.Last();
+        Require(third.Tool == "agy" && attempts.SequenceEqual(new[] { "codex:codex", "claude:codex,claude" }) && checksRun == 1, "tried tools passed once without rerunning check");
+        robots.Turned(third.Terminal, "done", "已完成");
+        Require(robots.History(id).Length == 1 && Last(robots, id)["state"].Equals("done") && Last(robots, id)["tool"].Equals("agy")
+            && Of(robots, id)["runs"].Equals(1) && !robots.Owns(third.Terminal), "one completed run");
+        robots.RunNow(id);
+        Require(stand.Begun.Last().Tool == "codex" && stand.Begun.Last().Session == "", "no cross-tool session reuse");
+        foreach (string tool in new[] { "codex", "claude", "agy" }) robots.Turned(stand.Begun.Last().Terminal, "failed", "quota exceeded");
+        Require(stand.Begun.Count == 6 && Last(robots, id)["state"].Equals("failed") && attempts.Last() == "agy:codex,claude,agy", "no fallback left");
+        hands.PickFallback = (tool, tried) => tool;
+        robots.RunNow(id); robots.Turned(stand.Begun.Last().Terminal, "failed", "quota exceeded");
+        Require(stand.Begun.Count == 7 && Last(robots, id)["state"].Equals("failed"), "a repeated candidate is not retried");
+
+        robots.Set(Item(id, "crew", new[] { "agy" }, "autonomy", "manual"));
+        hands.PickFallback = (tool, tried) => "claude";
+        var changes = new List<string>();
+        hands.Adopt = (from, to, tool) => changes.Add(from + "|" + to);
+        robots.RunNow(id);
+        first = stand.Begun.Last().Terminal;
+        robots.Turned(first, "failed", "quota exceeded");
+        second = stand.Begun.Last();
+        string parked = Delegations.Absent + second.Terminal;
+        Require(changes.SequenceEqual(new[] { first + "|" + parked, parked + "|" + second.Terminal }) && second.Commands
+            && second.Words.Contains("等待用户明确指令"), "pending delegations follow the new owner with autonomy intact");
+        stand.Refuses = "启动被拒绝"; hands.PickFallback = (tool, tried) => "agy";
+        robots.Turned(second.Terminal, "failed", "HTTP 429");
+        Require(Last(robots, id)["state"].Equals("failed") && !robots.Owns(second.Terminal) && changes.Last().EndsWith("|" + second.Terminal), "failed start leaves no parked children");
+    }
+
+    static void Cancellation(string folder) {
+        string id = new string('c', 32);
+        var stand = new Stand(); var hands = stand.Hands();
+        var robots = new Robots(null, hands) { Clock = () => day };
+        hands.Precheck = (dir, command, ct) => TerminalAgent.RunPrecheck(folder, command, ct);
+        robots.Set(Item(id, "check", "echo started>started.txt & ping -n 12 127.0.0.1 >nul & echo finished>finished.txt"));
+        var running = Task.Run(() => robots.RunNow(id));
+        Require(SpinWait.SpinUntil(() => File.Exists(Path.Combine(folder, "started.txt")), 5000), "real precheck started");
+        Require(Refused(() => robots.RunNow(id)).Contains("正在执行"), "no simultaneous prechecks");
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        robots.Stop(id);
+        Require(running.Wait(4000) && elapsed.ElapsedMilliseconds < 5000 && Last(robots, id)["state"].Equals("stopped")
+            && stand.Begun.Count == 0 && !File.Exists(Path.Combine(folder, "finished.txt")), "stop kills cmd and skips the AI");
+        robots.Set(Item(id, "check", "", "read", true));
+        robots.RunNow(id);
+        hands.PickFallback = (tool, tried) => "claude";
+        robots.Turned(stand.Begun.Last().Terminal, "failed", "quota exceeded");
+        Require(stand.Begun.Count == 2 && stand.Begun.Last().Read, "a read-only handover remains read-only");
+        var close = hands.Close;
+        hands.PickFallback = (tool, tried) => "agy";
+        hands.Close = t => { close(t); robots.Stop(id); };
+        robots.Turned(stand.Begun.Last().Terminal, "failed", "quota exceeded");
+        Require(stand.Begun.Count == 2 && Last(robots, id)["state"].Equals("stopped") && Last(robots, id)["terminal"].Equals("")
+            && Last(robots, id)["note"].Equals("已停止") && Last(robots, id)["tool"].Equals("claude"), "no phantom handover after stop");
+        hands.Close = close;
+        robots.RunNow(id);
+        hands.PickFallback = (tool, tried) => { robots.Stop(id); return "claude"; };
+        robots.Turned(stand.Begun.Last().Terminal, "done", "quota exceeded");
+        Require(stand.Begun.Count == 3 && Last(robots, id)["state"].Equals("stopped"), "stop while selecting fallback");
+        hands.Close = t => { close(t); robots.Stop(id); };
+        robots.RunNow(id);
+        Require(stand.Begun.Count == 3 && Last(robots, id)["state"].Equals("stopped"), "stop just before first launch");
+        hands.Close = close;
+        robots.RunNow(id);
+        var begin = hands.Begin;
+        hands.PickFallback = (tool, tried) => "claude";
+        hands.Begin = one => { begin(one); robots.Stop(id); };
+        robots.Turned(stand.Begun.Last().Terminal, "failed", "quota exceeded");
+        Require(stand.Begun.Last().Token.IsCancellationRequested && stand.Closed.Contains(stand.Begun.Last().Terminal)
+            && Last(robots, id)["state"].Equals("stopped") && Of(robots, id)["state"].Equals("idle"), "stop crossing Begin closes the new terminal");
+    }
+
+    static void Dependencies() {
+        var stand = new Stand(); var hands = stand.Hands();
+        var robots = new Robots(null, hands) { Clock = () => day };
+        var starts = new List<Delegations.Opening>();
+        var tasks = new Delegations(new Delegations.Hands(new ToolPolicy(AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
+            StateOf = hands.StateOf, Say = hands.Say, Close = hands.Close, Stop = hands.Stop, CrewOf = robots.CrewOf,
+            Begin = one => {
+                starts.Add(one);
+                if (!stand.States.ContainsKey(one.Parent)) throw new InvalidOperationException("absent parent");
+                stand.States[one.Terminal] = "busy";
+                return new Delegations.Began { Terminal = one.Terminal };
+            }
+        });
+        hands.Adopt = tasks.Adopt; hands.Pending = tasks.Pending;
+        hands.PickFallback = (tool, tried) => "claude";
+        string id = new string('d', 32);
+        robots.Set(Item(id, "crew", new[] { "agy" })); robots.RunNow(id);
+        string parent = stand.Begun.Single().Terminal;
+        var a = tasks.Start(parent, "codex", new Dictionary<string, object> { { "task", "A" }, { "tool", "agy" } });
+        var b = tasks.Start(parent, "codex", new Dictionary<string, object> { { "task", "B" }, { "tool", "agy" }, { "after", new[] { a["task_id"] } } });
+        Require(b["state"].Equals("queued") && starts.Count == 1, "B depends on A");
+        var close = hands.Close;
+        bool stayedQueued = false;
+        hands.Close = t => {
+            close(t);
+            var first = tasks.Of(starts[0].Terminal);
+            string parked = first.Parent;
+            tasks.Turned(first.Child, "done", "A 的结果");
+            tasks.Sweep();
+            stayedQueued = parked.StartsWith(Delegations.Absent) && starts.Count == 1 && tasks.Status(parked, (string)b["task_id"])["state"].Equals("queued");
+        };
+        robots.Turned(parent, "failed", "HTTP 429");
+        string fresh = stand.Begun.Last().Terminal;
+        Require(stayedQueued && fresh != parent && starts.Count == 2 && starts[1].Parent == fresh
+            && starts[1].Words.Contains("A 的结果") && tasks.Of(starts[1].Terminal).State == "running", "A completes while parked, B starts only under the replacement");
+        tasks.Turned(starts[1].Terminal, "done", "B 的结果");
+        tasks.Turned(fresh, "done", "接手");
+        Require(stand.Said.Last().StartsWith(fresh + "|") && stand.Said.Last().Contains("A 的结果") && stand.Said.Last().Contains("B 的结果"), "both results delivered to new AI");
+    }
+
     static int Main(string[] args) {
+        Prechecks(args[0]); Failover(); Cancellation(args[0]); Dependencies();
         string file = Path.Combine(args[0], "robots.dat");
         string a = new string('a', 32), b = new string('b', 32);
 

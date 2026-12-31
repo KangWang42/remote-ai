@@ -233,7 +233,7 @@ public sealed partial class TerminalAgent {
     bool Individual(LiveTerminal live) {
         return live.Chat != null && live.Dir.Length > 0 && live.Chat.Session.Length > 0
             && Teams.TeamOf(live.Id, live.Tool, live.Chat.Session).Length == 0
-            && TaskOf(live.Id, "parent").Length == 0 && TaskOf(live.Id, "id").Length == 0 && Robots.CrewOf(live.Id) == null;
+            && TaskOf(live.Id, "parent").Length == 0 && TaskOf(live.Id, "id").Length == 0 && !Robots.Owns(live.Id);
     }
     LimitRecovery.FailoverCandidate SuggestLimit(string tool) {
         var best = LimitRecovery.PickFailoverTool(tool, Policy.Chats(true), Quotas.Report().OfType<JsonMap>(), Policy);

@@ -2,6 +2,18 @@
    and dialog.window in web/app.js (computer-hosted & saved conversations), matching the clean white
    editorial reader, rounded tool-operation cards, cobalt connection banner, and pill composer. */
 
+/* Direct replies share the same layout on the task list and in a conversation. */
+.team-answers, .team-acceptance > div { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; flex-basis: 100%; }
+.decision .team-answers { margin-top: 8px; }
+.team-answers button, .team-acceptance button { min-height: 40px; max-width: 100%; padding: 7px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-ink, var(--accent)); font-size: .9rem; font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap; }
+.team-answers button:active, .team-acceptance button:active { opacity: .72; }
+.team-answers small[role="alert"] { flex-basis: 100%; color: var(--bad); }
+.team-acceptance { display: grid; gap: 8px; min-width: 0; padding-top: 10px; border-top: 1px solid var(--divider, var(--line)); overflow-wrap: anywhere; }
+.team-acceptance b { font-size: .86rem; color: var(--good-ink, var(--good)); }
+.team-acceptance p { font-size: .92rem; white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.team-acceptance button { flex: 1 1 90px; }
+.team-acceptance button:first-child { color: var(--on-accent); background: var(--accent); }
+
 /* ---- Shared Markdown typography ---- */
 :is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md { overflow-wrap: anywhere; min-width: 0; }
 :is(#said, #sheet-form .said, .team-stream, .team-compare-card, .robot-result) .md > :first-child { margin-top: 0; }

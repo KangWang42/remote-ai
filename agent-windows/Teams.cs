@@ -33,6 +33,7 @@ public sealed partial class Teams {
     }
     public sealed class Step { public long At; public string Who = "", Text = ""; }
     public sealed class Team {
+        public string Autonomy = "auto";
         public string Id = "", Dir = "", Mode = "", Goal = "", Context = "", Rules = "", State = "running", Note = "", Phase = "", Picked = "";
         public bool Discuss;
         public string Guidance = "", QueuedGuidance = "";
@@ -160,7 +161,9 @@ public sealed partial class Teams {
         try {
             string text = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(file), null, DataProtectionScope.CurrentUser));
             foreach (object one in (IEnumerable)json.DeserializeObject(text)) {
-                var team = Read(one as Dictionary<string, object>);
+                Team team;
+                try { team = Read(one as Dictionary<string, object>); }
+                catch (Exception) { continue; } // isolate a malformed record from the rest of the archive
                 if (team == null) continue;
                 // its members' turns were cut when this program stopped: it waits for its owner
                 foreach (var task in team.Tasks.Where(OpenTask)) { task["state"] = "cancelled"; task["error"] = "电脑端重新启动时中断"; task["cut"] = true; }
@@ -176,6 +179,7 @@ public sealed partial class Teams {
         Func<string, Dictionary<string, string>> map = name => { object value; var d = kept.TryGetValue(name, out value) ? value as Dictionary<string, object> : null; return d == null ? new Dictionary<string, string>() : d.ToDictionary(p => p.Key, p => Convert.ToString(p.Value)); };
         int number;
         var team = new Team {
+            Autonomy = SavedAutonomy(word("autonomy")),
             Id = word("id"), Dir = word("dir"), Mode = word("mode"), Goal = word("goal"), Context = word("context"), Rules = word("rules"),
             State = word("state"), Note = word("note"), Phase = word("phase"), Picked = word("picked"),
             Discuss = String.Equals(word("discuss"), "True", StringComparison.OrdinalIgnoreCase),
@@ -203,12 +207,17 @@ public sealed partial class Teams {
         long created; team.Created = Int64.TryParse(word("created"), out created) ? created : 0;
         foreach (var step in many("log").OfType<Dictionary<string, object>>()) { long at; Int64.TryParse(Convert.ToString(step["at"]), out at); team.Log.Add(new Step { At = at, Who = Convert.ToString(step["who"]), Text = Convert.ToString(step["text"]) }); }
         // (a lead task kept by a version that worked in rounds: its leader goes on without them)
-        if (team.Mode == "lead") { team.Rounds = 0; team.Phase = ""; team.Spent = false; team.Held.Clear(); team.Awaited.Clear(); if (team.State == "running" || team.State == "paused") team.Awaited.Add("leader"); }
+        if (team.Mode == "lead") {
+            team.Rounds = 0; team.Spent = false; team.Held.Clear(); team.Awaited.Clear();
+            if (team.State != "paused" || team.Phase != "decision") team.Phase = "";
+            if (team.State == "running" || team.State == "paused") team.Awaited.Add("leader");
+        }
         return Regex.IsMatch(team.Id, @"\A[a-f0-9]{16,32}\z") && Array.IndexOf(Modes, team.Mode) >= 0 ? team : null;
     }
     void Save() {
         if (file == null) return;
         var all = items.Select(t => new Dictionary<string, object> {
+            { "autonomy", t.Autonomy },
             { "id", t.Id }, { "dir", t.Dir }, { "mode", t.Mode }, { "goal", t.Goal }, { "context", t.Context }, { "rules", t.Rules },
             { "state", t.State }, { "note", t.Note }, { "phase", t.Phase }, { "picked", t.Picked },
             { "discuss", t.Discuss }, { "spent", t.Spent }, { "held", t.Held },
@@ -247,6 +256,7 @@ public sealed partial class Teams {
     /// As the phone is shown it.
     public static Dictionary<string, object> Shown(Team t) {
         var shown = new Dictionary<string, object> {
+            { "autonomy", t.Autonomy },
             { "id", t.Id }, { "dir", t.Dir }, { "mode", t.Mode }, { "goal", t.Goal }, { "rules", t.Rules },
             { "state", t.State }, { "note", t.Note }, { "phase", t.Phase }, { "discuss", t.Discuss }, { "picked", t.Picked },
             { "tools", t.Tools }, { "rounds", t.Rounds }, { "round", t.Round }, { "created", t.Created }, { "models", t.Models },
@@ -279,9 +289,25 @@ public sealed partial class Teams {
         lock (gate) {
             foreach (var t in items.OrderByDescending(t => t.Updated)) {
                 var card = new Dictionary<string, object> {
+                    { "autonomy", t.Autonomy },
                     { "id", t.Id }, { "dir", t.Dir }, { "goal", Short(t.Goal, 200) }, { "mode", t.Mode }, { "state", t.State }, { "phase", t.Phase },
                     { "note", Short(t.Note, 200) }, { "updated", t.Updated }, { "awaited", t.Awaited.ToArray() }, { "tools", t.Tools.ToArray() },
                     { "models", new Dictionary<string, string>(t.Models) } };
+                if (t.Mode == "lead" && t.Tasks.Count > 0) {
+                    var counts = new Dictionary<string, int> { { "running", 0 }, { "waiting", 0 }, { "failed", 0 }, { "done", 0 }, { "total", t.Tasks.Count } };
+                    foreach (var task in t.Tasks) {
+                        string state = Word(task, "state");
+                        if (state == "completed") counts["done"]++;
+                        else if (state == "running" || state == "waiting" || state == "failed") counts[state]++;
+                        object raw;
+                        if (state != "waiting" || card.ContainsKey("waiting_question") || !task.TryGetValue("choices", out raw) || !(raw is IEnumerable) || raw is string) continue;
+                        var choices = ((IEnumerable)raw).OfType<string>().ToArray();
+                        if (choices.Length > 0) card["waiting_question"] = new Dictionary<string, object> {
+                            { "task_id", Word(task, "task_id") }, { "ask_id", Word(task, "ask_id") }, { "title", Word(task, "title") }, { "tool", Word(task, "tool") },
+                            { "question", Word(task, "question") }, { "choices", choices } };
+                    }
+                    card["task_counts"] = counts;
+                }
                 if (t.Efforts.Count > 0) card["efforts"] = new Dictionary<string, string>(t.Efforts);
                 if (t.Roster.Length > 0) {
                     card["roster"] = t.Roster.Select(member => member.Shown()).ToArray();
@@ -400,7 +426,25 @@ public sealed partial class Teams {
         }
         return usable.OrderBy(x => x.Item2).ThenBy(x => x.Item3).Select(x => x.Item1).FirstOrDefault();
     }
-    static string ExtraRules(Team t) { return String.IsNullOrEmpty(t.Rules) ? "" : "\n\n【分工偏好】\n" + Cut(t.Rules, 1000); }
+    internal static string SavedAutonomy(string value) { return value == "semi" || value == "manual" ? value : "auto"; }
+    internal static string ParseAutonomy(string value) {
+        if (value == "") return "auto";
+        if (value != "auto" && value != "semi" && value != "manual") throw new ArgumentException("自治档位只能是 auto、semi 或 manual");
+        return value;
+    }
+    internal static string AutonomyGuide(string level) {
+        string rule = level == "manual" ? "手动：先列出计划和步骤，等待用户明确指令再逐步执行。"
+            : level == "semi" ? "半托管：方案定稿时、大范围修改前、发布前停下请用户拍板，其余自动推进。"
+            : "全托管：自行拆解任务、安排顺序、选择模型和检查强度，不要中途反复请示。";
+        return "\n\n【自治要求】" + rule
+            + "\n高风险红线：涉及花钱、支付、绑卡、不可逆地删除或覆盖数据、对外发送消息、发布或推送，永远先停下等用户明确确认，派工时也要传达这条红线。"
+            + "\n收尾时按【结果】【改动与证据】【回滚点】【未验证】分段简报，方便用户一屏验收。";
+    }
+    static string ExtraRules(Team t) {
+        string rules = String.IsNullOrEmpty(t.Rules) ? "" : "\n\n【分工偏好】\n" + Cut(t.Rules, 1000);
+        // PanelEdit shares PanelGoal with the read-only reviewers. Keep their REVIEW verdict format intact.
+        return t.Mode == "panel" && t.Phase != "inspect" ? rules + AutonomyGuide(t.Autonomy) + "保留规定的 PANEL 首行标记，等待确认时用 PANEL: WAIT。" : rules;
+    }
     static string ContextBlock(Team t) { return String.IsNullOrEmpty(t.Context) ? "" :
         "\n\n## 原对话背景（仅供核对，历史答复和操作记录不代表用户已确认。按本轮要求处理，文件以项目中的最新版为准）\n" + Fold(t.Context, 6000); }
     static string SnapshotBlock(string snapshot) { return String.IsNullOrWhiteSpace(snapshot) ? "" : "\n\n## 工作区快照（只读）\n" + snapshot.Trim(); }
@@ -411,7 +455,7 @@ public sealed partial class Teams {
     public static string WriterFirst(Team t, string discussion = "", string snapshot = "") {
         return "【协作任务 · 写】" + t.Goal + ContextBlock(t) + ExtraRules(t) + SnapshotBlock(snapshot)
             + (String.IsNullOrEmpty(discussion) ? "" : "\n\n## 前期方案讨论汇总\n" + Fold(discussion, 12000))
-            + "\n\n请直接干脆地完成任务，完成后简明说明做了什么、改了哪些文件。之后 " + Label(t.Tools[1]) + " 会只读审查你的改动，有问题再交回修改。";
+            + "\n\n完成后 " + Label(t.Tools[1]) + " 会只读审查你的改动，有问题再交回修改。" + AutonomyGuide(t.Autonomy);
     }
     public static string ReviewerAsk(Team t, string words, string changes) {
         return "【协作任务 · 审查 · 第 " + t.Round + " 轮】另一个 AI（" + Label(t.Tools[0]) + "）正在完成这项任务：\n" + t.Goal + ContextBlock(t) + ExtraRules(t)
@@ -428,7 +472,8 @@ public sealed partial class Teams {
             : "用户指定的成员：" + String.Join("、", CrewOf(t).Where(s => policy.Allows(s.Tool)).Select(s => Label(s.Tool) + (s.Model.Length > 0 ? " · " + s.Model : "") + (s.Effort.Length > 0 ? " · " + s.Effort : ""))) + "。只派给他们。";
         return "【协作任务 · 领队】目标：" + t.Goal + ContextBlock(t) + ExtraRules(t) + SnapshotBlock(snapshot)
             + "\n\n你带几位 AI 完成这件事，用 delegate_task 派工。" + crew + LeaderGuide
-            + (t.Discuss ? "\n\n用户希望先讨论再动手：先用只读子任务请成员各自给出方案要点，由你定下做法后再派实现。" : "");
+            + (t.Discuss ? "\n\n用户希望先讨论再动手：先用只读子任务请成员各自给出方案要点，方案确定后再派实现。" : "")
+            + AutonomyGuide(t.Autonomy);
     }
     /// (The user's word: working together is there to use each AI's strengths, not to add steps.)
     const string LeaderGuide = "\n\n"
@@ -438,7 +483,8 @@ public sealed partial class Teams {
         + "- 收到一份就处理一份：能推进的接着派或自己整合，不用等其他人。返工和补充用 task_send 交给原来那位。\n"
         + "- 改动影响面大、有风险或你没把握时，派一位没有参与的 AI 只读审查；小改动你自己看过就行。\n"
         + "- 全部交回后，由你把各部分合起来，亲自跑一遍相关检查，小问题直接改好。\n\n"
-        + "没有子任务在进行时你结束一轮，就表示任务做完了。最后一轮的回答是写给用户的：做成了什么、改了哪里、检查结果，以及需要用户决定的事。";
+        + "需要等用户确认计划、关键方案或高风险操作时，首行只写 TEAM: WAIT，下一行起列出待确认事项，暂停执行。"
+        + "没有子任务在进行且未标记等待时，结束本轮即表示任务完成。";
     public static string PromotedLeaderFirst(Team t, bool inTurn, ToolPolicy policy) {
         return "【对话已转为协作任务 · 你担任领队】\n你保留刚才对话的全部内容，成员看不到它，派工时要把已经定下的方案、约束和关键文件写清楚。"
             + (inTurn ? "现在就在本轮开始。" : "") + "\n\n" + LeaderFirst(t, "", policy);
@@ -448,7 +494,7 @@ public sealed partial class Teams {
             + "\n\n当前对话已转为写审协作，由你负责实现（保留刚才的全部上下文），" + Label(t.Tools[1]) + " 负责只读审查（最多 " + t.Rounds + " 轮）。"
             + (inTurn
                 ? "请按目标完成本轮实现（若前面已经完成修改，直接汇总改动即可），并在本轮回答末尾简明说明做了什么、改了哪些文件；本轮结束后会自动交给 " + Label(t.Tools[1]) + " 只读审查。"
-                : "请按目标继续完成实现，完成后简明说明做了什么、改了哪些文件；之后会自动交给 " + Label(t.Tools[1]) + " 只读审查，有问题再交回修改。");
+                : "请按目标继续完成实现，完成后简明说明做了什么、改了哪些文件；之后会自动交给 " + Label(t.Tools[1]) + " 只读审查，有问题再交回修改。") + AutonomyGuide(t.Autonomy);
     }
     public static string CompareFirst(Team t, string tool, string snapshot = "") {
         return "【协作任务 · 并行比稿】目标：" + t.Goal + ContextBlock(t) + ExtraRules(t) + SnapshotBlock(snapshot)
@@ -533,6 +579,7 @@ public sealed partial class Teams {
         object models; given.TryGetValue("models", out models);
         object efforts; given.TryGetValue("efforts", out efforts);
         var team = new Team {
+            Autonomy = ParseAutonomy(word("autonomy")),
             Id = word("id"), Dir = word("dir"), Mode = mode, Goal = word("goal").Trim(), Context = context, Rules = rules,
             Discuss = discuss, Tools = tools, Models = RemoteCli.Models.Chosen(models, tools), Efforts = RemoteCli.Models.ChosenEfforts(efforts, tools), Roster = roster, AutoRoster = auto,
             Rounds = mode == "lead" ? 0 : Math.Max(1, Math.Min(MostRounds, rounds == 0 ? (mode == "compare" ? 1 : 3) : rounds)),
@@ -716,6 +763,7 @@ public sealed partial class Teams {
         if (team.Spent) { Extend(team, ""); return; }
         lock (gate) {
             team.State = "running"; team.Note = "";
+            if (team.Mode == "lead" && team.Phase == "decision") team.Phase = "";
             ClearFailures(team);
             again = team.Awaited.Select(role => new KeyValuePair<string, string>(role, team.Members.ContainsKey(role) ? team.Members[role] : null)).ToList();
             Save();
@@ -837,6 +885,20 @@ public sealed partial class Teams {
                 + "\n\n请按新要求继续修改，完成后简明说明改了什么。之后 " + Label(team.Tools[1]) + " 会再次只读审查。";
             Ask(team, "writer", team.Tools[0], prompt, false, null, attachments);
         }
+        return Of(id);
+    }
+    /// Answer one of the leader's outstanding questions without starting a new leader turn.
+    public Team AnswerTask(string id, string taskId, string answer, string askId = "") {
+        Team team;
+        lock (gate) team = items.FirstOrDefault(t => t.Id == id);
+        if (team == null) throw new ArgumentException("没有找到这个协作任务");
+        if (team.Mode != "lead" || hands.Tasks == null) throw new InvalidOperationException("只有分工协作可以回答子任务");
+        if (String.IsNullOrWhiteSpace(taskId) || taskId.Length > 64 || String.IsNullOrWhiteSpace(answer) || answer.Length > 400)
+            throw new ArgumentException("子任务编号或回答无效");
+        if (askId != null && (askId.Length > 80 || askId.Contains("\0"))) throw new ArgumentException("问题编号无效");
+        var back = hands.Tasks.Answer(team.Lead, taskId, answer, askId);
+        if (!true.Equals(back["ok"])) throw new InvalidOperationException(Word(back, "error"));
+        Log(team, "user", "回答「" + Word(back, "title") + "」：" + Word(back, "chosen_text"));
         return Of(id);
     }
     /// The owner's word in a lead task: the leader hears it now where it is at work, else begins a turn with it; a task
@@ -1272,7 +1334,15 @@ public sealed partial class Teams {
     void Led(Team team, string terminal, string said) {
         if (hands.Tasks != null && hands.Tasks.Pending(terminal)) { Running(team, false); Log(team, "leader", Cut(said, 4000)); return; }
         Log(team, "leader", Cut(said, 4000));
-        lock (gate) { team.State = "done"; team.Phase = ""; team.Note = Short(Regex.Replace(said.Trim(), @"\s+", " "), 200); team.Awaited.Clear(); Save(); }
+        bool wait = Regex.IsMatch(said.Trim().Split('\n')[0], @"^[\s*_`#>]*TEAM\s*[:：]\s*WAIT[\s*_`]*$", RegexOptions.IgnoreCase);
+        lock (gate) {
+            team.State = wait ? "paused" : "done";
+            team.Phase = wait ? "decision" : "";
+            team.Note = wait ? "请确认领队的方案或问题后继续" : Short(Regex.Replace(said.Trim(), @"\s+", " "), 200);
+            team.Awaited.Clear();
+            if (wait) team.Awaited.Add("leader");
+            Save();
+        }
         Tell();
     }
     /// Now and then (`stateOf`: how a terminal stands): a leader spoken to in its own chat, or that took up words queued

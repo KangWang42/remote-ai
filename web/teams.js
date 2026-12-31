@@ -10,7 +10,10 @@
   const kit = window.RemoteSheet.ui;
   const TEAM = svg('<circle cx="8" cy="8.500" r="2.800"/><circle cx="16.500" cy="8.500" r="2.800"/><path d="M3.500 18.500c.6-3 2.400-4.500 4.500-4.500s3.900 1.500 4.500 4.500M12 18.500c.6-3 2.400-4.500 4.500-4.500s3.900 1.500 4.500 4.500"/>');
   const MODES = { review: '写审', panel: '会审', lead: '分工协作', compare: '比稿' }, ROUNDS = [1, 2, 3, 5, 10];
-  const STATES = { running: ['进行中', 'starting'], choose: ['待选方案', 'confirm'], paused: ['已暂停', 'confirm'], done: ['已完成', 'ended'], stopped: ['已停止', 'ended'], failed: ['没有开始', 'ended'] };
+  const STATES = { running: ['进行中', 'starting'], confirm: ['等你确认', 'confirm'], choose: ['待选方案', 'confirm'], paused: ['已暂停', 'confirm'], done: ['已完成', 'ended'], stopped: ['已停止', 'ended'], failed: ['执行失败', 'ended'] };
+  const autonomy = { auto: '全托管', semi: '半托管', manual: '手动' };
+  const autonomyField = plan => kit.section('自治档位', kit.seg(Object.entries(autonomy), plan.autonomy || 'auto',
+    value => { plan.autonomy = value; }, { label: '自治档位', full: true }));
   // in the record: what is no one's words
   const META = ['目标', '结果', '切换', '成员', '验收'];
   const ROLES = { writer: '写手', reviewer: '审查', leader: '领队', user: '你' };
@@ -41,6 +44,7 @@
   const hasV2 = () => page.has('teams-v2');
   const hasModels = () => page.has('teams-models');
   const hasRoster = () => page.has('teams-roster');
+  const hasAutonomy = mode => mode !== 'compare' && page.has('teams-autonomy');
   const hasEffort = () => page.has('teams-effort');
   const roundsOf = team => (team && team.rounds) || 3;
   // A computer names the tools that can be members (features `<tool>-team`); one that says
@@ -65,6 +69,49 @@
   const tasksOf = team => team && team.mode === 'lead' && Array.isArray(team.tasks) ? team.tasks : [];
   const taskOf = (team, role) => tasksOf(team).find(t => t.task_id === role) || null;
   const taskOpen = task => task.state === 'running' || task.state === 'waiting' || task.state === 'queued';
+  const deviceCards = () => page.data?.device?.team_cards || [];
+  // The overview can change between two reads of the full team list.
+  function listed() {
+    if (!teams) return deviceCards();
+    const summaries = new Map(deviceCards().map(card => [card.id, card]));
+    return teams.map(team => {
+      const card = summaries.get(team.id);
+      if (!card || card.state !== team.state) return team;
+      return { ...team, confirm: card.confirm ?? team.confirm, autonomy: card.autonomy ?? team.autonomy,
+        task_counts: card.task_counts ?? team.task_counts };
+    });
+  }
+  const answering = new Set(), answered = new Map();
+  const taskKey = (team, task) => team.id + '/' + task.task_id;
+  const questionId = task => task.ask_id || JSON.stringify([task.question, task.choices]);
+  // An overview may already show the next question, even for a task absent from the last detail.
+  // Never attach an earlier question's options to a new ask_id.
+  function reportedQuestions(team) {
+    const card = deviceCards().find(c => c.id === team.id);
+    const count = card?.task_counts?.waiting;
+    if (card && ['done', 'stopped', 'failed'].includes(card.state)) return [];
+    if (count === 0 && !card?.waiting_question) return [];
+    const q = card?.waiting_question || team.waiting_question;
+    const waiting = new Map(tasksOf(team).filter(t => t.state === 'waiting').map(t => [t.task_id, t]));
+    const pending = [];
+    if (q?.task_id) {
+      const task = waiting.get(q.task_id);
+      const same = task && (!q.ask_id || !task.ask_id || q.ask_id === task.ask_id) &&
+        (!q.question || !task.question || q.question === task.question);
+      pending.push({ ...(same ? task : {}), ...q, ask_id: q.ask_id || task?.ask_id,
+        choices: q.choices?.length ? q.choices : same ? task.choices : [] });
+      waiting.delete(q.task_id);
+    }
+    for (const task of waiting.values()) {
+      if (count != null && pending.length >= count) break;
+      pending.push(task);
+    }
+    return pending;
+  }
+  function questions(team) {
+    return reportedQuestions(team).filter(task => answered.get(taskKey(team, task)) !== questionId(task));
+  }
+  const waitingWithoutDetails = team => team.task_counts?.waiting > 0 && !reportedQuestions(team).length;
   const taskTitle = task => String(task.title || '').split(' · ')[0] || '子任务';
   const terminalOf = (team, role) => { const task = taskOf(team, role); return task ? task.terminal || '' : (team.members || {})[role] || ''; };
   const sessionOf = (team, role) => {
@@ -258,6 +305,7 @@
   // A removed task leaves the list at once; a reading begun before it was removed is not taken.
   function forgetTeam(id) {
     loadEpoch++;
+    for (const key of answered.keys()) if (key.startsWith(id + '/')) answered.delete(key);
     if (Array.isArray(teams)) teams = teams.filter(team => team && team.id !== id);
   }
   // Resolves true only when the computer's list was read and taken: a task missing from it is gone. A reading that
@@ -274,9 +322,68 @@
       failure = '';
       if (epoch !== loadEpoch) return false;
       teams = latest;
+      // A later identical question without an ask_id must be answerable after the old one has cleared.
+      if (answered.size) {
+        const waiting = new Set(teams.flatMap(team => reportedQuestions(team).map(task => taskKey(team, task))));
+        for (const key of answered.keys()) if (!waiting.has(key)) answered.delete(key);
+      }
       return true;
     }
     catch (error) { failure = error.message; return false; }
+  }
+
+  // Ignore a list read that began before a successful write.
+  async function reloadTeams() {
+    loadEpoch++;
+    if (loading) await loading;
+    return load();
+  }
+
+  function answers(team, task, refresh) {
+    if (!page.has('teams-answer') || !task?.task_id || !Array.isArray(task.choices) || !task.choices.length) return '';
+    const key = taskKey(team, task), askId = task.ask_id, question = questionId(task);
+    const error = el('small', { role: 'alert', hidden: true });
+    const group = el('div', { className: 'team-answers', role: 'group', ariaLabel: task.question || '选择回答' });
+    const disable = busy => group.querySelectorAll('button').forEach(b => { b.disabled = busy; });
+    async function answer(index) {
+      if (!group.isConnected || answering.has(key) || answered.get(key) === question) return;
+      const latest = (teams || []).find(t => t.id === team.id) || team;
+      const current = questions(latest).find(t => t.task_id === task.task_id);
+      if (!page.has('teams-answer') || !current || questionId(current) !== question || current.choices?.[index] !== task.choices[index]) {
+        disable(true);
+        error.textContent = '问题已更新，请查看最新问题';
+        error.hidden = false;
+        if (refresh) refresh();
+        if (activeSync) activeSync();
+        return;
+      }
+      answering.add(key);
+      disable(true);
+      error.hidden = true;
+      try {
+        if (!page.usable()) throw new Error('电脑离线，暂时无法回答');
+        const result = await work('team_answer', { team: team.id, task: task.task_id, answer: String(index + 1),
+          ...(askId ? { ask_id: askId } : {}) });
+        answered.set(key, question);
+        const fresh = await reloadTeams();
+        if (!fresh && result.team && teams) teams = teams.map(t => t.id === team.id ? result.team : t);
+        if (refresh) refresh();
+        if (activeSync) activeSync();
+        page.refresh();
+        if (!fresh && !result.team) throw new Error('已回答，任务状态未能刷新，请重新读取');
+      } catch (err) {
+        error.textContent = err.message;
+        error.hidden = false;
+      } finally {
+        answering.delete(key);
+        disable(answered.get(key) === question);
+      }
+    }
+    task.choices.forEach((choice, index) => {
+      group.append(el('button', { type: 'button', textContent: choice, onclick: () => answer(index) }));
+    });
+    group.append(error);
+    return group;
   }
 
   const remaining = tool => {
@@ -304,7 +411,29 @@
   };
 
   // ---- a new one
-  function begin() {
+  const preferredLeader = (automatic, restored) => restored && automatic.includes(restored.tool)
+    ? restored.tool : automatic.includes('codex') ? 'codex' : automatic[0] || '';
+  async function dispatch({ id, goal, dir, autonomy }) {
+    const automatic = able().filter(tool => policy.automatic(page.data.device, tool));
+    if (!automatic.length) throw new Error('没有可自动使用的 AI，请先检查电脑端的 AI 设置');
+    if (automatic.length === 1) throw new Error('目前只有一个 AI 可自动使用，可点「协作」手动安排任务');
+    const tool = preferredLeader(automatic, savedLeader());
+    const model = hasModels() && defaults ? defaults.resolveModel(tool, modelCatalog) : '';
+    const effort = hasEffort() && defaults ? defaults.resolveEffort(tool, model, modelCatalog) : '';
+    const leader = { role: 'leader', tool, model };
+    if (effort) leader.effort = effort;
+    const item = { id, goal, dir, mode: 'lead', auto_roster: true, tools: [tool], roster: [leader] };
+    if (hasAutonomy(item.mode)) item.autonomy = autonomy;
+    const rules = savedRules().trim();
+    if (rules) item.rules = rules;
+    const made = await work('team_start', { item });
+    if (made.team) show(made.team);
+    await reloadTeams();
+    if (!made.team) open(id, item);
+    page.refresh();
+  }
+
+  function begin(seed = {}) {
     if (!page.usable()) return toast('电脑离线，暂时不能开始');
     if (!page.has('teams')) return toast('这台电脑的电脑端不支持协作任务，请更新电脑端');
     const tools = able(), projects = (page.data.device.workspaces || []);
@@ -324,11 +453,11 @@
     const defaultReviewer = automatic.includes('agy') && defaultWriter !== 'agy' ? 'agy' : automatic.find(t => t !== defaultWriter) || '';
     const restored = savedLeader();
     const restoredTool = restored && automatic.includes(restored.tool) ? restored.tool : '';
-    const defaultLeader = restoredTool || (automatic.includes('codex') ? 'codex' : automatic[0] || '');
+    const defaultLeader = preferredLeader(automatic, restored);
     const defaultMembers = automatic.filter(t => t !== defaultLeader);
     const plan = {
-      id: newId(), mode: tools.length < 2 && rosterSupported ? 'lead' : 'review', goal: '', rules: savedRules(), discuss: false,
-      dir: projects.length === 1 ? projects[0] : '',
+      id: newId(), mode: tools.length < 2 && rosterSupported ? 'lead' : 'review', goal: seed.goal || '', rules: savedRules(), discuss: false,
+      dir: seed.dir || (projects.length === 1 ? projects[0] : ''), autonomy: seed.autonomy || 'auto',
       writer: defaultWriter, reviewer: defaultReviewer, leader: defaultLeader,
       reviewers: automatic.filter(t => t !== defaultWriter).concat(defaultWriter).filter(Boolean).slice(0, 2),
       members: defaultMembers,
@@ -704,6 +833,7 @@
       const goal = kit.area({ id: 'team-goal', value: plan.goal, placeholder: plan.mode === 'panel' ? '写明文件和要求，例如核对论文与审稿回复，修正明确错误，结论变更先问我' : '要完成什么', max: 4000, rows: 4, label: '目标' }, value => { plan.goal = value; });
       p.body.append(kit.section('目标', goal));
       p.body.append(kit.section('项目', kit.chips(projects.map(name => [name, name]), { chosen: plan.dir, label: '项目' }, value => { plan.dir = value; })));
+      if (hasAutonomy(plan.mode)) p.body.append(autonomyField(plan));
       const named = namedTools(tools);
       if (plan.mode === 'panel') {
         rosterBox = null;
@@ -795,6 +925,7 @@
           }
           if (plan.discuss && ['review', 'lead'].includes(plan.mode)) item.discuss = true;
         }
+        if (hasAutonomy(plan.mode)) item.autonomy = plan.autonomy;
         if (trimmedRules) item.rules = trimmedRules;
         const made = await work('team_start', { item });
         p.sheet.close('started'); toast('已开始');
@@ -877,7 +1008,8 @@
       return [log.length, first ? first.at : 0, tail ? tail.at : 0, tail ? tail.who : '', tail ? (tail.text || '').length : 0];
     };
     const keyOf = t => JSON.stringify([
-      t.state, t.phase, t.tasks || null, t.round, t.rounds, t.note, t.picked, t.tools,
+      t.state, t.phase, t.tasks || null, questions(t), page.has('teams-answer'), hasAutonomy(t.mode), t.autonomy,
+      t.round, t.rounds, t.note, t.picked, t.tools,
       t.models || null, t.efforts || null, t.roster || null, !!t.auto_roster,
       t.awaited, t.members, t.member_sessions || null, t.failed, t.confirm || null,
       t._loading || false, t._error || '',
@@ -952,6 +1084,34 @@
       if (team.state === 'done') return [label, 'good'];
       if (team.state === 'failed') return [label, 'confirm'];
       return [label, tone];
+    }
+
+    const canContinue = team => hasV2() && team.state !== 'failed' && !(team.mode === 'compare' && team.state === 'done');
+    function acceptance(team) {
+      const result = (team.log || []).slice().reverse().find(step =>
+        ['leader', '结果', '验收'].includes(step.who) && step.text?.trim() && !/^(开始|收到)：/.test(step.text));
+      const revise = () => {
+        const input = footBox.querySelector('#team-say-input');
+        const prompt = '请按以下意见修改并重新验收：';
+        if (!input) {
+          // Merged comparisons have no worktrees to continue in. Older computers lack team_say.
+          activeSheet.close();
+          begin({ goal: prompt + '\n原任务：' + team.goal, dir: team.dir, autonomy: team.autonomy });
+          return;
+        }
+        if (!input.value.trim()) {
+          input.value = prompt;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      };
+      return el('section', { className: 'team-acceptance', ariaLabel: '验收操作' },
+        el('b', { textContent: '验收操作' }),
+        el('p', { textContent: result?.text || team.note || '协作已完成，请核对活动记录。' }),
+        el('div', null,
+          el('button', { type: 'button', textContent: '满意收尾', onclick: () => activeSheet.close() }),
+          el('button', { type: 'button', textContent: canContinue(team) ? '打回修改' : '新建协作修改', onclick: revise })));
     }
 
     function buildStageSteps(team) {
@@ -1058,7 +1218,12 @@
 
       const memberKeys = memberRolesOf(team);
       const memberInfos = memberKeys.map(role => inspectMember(team, role, terminals));
-      const pendingAsks = memberInfos.filter(info => info.asking);
+      const waiting = questions(team);
+      const pendingAsks = memberInfos.filter(info => info.asking && info.task?.state !== 'waiting' && !waiting.some(task => task.task_id === info.role));
+      for (const task of waiting) {
+        const info = memberInfos.find(m => m.role === task.task_id);
+        pendingAsks.push({ ...info, role: task.task_id, task, askText: task.question || info?.askText });
+      }
       // Each fact is said once: the state in the header's badge, the round and phase on the stage track, who works
       // on it beside the goal (without repeating the status dot), each member with its model on its card.
       const badge = badgeInfo(team, pendingAsks);
@@ -1067,11 +1232,14 @@
       }
 
       const overviewParts = [];
-      const heroParts = [kit.who({ icon: 'spark', tint: 'agy', title: team.goal || '协作任务', line: who(team) })];
+      const identity = kit.who({ icon: 'spark', tint: 'agy', title: team.goal || '协作任务', line: who(team) });
+      if (hasAutonomy(team.mode)) identity.append(el('span', { className: 'chip team-autonomy', textContent: autonomy[team.autonomy] || autonomy.auto }));
+      const heroParts = [identity];
+      if (team.state === 'done') heroParts.push(acceptance(team));
       const stageBar = buildStageSteps(team);
       if (stageBar) heroParts.push(stageBar);
-      if (team.state !== 'paused' && team.note) {
-        heroParts.push(kit.summary(team.note, team.state === 'failed' ? 'bad' : '', team.state === 'done' ? 'tick' : 'clock'));
+      if (team.state !== 'paused' && team.state !== 'done' && team.note) {
+        heroParts.push(kit.summary(team.note, team.state === 'failed' ? 'bad' : '', 'clock'));
       }
       overviewParts.push(el('section', { className: 'team-hero', ariaLabel: '阶段与任务概览' }, ...heroParts));
 
@@ -1085,9 +1253,10 @@
         pendingAsks.forEach(info => {
           overviewParts.push(el('div', { className: 'team-ask-banner', role: 'alert' },
             el('div', { className: 'copy' },
-              el('b', { textContent: roleName(team, info.role) + ' 正在等你确认' }),
+              el('b', { textContent: (info.task ? taskTitle(info.task) : roleName(team, info.role)) + ' 正在等你确认' }),
               el('small', { textContent: info.askText })),
-            el('button', { type: 'button', className: 'go', onclick: () => openMember(info) }, '去处理')));
+            el('button', { type: 'button', className: 'go', disabled: !info.canOpen, onclick: () => openMember(info) }, '去处理'),
+            answers(team, info.task)));
         });
       }
 
@@ -1626,7 +1795,7 @@
     function renderFoot() {
       if (!footBox) return;
       const team = currentTeam, v2 = hasV2();
-      const canSay = v2 && team.state !== 'failed' && !(team.mode === 'compare' && team.state === 'done');
+      const canSay = canContinue(team);
       const paused = team.state === 'paused';
 
       let hint = footBox.querySelector('.team-upgrade-hint');
@@ -1803,7 +1972,7 @@
 
     async function poll() {
       if (sheet.gone || document.hidden) return;
-      if (currentTeam.state !== 'running' && currentTeam.state !== 'choose' && currentTeam.state !== 'paused') {
+      if (!isActive(currentTeam)) {
         syncLocal();
         return;
       }
@@ -1859,7 +2028,14 @@
   }
 
   // ---- on 协作: its card for each, and one to begin another
+  const isActive = team => ['running', 'paused', 'choose', 'confirm'].includes(team.state);
   function cardProgress(team) {
+    const counts = team.task_counts;
+    if (counts?.total) {
+      const parts = [counts.running && counts.running + ' 线进行中', counts.waiting && counts.waiting + ' 待拍板',
+        counts.failed && counts.failed + ' 失败'].filter(Boolean);
+      return el('span', { textContent: parts.join(' · ') || (counts.done || 0) + ' / ' + counts.total + ' 项' });
+    }
     const given = tasksOf(team);
     if (given.length) return el('span', { textContent: given.filter(t => t.state === 'completed').length + ' / ' + given.length + ' 项' });
     return ['review', 'panel'].includes(team.mode) ? el('span', { textContent: '第 ' + (team.round || 1) + ' / ' + roundsOf(team) + ' 轮' }) : '';
@@ -1868,18 +2044,18 @@
     const state = stateInfo(team);
     const meta = el('span', { className: 'meta' },
       el('span', { className: 'pill ' + state[1], textContent: state[0] }),
-      el('span', { textContent: (MODES[team.mode] || team.mode) + (team.auto_roster ? ' · 自组' : '') + (team.discuss ? ' · 先议' : '') + ' · ' + who(team) }),
+      el('span', { textContent: [MODES[team.mode] || team.mode, team.discuss && '先议', who(team)].filter(Boolean).join(' · ') }),
       cardProgress(team));
-    return el('li', { className: 'card rule' + (team.state === 'running' || team.state === 'paused' || team.state === 'choose' ? '' : ' off') }, el('button', { type: 'button', className: 'open', onclick: () => show(team) },
+    return el('li', { className: 'card rule' + (isActive(team) ? '' : ' off') }, el('button', { type: 'button', className: 'open', onclick: () => show(team) },
       el('span', { className: 'tool plain', html: TEAM }),
       el('span', { className: 'text' }, el('b', { textContent: team.goal }), meta, team.note ? el('span', { className: 'peek', textContent: team.note }) : ''),
       el('span', { className: 'chev', html: page.ICON.chev })));
   }
-  function cards() {
-    return (teams || []).map(card).concat(el('li', { className: 'card add' }, el('button', { type: 'button', className: 'open', id: 'team-new', onclick: begin, html: page.ICON.plus + '<span>新的协作任务</span>' })));
+  function cards(list = listed()) {
+    return list.slice().sort((a, b) => isActive(b) - isActive(a)).map(card).concat(el('li', { className: 'card add' }, el('button', { type: 'button', className: 'open', id: 'team-new', onclick: () => begin(), html: page.ICON.plus + '<span>新的协作任务</span>' })));
   }
   const status = () => failure ? '读取失败，请重试；显示上次读取的任务。' : teams === null ? '正在读取协作任务…' : teams.length ? '' : '还没有协作任务。支持写审循环、分工协作、先议后写，或在独立 worktree 中并行比稿。';
-  const count = () => teams && teams.length ? teams.filter(t => t.state === 'running' || t.state === 'paused' || t.state === 'choose').length + ' 个进行中 / ' + teams.length + ' 个' : '';
+  const count = () => teams && teams.length ? teams.filter(isActive).length + ' 个进行中 / ' + teams.length + ' 个' : '';
 
-  window.RemoteTeams = { TEAM, phaseLabel, load, loadModels, begin, show, open, sync: () => { if (activeSync) activeSync(); }, cards, status, count, get teams() { return teams; }, get failure() { return failure; } };
+  window.RemoteTeams = { TEAM, phaseLabel, load, loadModels, begin, dispatch, autonomy, autonomyField, listed, questions, waitingWithoutDetails, answers, stateInfo, show, open, sync: () => { if (activeSync) activeSync(); }, cards, status, count, get teams() { return teams; }, get failure() { return failure; } };
 })();

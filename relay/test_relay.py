@@ -821,6 +821,9 @@ class TerminalRelayTests(unittest.TestCase):
         for wrong, said in ((None, "自动任务无效"), (dict(robot, id="x"), "自动任务无效"), (dict(robot, name=" "), "名称"), (dict(robot, name="x" * 41), "名称"), (dict(robot, text=""), "1 至 4000"), (dict(robot, text="x" * 4001), "1 至 4000"),
                             (dict(robot, dir="elsewhere"), "没有报告这个项目"), (dict(robot, tool="shell"), "不能让这个工具"), (dict(robot, crew=["shell"]), "可指挥的 AI 无效"), (dict(robot, crew=["agy", "agy"]), "可指挥的 AI 无效"),
                             (dict(robot, crew="agy"), "可指挥的 AI 无效"), (dict(robot, read=True), "只读的自动任务不能指挥"), (dict(robot, model="a b\n"), "模型名称无效"), (dict(robot, effort="很高"), "思考深度无效"),
+                            (dict(robot, check="x"*401), "预检"), (dict(robot, check=1), "预检"), (dict(robot, check="\0"), "预检"),
+                            (dict(robot, read=True, crew=[], check="echo bad"), "只读自动任务不能设置预检命令"),
+                            (dict(robot, failover=1), "换 AI"), (dict(robot, autonomy="other"), "自治"),
                             (dict(robot, time="9:30"), "时间无效"), (dict(robot, days=[0]), "星期无效"), (dict(robot, kind="every"), "时间无效")):
             with self.assertRaisesRegex(RemoteError, said):
                 ask("robot_set", item=wrong)
@@ -840,6 +843,21 @@ class TerminalRelayTests(unittest.TestCase):
         asked, got = carried("3" * 32, {"robot": {"id": "a" * 32}}, action="robot_set", item=robot)
         self.assertEqual((asked, got), ({"action": "work_robot_set", "item": {"id": "a" * 32, "name": "每日检查", "tool": "codex", "dir": "demo", "text": "看看改动", "model": "", "effort": "", "crew": ["agy"], "read": False, "quiet": True, "keep": False,
                                                                               "kind": "daily", "time": "09:30", "days": [1, 3], "on": True, "at": 0, "minutes": 0}}, {"robot": {"id": "a" * 32}}))
+        for option in (dict(check="echo ok"), dict(failover=False), dict(autonomy="manual")):
+            with self.assertRaisesRegex(RemoteError, "请更新电脑端"):
+                ask("robot_set", item=dict(robot, **option))
+        defaults = dict(autonomy="auto", check="", failover=True)
+        asked, _ = carried("e"*32, {}, action="robot_set", item=dict(robot, **defaults))
+        self.assertEqual({key: asked["item"][key] for key in defaults}, defaults)
+        info["features"].append("robots-v2")
+        self.relay.agent({"info": info}, now=1003)
+        self.assertIn("robots-v2", self.relay.overview(now=1003)["device"]["features"])
+        asked, _ = carried("d"*32, {}, action="robot_set", item=dict(robot, check=""))
+        self.assertEqual(asked["item"]["check"], "")
+        self.assertFalse({"autonomy", "failover"} & asked["item"].keys())
+        options = dict(autonomy="manual", check="x"*400, failover=False)
+        asked, _ = carried("9"*32, {}, action="robot_set", item=dict(robot, **options))
+        self.assertEqual({key: asked["item"][key] for key in options}, options)
         asked, got = carried("4" * 32, {"robots": []}, action="robots")
         self.assertEqual((asked, got), ({"action": "work_robots"}, {"robots": []}))
         for number, action in (("5", "robot_run"), ("6", "robot_stop"), ("7", "robot_runs"), ("8", "robot_remove")):
@@ -1018,6 +1036,57 @@ class TerminalRelayTests(unittest.TestCase):
         self.relay.agent({"info": self.info, "acks": [{"id": payload["id"], "error": "", "result": answer}]}, now=1005)
         asking.join(5)
         return {k: v for k, v in asked.items() if k not in ("at", "terminal")}, got.get("value")
+
+    def test_team_answer_and_autonomy(self):
+        team = "d"*32
+        self.info.update(tools=["codex", "claude"], features=["work", "chat", "teams"])
+        self.relay.agent({"info": self.info}, now=1002)
+        payload = dict(id="a"*32, action="team_answer", team=team, task="sub-1", answer="2")
+        with self.assertRaisesRegex(RemoteError, "电脑端版本不支持直接回答子任务，请更新电脑端"):
+            self.relay.work(payload, now=1003, wait=0)
+        self.info["features"].append("teams-v2")
+        self.relay.agent({"info": self.info}, now=1003)
+        with self.assertRaisesRegex(RemoteError, "不支持直接回答子任务"):
+            self.relay.work(payload, now=1003, wait=0)
+        item = dict(id=team, dir="demo", goal="修复", mode="lead", tools=["codex", "claude"])
+        for level in ("semi", "manual"):
+            with self.assertRaisesRegex(RemoteError, "请更新电脑端"):
+                self.relay.work(dict(id="b"*32, action="team_start", item=dict(item, autonomy=level)), now=1003, wait=0)
+        asked, _ = self._carried(dict(id="c"*32, action="team_start", item=dict(item, autonomy="auto")), {})
+        self.assertEqual(asked["item"]["autonomy"], "auto")
+        self.info["features"].extend(["teams-autonomy", "teams-answer"])
+        self.relay.agent({"info": self.info}, now=1003)
+        self.assertTrue({"teams-autonomy", "teams-answer"} <= set(self.relay.overview(now=1003)["device"]["features"]))
+        for key, value in (("team", "bad"), ("task", " "), ("task", "a"*65), ("task", 1), ("task", "\0"),
+                           ("ask_id", "x"*81), ("ask_id", None), ("ask_id", "\0"),
+                           ("answer", ""), ("answer", " "), ("answer", 2), ("answer", "x"*401), ("answer", "\0")):
+            with self.assertRaisesRegex(RemoteError, "无效|回答"):
+                self.relay.work(dict(payload, **{key: value}), now=1003, wait=0)
+        for wrong in ("other", None, True):
+            with self.assertRaisesRegex(RemoteError, "自治"):
+                self.relay.work(dict(id="b"*32, action="team_start", item=dict(item, autonomy=wrong)), now=1003, wait=0)
+        for level in ("auto", "semi", "manual"):
+            asked, _ = self._carried(dict(id="b"*32, action="team_start", item=dict(item, autonomy=level)), {})
+            self.assertEqual(asked["item"]["autonomy"], level)
+        self.info["features"] = ["work", "teams-answer"]
+        self.relay.agent({"info": self.info}, now=1004)
+        response = dict(ok=True, team=dict(id=team, autonomy="semi"))
+        for request in (payload, dict(payload, task="a"*64, answer="选"*400, ask_id="q"*80)):
+            asked, got = self._carried(request, response)
+            self.assertEqual((asked, got), (dict(request, action="work_team_answer"), response))
+
+    def test_team_card_task_summary(self):
+        counts = dict(running=1, waiting=1, failed=0, done=2, total=4)
+        question = dict(task_id="sub-1", ask_id="q"*80, title="配色", tool="claude", question="选哪种？", choices=["浅色", "深色"])
+        card = dict(id="d"*32, mode="lead", state="running", updated=123, autonomy="semi",
+                    task_counts=counts, waiting_question=dict(question, hidden=True))
+        bad = dict(card, id="a"*32, autonomy="invalid", task_counts=dict(counts, failed=True), waiting_question=dict(question, choices=[1]))
+        self.relay.agent({"info": dict(self.info, team_cards=[card, bad])}, now=1001)
+        good, malformed = self.relay.overview(now=1001)["device"]["team_cards"]
+        self.assertEqual((good["autonomy"], good["task_counts"], good["waiting_question"]), ("semi", counts, question))
+        self.assertFalse({"autonomy", "task_counts", "waiting_question"} & malformed.keys())
+        self.relay.agent({"info": dict(self.info, team_cards=[dict(card, waiting_question=dict(question, ask_id="q"*81))])}, now=1002)
+        self.assertNotIn("waiting_question", self.relay.overview(now=1002)["device"]["team_cards"][0])
 
     def test_panel_requires_support_and_distinct_reviewers(self):
         self.info.update(tools=["claude", "codex", "agy"], features=["work", "chat", "chat-agy", "teams", "teams-v2", "teams-promote"])

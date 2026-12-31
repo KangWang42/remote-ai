@@ -15,7 +15,7 @@ import {
   type Thread,
   type ThreadModel,
 } from '../runtime/threads';
-import { toolBadgeStyle, toolMeta, type DeviceInfo, type TeamCardEntry } from '../runtime/types';
+import { teamNeedsAttention, toolBadgeStyle, toolMeta, type DeviceInfo, type TeamCardEntry } from '../runtime/types';
 import { consoleWorkingGrace, useOrderHeldWhileEngaged } from '../runtime/uiPrimitives';
 
 function toAttentionState(t: Thread): AgentAttentionState {
@@ -100,6 +100,7 @@ export function Sidebar(p: Props) {
   const chatTools = tools.filter((t) => isChatTool(t, features));
   const canTeam = features.includes('teams') && (flaggedTeamTools.length >= 2 || chatTools.length >= 2);
   const teamCards = p.device?.team_cards || [];
+  const attentionTeams = useMemo(() => teamCards.filter(teamNeedsAttention), [teamCards]);
   const activeTeamCount = useMemo(
     () => teamCards.filter((c) => c.state === 'running' || c.confirm || c.state === 'choose').length,
     [teamCards],
@@ -179,6 +180,7 @@ export function Sidebar(p: Props) {
     (allEndable.length >= 2 || ((filter === 'running' || filter === 'open') && scopedEndable.length >= 1));
 
   const { urgent, done: doneThreads, attention } = p.model;
+  const urgentTotal = urgent.length + attentionTeams.length;
   const groups: Thread[][] = [];
   const selectionOrder = () => {
     if (found) return found.map((item) => item.key);
@@ -337,7 +339,14 @@ export function Sidebar(p: Props) {
   };
   const teamRow = (card: TeamCardEntry, members: Thread[]) => {
     const active = p.teamOpen === card.id;
-    const state = card.confirm ? 'confirm' : card.state === 'running' ? 'busy' : 'idle';
+    const tc = card.task_counts;
+    const state = teamNeedsAttention(card) ? 'confirm' : card.state === 'running' ? 'busy' : 'idle';
+    const progress = tc && tc.total > 0
+      ? card.state === 'done' && tc.running === 0
+        ? `已完成 (${tc.total}子线)`
+        : `${tc.running}进行中/${tc.total}子线${tc.waiting ? ` · ${tc.waiting}待拍板` : ''}${tc.failed ? ` · ${tc.failed}失败` : ''}`
+      : `${Math.max(members.length, card.tools?.length || 0, card.roster?.length || 0)} 位 AI`;
+    const summary = `${TEAM_MODE[card.mode] || '协作'} · ${progress}${card.confirm ? ' · 待确认' : ''}${card.state === 'paused' ? ' · 已暂停' : ''}`;
     const tier = getRecencyTier(card.updated, now);
     const todayHit = tier === 'recent' || tier === 'today';
     return (
@@ -356,9 +365,7 @@ export function Sidebar(p: Props) {
               <span class={`th-time is-${tier}`}>{card.updated ? formatRelativeTime(card.updated, now) : ''}</span>
             </span>
             <span class="th-sub">
-              <span class="th-preview">
-                {TEAM_MODE[card.mode] || '协作'} · {members.length} 位成员{card.confirm ? ' · 待确认' : ''}
-              </span>
+              <span class="th-preview" title={summary}>{summary}</span>
             </span>
           </span>
         </button>
@@ -384,7 +391,7 @@ export function Sidebar(p: Props) {
     }
     const filteredTeams = g.teams.filter((card) => {
       if (filter === 'all' || members.get(card.id)?.length) return true;
-      if (filter === 'attention') return !!card.confirm;
+      if (filter === 'attention') return teamNeedsAttention(card);
       if (filter === 'today') return isToday(card.updated, now);
       if (filter === 'running') return card.state === 'running';
       return card.state === 'paused' || !!card.confirm;
@@ -398,6 +405,7 @@ export function Sidebar(p: Props) {
     const hidden = history.length - shownHistory.length;
     const projTitle = g.latestAt ? `${g.name} · 最近活跃：${formatRelativeTime(g.latestAt, now)}` : g.name;
     const projSelectable = pickingActive && filter !== 'all' ? g.threads.filter(matchesFilter) : g.threads;
+    const projectUrgent = g.urgent + g.teams.filter(teamNeedsAttention).length;
 
     return (
       <section key={g.name} class={`proj${todayInProj > 0 ? ' has-today' : ''}`}>
@@ -425,9 +433,9 @@ export function Sidebar(p: Props) {
                   今日 {todayInProj}
                 </span>
               ) : null}
-              {g.urgent > 0 ? (
-                <span class="proj-count need" title={`${g.urgent} 项待处理`}>
-                  {g.urgent}
+              {projectUrgent > 0 ? (
+                <span class="proj-count need" title={`${projectUrgent} 项待处理`}>
+                  {projectUrgent}
                 </span>
               ) : g.busy > 0 ? (
                 <span class="proj-count busy" title={`${g.busy} 段正在运行`}>
@@ -527,6 +535,7 @@ export function Sidebar(p: Props) {
     return { urg, run, don, opn, pin, sav, total: filtered.length };
   }, [scopedThreads, found, p.groupMode, now]);
 
+  const statusTeams = filter === 'all' || filter === 'attention' ? attentionTeams : [];
   const statusBuckets = {
     urg: useOrderHeldWhileEngaged(rawStatusBuckets.urg, (t) => t.key, listEngaged),
     run: useOrderHeldWhileEngaged(rawStatusBuckets.run, (t) => t.key, listEngaged),
@@ -534,7 +543,7 @@ export function Sidebar(p: Props) {
     opn: useOrderHeldWhileEngaged(rawStatusBuckets.opn, (t) => t.key, listEngaged),
     pin: useOrderHeldWhileEngaged(rawStatusBuckets.pin, (t) => t.key, listEngaged),
     sav: useOrderHeldWhileEngaged(rawStatusBuckets.sav, (t) => t.key, listEngaged),
-    total: rawStatusBuckets.total,
+    total: rawStatusBuckets.total + statusTeams.length,
   };
 
   const statusShelf = (
@@ -544,7 +553,8 @@ export function Sidebar(p: Props) {
     tone: 'need' | 'busy' | 'done' | 'open' | 'pin' | 'saved',
     opts: { limit?: number; action?: { label: string; danger?: boolean; onClick: () => void } } = {},
   ) => {
-    if (items.length === 0) return null;
+    const teams = key === 'attention' ? statusTeams : [];
+    if (!items.length && !teams.length) return null;
     const isFolded = !!statusFolded[key];
     const shown = opts.limit && !moreStatusSaved ? items.slice(0, opts.limit) : items;
     const hidden = items.length - shown.length;
@@ -562,7 +572,7 @@ export function Sidebar(p: Props) {
             <span class="proj-name">{title}</span>
             <span class="proj-badges">
               <span class={`proj-count ${tone === 'need' ? 'need' : tone === 'busy' ? 'busy' : tone === 'done' ? 'done' : tone === 'open' ? 'open' : 'muted'}`}>
-                {items.length}
+                {items.length + teams.length}
               </span>
             </span>
           </button>
@@ -578,6 +588,7 @@ export function Sidebar(p: Props) {
         </div>
         {!isFolded && (
           <div class="proj-body">
+            {teams.map((card) => teamRow(card, []))}
             {rows(shown, { withPreview: tone === 'need' || tone === 'busy' || tone === 'done', showProject: true })}
             {hidden > 0 && (
               <button type="button" class="th-more" onClick={() => setMoreStatusSaved(true)}>
@@ -604,7 +615,7 @@ export function Sidebar(p: Props) {
 
   const filters: { key: SideFilter; name: string; count?: number }[] = [
     { key: 'all', name: '全部' },
-    { key: 'attention', name: '待处理', count: attention.length },
+    { key: 'attention', name: '待处理', count: attention.length + attentionTeams.length },
     { key: 'running', name: '运行中', count: runningTotal },
     { key: 'open', name: '已打开', count: openTotal },
     { key: 'today', name: '今日', count: todayTotal },
@@ -631,9 +642,9 @@ export function Sidebar(p: Props) {
         >
           <HomeIcon />
           <span class="nav-label">总览</span>
-          {urgent.length > 0 ? (
-            <span class="nav-badge is-bad" title={`${urgent.length} 项待处理`}>
-              {urgent.length}
+          {urgentTotal > 0 ? (
+            <span class="nav-badge is-bad" title={`${urgentTotal} 项待处理`}>
+              {urgentTotal}
             </span>
           ) : doneThreads.length > 0 ? (
             <span class="nav-badge is-good" title={`${doneThreads.length} 段刚完成`}>
@@ -677,7 +688,7 @@ export function Sidebar(p: Props) {
           ) : null}
         </button>
 
-        {(hasWork || hasChains) && (
+        {(hasWork || hasChains || features.includes('robots')) && (
           <button
             type="button"
             class={`nav-item${p.activeNav === 'automations' ? ' on' : ''}`}
@@ -765,7 +776,7 @@ export function Sidebar(p: Props) {
 
         <div class="side-filters" role="group" aria-label="对话筛选">
           {filters.map(({ key, name, count }) => {
-            const urgentTone = key === 'attention' && urgent.length > 0;
+            const urgentTone = key === 'attention' && urgentTotal > 0;
             const busyTone = key === 'running' && runningTotal > 0;
             return (
               <button key={key} type="button" aria-pressed={filter === key}
@@ -1030,7 +1041,7 @@ export function Sidebar(p: Props) {
                   </div>
                 ) : (
                   <div class="status-shelves">
-                    {statusShelf('attention', statusBuckets.urg.some((t) => t.needs === 'failed') ? '需要你处理' : '需要确认', statusBuckets.urg, 'need', {
+                    {statusShelf('attention', statusTeams.length || statusBuckets.urg.some((t) => t.needs === 'failed') ? '需要你处理' : '需要确认', statusBuckets.urg, 'need', {
                       action: statusBuckets.urg.some((t) => t.needs === 'failed')
                         ? { label: '全部已读', onClick: p.onSeenAll }
                         : undefined,

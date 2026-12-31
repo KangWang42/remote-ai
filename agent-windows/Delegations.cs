@@ -70,7 +70,8 @@ public sealed class Delegations {
         /// queued, running, waiting (it asks a question), completed, failed, cancelled
         public string State = "running";
         public string Result = "", Error = "", Note = "";
-        public long Started, Ended;
+        public long Started, Ended, LastActivity;
+        internal int StallNudges;
         /// What it was given to do, what it is told when it begins (or goes on), and its conversation in the tool.
         public string Words = "", Next = "", Session = "";
         public bool Read, Isolated;
@@ -96,6 +97,7 @@ public sealed class Delegations {
     /// Tools whose account said it has run out, and until when they are passed over (their limits may not say it yet).
     readonly Dictionary<string, long> spent = new Dictionary<string, long>();
     const long SpentFor = 20 * 60 * 1000;
+    public long StallAfterMs = 10 * 60 * 1000;
     public event Action Changed;
 
     readonly Models models;
@@ -146,6 +148,7 @@ public sealed class Delegations {
         if (model.Length == 0) task.DefaultModel = models.Cached(tool).Where(c => c.IsDefault).Select(c => c.Id).FirstOrDefault() ?? "";
         lock (gate) {
             tasks[task.Id] = task;
+            Activity(task);
             task.Note = Waits(task);
             task.State = task.Note.Length > 0 ? "queued" : "running";
         }
@@ -162,9 +165,8 @@ public sealed class Delegations {
     public Dictionary<string, object> Status(string parent, string id) {
         Task task = Mine(parent, id);
         if (task == null) return Fail("没有找到这个子任务：" + id);
-        string childState = StateOf(task.Child);
+        if (Settle(task)) Show(task);
         lock (gate) {
-            Settle(task, childState);
             var back = Shown(task);
             if (task.State == "completed" || task.State == "failed") {
                 if (task.Result.Length > 0) back["result"] = ProcessText.FoldHeadTail(task.Result, StatusChars);
@@ -211,6 +213,7 @@ public sealed class Delegations {
                 task.State = task.Note.Length > 0 ? "queued" : "running";
                 how = task.State == "running" ? "reopened" : "queued";
             }
+            Activity(task);
         }
         if (how == "told") {
             try { hands.Say(child, words); }
@@ -255,27 +258,36 @@ public sealed class Delegations {
     }
 
     /// Answers the question a task asks, by the number of a choice (from 1) or its words.
-    public Dictionary<string, object> Answer(string parent, string id, string answer) {
+    public Dictionary<string, object> Answer(string parent, string id, string answer, string expectedAsk = "") {
         Task task = Mine(parent, id);
         if (task == null) return Fail("没有找到这个子任务：" + id);
-        string ask, decision = null, childState = StateOf(task.Child);
+        if (Settle(task)) Show(task);
+        string ask, child, chosen;
+        int index;
         lock (gate) {
-            Settle(task, childState);
+            if (!String.IsNullOrEmpty(expectedAsk) && expectedAsk != task.Ask) return Fail("这个问题已过期或已被处理，请刷新");
             if (task.State != "waiting" || task.Ask.Length == 0) return Fail("这个子任务现在没有在等回答");
-            ask = task.Ask;
+            ask = task.Ask; child = task.Child;
             string given = (answer ?? "").Trim();
             int number;
-            if (Int32.TryParse(given, NumberStyles.Integer, CultureInfo.InvariantCulture, out number) && number >= 1 && number <= task.Choices.Count) decision = "choice:" + (number - 1);
-            else {
-                int at = task.Choices.FindIndex(c => String.Equals(c.Trim(), given, StringComparison.OrdinalIgnoreCase));
-                if (at >= 0) decision = "choice:" + at;
-            }
-            if (decision == null) return Fail("answer 要写选项的序号（1 至 " + task.Choices.Count + "）或选项原文：" + Choices(task));
+            index = Int32.TryParse(given, NumberStyles.Integer, CultureInfo.InvariantCulture, out number) && number >= 1 && number <= task.Choices.Count
+                ? number - 1 : task.Choices.FindIndex(c => String.Equals(c.Trim(), given, StringComparison.OrdinalIgnoreCase));
+            if (index < 0) return Fail("answer 要写选项的序号（1 至 " + task.Choices.Count + "）或选项原文：" + Choices(task));
+            chosen = task.Choices[index];
         }
-        if (!hands.Answer(task.Child, ask, decision)) return Fail("这个问题已经回答过或不再需要回答");
-        lock (gate) Unask(task);
+        if (!hands.Answer(child, ask, "choice:" + index)) {
+            if (Settle(task)) Show(task);
+            return Fail("这个问题已经回答过或不再需要回答");
+        }
+        // An immediate reply may already have finished the task or asked a new question.
+        Dictionary<string, object> back;
+        lock (gate) {
+            if (task.Child == child && task.State == "waiting" && task.Ask == ask) Unask(task);
+            back = Shown(task);
+            back["chosen_text"] = chosen;
+        }
         Show(task);
-        return Ok(Shown(task));
+        return Ok(back);
     }
 
     // ---- what the conversations do (RemoteCliAgent.Heard)
@@ -304,7 +316,7 @@ public sealed class Delegations {
             ended = tasks.Values.FirstOrDefault(t => t.Child == terminal && Open(t));
             if (ended != null) {
                 if (session.Length > 0) ended.Session = session;
-                if (how == "done" && Progress(said) && ended.Nudged < MostNudges) { ended.Nudged++; nudge = true; }
+                if (how == "done" && Progress(said) && ended.Nudged < MostNudges) { Activity(ended); ended.Nudged++; nudge = true; }
                 else if (next != null) again = true;
                 else {
                     End(ended, how == "done" ? "completed" : how == "stopped" ? "cancelled" : "failed",
@@ -350,6 +362,7 @@ public sealed class Delegations {
             task = tasks.Values.FirstOrDefault(t => t.Child == terminal && Open(t));
             if (task == null || kind != "question" || choices == null || choices.Count == 0) return;
             task.State = "waiting"; task.Ask = ask; task.Question = Line((title ?? "") + " " + (text ?? ""), 600);
+            Activity(task);
             task.Choices = choices.ToList();
             Owe(task.Parent, task.Id, true);
         }
@@ -357,10 +370,23 @@ public sealed class Delegations {
         if (Idle(task.Parent)) Deliver(task.Parent);
     }
 
+    static void Activity(Task task) {
+        task.LastActivity = Now();
+        if (task.StallNudges > 0) { task.Note = ""; task.StallNudges = 0; }
+    }
+    // Output within a long turn moves the deadline too. A follow-up can itself produce chat events.
+    public void Printed(string terminal) {
+        lock (gate) {
+            var task = tasks.Values.FirstOrDefault(t => t.Child == terminal && t.State == "running");
+            if (task != null) task.LastActivity = Now();
+        }
+    }
+
     /// Now and then: a task whose conversation ended by itself failed; the tasks of a conversation that ended stop;
     /// a question answered on the phone is no longer waited for.
     public void Sweep() {
         var gone = new List<Task>(); var parents = new HashSet<string>(); var moved = new List<Task>();
+        var follow = new Dictionary<string, Task>(); var alerts = new HashSet<string>();
         // how the conversations stand is asked outside the gate: the agent answers it under its own lock
         Task[] all;
         lock (gate) all = tasks.Values.ToArray();
@@ -377,12 +403,29 @@ public sealed class Delegations {
                     End(task, "failed", "子任务的对话已经结束", false);
                     Owe(task.Parent, task.Id, false); gone.Add(task);
                 } else if (task.State == "waiting" && state != "confirm") { Unask(task); moved.Add(task); }
+                else if (task.State == "running" && state != "confirm" && task.StallNudges < 2 && Now() - task.LastActivity >= StallAfterMs) {
+                    task.LastActivity = Now();
+                    if (++task.StallNudges == 1) {
+                        task.Note = "长时间无进展，已自动跟进";
+                        follow[task.Child] = task;
+                    } else {
+                        task.Note = "持续无进展，已通知领队介入";
+                        Owe(task.Parent, task.Id, false);
+                        alerts.Add(task.Parent);
+                    }
+                    moved.Add(task);
+                }
             }
             // what is owed to a conversation that ended is dropped with its tasks once they are over
             foreach (var done in tasks.Values.Where(t => !Open(t) && states.ContainsKey(t.Parent) && stateOf(t.Parent).Length == 0).Select(t => t.Id).ToArray()) Drop(tasks[done]);
         }
         foreach (string parent in parents) StopAll(parent, "原对话已结束");
         foreach (var task in gone.Concat(moved)) Show(task);
+        foreach (var pair in follow) {
+            try { hands.Say(pair.Key, "【自动跟进】你已静默一段时间，请汇报当前进展、卡点或直接交回已完成部分；若受阻请明确写明阻塞原因。"); }
+            catch (Exception) { RetryNudge(pair.Value, pair.Key, 1); }
+        }
+        foreach (string parent in alerts) if (Idle(parent)) Deliver(parent);
         foreach (string parent in gone.Select(t => t.Parent).Distinct()) { Advance(parent); if (Idle(parent)) Deliver(parent); }
     }
 
@@ -440,6 +483,7 @@ public sealed class Delegations {
     }
     /// Begins what no longer has to wait; a task that needed one that did not complete is not begun, and that is told.
     void Advance(string parent) {
+        if (String.IsNullOrEmpty(parent) || parent.StartsWith(Absent, StringComparison.Ordinal)) return;
         while (true) {
             Task next = null; string refused = null; bool blocked = false;
             lock (gate) {
@@ -461,6 +505,7 @@ public sealed class Delegations {
     string Launch(Task task) {
         Opening one;
         lock (gate) {
+            Activity(task);
             bool goesOn = task.Next.Length > 0 && task.Session.Length > 0;
             string words = goesOn ? task.Next : Brief(task, task.Words, task.Isolated) + (task.Next.Length > 0 ? "\n\n" + task.Next : "");
             task.Next = "";
@@ -483,6 +528,7 @@ public sealed class Delegations {
     readonly HashSet<string> hadChild = new HashSet<string>();
     /// A task is begun from the start by another conversation. (Inside the gate.)
     void Again(Task task, string why, string note) {
+        Activity(task);
         task.Session = ""; task.Result = ""; task.Error = ""; task.Ended = 0; task.Started = Now(); task.Delivered = false; task.Nudged = 0;
         task.Next = (why.Length > 0 ? "【接手】" + why + "。前一位可能已经改了一部分，先看 git diff 和相关文件，在已有改动上接着做，正确的部分不要重做。" : "")
             + (String.IsNullOrEmpty(note) ? "" : "\n【用户补充】" + note);
@@ -540,12 +586,23 @@ public sealed class Delegations {
     Task Mine(string parent, string id) {
         lock (gate) { Task task; return tasks.TryGetValue((id ?? "").Trim(), out task) && task.Parent == parent ? task : null; }
     }
-    void Settle(Task task, string childState) {
-        if (task.State == "waiting" && childState != "confirm") Unask(task);
+    bool Settle(Task task) {
+        string child, ask;
+        lock (gate) {
+            if (task.State != "waiting") return false;
+            child = task.Child; ask = task.Ask;
+        }
+        if (StateOf(child) == "confirm") return false;
+        lock (gate) {
+            if (task.State != "waiting" || task.Child != child || task.Ask != ask) return false;
+            Unask(task);
+            return true;
+        }
     }
-    static void Unask(Task task) { task.State = "running"; task.Ask = ""; task.Question = ""; task.Choices.Clear(); }
+    static void Unask(Task task) { Activity(task); task.State = "running"; task.Ask = ""; task.Question = ""; task.Choices.Clear(); }
     /// A task is over. (Inside the gate.)
     void End(Task task, string state, string error, bool told) {
+        Activity(task);
         task.State = state; task.Error = error ?? ""; task.Note = ""; task.Next = ""; task.Ended = Now(); task.Delivered = told;
         task.Ask = ""; task.Question = ""; task.Choices.Clear();
         if (told) Forget(task);
@@ -582,21 +639,45 @@ public sealed class Delegations {
         try { hands.Stop(task.Child); } catch (Exception) { }
         try { hands.Close(task.Child); } catch (Exception) { }
     }
+    void RetryNudge(Task task, string terminal, int step) {
+        lock (gate) {
+            if (task.State != "running" || task.StallNudges != step || (step == 1 ? task.Child : task.Parent) != terminal) return;
+            task.StallNudges--;
+            task.Note = step == 1 ? "自动跟进发送失败，稍后重试" : "通知领队失败，稍后重试";
+            task.LastActivity = Now();
+        }
+        Show(task);
+    }
     /// Tells a conversation what is owed to it: the results of its tasks that ended and the questions they ask.
     void Deliver(string parent) {
         string words;
+        List<Task> done, stalled, waiting;
         lock (gate) {
             List<string> results, questions;
             owed.TryGetValue(parent, out results); asked.TryGetValue(parent, out questions);
-            var done = (results ?? new List<string>()).Where(tasks.ContainsKey).Select(id => tasks[id]).Where(t => !t.Delivered).ToList();
-            var waiting = (questions ?? new List<string>()).Where(tasks.ContainsKey).Select(id => tasks[id]).Where(t => t.State == "waiting").ToList();
+            var pending = (results ?? new List<string>()).Where(tasks.ContainsKey).Select(id => tasks[id]).Where(t => !t.Delivered).ToList();
+            done = pending.Where(t => !Open(t)).ToList();
+            stalled = pending.Where(t => t.State == "running" && t.StallNudges >= 2).ToList();
+            waiting = (questions ?? new List<string>()).Where(tasks.ContainsKey).Select(id => tasks[id]).Where(t => t.State == "waiting").ToList();
             owed.Remove(parent); asked.Remove(parent);
-            if (done.Count == 0 && waiting.Count == 0) return;
+            if (done.Count == 0 && waiting.Count == 0 && stalled.Count == 0) return;
             foreach (var task in done) task.Delivered = true;
             int still = tasks.Values.Count(t => t.Parent == parent && (t.State == "running" || t.State == "queued"));
-            words = Told(done, waiting, still);
+            words = done.Count + waiting.Count > 0 ? Told(done, waiting, still) : "";
+            foreach (var task in stalled)
+                words += (words.Length > 0 ? "\n\n" : "") + "【自动跟进】子任务 " + task.Id + "（" + Who(task) + "）跟进后仍无进展，请决定纠偏、取消或换人。";
         }
-        try { hands.Say(parent, words); } catch (Exception) { }
+        try { hands.Say(parent, words); }
+        catch (Exception) {
+            lock (gate) {
+                foreach (var task in done.Where(t => !Open(t) && tasks.ContainsKey(t.Id))) {
+                    task.Delivered = false;
+                    Owe(task.Parent, task.Id, false);
+                }
+                foreach (var task in waiting.Where(t => t.State == "waiting")) Owe(task.Parent, task.Id, true);
+            }
+            foreach (var task in stalled) RetryNudge(task, parent, 2);
+        }
     }
     /// The message that brings results and questions back. It says whose they are, so that it is not taken for the
     /// user's own words.
@@ -683,7 +764,10 @@ public sealed class Delegations {
         if (task.Ended > 0) shown["ended"] = task.Ended;
         if (task.Error.Length > 0) shown["error"] = task.Error;
         if (task.Worktree.Length > 0) { shown["worktree"] = task.Worktree; shown["branch"] = task.Branch; }
-        if (task.State == "waiting") { shown["question"] = task.Question; shown["choices"] = task.Choices.ToArray(); }
+        if (task.State == "waiting") {
+            shown["question"] = task.Question; shown["choices"] = task.Choices.ToArray();
+            if (task.Ask.Length > 0) shown["ask_id"] = task.Ask;
+        }
         return shown;
     }
     void Show(Task task) {

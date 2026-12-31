@@ -1,22 +1,30 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { workAction } from '../runtime/api';
+import { begin } from '../runtime/actions';
 import { pickHealthyPeerTool, remainingLabel, summarizeAllQuotas } from '../runtime/quota';
 import { formatExactTime, formatRelativeTime, getRecencyTier, startOfToday } from '../runtime/time';
 import { formatNextDue, formatTimingRule, timingItem } from '../runtime/timing';
 import { useAutomations } from '../runtime/useAutomations';
 import { PagedGrid } from './PagedGrid';
-import { canArchive, canEnd, canStop, isChatTool, runtimeLabel, type Thread, type ThreadModel } from '../runtime/threads';
+import { canArchive, canEnd, canStop, isChatTool, runtimeLabel, teamToolsFor, type Thread, type ThreadModel } from '../runtime/threads';
 import {
+  autonomyLabels,
+  teamAnswerFields,
+  teamNeedsAttention,
+  toolPolicy,
   toolBadgeStyle,
   toolLabel,
   toolMeta,
+  type Autonomy,
   type ChainEntry,
   type DeviceInfo,
+  type RobotEntry,
   type ScheduleEntry,
   type TeamCardEntry,
 } from '../runtime/types';
 import { ChainDialog, ScheduleDialog, automatableThreads } from './AutomationModals';
-import { Robots, atWork } from './Robots';
+import { RobotDialog, Robots, atWork } from './Robots';
+import { leadPlan, useTeamStart } from './NewThread';
 
 export type HomeView = 'all' | 'history' | 'attention' | 'running' | 'open' | 'today' | 'teams' | 'robots' | 'schedules' | 'chains';
 
@@ -60,6 +68,123 @@ const TEAM_STATE: Record<string, { label: string; cls: string; pulse?: boolean }
   failed: { label: '出错', cls: 'st-bad' },
 };
 
+const templates = [
+  { name: '多线开发', mode: 'lead', autonomy: 'auto', prefix: '请并行开发以下功能，补齐测试并汇总改动、证据、回滚点和未验证项。\n' },
+  { name: '论文/文档审查', mode: 'lead', autonomy: 'semi', prefix: '请分别审查内容、证据和表述，列出原文位置与修改建议，等我确认后再改。\n' },
+  { name: '好价/状态巡检', mode: 'robot', autonomy: 'auto', prefix: '请定时巡检以下目标，发现好价或状态变化时附来源和时间提醒我。\n' },
+  { name: '夜间托管', mode: 'lead', autonomy: 'auto', prefix: '请在夜间持续推进以下任务，遇到阻塞先做其他部分，最后汇报结果、证据、回滚点和未验证项。\n' },
+] as const;
+type DispatchMode = 'lead' | 'single' | 'robot';
+
+function QuickDispatch({ device, online, onOpenTeam, onStarted, onSaved }: {
+  device: DeviceInfo;
+  online: boolean;
+  onOpenTeam: Props['onOpenTeam'];
+  onStarted: (terminal: string) => void;
+  onSaved: (message: string) => void;
+}) {
+  const [project, setProject] = useState('');
+  const [selected, setSelected] = useState('');
+  const [mode, setMode] = useState<DispatchMode>('lead');
+  const [autonomy, setAutonomy] = useState<Autonomy>('auto');
+  const [text, setText] = useState('');
+  const { startTeam } = useTeamStart(text);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [scheduling, setScheduling] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const features = device.features || [];
+  const projects = device.workspaces || [];
+  const dir = projects.includes(project) ? project : projects[0] || '';
+  const chats = (device.tools || []).filter((t) => isChatTool(t, features) && toolPolicy.visible(device, t));
+  const teamTools = teamToolsFor(device).filter((t) => toolPolicy.automatic(device, t));
+  const canLead = features.includes('teams') && teamTools.length >= (features.includes('teams-roster') ? 1 : 2);
+  const canSchedule = features.includes('robots') && chats.length > 0;
+  const single = mode === 'single' || (mode === 'lead' && !canLead);
+  const showAutonomy = !single && features.includes('teams-autonomy') && (mode !== 'robot' || features.includes('robots-v2'));
+  const tool = chats.includes(selected) ? selected : chats.find((t) => toolPolicy.automatic(device, t)) || '';
+  const blocked = !online ? '电脑离线，连接后可分配任务' : !dir ? '请先添加项目文件夹'
+    : single && !chats.length ? '没有可用的对话工具' : mode === 'robot' && !canSchedule ? '当前电脑不支持自动任务' : '';
+  const disabled = busy || !!blocked || !text.trim() || (single && !tool);
+
+  const submit = async () => {
+    if (disabled) return;
+    const goal = text.trim();
+    setProblem('');
+    if (mode === 'robot') return setScheduling(true);
+    setBusy(true);
+    try {
+      if (single) {
+        const terminal = await begin({ dir, tool, text: goal });
+        setText('');
+        onStarted(terminal);
+      } else {
+        const team = await startTeam({ mode: 'lead', goal, dir, ...leadPlan(features, teamTools.slice(0, 4), true, autonomy) });
+        onOpenTeam(team);
+      }
+    } catch (err: any) {
+      setProblem(err?.message || '分配失败，请重试');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section class="quick-dispatch" aria-label="交代一件事">
+      <div class="dispatch-heading"><strong>交代一件事</strong><span>Ctrl+Enter</span></div>
+      <textarea ref={input} rows={2} maxLength={4000} aria-label="任务内容" disabled={busy || !online || !dir}
+        placeholder="交代一件事，例如：并行开发探针新功能并补测试，或按时巡检服务器好价…"
+        value={text} onInput={(e) => setText(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+            e.preventDefault();
+            void submit();
+          }
+        }} />
+      <fieldset class="dispatch-options" disabled={busy || !online || !dir}>
+        <select aria-label="项目" value={dir} title={dir} onChange={(e) => setProject(e.currentTarget.value)}>
+          {!dir && <option value="">选择项目</option>}
+          {projects.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+        <select aria-label="执行方式" value={mode} onChange={(e) => setMode(e.currentTarget.value as DispatchMode)}>
+          <option value="lead">自动分工</option>
+          <option value="single">单 AI</option>
+          <option value="robot" disabled={!canSchedule}>定时巡检</option>
+        </select>
+        {single && (
+          <select aria-label="AI 工具" value={tool} onChange={(e) => setSelected(e.currentTarget.value)}>
+            {!tool && <option value="">选择 AI</option>}
+            {chats.map((t) => <option value={t} key={t}>{toolLabel(t)}</option>)}
+          </select>
+        )}
+        {showAutonomy && (
+          <select aria-label="自治档位" value={autonomy} onChange={(e) => setAutonomy(e.currentTarget.value as Autonomy)}>
+            {Object.entries(autonomyLabels).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+          </select>
+        )}
+        {templates.map((t) => (
+          <button type="button" class="dispatch-template" key={t.name} disabled={t.mode === 'robot' && !canSchedule}
+            onClick={() => {
+              const old = templates.find((item) => text.startsWith(item.prefix));
+              const next = t.prefix + text.slice(old?.prefix.length || 0);
+              if (next.length > 4000) return setProblem('添加模板后超过 4000 字，请精简任务内容');
+              setProblem('');
+              setText(next);
+              setMode(t.mode);
+              setAutonomy(t.autonomy);
+              input.current?.focus();
+            }}>{t.name}</button>
+        ))}
+        <button type="button" class="btn primary" disabled={disabled} onClick={submit}>{busy ? '正在分配…' : '交给 AI'}</button>
+      </fieldset>
+      {problem ? <span class="auto-bad" role="alert">{problem}</span> : blocked || (mode === 'lead' && single) ?
+        <span class="muted" role="status">{blocked || '当前无法自动组队，将新建单 AI 对话'}</span> : null}
+      {scheduling && <RobotDialog device={device} editing={null} initial={{ dir, text: text.trim(), ...(showAutonomy ? { autonomy } : {}) }}
+        onClose={() => setScheduling(false)} onSaved={(message) => { setScheduling(false); setText(''); onSaved(message); }} />}
+    </section>
+  );
+}
+
 /** What a conversation is doing; nothing for one that only lies saved, whose time says the rest. */
 function threadStatus(t: Thread): { label: string; cls: string; pulse?: boolean } | null {
   if (t.waitingTask) return { label: '子任务等待确认', cls: NEED_STATUS.confirm.cls };
@@ -95,6 +220,8 @@ export function Home({
   onChanged,
 }: Props) {
   const [selectMode, setSelectMode] = useState(false);
+  const [pendingTerminal, setPendingTerminal] = useState('');
+  const [acting, setActing] = useState('');
   const [now, setNow] = useState(() => Date.now());
   const home = useRef<HTMLElement>(null);
   const online = connected && !!device?.online;
@@ -117,6 +244,33 @@ export function Home({
   const chatTools = tools.filter((t) => isChatTool(t, features));
   const canTeam = features.includes('teams') && (flaggedTeamTools.length >= 2 || chatTools.length >= 2);
   const teamCards = device?.team_cards || [];
+  const pendingTeams = teamCards.filter(teamNeedsAttention);
+  const pendingRobots = robots.filter((r) => r.state === 'confirm' || r.last?.state === 'failed');
+  const extraCount = pendingTeams.length + pendingRobots.length;
+  const working = robots.some(atWork);
+
+  useEffect(() => {
+    if (!online || !hasRobots || (view !== 'all' && view !== 'attention')) return;
+    const refresh = () => { if (!document.hidden && !autoLoading) void loadAutomations(); };
+    const timer = window.setInterval(refresh, working ? 5000 : 30000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [online, hasRobots, view, working, autoLoading, loadAutomations]);
+
+  useEffect(() => {
+    if (!pendingTerminal) return;
+    const thread = model.byTerminal.get(pendingTerminal);
+    if (thread) {
+      setPendingTerminal('');
+      onOpen(thread);
+    } else {
+      const timer = window.setTimeout(() => setPendingTerminal(''), 10000);
+      return () => window.clearTimeout(timer);
+    }
+  }, [pendingTerminal, model.byTerminal]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30000);
@@ -228,15 +382,18 @@ export function Home({
     }
   };
 
-  const toggleTeamRun = async (card: TeamCardEntry, e: MouseEvent) => {
-    e.stopPropagation();
-    const action = card.state === 'running' ? 'team_stop' : 'team_resume';
+  const resolveItem = async (action: string, payload: { team: string; task?: string; answer?: string; ask_id?: string } | { robot: string }, message: string) => {
+    if (acting || !online) return;
+    setActing('team' in payload ? payload.team : payload.robot);
     try {
-      await workAction(action, { team: card.id });
-      onToast?.(action === 'team_stop' ? '已暂停协作任务' : '已继续协作任务');
+      await workAction(action, payload);
+      if ('robot' in payload) await loadAutomations();
+      onToast?.(message);
       onChanged?.();
     } catch (err: any) {
       onToast?.(err?.message || '操作失败', true);
+    } finally {
+      setActing('');
     }
   };
 
@@ -379,16 +536,17 @@ export function Home({
   };
 
   const teamCard = (c: TeamCardEntry) => {
-    const st = c.confirm
+    const question = c.waiting_question;
+    const st = c.confirm || question || c.task_counts?.waiting
       ? { label: '等你确认', cls: 'st-bad', pulse: false }
       : TEAM_STATE[c.state] || { label: c.state, cls: 'st-idle', pulse: false };
     const toolsList = c.tools && c.tools.length > 0 ? c.tools : (c.roster || []).map((r) => r.tool);
     return (
       <div
-        key={c.id}
+        key={`team:${c.id}`}
         role="button"
         tabIndex={0}
-        class={`auto-card team-card${c.confirm || c.state === 'failed' ? ' acc-confirm' : ''}`}
+        class={`auto-card team-card${teamNeedsAttention(c) ? ' acc-confirm' : ''}`}
         onClick={() => onOpenTeam(c)}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget || e.isComposing) return;
@@ -409,9 +567,24 @@ export function Home({
           </span>
         </div>
 
-        <p class={`hc-body${c.note ? '' : ' is-empty'}`}>
-          {c.note || `${TEAM_MODE[c.mode] || '协作'}${c.rounds ? ` · 第 ${c.round || 1}/${c.rounds} 轮` : ''}`}
-        </p>
+        {question ? (
+          <div class="decision-question">
+            <span class="muted">{question.title} · {toolLabel(question.tool)}</span>
+            <p>{question.question}</p>
+            <div class="decision-actions">
+              {features.includes('teams-answer') && question.choices?.map((choice, index) => (
+                <button key={`${question.ask_id || question.task_id}:${index}`} type="button" class="btn quiet small" disabled={!online || !!acting} onClick={(e) => {
+                  e.stopPropagation();
+                  void resolveItem('team_answer', { team: c.id, ...teamAnswerFields(question, index) }, '已回复子任务');
+                }}>{choice}</button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p class={`hc-body${c.note ? '' : ' is-empty'}`}>
+            {c.note || `${TEAM_MODE[c.mode] || '协作'}${c.rounds ? ` · 第 ${c.round || 1}/${c.rounds} 轮` : ''}`}
+          </p>
+        )}
 
         <div class="hc-foot">
           <span class="hc-where">
@@ -429,20 +602,77 @@ export function Home({
             )}
           </span>
           <span class="auto-card-acts">
-            {(c.state === 'running' || c.state === 'paused' && !(c.mode === 'panel' && c.phase === 'decision')) && (
+            {(c.state === 'paused' && c.phase !== 'decision' && !question) || (c.state === 'running' && !teamNeedsAttention(c)) ? (
               <button
                 type="button"
                 class="link-btn"
-                disabled={!online}
-                onClick={(e) => toggleTeamRun(c, e as unknown as MouseEvent)}
+                disabled={!online || !!acting}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const stop = c.state === 'running';
+                  void resolveItem(stop ? 'team_stop' : 'team_resume', { team: c.id }, stop ? '已停止协作任务' : '已继续协作任务');
+                }}
               >
-                {c.state === 'running' ? '暂停' : '继续'}
+                {c.state === 'running' ? '停止' : '继续'}
               </button>
-            )}
+            ) : teamNeedsAttention(c) && <button type="button" class="link-btn" onClick={(e) => {
+              e.stopPropagation();
+              onOpenTeam(c);
+            }}>{c.state === 'choose' ? '查看方案' : '打开回复'}</button>}
             <span class="hc-time">{c.updated ? formatRelativeTime(c.updated, now) : ''}</span>
           </span>
         </div>
       </div>
+    );
+  };
+
+  const robotDecision = (r: RobotEntry) => {
+    const run = r.last;
+    const thread = run && (model.byTerminal.get(run.terminal) || model.byKey.get(`${run.tool}:${run.session}`) ||
+      model.all.find((t) => run.session && t.session === run.session && t.tool === (run.tool || r.tool)));
+    const retry = run?.state === 'failed' && !atWork(r);
+    return (
+      <div class="auto-card acc-confirm" key={`robot:${r.id}`}>
+        <div class="hc-head">
+          <span class="tool-mark hc-mark" style={toolBadgeStyle(r.tool)}>{toolMeta(r.tool).mono}</span>
+          <span class="hc-title" title={r.name}>{r.name}</span>
+          {features.includes('robots-v2') && !r.read && r.check && <span class="check-tag">带预检</span>}
+          <span class="hc-status st-bad">{retry ? '上次失败' : r.state === 'confirm' ? '等你确认' : '重试中'}</span>
+        </div>
+        <p class="hc-body">{run?.note || r.text}</p>
+        <div class="hc-foot">
+          <span class="hc-proj">自动任务 · {r.dir}</span>
+          <span class="auto-card-acts">
+            {retry && <button type="button" class="link-btn" disabled={!online || !!acting}
+              onClick={() => resolveItem('robot_run', { robot: r.id }, '已开始重试')}>立即重试</button>}
+            <button type="button" class="link-btn" onClick={() => thread ? onOpen(thread) : onView('robots')}>
+              {thread ? '打开对话' : '查看任务'}
+            </button>
+          </span>
+        </div>
+      </div>
+    );
+  };
+
+  const attentionSection = () => {
+    const threads = view === 'attention' ? attention : urgent;
+    const count = threads.length + extraCount;
+    if (!count && view === 'all') return null;
+    return (
+      <section class="home-sec">
+        <div class="home-sec-head">
+          <h2>需要你处理</h2>
+          <span class={`sec-count${urgent.length || extraCount ? ' is-bad' : ''}`}>{count}</span>
+          {extraCount > 0 && <span class="muted">待拍板</span>}
+          {onSeenAll && threads.some((t) => t.needs === 'done' || t.needs === 'failed') && (
+            <button type="button" class="link-btn sec-act" onClick={onSeenAll}>全部已读</button>
+          )}
+        </div>
+        {extraCount > 0 && <PagedGrid className="auto-grid" items={[...pendingTeams, ...pendingRobots]}
+          render={(item) => 'mode' in item ? teamCard(item) : robotDecision(item)} />}
+        {threads.length > 0 && <PagedGrid key={view} items={threads} render={card} />}
+        {!count && <div class="home-empty-card">当前没有等待确认或未读的对话和任务。</div>}
+      </section>
     );
   };
 
@@ -564,9 +794,9 @@ export function Home({
   };
 
   const tasks = view === 'teams' || view === 'robots' || view === 'schedules' || view === 'chains';
-  const empty = online && !tasks && !autoLoading && !errors.length && !model.all.length && !teamCards.length && !schedules.length && !chains.length && !robots.length;
+  const empty = online && view === 'all' && !errors.length && !model.all.length && !teamCards.length && !schedules.length && !chains.length && !robots.length;
   const filters: { view: HomeView; label: string; count: number; tone: string }[] = [
-    { view: 'attention', label: '待处理', count: attention.length, tone: urgent.length ? 'bad' : 'done' },
+    { view: 'attention', label: '待处理', count: attention.length + extraCount, tone: urgent.length || extraCount ? 'bad' : 'done' },
     { view: 'running', label: '运行中', count: running.length, tone: 'busy' },
     { view: 'open', label: '已打开', count: openThreads.length, tone: 'open' },
     { view: 'today', label: '今日活跃', count: todayAll.length, tone: 'accent' },
@@ -583,43 +813,7 @@ export function Home({
   return (
     <main ref={home} class="home" data-console-idle={pickingActive ? 'keep' : undefined}>
       <div class="home-inner">
-        {empty ? (
-          <div class="welcome">
-            <img class="brand-mark big" src="../apple-touch-icon.png" alt="" />
-            <h1>欢迎使用 Remote AI</h1>
-            <p>在一个工作台里集中管理电脑上的 AI 编程对话、多 AI 协作与自动任务，手机扫码也能随时查看和接管。</p>
-            <div class="welcome-steps">
-              <div class="welcome-step">
-                <span class="step-num">1</span>
-                <strong>添加项目文件夹</strong>
-                <span>选择你平时写代码的目录，左侧会自动归类它的全部对话与改动。</span>
-              </div>
-              <div class="welcome-step">
-                <span class="step-num">2</span>
-                <strong>发起对话或协作</strong>
-                <span>支持 Claude Code、Codex 等工具，可随时切换模型或让多个 AI 分工写审。</span>
-              </div>
-              <div class="welcome-step">
-                <span class="step-num">3</span>
-                <strong>手机端随时跟进</strong>
-                <span>离开电脑后在手机上查看进度、批准权限或直接补充下一句要求。</span>
-              </div>
-            </div>
-            <div class="row-btns center">
-              <button type="button" class="btn primary" onClick={() => onNew()} disabled={!(device?.workspaces || []).length}>
-                新建对话
-              </button>
-              <button type="button" class="btn quiet" onClick={onAddProject}>
-                添加项目文件夹
-              </button>
-              {onSettings && (
-                <button type="button" class="btn quiet" onClick={onSettings}>
-                  手机扫码连接
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
+        {!empty && (
           <>
             <header class="home-head">
               <div class="home-head-text">
@@ -672,6 +866,52 @@ export function Home({
               </div>
             )}
 
+          </>
+        )}
+        {view === 'all' && (
+          <QuickDispatch device={device} online={online}
+            onOpenTeam={(team) => { onOpenTeam(team); onChanged?.(); }}
+            onStarted={(terminal) => { setPendingTerminal(terminal); onChanged?.(); onToast?.('已新建对话'); }}
+            onSaved={(message) => { void loadAutomations(); onToast?.(message); onView('robots'); }} />
+        )}
+        {empty ? (
+          <div class="welcome">
+            <img class="brand-mark big" src="../apple-touch-icon.png" alt="" />
+            <h1>欢迎使用 Remote AI</h1>
+            <p>在一个工作台里集中管理电脑上的 AI 编程对话、多 AI 协作与自动任务，手机扫码也能随时查看和接管。</p>
+            <div class="welcome-steps">
+              <div class="welcome-step">
+                <span class="step-num">1</span>
+                <strong>添加项目文件夹</strong>
+                <span>选择你平时写代码的目录，左侧会自动归类它的全部对话与改动。</span>
+              </div>
+              <div class="welcome-step">
+                <span class="step-num">2</span>
+                <strong>发起对话或协作</strong>
+                <span>支持 Claude Code、Codex 等工具，可随时切换模型或让多个 AI 分工写审。</span>
+              </div>
+              <div class="welcome-step">
+                <span class="step-num">3</span>
+                <strong>手机端随时跟进</strong>
+                <span>离开电脑后在手机上查看进度、批准权限或直接补充下一句要求。</span>
+              </div>
+            </div>
+            <div class="row-btns center">
+              <button type="button" class="btn primary" onClick={() => onNew()} disabled={!(device?.workspaces || []).length}>
+                新建对话
+              </button>
+              <button type="button" class="btn quiet" onClick={onAddProject}>
+                添加项目文件夹
+              </button>
+              {onSettings && (
+                <button type="button" class="btn quiet" onClick={onSettings}>
+                  手机扫码连接
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
             {view === 'all' && nextThread && !pickingActive && (
               <button type="button" class="resume-thread" onClick={() => onOpen(model.byKey.get(nextThread.waitingTask || '') || nextThread)}>
                 <span class="resume-icon" aria-hidden="true">
@@ -946,22 +1186,7 @@ export function Home({
                 )}
               </section>
             ) : view === 'attention' ? (
-              <section class="home-sec">
-                <div class="home-sec-head">
-                  <h2>需要你处理</h2>
-                  <span class="sec-count">{attention.length}</span>
-                  {onSeenAll && attention.some((t) => t.needs === 'done' || t.needs === 'failed') && (
-                    <button type="button" class="link-btn sec-act" onClick={onSeenAll}>
-                      全部已读
-                    </button>
-                  )}
-                </div>
-                {attention.length ? (
-                  <PagedGrid key="attention" items={attention} render={card} />
-                ) : (
-                  <div class="home-empty-card">当前没有等待确认或未读的对话。</div>
-                )}
-              </section>
+              attentionSection()
             ) : view === 'running' ? (
               <section class="home-sec">
                 <div class="home-sec-head">
@@ -1017,20 +1242,7 @@ export function Home({
               </section>
             ) : (
               <>
-                {urgent.length > 0 && (
-                  <section class="home-sec">
-                    <div class="home-sec-head">
-                      <h2>需要你处理</h2>
-                      <span class="sec-count is-bad">{urgent.length}</span>
-                      {onSeenAll && urgent.some((t) => t.needs === 'failed') && (
-                        <button type="button" class="link-btn sec-act" onClick={onSeenAll}>
-                          全部已读
-                        </button>
-                      )}
-                    </div>
-                    <PagedGrid key="urgent" items={urgent} render={card} />
-                  </section>
-                )}
+                {attentionSection()}
 
                 {running.length > 0 && (
                   <section class="home-sec">
@@ -1120,7 +1332,7 @@ export function Home({
                         </div>
                       )}
                     </div>
-                    {runningTeams.length > 0 && <div class="auto-grid">{runningTeams.slice(0, 2).map(teamCard)}</div>}
+                    {runningTeams.some((team) => !teamNeedsAttention(team)) && <div class="auto-grid">{runningTeams.filter((team) => !teamNeedsAttention(team)).slice(0, 2).map(teamCard)}</div>}
                   </section>
                 )}
               </>

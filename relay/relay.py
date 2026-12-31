@@ -181,6 +181,18 @@ def _quotas(items):
 
 TEAM_STATES = ("running", "paused", "done", "stopped", "failed", "choose")
 TEAM_MEMBER_ROLES = ("member-1", "member-2", "member-3")
+AUTONOMY = ("auto", "semi", "manual")
+
+
+def _autonomy(item):
+    value = item.get("autonomy", "auto")
+    if value not in AUTONOMY:
+        raise RemoteError("自治档位只能是 auto、semi 或 manual")
+    return value
+
+
+def _task_text(value, limit):
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= limit and "\0" not in value
 
 
 def _team_roster(raw, tools, minimum=1, maximum=4):
@@ -228,6 +240,21 @@ def _team_cards(items):
             card["efforts"] = efforts
         if c.get("confirm") is True:
             card["confirm"] = True
+        if c.get("autonomy") in AUTONOMY:
+            card["autonomy"] = c["autonomy"]
+        if c["mode"] == "lead":
+            counts = c.get("task_counts")
+            keys = ("running", "waiting", "failed", "done", "total")
+            if isinstance(counts, dict) and all(type(counts.get(k)) is int and counts[k] >= 0 for k in keys):
+                card["task_counts"] = {k: counts[k] for k in keys}
+            question = c.get("waiting_question")
+            if isinstance(question, dict) and _task_text(question.get("task_id"), 64) and question.get("tool") in TEAM_TOOLS:
+                choices = question.get("choices")
+                ask_id = question.get("ask_id", "")
+                if (isinstance(choices, list) and choices and all(isinstance(choice, str) for choice in choices)
+                        and isinstance(ask_id, str) and len(ask_id) <= 80 and "\0" not in ask_id
+                        and isinstance(question.get("title"), str) and isinstance(question.get("question"), str)):
+                    card["waiting_question"] = {k: question[k] for k in ("task_id", "ask_id", "title", "tool", "question", "choices") if k in question}
         if c["mode"] == "lead" and "roster" in c:
             try:
                 card["roster"] = _team_roster(c["roster"], TEAM_TOOLS)
@@ -624,7 +651,7 @@ _GIT_PATH = re.compile(r"^[^\x00-\x1f]{1,260}$")
 # it, the questions set to be asked at a time, and one conversation handed over to another.
 WORK_ACTIONS = ("stats", "schedules", "schedule_set", "schedule_remove", "handoff", "brief",
                 "robots", "robot_set", "robot_remove", "robot_run", "robot_stop", "robot_runs", "chains", "chain_set", "chain_remove",
-                "teams", "team_start", "team_stop", "team_resume", "team_remove", "team_say", "team_pick", "team_swap", "team_models")
+                "teams", "team_start", "team_stop", "team_resume", "team_remove", "team_say", "team_answer", "team_pick", "team_swap", "team_models")
 # What the phone can do to a conversation that a program on the computer has open, where its tool lets it be reached.
 REACH = ("say", "answer", "stop")
 # What is done to a terminal that runs a conversation through its tool's structured mode (form "chat"; docs/PROTOCOL.md,
@@ -649,7 +676,7 @@ ALLOWED_FEATURES = frozenset(
         "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage",
         "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes",
         "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work",
-        "chains", "brief", "schedule-days", "robots", "codex-desktop-control", "agy-desktop-control",
+        "chains", "brief", "schedule-days", "robots", "robots-v2", "teams-autonomy", "teams-answer", "codex-desktop-control", "agy-desktop-control",
         "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped",
         "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote",
         "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy", "limit-handover", "task-links",
@@ -2346,8 +2373,22 @@ class Relay:
         if (model.strip() or effort.strip()) and "teams-models" not in features:
             raise RemoteError("这台电脑的电脑端不支持为自动任务选择模型")
         flags = {key: item.get(key) is True for key in ("read", "quiet", "keep")}
+        check, failover = item.get("check", ""), item.get("failover", True)
+        if not isinstance(check, str) or len(check) > 400 or "\0" in check:
+            raise RemoteError("预检命令需为 400 字以内的文本")
+        if type(failover) is not bool:
+            raise RemoteError("额度自动换 AI 选项无效")
+        check = check.strip()
+        if flags["read"] and check:
+            raise RemoteError("只读自动任务不能设置预检命令")
         if flags["read"] and crew:
             raise RemoteError("只读的自动任务不能指挥其他 AI")
+        autonomy = _autonomy(item)
+        if (check or not failover or autonomy != "auto") and "robots-v2" not in features:
+            raise RemoteError("电脑端版本不支持自动任务的预检、换人或自治设置，请更新电脑端")
+        for key, value in (("check", check), ("failover", failover), ("autonomy", autonomy)):
+            if key in item:
+                flags[key] = value
         return dict(_timing(item, features), id=item["id"], name=name.strip(), text=text.strip(), dir=folder, tool=item["tool"],
                     model=model.strip(), effort=effort.strip().lower(), crew=crew, **flags)
 
@@ -2382,8 +2423,10 @@ class Relay:
                 raise RemoteError("这台电脑的电脑端不支持自动任务，请更新电脑端")
             if action == "brief" and "brief" not in self._device.get("features", []):
                 raise RemoteError("这台电脑的电脑端不支持交给新对话，请更新电脑端")
-            if action.startswith("team") and "teams" not in self._device.get("features", []):
+            if action.startswith("team") and action != "team_answer" and "teams" not in self._device.get("features", []):
                 raise RemoteError("这台电脑的电脑端不支持协作任务，请更新电脑端")
+            if action == "team_answer" and "teams-answer" not in self._device.get("features", []):
+                raise RemoteError("电脑端版本不支持直接回答子任务，请更新电脑端")
             if action in ("team_say", "team_pick", "team_swap") and "teams-v2" not in self._device.get("features", []):
                 raise RemoteError("这台电脑的电脑端版本较旧，不支持此协作操作，请更新电脑端")
             if action == "team_models" and "teams-models" not in self._device.get("features", []):
@@ -2418,6 +2461,8 @@ class Relay:
                 if not isinstance(payload.get("robot"), str) or not _id.fullmatch(payload["robot"]):
                     raise RemoteError("自动任务无效")
                 question["robot"] = payload["robot"]
+                if action == "robot_run" and wait == FILE_SECONDS:
+                    wait = 40  # allow a 30-second precheck and the agent's reply
             elif action == "chain_set":
                 # when the first has stopped, what it said last goes to the second, with these words
                 item = payload.get("item")
@@ -2517,6 +2562,10 @@ class Relay:
                 if from_terminal and discuss:
                     raise RemoteError("对话转为协作不支持先议后写")
                 question["item"] = {"id": item["id"], "mode": mode, "dir": folder, "goal": goal.strip(), "tools": tools, "rounds": rounds}
+                if "autonomy" in item:
+                    question["item"]["autonomy"] = _autonomy(item)
+                    if question["item"]["autonomy"] != "auto" and "teams-autonomy" not in features:
+                        raise RemoteError("电脑端版本不支持协作自治档位，请更新电脑端")
                 if models:
                     question["item"]["models"] = models
                 if efforts:
@@ -2539,10 +2588,22 @@ class Relay:
                     question["tool"] = payload["tool"]
                 if payload.get("refresh") is True:
                     question["refresh"] = True
-            elif action in ("team_stop", "team_resume", "team_remove"):
+            elif action in ("team_stop", "team_resume", "team_remove", "team_answer"):
                 if not isinstance(payload.get("team"), str) or not _id.fullmatch(payload["team"]):
                     raise RemoteError("协作任务无效")
                 question["team"] = payload["team"]
+                if action == "team_answer":
+                    task, answer = payload.get("task"), payload.get("answer")
+                    if not _task_text(task, 64):
+                        raise RemoteError("子任务编号无效")
+                    if not _task_text(answer, 400):
+                        raise RemoteError("回答需为 1 至 400 字")
+                    question.update(task=task.strip(), answer=answer.strip())
+                    if "ask_id" in payload:
+                        ask_id = payload["ask_id"]
+                        if not isinstance(ask_id, str) or len(ask_id) > 80 or "\0" in ask_id:
+                            raise RemoteError("问题编号无效")
+                        question["ask_id"] = ask_id
             elif action == "team_say":
                 if not isinstance(payload.get("team"), str) or not _id.fullmatch(payload["team"]):
                     raise RemoteError("协作任务无效")

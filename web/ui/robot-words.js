@@ -7,6 +7,8 @@ globalThis.RemoteRobotWords = {
     { name: '运行测试', hint: '跑一遍测试，有失败才告诉你', text: '运行项目的测试。有失败时找出原因，写明涉及的文件和建议的改法，不改代码。', quiet: true },
     { name: '审查改动', hint: '找出新改动里的问题，不改代码', text: '审查上次执行以来的改动，只列影响正确性的问题，写明文件、行号和理由。', quiet: true, read: true },
     { name: '分工完成', hint: '指挥其他 AI 做完一件待办', text: '从项目的待办里选最靠前、说得清楚的一件事，交给合适的 AI 完成，再交给另一位检查，由你核对后汇总结果。', crew: true },
+    { name: '好价/变更巡检', hint: '填入预检命令，发现降价或变更才唤醒 AI', text: '核对项目中监测的价格或内容与上次记录的差异。只在达到目标价或出现重要变化时，告诉我变化前后的值和来源。', quiet: true, precheck: true },
+    { name: '夜间托管推进', hint: '夜间分工处理待办，汇总进度和待确认事项', text: '从已明确授权的待办中选一项，安排其他 AI 分工完成并交叉检查。遇到需要我决定的事项先停下，汇总已完成的改动、验证结果和待确认的问题。', crew: true },
   ],
   // how one run is told in a line of a list
   line(run) { return run.state === 'done' ? run.note : run.state === 'failed' || run.state === 'skipped' ? this.states[run.state] + ' · ' + run.note : this.states[run.state]; },
@@ -15,7 +17,7 @@ globalThis.RemoteRobotWords = {
   // the whole of it in a sentence, as its owner would say it: "工作日 07:15，Codex 在 web-shop 里做，可指挥 Claude Code"
   sentence(robot, often, label) {
     const helped = robot.read ? [] : robot.crew;
-    return often + '，' + label(robot.tool) + (robot.dir ? ' 在 ' + robot.dir + ' 里做' : ' 来做') + (helped.length ? '，可指挥 ' + helped.map(label).join('、') : '');
+    return often + (!robot.read && robot.check?.trim() ? '，先预检再决定' : '') + '，' + label(robot.tool) + (robot.dir ? ' 在 ' + robot.dir + ' 里做' : ' 来做') + (helped.length ? '，可指挥 ' + helped.map(label).join('、') : '');
   },
   // a form filled with an example; a name its owner wrote stays
   begin(robot, example, others) {

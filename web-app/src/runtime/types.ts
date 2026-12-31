@@ -47,6 +47,9 @@ export interface QuotaEntry {
   plan?: string;
 }
 
+export const autonomyLabels = { auto: '全托管', semi: '半托管', manual: '手动' } as const;
+export type Autonomy = keyof typeof autonomyLabels;
+
 export interface TeamCardEntry {
   id: string;
   mode: string;
@@ -61,6 +64,17 @@ export interface TeamCardEntry {
   updated?: number;
   tools?: string[];
   roster?: Array<{ role: string; tool: string }>;
+  autonomy?: Autonomy;
+  task_counts?: { running: number; waiting: number; failed: number; done: number; total: number };
+  waiting_question?: { task_id: string; ask_id?: string; title: string; tool: string; question: string; choices: string[] };
+}
+
+export function teamNeedsAttention(card: TeamCardEntry): boolean {
+  return !!(card.confirm || card.waiting_question || card.task_counts?.waiting || ['paused', 'choose', 'failed'].includes(card.state));
+}
+
+export function teamAnswerFields({ task_id, ask_id }: { task_id: string; ask_id?: string }, index: number) {
+  return { task: task_id, answer: String(index + 1), ...(ask_id ? { ask_id } : {}) };
 }
 
 export interface RobotRun {
@@ -77,8 +91,8 @@ export interface RobotRun {
 }
 
 /** What its owner chooses of a robot beside its time. */
-export type RobotDraft = Pick<RobotEntry, 'id' | 'name' | 'tool' | 'model' | 'effort' | 'dir' | 'text' | 'read' | 'quiet' | 'keep' | 'crew'>;
-export interface RobotExample { name: string; hint: string; text: string; quiet?: boolean; read?: boolean; crew?: boolean }
+export type RobotDraft = Pick<RobotEntry, 'id' | 'name' | 'tool' | 'model' | 'effort' | 'dir' | 'text' | 'read' | 'quiet' | 'keep' | 'crew' | 'check' | 'failover' | 'autonomy'>;
+export interface RobotExample { name: string; hint: string; text: string; quiet?: boolean; read?: boolean; crew?: boolean; precheck?: boolean }
 
 export interface RobotEntry extends Timing {
   id: string;
@@ -92,6 +106,9 @@ export interface RobotEntry extends Timing {
   quiet: boolean;
   keep: boolean;
   crew: string[];
+  check?: string;
+  failover?: boolean;
+  autonomy?: Autonomy;
   state: 'idle' | 'running' | 'confirm';
   runs: number;
   last: RobotRun | null;

@@ -9,7 +9,8 @@ using RemoteCli;
 /// stopping its tasks, a task's conversation that ends by itself, who is chosen for a kind of work, what waits for what,
 /// going on with a task that is over, the bounds on tasks, and the cards shown.
 public static class DelegationsCheck {
-    static void Require(bool yes, string why) { if (!yes) throw new Exception(why); }
+    static int checks;
+    static void Require(bool yes, string why) { checks++; if (!yes) throw new Exception(why); }
 
     sealed class Stand {
         public readonly Dictionary<string, string> States = new Dictionary<string, string>();
@@ -211,9 +212,64 @@ public static class DelegationsCheck {
         Require(stand.Said.Last()[0] == "next" && stand.Said.Last()[1].Contains("换了做法") && !tasks.Pending("next"), "told to the one that takes over");
     }
 
+    static void Watchdog() {
+        foreach (var parentState in new[] { "busy", "idle" }) {
+            var stand = new Stand(); stand.States["parent"] = parentState;
+            var tasks = new Delegations(stand.Hands());
+            Require(tasks.StallAfterMs == 600000, "ten minutes by default");
+            tasks.StallAfterMs = 60000;
+            string id = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "修复")));
+            var task = tasks.Given("parent").Single();
+            Require(task.LastActivity > 0, "launch starts the silence timer");
+            task.LastActivity = 0; tasks.Printed(task.Child); tasks.Sweep();
+            Require(stand.Said.Count == 0 && task.LastActivity > 0, "output within a turn counts as activity");
+            task.LastActivity = 0; tasks.Sweep(); tasks.Sweep();
+            Require(task.StallNudges == 1 && task.Note == "长时间无进展，已自动跟进" && stand.Cards.Last()["note"].Equals(task.Note)
+                && stand.Said.Single()[0] == task.Child && stand.Said[0][1].StartsWith("【自动跟进】"), "one gentle follow-up");
+            task.LastActivity = 0; tasks.Sweep();
+            Require(task.StallNudges == 2 && task.Note == "持续无进展，已通知领队介入" && !task.Delivered, "escalation is not a result");
+            if (parentState == "busy") {
+                Require(stand.Said.Count == 1, "wait for a busy leader");
+                tasks.Turned("parent", "done", "已派出");
+            }
+            task.LastActivity = 0; tasks.Sweep();
+            Require(stand.Said.Count == 2 && stand.Said.Last()[0] == "parent" && stand.Said.Last()[1].Contains(id)
+                && stand.Said.Last()[1].Contains("纠偏、取消或换人"), "one alert, no repeated alerts");
+            Id(tasks.Send("parent", id, "先查接口"));
+            Require(task.StallNudges == 0 && task.LastActivity > 0 && task.Note == "", "new guidance resets watchdog");
+            stand.States[task.Child] = "confirm";
+            tasks.Asked(task.Child, "ask", "question", "方式", "", new[] { "甲", "乙" });
+            task.LastActivity = 0; tasks.Sweep();
+            Require(task.StallNudges == 0 && task.State == "waiting", "no nudging a question");
+            Id(tasks.Answer("parent", id, "乙"));
+            Require(task.LastActivity > 0, "answer restarts timer");
+            tasks.Turned(task.Child, "done", "最终报告");
+            if (parentState == "busy") tasks.Turned("parent", "done", "收到");
+            Require(stand.Said.Last()[1].Contains("最终报告") && task.Delivered, "actual result still delivered");
+        }
+    }
+
+    static void RetriedAlerts() {
+        var stand = new Stand(); stand.States["parent"] = "idle";
+        var hands = stand.Hands(); var send = hands.Say;
+        bool refuse = true;
+        hands.Say = (t, words) => { if (refuse) throw new InvalidOperationException("busy"); send(t, words); };
+        var tasks = new Delegations(hands);
+        Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "重试")));
+        var task = tasks.Given("parent").Single();
+        task.LastActivity = 0; tasks.Sweep();
+        Require(task.StallNudges == 0 && task.Note.Contains("重试") && stand.Said.Count == 0, "failed child nudge is retryable");
+        refuse = false; task.LastActivity = 0; tasks.Sweep();
+        Require(task.StallNudges == 1 && stand.Said.Single()[0] == task.Child, "child nudge retried");
+        refuse = true; task.LastActivity = 0; tasks.Sweep();
+        Require(task.StallNudges == 1 && task.Note.Contains("重试") && stand.Said.Count == 1, "failed escalation is retryable");
+        refuse = false; task.LastActivity = 0; tasks.Sweep();
+        Require(task.StallNudges == 2 && stand.Said.Count == 2 && stand.Said.Last()[0] == "parent", "escalation retried");
+    }
+
     public static int Main() {
         try {
-            ModelSelection(); Progress(); Picking(); Ordering(); Continuing();
+            ModelSelection(); Progress(); Picking(); Ordering(); Continuing(); Watchdog(); RetriedAlerts();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
             stand.States["parent"] = "busy";
@@ -274,7 +330,10 @@ public static class DelegationsCheck {
             tasks.Asked(qChild, "ask-2", "question", "用哪种格式？", "", new[] { "CSV", "Excel" });
             Require(stand.Said.Count == before + 1 && stand.Said.Last()[1].StartsWith("【子任务提问】") && stand.Said.Last()[1].Contains("1. CSV；2. Excel") && stand.Said.Last()[1].Contains("task_answer"), "question told: " + stand.Said.Last()[1]);
             Require(((string)tasks.Answer("parent", q, "3")["error"]).Contains("1 至 2"), "answer out of range refused");
-            Require(true.Equals(tasks.Answer("parent", q, "excel")["ok"]) && stand.Answered.Last() == qChild + " ask-2 choice:1", "answered by words: " + stand.Answered.Last());
+            Require(stand.Cards.Last()["ask_id"].Equals("ask-2") && tasks.Answer("parent", q, "1", "ask-1")["error"].Equals("这个问题已过期或已被处理，请刷新")
+                && stand.Answered.Count == 0, "stale question cannot answer a replacement");
+            var selected = tasks.Answer("parent", q, "excel", "ask-2");
+            Require(true.Equals(selected["ok"]) && selected["chosen_text"].Equals("Excel") && stand.Answered.Last() == qChild + " ask-2 choice:1", "answered by words: " + stand.Answered.Last());
             Require(!true.Equals(tasks.Answer("parent", q, "1")["ok"]), "nothing to answer now");
 
             // the giver stopped: its open tasks stop; ended: the rest stop and are forgotten
@@ -308,7 +367,7 @@ public static class DelegationsCheck {
             Require(tasks.Given("parent").All(t => t.State == "cancelled" || t.State == "completed" || t.State == "failed"), "tasks of an ended conversation stopped");
             tasks.Sweep();
             Require(tasks.Given("parent").Length == 0, "forgotten once over");
-            Console.WriteLine("delegations: start, cards, results told after a busy turn and at once, folding, questions and answers, stop, cancel, sweep, bounds, choice of AI, order, going on, taking over ok");
+            Console.WriteLine("delegations: " + checks + " checks passed (including watchdog and quota handover)");
             return 0;
         } catch (Exception ex) { Console.WriteLine("FAIL: " + ex.Message + "\n" + ex.StackTrace); return 1; }
     }

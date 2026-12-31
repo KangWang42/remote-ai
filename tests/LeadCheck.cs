@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using RemoteCli;
 
 /// 分工协作 from its start to its end: a leader (agent-windows/Teams.cs) that gives work out with the task tools
@@ -9,7 +11,8 @@ using RemoteCli;
 /// each result reaching the leader as it comes, when the task is over, and what is kept when the leader fails, is
 /// replaced, is stopped, or the program starts again.
 public static class LeadCheck {
-    static void Require(bool yes, string why) { if (!yes) throw new Exception(why); }
+    static int checks;
+    static void Require(bool yes, string why) { checks++; if (!yes) throw new Exception(why); }
 
     /// One computer: its conversations, and the two parts under test.
     sealed class Computer {
@@ -270,12 +273,108 @@ public static class LeadCheck {
         Require(pc.Last("chat-2") == prompt, "from the phone: told at once");
     }
 
+    static void Decisions(string folder) {
+        string file = Path.Combine(folder, "decisions.dat"), id = "7777777777777777";
+        var old = Encoding.UTF8.GetBytes("[{\"id\":\"1111111111111111\",\"mode\":\"lead\",\"state\":\"done\",\"tools\":[\"codex\",\"claude\"]}]");
+        File.WriteAllBytes(file, ProtectedData.Protect(old, null, DataProtectionScope.CurrentUser));
+        Require(new Computer(file).Teams.All().Single().Autonomy == "auto", "legacy teams default to auto");
+        var mixed = Encoding.UTF8.GetBytes("[{\"id\":\"1111111111111111\",\"mode\":\"lead\",\"autonomy\":\"future\"},"
+            + "{\"id\":\"2222222222222222\",\"mode\":\"lead\",\"log\":[{}]},"
+            + "{\"id\":\"3333333333333333\",\"mode\":\"lead\",\"autonomy\":\"manual\"}]");
+        File.WriteAllBytes(file, ProtectedData.Protect(mixed, null, DataProtectionScope.CurrentUser));
+        var recovered = new Computer(file);
+        Require(recovered.Teams.All().Length == 2 && recovered.Team("1111111111111111").Autonomy == "auto"
+            && recovered.Team("3333333333333333").Autonomy == "manual", "bad record isolated and unknown autonomy downgraded");
+        file = Path.Combine(folder, "answers.dat");
+        var pc = new Computer(file);
+        var given = Ask(id, "codex", "claude");
+        given["autonomy"] = "invalid";
+        Refused(() => pc.Teams.Start(given), "unknown autonomy");
+        given["autonomy"] = "semi";
+        var team = pc.Teams.Start(given);
+        string leader = team.Lead, words = pc.Last(leader);
+        Require(words.Contains("半托管") && words.Contains("大范围修改前") && words.Contains("绑卡") && words.Contains("【回滚点】"), "semi constraints");
+        Require(new Computer(file).Team(id).Autonomy == "semi" && Teams.Shown(team)["autonomy"].Equals("semi"), "kept and shown");
+        string first = pc.Give(leader, "task", "界面", "tool", "claude"), second = pc.Give(leader, "task", "逻辑", "tool", "claude");
+        string third = pc.Give(leader, "task", "文案", "tool", "claude"), fourth = pc.Give(leader, "task", "测试", "tool", "claude");
+        pc.End(pc.Task(leader, third).Child, "完成");
+        pc.End(pc.Task(leader, fourth).Child, "执行失败", "failed");
+        Action<string> ask = task => {
+            string child = pc.Task(leader, task).Child;
+            pc.States[child] = "confirm";
+            pc.Tasks.Asked(child, "request", "question", "选一个", "方案", new[] { "甲", "乙" });
+        };
+        ask(first);
+        var card = pc.Teams.Cards(null).Single();
+        var counts = (Dictionary<string, int>)card["task_counts"];
+        Require(counts["running"] == 1 && counts["waiting"] == 1 && counts["done"] == 1 && counts["failed"] == 1 && counts["total"] == 4, "all counts");
+        var q = (Dictionary<string, object>)card["waiting_question"];
+        Require(card["autonomy"].Equals("semi") && q["task_id"].Equals(first) && q["ask_id"].Equals("request") && q["tool"].Equals("claude") && q["question"].Equals("选一个 方案")
+            && ((string[])q["choices"]).SequenceEqual(new[] { "甲", "乙" }), "first question preserved");
+        Refused(() => pc.Teams.AnswerTask(id, first, "3"), "invalid option");
+        Refused(() => pc.Teams.AnswerTask("missing", first, "1"), "unknown team");
+        Refused(() => pc.Teams.AnswerTask(id, second, "1"), "not waiting");
+        ask(second);
+        Refused(() => pc.Teams.AnswerTask(id, first, "2", "previous"), "outdated question");
+        Require(pc.Card(id, first) == "waiting", "obsolete answer leaves new question intact");
+        team = pc.Teams.AnswerTask(id, first, "2", "request");
+        Require(team.Log.Last().Who == "user" && team.Log.Last().Text.EndsWith("乙") && pc.Card(id, first) == "running", "actual choice logged");
+        Refused(() => pc.Teams.AnswerTask(id, first, "2"), "no duplicate");
+        Require(((Dictionary<string, object>)pc.Teams.Cards(null).Single()["waiting_question"])["task_id"].Equals(second), "next question");
+        pc.Teams.AnswerTask(id, second, "甲");
+        Require(!pc.Teams.Cards(null).Single().ContainsKey("waiting_question"), "all answered");
+        ask(first); pc.States[pc.Task(leader, first).Child] = "busy";
+        pc.Tasks.Status(leader, first);
+        Require(!pc.Teams.Cards(null).Single().ContainsKey("waiting_question") && pc.Card(id, first) == "running", "status settles a question already answered elsewhere");
+        ask(first); pc.States[pc.Task(leader, first).Child] = "busy";
+        Refused(() => pc.Teams.AnswerTask(id, first, "1", "request"), "already answered externally");
+        Require(!pc.Teams.Cards(null).Single().ContainsKey("waiting_question") && pc.Card(id, first) == "running", "answer also refreshes stale card");
+        pc.End(leader, "已派出"); // the previous two results are delivered on this turn
+        Require(pc.Last(leader).Contains("子任务结果"), "completed work reaches the busy leader first");
+        pc.End(leader, "TEAM: WAIT\n还有成员");
+        Require(pc.Team(id).State == "running" && pc.Team(id).Phase == "members", "pending tasks still take precedence");
+
+        pc = new Computer(null);
+        given["autonomy"] = "";
+        Require(pc.Teams.Start(given).Autonomy == "auto" && pc.Told[0][1].Contains("全托管"), "empty defaults to auto");
+        given["id"] = "8888888888888888"; given["mode"] = "review"; given["autonomy"] = "manual";
+        team = pc.Teams.Start(given);
+        Require(pc.Last(team.Members["writer"]).Contains("等待用户明确指令"), "manual writer");
+        Refused(() => pc.Teams.AnswerTask(team.Id, first, "甲"), "not led");
+        given["id"] = "9999999999999999"; given["mode"] = "panel"; given["tools"] = new[] { "codex", "claude", "agy" };
+        team = pc.Teams.Start(given);
+        foreach (string reviewer in team.Members.Values) pc.End(reviewer, "REVIEW: PASS\n已核验");
+        words = pc.Last(pc.Team(team.Id).Members["writer"]);
+        Require(words.Contains("手动") && words.Contains("PANEL: WAIT") && words.Contains("【未验证】"), "panel editor preserves protocol and autonomy");
+    }
+
+    static void LeaderWait(string folder) {
+        foreach (string level in new[] { "auto", "semi", "manual" }) {
+            string file = Path.Combine(folder, level + ".dat"), id = "abcdefabcdef1234";
+            var pc = new Computer(file);
+            var given = Ask(id, "codex", "claude"); given["autonomy"] = level;
+            string leader = pc.Teams.Start(given).Lead;
+            Require(pc.Last(leader).Contains("TEAM: WAIT"), "leader knows how to wait on " + level);
+            pc.End(leader, "TEAM: WAIT\r\n请确认方案");
+            var waiting = pc.Team(id);
+            Require(waiting.State == "paused" && waiting.Phase == "decision" && waiting.Note == "请确认领队的方案或问题后继续", "waiting for a decision");
+            Require(new Computer(file).Team(id).Phase == "decision", "decision survives reload");
+            var resumed = pc.Teams.Say(id, "按第一项继续");
+            Require(resumed.State == "running" && resumed.Phase == "" && resumed.Note == "" && pc.Last(leader).Contains("按第一项继续"), "reply resumes leader");
+            pc.End(leader, "**TEAM: WAIT**\n请确认发布");
+            pc.Teams.Resume(id);
+            Require(pc.Team(id).State == "running" && pc.Team(id).Phase == "", "explicit resume clears decision");
+            pc.End(leader, "已完成\nTEAM: WAIT");
+            Require(pc.Team(id).State == "done", "only the first line controls the wait");
+        }
+    }
+
     public static int Main() {
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-lead-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
-            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); Promoting();
-            Console.WriteLine("lead: tasks at once, each result as it comes, sent back, done, members set or free, the owner's word, swap, stop, another leader, restart, kept, promotion ok");
+            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); Promoting(); Decisions(folder); LeaderWait(folder);
+            Console.WriteLine("lead: " + checks + " checks passed (including autonomy, cards and answers)");
             return 0;
         } catch (Exception problem) { Console.Error.WriteLine("lead check failed: " + problem.Message + "\n" + problem.StackTrace); return 1; }
         finally { try { Directory.Delete(folder, true); } catch { } }
