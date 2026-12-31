@@ -352,7 +352,7 @@ export function Sidebar(p: Props) {
           <span class="tool-mark team-mark">代</span>
           <span class="th-main">
             <span class="th-top">
-              <span class="th-title">{card.goal || '代理任务'}</span>
+              <span class="th-title">{card.goal || 'Agent 任务'}</span>
               <span class={`th-time is-${tier}`}>{card.updated ? formatRelativeTime(card.updated, now) : ''}</span>
             </span>
             <span class="th-sub">
@@ -664,7 +664,7 @@ export function Sidebar(p: Props) {
           title={`${attentionTeams.length} 个待拍板，${runningTeams} 个进行中，${robots.active} 个自动任务已启用`}
         >
           <TeamIcon />
-          <span class="nav-label">代理任务</span>
+          <span class="nav-label">Agent</span>
           {hubCount > 0 && <span class={`nav-badge ${needsDecision ? 'is-bad' : 'is-busy'}`}>{hubCount}</span>}
         </button>
       </nav>

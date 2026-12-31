@@ -127,7 +127,7 @@ assert 'teamSignatures.put(card.optString("id"), teamSignature(card, confirm))' 
     'if (teamsChanged) {' in together and 'loadTeams(device, generation)' in together and \
     'if (device.readingTeams)' in together and 'if (device.teamsDirty)' in together, \
     "coalesce team changes per computer and refresh questions without repeatedly loading other lists"
-assert '"任务", "项目", "代理任务", "我的"' in tabs and '"Agent 代理任务"' in app_pages, "the tab and its page are named for agent tasks"
+assert '"任务", "项目", "Agent", "我的"' in tabs and 'kit.bold("Agent", 26, kit.INK)' in app_pages, "the tab and its page are named Agent"
 assert 'item.put("dirs", new JSONArray(folders))' in together and 'put("dir", folders.get(0))' in together and \
     'folders.size() > 1 && !can.contains("teams-multi-dir")' in together and "MOST_PROJECTS = 8" in app_pages, \
     "several projects go out together only to a computer that takes them, with the first as the main one"

@@ -390,7 +390,7 @@ final class AppPages {
     /** A longer name than the other tabs have: at the size of 工作台 it stays on one line beside two buttons. */
     private LinearLayout agentHead(View refreshAction) {
         LinearLayout head = kit.row(), titles = kit.column();
-        TextView name = kit.bold("Agent 代理任务", 26, kit.INK);
+        TextView name = kit.bold("Agent", 26, kit.INK);
         kit.decorateHeading(name);
         name.setIncludeFontPadding(false);
         name.setLetterSpacing(-0.02f);
@@ -820,7 +820,7 @@ final class AppPages {
         }
         Set<String> can = bench.featuresOf(url);
         List<String> tools = bench.chatToolsOf(url);
-        if (!can.contains("teams")) { toast("这台电脑不支持代理任务，请更新电脑端"); return; }
+        if (!can.contains("teams")) { toast("这台电脑不支持 Agent 任务，请更新电脑端"); return; }
         if (tools.isEmpty()) { toast("没有可自动使用的聊天工具，请检查电脑端的登录与 AI 设置"); return; }
         if (!can.contains("teams-roster") && tools.size() < 2) { toast("这台电脑需要两个可用的聊天工具才能接任务"); return; }
         if (folders.isEmpty() || !bench.workspacesOf(url).containsAll(folders)) { toast("请选择项目"); pickProjects(dirs); return; }
@@ -1013,7 +1013,7 @@ final class AppPages {
             }
             reading |= device.teams == null || device.robots == null;
             if (device.teams != null) {
-                if (!device.teams.error.isEmpty()) notice(notices, device, "代理任务读取失败：" + device.teams.error, kit.BAD);
+                if (!device.teams.error.isEmpty()) notice(notices, device, "Agent 任务读取失败：" + device.teams.error, kit.BAD);
                 teamRows(tasks, ended, past, device);
             }
             if (device.robots != null) {
@@ -1354,7 +1354,7 @@ final class AppPages {
         String state = team.optString("state"), id = team.optString("id"), url = device.url;
         boolean paused = "paused".equals(state), failed = "failed".equals(state), choose = "choose".equals(state);
         if (!confirm && waiting.isEmpty() && !paused && !failed && !choose) return;
-        String title = team.optString("goal", "代理任务");
+        String title = team.optString("goal", "Agent 任务");
         String key = url + "\nteam\n" + id;
         for (JSONObject task : waiting) {
             String question = task.optString("question");
@@ -1421,7 +1421,7 @@ final class AppPages {
             String label = failed ? "执行失败" : asks ? "待拍板" : AggregateSessions.label(kind);
             TextView pill = failed || asks || "team-choose".equals(kind) ? asksPill(label)
                 : over || "team-paused".equals(kind) ? restsPill(label) : worksPill(label);
-            Runnable add = () -> taskRow(over ? ended : tasks, item.optString("goal", "代理任务"), meta, pill,
+            Runnable add = () -> taskRow(over ? ended : tasks, item.optString("goal", "Agent 任务"), meta, pill,
                 () -> activity.together(url, "team", id));
             if (over) past.add(add); else add.run();
         }

@@ -620,7 +620,7 @@ export function ThreadView(p: Props) {
                 </button>
               )}
               {p.onOpenTeam && (
-                <button type="button" class="link-btn head-secondary head-team" onClick={p.onOpenTeam}>查看代理任务</button>
+                <button type="button" class="link-btn head-secondary head-team" onClick={p.onOpenTeam}>查看 Agent</button>
               )}
               {p.onRestart && (t.runtime === 'chat' || t.runtime === 'screen') && (
                 <button

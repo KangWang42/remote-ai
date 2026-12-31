@@ -256,7 +256,7 @@
       return robots.begin(text ? { text, ...teams.projectFields(dirs), autonomy } : undefined);
     };
     parts.addRobot = act('add-robot', '定时执行', CLOCK, beginRobot, '新建自动任务');
-    parts.addTeam = act('add-team', '高级方式', TUNE, () => teams.begin(seed()), '用高级方式新建 Agent 代理任务');
+    parts.addTeam = act('add-team', '高级方式', TUNE, () => teams.begin(seed()), '用高级方式新建 Agent 任务');
     const form = el('form', { id: 'quick-dispatch', ariaLabel: '派任务' }, goal,
       el('div', { className: 'dispatch-options' }, parts.project, level, send));
     // Retrying the same request after a lost reply must not start a second team.
@@ -348,7 +348,7 @@
     parts.chainStatus = el('p', { className: 'hint', role: 'status' }); parts.scheduleStatus = el('p', { className: 'hint', role: 'status' });
     parts.passing = el('section', { id: 'chains' }, el('div', { className: 'section-head' }, el('h2', { textContent: '自动接力' }), parts.chainCount), parts.chainStatus, parts.chains);
     parts.teams = el('ul', { className: 'cards' }); parts.teamCount = el('p'); parts.teamStatus = el('p', { className: 'hint', role: 'status' });
-    parts.working = el('section', { id: 'teams' }, el('div', { className: 'section-head' }, el('h2', { textContent: '代理任务' }), parts.teamCount), parts.teamStatus, parts.teams);
+    parts.working = el('section', { id: 'teams' }, el('div', { className: 'section-head' }, el('h2', { textContent: 'Agent 任务' }), parts.teamCount), parts.teamStatus, parts.teams);
     parts.robots = el('ul', { className: 'cards' }); parts.robotCount = el('p'); parts.robotStatus = el('p', { className: 'hint', role: 'status' });
     parts.standing = el('section', { id: 'robots' }, el('div', { className: 'section-head' }, el('h2', { textContent: '自动任务' }), parts.robotCount), parts.robotStatus, parts.robots);
     const more = el('section', { id: 'more-tools' },
@@ -369,7 +369,7 @@
   }
   function draw() {
     if (!parts.lists) build();
-    $('heading').textContent = 'Agent 代理任务';
+    $('heading').textContent = 'Agent';
     const supported = page.has('work'), online = page.usable();
     if (supported && online && Date.now() - asked > 15000) load();
     const errors = Object.entries(failures).filter(([, error]) => error).map(([key, error]) => (key === 'chains' ? '接力：' : '定时提问：') + error).join('；');
@@ -422,7 +422,7 @@
       if (list === null || asking || failed) return;
       wanted = '';
       const known = list.find(item => item.id === wantedItem);
-      if (!known) return toast(action === 'team' ? '这个代理任务已不存在，请刷新列表' : '这条安排已不存在，请刷新列表');
+      if (!known) return toast(action === 'team' ? '这个 Agent 任务已不存在，请刷新列表' : '这条安排已不存在，请刷新列表');
       show(known);
     } else { wanted = ''; DO[action](); }
   }

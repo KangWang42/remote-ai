@@ -783,7 +783,7 @@
     const teamBar = $('team-bar');
     if (teamBar) {
       teamBar.hidden = !terminal.team;
-      if (terminal.team) $('team-bar-text').textContent = '代理任务进行中 · 当前对话已加入';
+      if (terminal.team) $('team-bar-text').textContent = 'Agent 任务进行中 · 当前对话已加入';
     }
     canPicture();
     ensureModelCatalog();
@@ -1330,7 +1330,7 @@
         { id: 'menu-copy', icon: 'copy', tint: 'copy', label: '复制全文', say: toast, act: async () => { p.sheet.close(null); toast(await RemoteSheet.copy(said.innerText.trim()) ? '已复制整段对话' : '没能复制，请长按选择文字'); } }]));
       const rows = [];
       if (terminal.team) {
-        rows.push(ui.row({ icon: 'relay', tint: 'agy', id: 'menu-team', label: '查看代理任务', value: '已加入', go: () => { p.sheet.close(null, true); openTeam(terminal.team); } }));
+        rows.push(ui.row({ icon: 'relay', tint: 'agy', id: 'menu-team', label: '查看 Agent', value: '已加入', go: () => { p.sheet.close(null, true); openTeam(terminal.team); } }));
       } else if (terminal.session && work.has('work') && work.takersOf(terminal.session).length > 0) {
         rows.push(ui.row({ icon: 'hand', tint: 'muted', id: 'menu-forward', label: '转发给其他对话', detail: '把当前进展摘要发给另一段开着的对话', go: () => work.handoff(p.sheet, of()) }));
       }

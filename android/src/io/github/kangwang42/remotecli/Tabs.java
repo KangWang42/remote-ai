@@ -17,14 +17,14 @@ import android.widget.TextView;
 import java.util.function.Consumer;
 
 /**
- * The floating pill dock at the foot of the app's own lists: 任务, 项目, 代理任务, 我的. Matches the floating
+ * The floating pill dock at the foot of the app's own lists: 任务, 项目, Agent, 我的. Matches the floating
  * navigation bar on the embedded pages (web/index.html, "#tabs" in web/app.css), so that the foot of the
  * screen stays cohesive between the app's lists and a computer's pages.
  */
 final class Tabs {
     /** A tab by the name of its screen, and by the name a computer's pages call it. */
     static final String[] KEYS = {"home", "projects", "together", "me"}, NAMES = {"tasks", "projects", "together", "me"};
-    private static final String[] LABELS = {"任务", "项目", "代理任务", "我的"};
+    private static final String[] LABELS = {"任务", "项目", "Agent", "我的"};
     private static final int[] ICONS = {R.drawable.ic_tab_tasks, R.drawable.ic_folder, R.drawable.ic_tab_together, R.drawable.ic_tab_me};
 
     static boolean has(String key) { return at(KEYS, key) >= 0; }

@@ -240,7 +240,7 @@ def exercise(browser, output):
     verify("mock.login === 1 && $('.login button').disabled && $('.login input').readOnly")
     run("mock.unlock()")
     wait("!!$('.home-error')", "the failed schedule must not hide the other tasks")
-    verify("$$('.side-nav .nav-label').map(b=>b.textContent).join(',')==='总览,并行看板,代理任务'")
+    verify("$$('.side-nav .nav-label').map(b=>b.textContent).join(',')==='总览,并行看板,Agent'")
     verify("$('.hub-summary').tagName==='BUTTON' && !!$('.resume-thread') && !$('.home .quick-dispatch')")
     verify("$$('.kpi-label').map(b=>b.textContent).join(',')==='待处理,运行中,全部' && $$('.kpi-val')[2].textContent==='5000'")
     verify("$$('.side-filters .filter-pill').map(b=>b.firstChild.textContent.trim()).join(',')==='全部,待处理,运行中'")
@@ -268,7 +268,7 @@ def exercise(browser, output):
     positions = run("$$('.nav-item').map(b=>getComputedStyle(b,'::before').backgroundPosition.replaceAll('0px','0%'))")
     assert positions == ['25% 0%', '100% 0%', '0% 50%'], positions
     run("$('.nav-hub').click(); settled()")
-    verify("$('.home h1').innerText==='Agent 代理任务' && !$('.task-tab,.home-task-bar') && !$('.legacy-rules').open")
+    verify("$('.home h1').innerText==='Agent' && !$('.task-tab,.home-task-bar') && !$('.legacy-rules').open")
     verify("$('.legacy-rules summary').innerText==='旧版定时提问与接力 (1)' && !$('.legacy-schedules').checkVisibility()")
     run("$('.legacy-rules summary').click(); settled()")
     verify("$('.legacy-rules').open && $('.legacy-chains').offsetHeight>0 && $('.legacy-schedules').offsetHeight>0")
@@ -463,8 +463,8 @@ def exercise(browser, output):
     wait("$('.nav-hub .is-bad')?.textContent==='3' && $$('.decision-queue .auto-card').length===2", "combined inbox and distinct badge")
     verify("$$('.th-team .th-preview').some(el=>el.textContent==='分工') && !$$('.th-team .th-preview').some(el=>el.textContent.includes('0 位 AI'))")
     run("key('k',{ctrlKey:true}); settled()")
-    verify("$('.palette').innerText.includes('派任务') && $('.palette').innerText.includes('Agent 代理任务')")
-    run("enterText('.palette input','Agent 代理任务'); settled()")
+    verify("$('.palette').innerText.includes('派任务') && $('.palette').innerText.includes('Agent')")
+    run("enterText('.palette input','Agent'); settled()")
     run("key('Enter'); settled()")
     wait("!!$('.hub-teams') && !!$('.hub-robots')", "hub command")
     verify("$('.hub-teams .hc-title').textContent==='正在完成的任务' && $('.hub-robots .hc-title').textContent==='自动巡检'")
@@ -671,7 +671,7 @@ def exercise_phone(browser, origin, output):
     for skin in ("paper", "night"):
         browser.open(f"{origin}/?tab=together&skin={skin}", "!!window.RemoteTeams && !!$('#quick-dispatch')", "phone page",
                      width=390, height=844, deviceScaleFactor=2, mobile=True)
-        verify("$('#heading').textContent==='Agent 代理任务' && $('#tabs [data-tab=together]').innerText.trim()==='代理任务'")
+        verify("$('#heading').textContent==='Agent' && $('#tabs [data-tab=together]').innerText.trim()==='Agent'")
         run("""mock.features.push('teams','teams-v2','teams-roster','teams-autonomy','teams-answer','robots','robots-v2','teams-multi-dir','claude-team','codex-team');
             mock.projects=['C:/Work/探针','Remote AI','论文','网站'];
             mock.teams=[{id:'a',goal:'夜间推进三个项目',mode:'lead',state:'running',dir:'C:/Work/探针',dirs:['C:/Work/探针','Remote AI','论文'],tools:['codex'],

@@ -260,7 +260,7 @@ def main():
             assert home_geom["kpis"] == ["0", "0", "3"], home_geom
             assert not home_geom["cards"] and sorted(home_geom["earlier"]) == sorted(["整理周报", "补充单元测试", "结算页金额多一位小数"]), home_geom
             assert home_geom["stripes"] == 0, ("no left accent stripes on rows/cards", home_geom)
-            assert value("document.querySelector('.hub-summary strong').textContent") == "代理任务" and not value("!!document.querySelector('.home .quick-dispatch')")
+            assert value("document.querySelector('.hub-summary strong').textContent") == "Agent" and not value("!!document.querySelector('.home .quick-dispatch')")
             check_skin_colors(value, [
                 (".side-nav", "backgroundColor", "panel"),
                 (".nav-item.on", "backgroundColor", "accent-soft"),
@@ -313,7 +313,7 @@ def main():
             press(".home-batch-bar button", "完成")
             until("!document.querySelector('.home-batch-bar')", "exited multi-select mode")
             # Schedule creation & management in the hub's legacy section
-            press(".side-nav .nav-label", "代理任务")
+            press(".side-nav .nav-label", "Agent")
             until("(s => s && (s.click(), true))(document.querySelector('.legacy-rules:not([open]) > summary'))", "expand legacy rules")
             until("document.querySelector('.legacy-rules[open] .legacy-schedules h2')?.textContent.includes('定时提问')", "legacy schedules opened")
             press(".home-sec-head button", "新建定时")
@@ -618,7 +618,7 @@ def main():
             press(".cselect-menu .cselect-item-label", "notes")
             assert value("document.querySelector('.new-field .cselect-val').textContent") == "notes"
             browser.picture(out / "new.png")
-            press(".new-field .seg button", "Agent 代理任务")
+            press(".new-field .seg button", "Agent")
             value("document.querySelector('.team-advanced').click()")
             press(".team-mode-bar button", "会审")
             until("document.querySelector('.team-plan')?.innerText.includes('只读审查')", "panel reviewer selection")
@@ -870,7 +870,7 @@ def main():
 
             browser.open(origin + "/console/", "!!document.querySelector('.proj .th-row')", "back on the console", **WIDE)
             # 自动任务: made from an example, begun at once, its answer read, and removed
-            press(".side-nav .nav-label", "代理任务")
+            press(".side-nav .nav-label", "Agent")
             until("document.querySelector('.hub-robots .home-sec h2')?.textContent === '自动任务'", "robots in the hub")
             press(".home-sec-head button", "新建自动任务")
             until("document.querySelectorAll('.dlg .robot-example').length === 4", "the examples of a new robot")

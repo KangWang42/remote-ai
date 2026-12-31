@@ -159,7 +159,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
         setProblem('');
       }
     } catch (err: any) {
-      if (request.current === version) setProblem(err?.message || '读不到代理任务');
+      if (request.current === version) setProblem(err?.message || '读不到 Agent 任务');
     }
   };
 
@@ -208,7 +208,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
     }
   };
 
-  if (!team) return <main class="thread">{problem ? <div class="banner bad">{problem}</div> : <div class="pane-empty">正在读取代理任务…</div>}</main>;
+  if (!team) return <main class="thread">{problem ? <div class="banner bad">{problem}</div> : <div class="pane-empty">正在读取 Agent 任务…</div>}</main>;
 
   const running = team.state === 'running';
   const lead = team.mode === 'lead';
@@ -244,7 +244,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
         <div class="head-main">
           <span class="tool-mark team-mark">代</span>
           <h1 class="head-title" title={team.goal}>
-            {team.goal || '代理任务'}
+            {team.goal || 'Agent 任务'}
           </h1>
           {waiting.length ? <span class="head-state st-bad">等你确认</span>
             : <span class={`chip soft st-${team.state}`}>{STATE[team.state] || team.state}</span>}
@@ -287,10 +287,10 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
                     } },
                   ] : []),
                   {
-                    label: '删除代理任务',
+                    label: '删除 Agent 任务',
                     danger: true,
                     disabled: running ? '先停止' : false,
-                    run: () => window.confirm('删除这个代理任务？成员的对话记录会保留。') && doWork('team_remove'),
+                    run: () => window.confirm('删除这个 Agent 任务？成员的对话记录会保留。') && doWork('team_remove'),
                   },
                 ],
               })

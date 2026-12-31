@@ -624,7 +624,7 @@ export function Home({
         <div class="hc-head">
           <span class="tool-mark team-mark hc-mark">代</span>
           <span class="hc-title" title={c.goal}>
-            {c.goal || '代理任务'}
+            {c.goal || 'Agent 任务'}
           </span>
           <span class={`hc-status ${st.cls}${st.pulse ? ' is-pulse' : ''}`}>
             <span class="hc-dot" aria-hidden="true" />
@@ -672,7 +672,7 @@ export function Home({
                 onClick={(e) => {
                   e.stopPropagation();
                   const stop = c.state === 'running';
-                  void resolveItem(stop ? 'team_stop' : 'team_resume', { team: c.id }, stop ? '已停止代理任务' : '已继续代理任务');
+                  void resolveItem(stop ? 'team_stop' : 'team_resume', { team: c.id }, stop ? '已停止 Agent 任务' : '已继续 Agent 任务');
                 }}
               >
                 {c.state === 'running' ? '停止' : '继续'}
@@ -878,7 +878,7 @@ export function Home({
           <>
             <header class="home-head">
               <div class="home-head-text">
-                <h1>{hub ? 'Agent 代理任务' : '工作台'}</h1>
+                <h1>{hub ? 'Agent' : '工作台'}</h1>
               </div>
               {!hub && (
                 <div class="home-head-acts">
@@ -923,7 +923,7 @@ export function Home({
           <div class="welcome">
             <img class="brand-mark big" src="../apple-touch-icon.png" alt="" />
             <h1>欢迎使用 Remote AI</h1>
-            <p>在一个工作台里集中管理电脑上的 AI 编程对话、Agent 代理任务与自动任务，手机扫码也能随时查看和接管。</p>
+            <p>在一个工作台里集中管理电脑上的 AI 编程对话、Agent 与自动任务，手机扫码也能随时查看和接管。</p>
             <div class="welcome-steps">
               <div class="welcome-step">
                 <span class="step-num">1</span>
@@ -1112,13 +1112,13 @@ export function Home({
                   {hasTeams && (
                     <section class="home-sec hub-teams">
                       <div class="home-sec-head">
-                        <h2>代理任务</h2>
+                        <h2>Agent 任务</h2>
                         <span class="sec-count">{settledTeams.length}</span>
                         {canTeam && <button type="button" class="link-btn sec-act" disabled={!online} onClick={() => onNewTeam()}>高级新建</button>}
                       </div>
                       {settledTeams.length ? (
                         <PagedGrid className="auto-grid" items={settledTeams} render={(team) => teamCard(team)} />
-                      ) : <div class="home-empty-card">{teamCards.length ? '没有其他代理任务' : '还没有代理任务'}</div>}
+                      ) : <div class="home-empty-card">{teamCards.length ? '没有其他 Agent 任务' : '还没有 Agent 任务'}</div>}
                     </section>
                   )}
                   {hasRobots && (
@@ -1263,7 +1263,7 @@ export function Home({
 
                 {hasTasks && (
                   <button type="button" class="hub-summary" onClick={() => onView('hub')}>
-                    <strong>代理任务</strong>
+                    <strong>Agent</strong>
                     {hasTeams && <span>{runningTeams.length} 个进行中</span>}
                     {hasRobots && <span>自动任务 {status('自动任务', robots.filter(robotActive).length)}</span>}
                     {legacyCount > 0 && <span>旧版规则 {legacyCount}</span>}

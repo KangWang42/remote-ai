@@ -465,7 +465,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
             ← 返回总览
           </button>
         </div>
-        <h1 class="new-title">{together ? '新建 Agent 代理任务' : '新建对话'}</h1>
+        <h1 class="new-title">{together ? '新建 Agent 任务' : '新建对话'}</h1>
         <p class="new-sub">
           {together
             ? expanded || summary ? '选好方式和成员，写下目标。' : '写下目标，AI 自动分工、选模型，额度用尽时换人接着做。'
@@ -510,7 +510,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
                   一个 AI
                 </button>
                 <button type="button" class={together ? 'on' : ''} onClick={() => setTogether(true)}>
-                  Agent 代理任务
+                  Agent
                 </button>
               </div>
             </div>

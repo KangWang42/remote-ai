@@ -561,8 +561,8 @@ export function App() {
     const items: MenuItem[] = [{ label: '打开', run: () => open(t) }];
     if (current && current.key !== t.key) items.push({ label: '在右侧分屏打开', run: () => setSplit(t.key) });
     const team = t.team;
-    items.push(SEP, ...(team ? [{ label: '查看代理任务', run: () => openTeam(team) }] : []),
-      { label: team ? '在代理任务中换 AI…' : '转发给其他对话…', disabled: handOff.ok ? false : handOff.why, run: () => setHandoff(t.key) });
+    items.push(SEP, ...(team ? [{ label: '查看 Agent', run: () => openTeam(team) }] : []),
+      { label: team ? '在 Agent 中换 AI…' : '转发给其他对话…', disabled: handOff.ok ? false : handOff.why, run: () => setHandoff(t.key) });
     if (t.runtime === 'chat' || t.runtime === 'screen') {
       items.push({
         label: '重启对话',
@@ -1491,7 +1491,7 @@ export function App() {
             { label: '并行看板（多对话同屏监控）', run: openBoard },
             { label: '派任务', keys: 'Ctrl+Shift+N', run: dispatch },
             { label: '总览', keys: 'Ctrl+0', run: goHome },
-            { label: 'Agent 代理任务', run: openHub },
+            { label: 'Agent', run: openHub },
             { label: `切换侧栏分组：${groupMode === 'project' ? '按状态' : '按项目'}`, run: () => changeGroupMode(groupMode === 'project' ? 'status' : 'project') },
             { label: sideSelect ? '退出侧栏多选管理' : '侧栏多选管理对话', run: () => setSideSelect((v) => { if (v) setPicked({}); return !v; }) },
             ...(() => {
