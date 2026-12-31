@@ -1066,6 +1066,8 @@ public sealed partial class TerminalAgent {
                     live.WorktreePath = Worktrees.ResolveSessionWorktreePath(dirs[live.Dir], one.WorktreeId);
                     live.Branch = one.Branch;
                 } else {
+                    if (one.Session.Length > 0 && one.WorktreeId.Length > 0)
+                        throw new InvalidOperationException("原任务的工作树已不存在或不匹配，不能续接");
                     var made = Worktrees.CreateSessionWorktree(dirs[live.Dir], live.Id.Substring(0, 12));
                     live.WorktreeId = made.Id; live.WorktreePath = made.Path; live.Branch = made.Branch;
                 }
@@ -1080,7 +1082,8 @@ public sealed partial class TerminalAgent {
             if (resume) Recall(live, place);
             live.Chat.Say(one.Words, null);
             soon = true;
-            return new Delegations.Began { Terminal = live.Id, Worktree = one.Worktree ? live.WorktreePath : "", WorktreeId = one.Worktree ? live.WorktreeId : "", Branch = one.Worktree ? live.Branch : "" };
+            return new Delegations.Began { Terminal = live.Id, Worktree = one.Worktree ? live.WorktreePath : "", WorktreeId = one.Worktree ? live.WorktreeId : "", Branch = one.Worktree ? live.Branch : "",
+                Project = live.Dir, Root = dirs[live.Dir], Folder = place, Mode = mode };
         }
     }
     /// For the lists: of a conversation that is a task, the one that gave it out (`parent`) or the task's id; "" else.

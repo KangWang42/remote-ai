@@ -355,11 +355,13 @@ class Computer:
     def __init__(self, file="", installed=("claude", "codex", "opencode")):
         self.states, self.tools, self.words, self.stopped, self.closed, self.used = {}, {}, [], [], [], {}
         self.installed, self.made = list(installed), 0
+        self.task_sessions = []
         limits = lambda tool: [{"name": "five_hour", "used": self.used[tool]}] if tool in self.used else []
 
         def begin(one):
+            self.task_sessions.append(one.get("session", ""))
             self.open(one["terminal"], one["tool"], one["read"], one["words"])
-            return {"terminal": one["terminal"]}
+            return {"terminal": one["terminal"], "project": "demo", "root": "/tmp/demo", "folder": "/tmp/demo", "mode": "read" if one["read"] else "full"}
 
         def told(terminal, words):
             self.say(terminal, words)
@@ -574,6 +576,42 @@ class LeadTest(unittest.TestCase):
         # one kept by a version that worked in rounds: its leader goes on without them
         old = teams.Team.from_json({"id": "c" * 24, "mode": "lead", "state": "paused", "phase": "verify", "rounds": 3, "awaited": ["opencode"], "tools": ["codex", "opencode"]})
         self.assertEqual((old.rounds, old.phase, old.awaited), (0, "", ["leader"]))
+
+    def test_restored_lead_task_can_continue_by_task_id_with_same_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = os.path.join(folder, "teams.json")
+            pc = Computer(file)
+            leader = pc.start("codex", "claude")
+            pc.teams.learn(leader, "codex", "leader-session")
+            task_id = pc.give(leader, task="写接口", title="接口")
+            child = pc.child(leader, task_id)
+            pc.teams.learn(child, "claude", "child-session")
+            child_session = "session-" + child
+            pc.end(leader, "已派出")
+            pc.end(child, "接口完成")
+            self.assertEqual(pc.tasks.given(leader)[0].get("_binding", {}).get("session"), child_session)
+            again = Computer(file)
+            again.id = pc.id
+            self.assertIn(task_id, again.team.bindings)
+            self.assertEqual(again.team.bindings[task_id].get("session"), child_session)
+            self.assertEqual({k: again.team.bindings[task_id].get(k) for k in ("team", "parent_tool", "parent_session", "terminal", "tool", "project", "root", "folder", "mode")},
+                             {"team": pc.id, "parent_tool": "codex", "parent_session": "leader-session", "terminal": child, "tool": "claude",
+                              "project": "demo", "root": "/tmp/demo", "folder": "/tmp/demo", "mode": "full"})
+            again.teams.resume(pc.id)
+            back = again.team.members["leader"]
+            again.teams.say(pc.id, "continue same task", task_id)
+            self.assertFalse(again.tasks.send("wrong-parent", task_id, "越权续派")["ok"])
+            restored = again.tasks.given(back)
+            self.assertEqual(len(restored), 1)
+            self.assertEqual(restored[0]["id"], task_id)
+            continued = restored[0]["child"]
+            self.assertEqual(again.task_sessions[-1], child_session)
+            again.teams.say(pc.id, "continue same task again", task_id)
+            self.assertEqual(again.tasks.given(back)[0]["child"], continued)
+            self.assertEqual(len(again.tasks.given(back)), 1)
+            again.end(continued, "续做完成")
+            self.assertEqual(len(again.tasks.given(back)), 1)
+            self.assertEqual(again.tasks.given(back)[0]["id"], task_id)
 
 
 if __name__ == "__main__":

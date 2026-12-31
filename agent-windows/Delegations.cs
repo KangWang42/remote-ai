@@ -69,8 +69,21 @@ public sealed class Delegations {
         /// The worktree the task has already, where it goes on or is taken over.
         public string WorktreePath = "", WorktreeId = "", Branch = "";
     }
-    public sealed class Began { public string Terminal = "", Worktree = "", WorktreeId = "", Branch = ""; }
+    public sealed class Began {
+        public string Terminal = "", Worktree = "", WorktreeId = "", Branch = "";
+        public string Project = "", Root = "", Folder = "", Mode = "";
+    }
+    // Private launch evidence, separate from the presentation card. Never serialize a Task or Opening.
+    internal sealed class Binding {
+        public string Team, ParentTool, ParentSession, Id, Terminal, Tool, Session, Project, Root, Folder, Mode;
+        public string Model, Effort, Worktree, WorktreeId, Branch;
+        public string[] Files, References, After;
+        public bool? Read, Isolated;
+        public long Started;
+    }
     public sealed class Task {
+        internal Began LaunchInfo;
+        internal Binding Restore;
         public string Dir = "";
         internal string FileScope = ""; // Both omitted dir and explicit first project mean the parent's folder.
         public string Id = "", Parent = "", ParentTool = "", Child = "", Tool = "", Model = "", Effort = "", DefaultModel = "", Title = "", Kind = "";
@@ -374,7 +387,10 @@ public sealed class Delegations {
         lock (gate) {
             ended = tasks.Values.FirstOrDefault(t => t.Child == terminal && Open(t));
             if (ended != null) {
-                if (session.Length > 0) ended.Session = session;
+                if (session.Length > 0) {
+                    ended.Session = session;
+                    if (ended.Restore != null) ended.Restore.Session = session;
+                }
                 if (how == "done" && Progress(said) && ended.Nudged < MostNudges) { Activity(ended); ended.Nudged++; nudge = true; }
                 else if (next != null) again = true;
                 else {
@@ -524,6 +540,56 @@ public sealed class Delegations {
         lock (gate) return tasks.Values.Where(t => t.Parent == parent).OrderBy(t => t.Started).ToArray();
     }
 
+    internal Binding Capture(string parent, string id, string terminal) {
+        lock (gate) {
+            Task t;
+            if (!tasks.TryGetValue(id, out t) || t.Parent != parent || t.Child != terminal || t.LaunchInfo == null) return null;
+            var opened = t.LaunchInfo;
+            if (opened.Terminal != terminal || opened.Root.Length == 0 || opened.Folder.Length == 0) return null;
+            return new Binding { ParentTool = t.ParentTool, Id = id, Terminal = terminal, Tool = t.Tool, Session = t.Session,
+                Project = opened.Project, Root = opened.Root, Folder = opened.Folder, Mode = opened.Mode, Started = t.Started,
+                Read = t.Read, Model = t.Model, Effort = t.Effort, Isolated = t.Isolated, Worktree = t.Worktree,
+                WorktreeId = t.WorktreeId, Branch = t.Branch, Files = t.Files, References = t.References, After = t.After };
+        }
+    }
+
+    // Register ended tasks only. No Begin, delivery, approval, or pending queue survives a restart.
+    internal void Restore(Teams.Team team, string parent, string tool) {
+        Teams.Seat leader;
+        if (!team.Sessions.TryGetValue("leader", out leader) || leader.Tool != tool || team.Lead != parent) return;
+        foreach (var card in team.Tasks) {
+            string id = Word(card, "task_id"), state = Word(card, "state"), dir = Word(card, "dir");
+            Binding b;
+            if (!team.Bindings.TryGetValue(id, out b) || b == null || b.Team != team.Id || b.Id != id ||
+                b.ParentTool != tool || b.ParentSession != leader.Id || !Regex.IsMatch(id, @"\A[a-f0-9]{8}\z") ||
+                b.Terminal != Word(card, "terminal") || !team.Opened.Contains(b.Terminal) ||
+                b.Tool != Word(card, "tool") || String.IsNullOrEmpty(b.Session) || b.Session != Word(card, "session") ||
+                Tool.Of(b.Tool) == null || !Tool.Of(b.Tool).ValidSession(b.Session) ||
+                !team.Past.Any(s => s.Tool == b.Tool && s.Id == b.Session) ||
+                team.Tasks.Count(t => Word(t, "task_id") == id || (Word(t, "session") == b.Session && Word(t, "tool") == b.Tool)) != 1 ||
+                b.Started.ToString(CultureInfo.InvariantCulture) != Word(card, "started") || !Fresh(b) ||
+                (state != "completed" && state != "failed" && state != "cancelled") ||
+                b.Project != (dir.Length > 0 ? dir : team.Dir) || !team.Dirs.Contains(b.Project) ||
+                String.IsNullOrEmpty(b.Root) || String.IsNullOrEmpty(b.Folder) ||
+                !new[] { "read", "edit", "full" }.Contains(b.Mode) || b.Read != card.ContainsKey("read") ||
+                (b.Read == true && (b.Mode != "read" || !true.Equals(card["read"]))) ||
+                b.Model != Word(card, "model") || b.Effort != Word(card, "effort") ||
+                b.Isolated != card.ContainsKey("worktree") || b.Worktree != Word(card, "worktree") || b.Branch != Word(card, "branch") ||
+                (b.Isolated == true ? String.IsNullOrEmpty(b.WorktreeId) || b.Worktree != b.Folder || b.Branch.Length == 0 : b.Folder != b.Root) ||
+                b.Files == null || !b.Files.SequenceEqual(Many(card, "files")) || b.After == null || !b.After.SequenceEqual(Many(card, "after")) ||
+                b.References == null || ReferencePaths(b.References) == null || !b.References.SequenceEqual(Many(card, "references"))) continue;
+            string title = Word(card, "title"), suffix = Selection(b.Model, b.Effort, Word(card, "default_model"));
+            if (suffix.Length > 0 && title.EndsWith(suffix)) title = title.Substring(0, title.Length - suffix.Length);
+            var task = new Task { Id = id, Parent = parent, ParentTool = tool, Tool = b.Tool, Session = b.Session,
+                State = state, Started = b.Started, Ended = b.Started, Delivered = true, Title = title, Kind = Word(card, "kind"),
+                Dir = dir, FileScope = b.Project == team.Dir ? "" : b.Project, Model = b.Model, Effort = b.Effort,
+                DefaultModel = Word(card, "default_model"), Read = b.Read.Value, Isolated = b.Isolated.Value, Worktree = b.Worktree,
+                WorktreeId = b.WorktreeId, Branch = b.Branch, Files = b.Files, References = b.References, After = b.After, Restore = b };
+            lock (gate) if (!tasks.ContainsKey(id)) tasks.Add(id, task);
+        }
+    }
+    static bool Fresh(Binding b) { long age = Now() - b.Started; return age >= 0 && age <= 30L * 86400000; }
+
     // ---- when a task begins
     /// Why a task cannot begin yet, in words; "" where it can. (Inside the gate.)
     string Waits(Task task) {
@@ -581,7 +647,14 @@ public sealed class Delegations {
         catch (InvalidOperationException ex) { return ex.Message; }
         lock (gate) {
             task.Child = began.Terminal; hadChild.Add(began.Terminal);
+            task.LaunchInfo = began;
+            task.Restore = new Binding { Id = task.Id, Terminal = began.Terminal, Tool = task.Tool, Session = task.Session,
+                Project = began.Project, Root = began.Root, Folder = began.Folder, Mode = began.Mode,
+                Model = task.Model, Effort = task.Effort, Files = task.Files, References = task.References, After = task.After,
+                Read = task.Read, Isolated = task.Isolated, Worktree = task.Worktree, WorktreeId = task.WorktreeId,
+                Branch = task.Branch, Started = task.Started };
             if (task.Isolated) { task.Worktree = began.Worktree ?? ""; task.WorktreeId = began.WorktreeId ?? ""; task.Branch = began.Branch ?? ""; }
+            task.Restore.Worktree = task.Worktree; task.Restore.WorktreeId = task.WorktreeId; task.Restore.Branch = task.Branch;
         }
         return null;
     }

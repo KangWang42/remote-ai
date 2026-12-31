@@ -157,6 +157,7 @@ class Team:
         self.updated = 0            # Unix seconds of the last change/step (for team_cards)
         self.log = []               # [{"at": ms, "who": str, "text": str}]
         self.tasks = []             # lead: the cards of the tasks its leader gave out, newest as it stands
+        self.bindings = {}          # durable launch evidence for lead tasks, never prompt or result text
         self.lead = ""              # lead: whose tasks they are: the leader's terminal, or ABSENT + the task's id
         self.members = {}           # role -> terminal id
         self.restoring = {}         # role -> terminal until the resumed driver's first turn ends
@@ -178,6 +179,8 @@ class Team:
                 other.sessions = {k: dict(v) for k, v in value.items()}
             elif key in ("log", "past", "tasks"):
                 setattr(other, key, [dict(one) for one in value])
+            elif key == "bindings":
+                other.bindings = {k: dict(v) for k, v in value.items()}
             elif isinstance(value, list):
                 setattr(other, key, list(value))
             elif isinstance(value, dict):
@@ -198,6 +201,7 @@ class Team:
                 "tools": self.tools, "rounds": self.rounds, "round": self.round,
                 "created": self.created, "updated": self.updated,
                 "members": self.members, "opened": self.opened,
+                "bindings": self.bindings,
                 "sessions": self.sessions, "past": self.past,
                 "awaited": self.awaited, "answers": self.answers,
                 "worktrees": self.worktrees, "base_commits": self.base_commits,
@@ -229,6 +233,7 @@ class Team:
             if term not in opened:
                 opened.append(term)
         team.opened = opened
+        team.bindings = {str(k): dict(v) for k, v in (kept.get("bindings") or {}).items() if isinstance(v, dict)}
         for role, seat in (kept.get("sessions") or {}).items():
             if isinstance(seat, dict) and seat.get("id") and seat.get("tool"):
                 team.sessions[str(role)] = {"id": str(seat["id"]), "tool": str(seat["tool"])}
@@ -419,6 +424,11 @@ class Teams:
                 elif team.sessions.get(role) != seat:
                     team.sessions[role] = seat
                     changed = True
+                if role == "leader" and team.lead == terminal:
+                    for binding in team.bindings.values():
+                        if binding and binding.get("parent_tool") == tool and not binding.get("parent_session"):
+                            binding["parent_session"] = session
+                            changed = True
                 low = session.lower()
                 if not any(s["tool"] == tool and s["id"].lower() == low for s in team.past):
                     team.past.append(seat)
@@ -1404,6 +1414,7 @@ class Teams:
     def board(self, terminal, card):
         """A task of a leader's moved on: its card is kept with the team, and said in the record where it began or ended."""
         kept = {key: value for key, value in card.items() if key not in ("t", "id")}
+        binding = self.hands.tasks.capture(terminal, kept.get("task_id", ""), kept.get("terminal", "")) if self.hands.tasks else None
         state, was = kept.get("state"), ""
         with self.gate:
             team = self.led_by(terminal)
@@ -1417,6 +1428,20 @@ class Teams:
                 if team.tasks[at].get("session") and team.tasks[at].get("terminal") == kept.get("terminal"):
                     kept["session"] = team.tasks[at]["session"]
                 team.tasks[at] = kept
+            if binding:
+                binding["team"] = team.id
+                leader = team.sessions.get("leader")
+                if leader and binding.get("parent_tool") == leader.get("tool"):
+                    binding["parent_session"] = leader.get("id", "")
+                if not binding.get("session"):
+                    binding["session"] = kept.get("session", "")
+                else:
+                    kept["session"] = binding["session"]
+                team.bindings[kept["task_id"]] = binding
+            else:
+                team.bindings.pop(kept.get("task_id", ""), None)
+            for old in team.tasks[:-60]:
+                team.bindings.pop(old.get("task_id", ""), None)
             del team.tasks[:-60]
             if kept.get("terminal") and kept["terminal"] not in team.opened:
                 team.opened.append(kept["terminal"])
@@ -1488,6 +1513,7 @@ class Teams:
             self.save()
         if self.hands.tasks is not None:
             self.hands.tasks.adopt(before, terminal, tool)
+            self.hands.tasks.restore(team, terminal, tool)
 
     def board_words(self, team):
         """The tasks given out so far, for a leader that takes over."""

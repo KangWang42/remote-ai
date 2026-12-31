@@ -1233,7 +1233,14 @@ conversation that is itself such a task can consult peers (`ask_ai`, plus `list_
   - At most 6 tasks of a conversation are at work at once, the others wait (`queued`, with the reason in `note`); at most
     16 may be open.
 - `task_send(task_id, message)`: says something to a task. At work, it hears it now; waiting, it begins with it; ended,
-  it goes on in the same conversation (the tool's own session) and hands in again.
+  it goes on in the same conversation (the tool's own session) and hands in again. After a computer restart,
+  Windows and Linux restore an ended lead task only when its durable task id, parent leader session, child session,
+  tool, project folder, effective read/write mode, model or effort, files, references, dependencies and worktree
+  evidence all match the saved task card. The restored record is registered without opening a terminal or replaying
+  the old result. A `task_send` or `team_say(target=<task_id>)` then opens the original child session with the same
+  scope. Missing, stale, conflicting or narrowed evidence is refused and the task remains available for review.
+  Repeating the request keeps the original task id and does not create another task. Pending questions and approvals
+  are not restored.
 - `task_status(task_id)`: state and, once ended, the result (folded to 24,000 characters); marks it delivered.
 - `task_cancel(task_id, reason?)`: stops and closes the task's conversation; an ended task keeps its result.
 - `task_answer(task_id, answer)`: answers the question with choices a task asks, by the choice's number (from 1) or

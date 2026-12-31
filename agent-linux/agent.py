@@ -5798,6 +5798,8 @@ class Agent:
             if one["worktree"]:
                 worktree, branch = one["worktree_path"], one["branch"]
                 if not worktree or not os.path.isdir(worktree):
+                    if one["session"]:
+                        raise delegations_mod.Refused("原任务的工作树已不存在或不匹配，不能续接")
                     try:
                         made = self.worktrees.create(parent.dir, uuid.uuid4().hex[:16], tool)
                     except (worktrees.OpError, OSError) as error:
@@ -5811,7 +5813,9 @@ class Agent:
             except (OpError, OSError) as error:
                 raise delegations_mod.Refused("没有启动：" + str(error))
         self.wake()
-        return {"terminal": terminal, "worktree": worktree, "branch": branch}
+        return {"terminal": terminal, "worktree": worktree, "branch": branch,
+                "project": parent.project, "root": parent.dir, "folder": cwd,
+                "mode": "read" if one["read"] else str(cfg.get("RemoteMaxMode") or "full")}
 
     def require_free_folder(self, folder):
         if folder in self.limits.folders:

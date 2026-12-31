@@ -403,6 +403,8 @@ class Delegations:
             if ended is not None:
                 if session:
                     ended["session"] = session
+                    if ended.get("_binding") is not None:
+                        ended["_binding"]["session"] = session
                 if how == "done" and progress(said) and ended["nudged"] < MOST_NUDGES:
                     ended["nudged"] += 1
                     nudge = True
@@ -595,9 +597,63 @@ class Delegations:
         with self.gate:
             task["child"] = began["terminal"]
             self.begun.add(began["terminal"])
+            task["_binding"] = {"id": task["id"], "terminal": began["terminal"], "parent_tool": task["parent_tool"], "parent_session": "",
+                                "tool": task["tool"], "session": task["session"],
+                                "project": began.get("project", ""), "root": began.get("root", ""), "folder": began.get("folder", ""),
+                                "mode": began.get("mode", ""), "model": task.get("model", ""), "effort": task.get("effort", ""),
+                                "read": task["read"], "isolated": task["isolated"], "worktree": task["worktree"],
+                                "worktree_id": began.get("worktree_id", ""), "branch": task["branch"],
+                                "files": list(task["files"]), "references": list(task["references"]), "after": list(task["after"]),
+                                "started": task["started"]}
             if task["isolated"]:
                 task["worktree"], task["branch"] = began.get("worktree") or "", began.get("branch") or ""
+                task["_binding"]["worktree"] = task["worktree"]
+                task["_binding"]["worktree_id"] = began.get("worktree_id", "")
+                task["_binding"]["branch"] = task["branch"]
         return None
+
+    def capture(self, parent, task_id, terminal):
+        with self.gate:
+            task = self.tasks.get(task_id)
+            binding = task.get("_binding") if task and task["parent"] == parent and task["child"] == terminal else None
+            return dict(binding) if binding else None
+
+    def restore(self, team, parent, tool):
+        leader = team.sessions.get("leader") or {}
+        if team.lead != parent or leader.get("tool") != tool or not leader.get("id"):
+            return
+        for card in team.tasks:
+            task_id, state = str(card.get("task_id") or ""), str(card.get("state") or "")
+            binding = dict(team.bindings.get(task_id) or {})
+            age = _now() - int(binding.get("started") or 0)
+            if (not binding or binding.get("team") != team.id or binding.get("id") != task_id or
+                    binding.get("parent_tool") != tool or binding.get("parent_session") != leader["id"] or
+                    not re.fullmatch(r"[0-9a-f]{8}", task_id) or binding.get("terminal") != card.get("terminal") or
+                    binding.get("tool") != card.get("tool") or not binding.get("session") or
+                    binding.get("session") != card.get("session") or
+                    not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", binding["session"]) or
+                    binding.get("project") != (card.get("dir") or team.dir) or
+                    binding.get("project") != team.dir or not binding.get("root") or not binding.get("folder") or
+                    binding.get("mode") not in ("read", "edit", "full") or
+                    bool(binding.get("read")) != bool(card.get("read")) or
+                    binding.get("model", "") != card.get("model", "") or binding.get("effort", "") != card.get("effort", "") or
+                    bool(binding.get("isolated")) != bool(card.get("worktree")) or
+                    binding.get("worktree", "") != card.get("worktree", "") or binding.get("branch", "") != card.get("branch", "") or
+                    list(binding.get("files") or []) != list(card.get("files") or []) or
+                    list(binding.get("references") or []) != list(card.get("references") or []) or
+                    list(binding.get("after") or []) != list(card.get("after") or []) or
+                    state not in ("completed", "failed", "cancelled") or age < 0 or age > 30 * 86400000):
+                continue
+            restored = {"id": task_id, "parent": parent, "parent_tool": tool, "child": "", "tool": binding["tool"], "kind": card.get("kind", ""),
+                        "title": card.get("title", ""), "worktree": binding.get("worktree", ""), "branch": binding.get("branch", ""),
+                        "state": state, "result": "", "error": card.get("error", ""), "note": "", "started": binding["started"], "ended": binding["started"],
+                        "words": "", "next": "", "session": binding["session"], "isolated": bool(binding.get("isolated")),
+                        "read": bool(binding.get("read")), "references": list(binding.get("references") or []), "after": list(binding.get("after") or []),
+                        "files": list(binding.get("files") or []), "chosen": False, "tried": [], "turns": 0, "nudged": 0,
+                        "ask": "", "question": "", "choices": [], "delivered": True, "_binding": binding}
+            with self.gate:
+                if task_id not in self.tasks:
+                    self.tasks[task_id] = restored
 
     def _again(self, task, why, note):
         """A task is begun from the start by another conversation. (Inside the gate.)"""

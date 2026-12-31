@@ -30,7 +30,7 @@ public static class LeadCheck {
         static int made;
         public Computer(string file) {
             Tasks = new Delegations(new Delegations.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
-                Begin = one => { Open(one.Terminal, one.Tool, one.Read, one.Model, one.Effort, one.Words); return new Delegations.Began { Terminal = one.Terminal, Worktree = one.Worktree ? "C:/wt" : "" }; },
+                Begin = one => { Open(one.Terminal, one.Tool, one.Read, one.Model, one.Effort, one.Words); if (one.Session.Length > 0) Tools[one.Terminal] += "=" + one.Session; string project = one.Dir.Length > 0 ? one.Dir : "web-shop"; string root = "ROOT:" + project; return new Delegations.Began { Terminal = one.Terminal, Worktree = one.Worktree ? root + "/wt" : "", WorktreeId = one.Worktree ? "wt-" + one.Terminal : "", Branch = one.Worktree ? "remote/" + one.Terminal : "", Project = project, Root = root, Folder = one.Worktree ? root + "/wt" : root, Mode = one.Read ? "read" : "full" }; },
                 StateOf = StateOf, SessionOf = t => "session-" + t, Answer = (t, ask, decision) => { States[t] = "busy"; return true; },
                 Say = (t, words) => { Say(t, words); Teams.Told(t); },
                 Stop = t => Stopped.Add(t), Close = t => { Closed.Add(t); States[t] = ""; },
@@ -427,9 +427,21 @@ public static class LeadCheck {
         again.Teams.Resume(id);
         string back = again.Team(id).Members["leader"];
         Require(again.Tools[back].EndsWith("=12345678-1111-4111-8111-123456789abc") && again.Leaders.Contains(back) && again.Last(back).Contains("没做完就停了") && again.Last(back).Contains("接口"), "the leader goes on in its conversation and hears what was cut off: " + again.Last(back));
+        again.Teams.Say(id, "continue same task", a);
+        Require(again.Card(id, a) == "running", "continued task card");
+        string continued = again.Task(back, a).Child;
+        Require(again.Tools.ContainsKey(continued) && again.Tools[continued].EndsWith("=12345678-2222-4222-8222-123456789abc"), "continued task reuses its session");
+        again.Teams.Say(id, "continue same task again", a);
+        Require(again.Task(back, a).Child == continued && again.Tasks.Given(back).Count(t => t.Id == a) == 1, "retry does not duplicate the task");
+        again.End(continued, "接口续做完成。");
         string b = again.Give(back, "task", "重做接口", "title", "接口");
-        again.End(back, "重新派出。"); again.End(again.Task(back, b).Child, "好了"); again.End(back, "全部完成。");
-        Require(new Computer(file).Team(id).State == "done", "done is kept");
+        again.End(back, "重新派出。");
+        again.End(again.Task(back, b).Child, "好了");
+        again.End(back, "全部完成。");
+        again.End(back, "收到结果，全部完成。");
+        Require(!true.Equals(again.Tasks.Send("wrong-parent", a, "越权续派")["ok"]), "task identity mismatch is refused");
+        var finalTeam = new Computer(file).Team(id);
+        Require(finalTeam.State == "done", "done is kept: " + finalTeam.State + " / " + String.Join(",", finalTeam.Awaited) + " / " + String.Join(",", finalTeam.Tasks.Select(t => (string)t["task_id"] + ":" + (string)t["state"])));
     }
 
     /// A conversation of the user's becomes the leader without losing its place.

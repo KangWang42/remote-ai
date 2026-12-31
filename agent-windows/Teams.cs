@@ -132,6 +132,7 @@ public sealed partial class Teams {
         /// Lead: the tasks the leader gave out, as their cards say them (Delegations.cs), kept with the team; and the
         /// leader's terminal whose tasks they are, also once the leader has none.
         public List<Dictionary<string, object>> Tasks = new List<Dictionary<string, object>>();
+        internal Dictionary<string, Delegations.Binding> Bindings = new Dictionary<string, Delegations.Binding>();
         public string Lead = "";
         // A send decision belongs to one leader turn. Never restore it from the archive.
         internal bool SendApproved;
@@ -175,6 +176,7 @@ public sealed partial class Teams {
             copy.Restoring = new HashSet<string>(Restoring);
             copy.Log = Log.ToList(); copy.Members = new Dictionary<string, string>(Members); copy.Awaited = Awaited.ToList();
             copy.Tasks = Tasks.Select(t => new Dictionary<string, object>(t)).ToList();
+            copy.Bindings = new Dictionary<string, Delegations.Binding>(Bindings);
             copy.Answers = new Dictionary<string, string>(Answers); copy.Tools = Tools.ToArray(); copy.Roster = Roster.ToArray();
             copy.Worktrees = new Dictionary<string, string>(Worktrees); copy.BaseCommits = new Dictionary<string, string>(BaseCommits);
             copy.Summaries = new Dictionary<string, string>(Summaries); copy.Stats = new Dictionary<string, string>(Stats);
@@ -261,7 +263,10 @@ public sealed partial class Teams {
                 catch (Exception) { continue; } // isolate a malformed record from the rest of the archive
                 if (team == null) continue;
                 // its members' turns were cut when this program stopped: it waits for its owner
-                foreach (var task in team.Tasks.Where(OpenTask)) { task["state"] = "cancelled"; task["error"] = "电脑端重新启动时中断"; task["cut"] = true; }
+                foreach (var task in team.Tasks.Where(OpenTask)) {
+                    task["state"] = "cancelled"; task["error"] = "电脑端重新启动时中断"; task["cut"] = true;
+                    task.Remove("ask_id"); task.Remove("choices"); task.Remove("question");
+                }
                 if (team.State == "running") { team.State = "paused"; team.Note = "电脑端重新启动，成员这一轮被打断：点“继续”接着做"; }
                 items.Add(team);
             }
@@ -305,6 +310,12 @@ public sealed partial class Teams {
         foreach (var step in many("log").OfType<Dictionary<string, object>>()) { long at; Int64.TryParse(Convert.ToString(step["at"]), out at); team.Log.Add(new Step { At = at, Who = Convert.ToString(step["who"]), Text = Convert.ToString(step["text"]) }); }
         // (a lead task kept by a version that worked in rounds: its leader goes on without them)
         if (team.Mode == "lead") {
+            foreach (var row in many("task_bindings").OfType<Dictionary<string, object>>().Take(60)) {
+                try {
+                    var b = json.ConvertToType<Delegations.Binding>(row);
+                    if (b != null && !String.IsNullOrEmpty(b.Id)) team.Bindings[b.Id] = team.Bindings.ContainsKey(b.Id) ? null : b;
+                } catch (Exception) { } // A malformed launch record must not hide its team.
+            }
             team.Rounds = 0; team.Spent = false; team.Held.Clear(); team.Awaited.Clear();
             if (team.State != "paused" || team.Phase != "decision") team.Phase = "";
             if (team.State == "running" || team.State == "paused") team.Awaited.Add("leader");
@@ -321,7 +332,7 @@ public sealed partial class Teams {
             { "guidance", t.Guidance }, { "queued_guidance", t.QueuedGuidance },
             { "tools", t.Tools }, { "rounds", t.Rounds }, { "round", t.Round }, { "created", t.Created },
             { "roster", t.Roster.Length == 0 ? null : t.Roster.Select(member => member.Shown()).ToArray() }, { "auto_roster", t.AutoRoster },
-            { "tasks", t.Tasks },
+            { "tasks", t.Tasks }, { "task_bindings", t.Bindings.Values.Where(b => b != null).ToArray() },
             { "members", t.Members }, { "awaited", t.Awaited }, { "answers", t.Answers },
             { "worktrees", t.Worktrees }, { "base_commits", t.BaseCommits },
             { "summaries", t.Summaries }, { "stats", t.Stats }, { "diffs", t.Diffs },
@@ -452,8 +463,12 @@ public sealed partial class Teams {
                 team = items.FirstOrDefault(t => t.Tasks.Any(task => Word(task, "terminal") == terminal));
                 if (team == null) return;
                 var one = team.Tasks.First(task => Word(task, "terminal") == terminal);
+                if (Word(one, "tool") != tool) return;
                 if (Word(one, "session") == session) return;
                 one["session"] = session;
+                Delegations.Binding binding;
+                if (team.Bindings.TryGetValue(Word(one, "task_id"), out binding) && binding != null &&
+                    binding.Terminal == terminal && binding.Tool == tool && String.IsNullOrEmpty(binding.Session)) binding.Session = session;
                 if (!team.Past.Any(s => s.Tool == tool && s.Id == session)) team.Past.Add(new Seat { Tool = tool, Id = session });
                 Save();
                 return;
@@ -463,6 +478,9 @@ public sealed partial class Teams {
             if (team.Sessions.TryGetValue(role, out had) && had.Tool == tool && had.Id == session) return;
             var seat = new Seat { Tool = tool, Id = session };
             team.Sessions[role] = seat;
+            if (role == "leader" && team.Lead == terminal)
+                foreach (var b in team.Bindings.Values.Where(b => b != null && b.ParentTool == tool && b.ParentSession == null))
+                    b.ParentSession = session;
             if (!team.Past.Any(s => s.Tool == tool && s.Id == session)) team.Past.Add(seat);
             if (team.Past.Count > 60) team.Past.RemoveRange(0, team.Past.Count - 60);
             Save();
@@ -1045,7 +1063,7 @@ public sealed partial class Teams {
             string title;
             lock (gate) { var one = team.Tasks.FirstOrDefault(t => Word(t, "task_id") == target); title = one == null ? null : Word(one, "title"); }
             if (title == null) throw new ArgumentException("没有找到这个成员");
-            if (hands.Tasks == null || !hands.Tasks.Given(team.Lead).Any(t => t.Id == target)) throw new InvalidOperationException("这个成员的对话已经结束，请把要求发给领队");
+            if (hands.Tasks == null || !hands.Tasks.Given(team.Lead).Any(t => t.Id == target)) throw new InvalidOperationException("无法核验原子任务的归属或范围，请先恢复原领队并核对任务记录");
             var back = hands.Tasks.Send(team.Lead, target, Attachments.WithText(text, attachments), true);
             if (!true.Equals(back["ok"])) throw new InvalidOperationException(Word(back, "error"));
             Running(team, false);
@@ -1239,8 +1257,14 @@ public sealed partial class Teams {
     }
     /// `terminal` leads now, and has the tasks of the one before it.
     void Take(Team team, string terminal, string tool) {
-        string from; lock (gate) { from = team.Lead; team.Lead = terminal; }
-        if (hands.Tasks != null) hands.Tasks.Adopt(from, terminal, tool);
+        string from; Team saved = null;
+        lock (gate) {
+            from = team.Lead; team.Lead = terminal;
+            if (from != terminal && team.Bindings.Count > 0) saved = team.Copy();
+        }
+        if (hands.Tasks == null) return;
+        hands.Tasks.Adopt(from, terminal, tool);
+        if (saved != null) hands.Tasks.Restore(saved, terminal, tool);
     }
 
     /// Restarts a member: its tool is started anew and goes on with the same conversation, so that what the tool reads
@@ -1484,6 +1508,7 @@ public sealed partial class Teams {
     /// A task of a leader's moved on: its card is kept with the team, and said in the record where it began or ended.
     public void Board(string terminal, Dictionary<string, object> card) {
         Team team; string was = "", state = Word(card, "state"), id = Word(card, "task_id"), who, text = "";
+        var binding = hands.Tasks == null ? null : hands.Tasks.Capture(terminal, id, Word(card, "terminal"));
         lock (gate) {
             team = LedBy(terminal);
             if (team == null) return;
@@ -1495,7 +1520,15 @@ public sealed partial class Teams {
                 if (Word(team.Tasks[at], "session").Length > 0 && Word(team.Tasks[at], "terminal") == Word(card, "terminal")) kept["session"] = team.Tasks[at]["session"];
                 team.Tasks[at] = kept;
             } else team.Tasks.Add(kept);
-            while (team.Tasks.Count > 60) team.Tasks.RemoveAt(0);
+            if (binding != null) {
+                Seat seat;
+                binding.Team = team.Id;
+                if (team.Sessions.TryGetValue("leader", out seat) && binding.ParentTool == seat.Tool) binding.ParentSession = seat.Id;
+                if (String.IsNullOrEmpty(binding.Session)) binding.Session = Word(kept, "session");
+                else kept["session"] = binding.Session;
+                team.Bindings[id] = binding;
+            } else team.Bindings.Remove(id);
+            while (team.Tasks.Count > 60) { team.Bindings.Remove(Word(team.Tasks[0], "task_id")); team.Tasks.RemoveAt(0); }
             string child = Word(card, "terminal");
             if (child.Length > 0 && !team.Opened.Contains(child)) team.Opened.Add(child);
             Save();
