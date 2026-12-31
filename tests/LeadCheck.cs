@@ -88,6 +88,7 @@ public static class LeadCheck {
         var given = Ask(id, "codex", "claude", "agy"); given["rules"] = "界面交给 Claude"; given["rounds"] = 4;
         var team = pc.Teams.Start(given); string leader = team.Members["leader"];
         string first = pc.Last(leader);
+        Require(first.Contains("references") && first.Contains("项目相对路径"), "leader hands off reference paths");
         Require(pc.Leaders.Contains(leader) && first.Contains("修好购物车") && first.Contains("delegate_task") && first.Contains("界面交给 Claude") && first.Contains("Claude Code、Antigravity CLI") && !first.Contains("ASSIGN"), "the leader is told goal, rules, members and the tools: " + first);
         Require(team.Rounds == 0 && team.Awaited.SequenceEqual(new[] { "leader" }) && pc.Teams.Leads(leader), "no rounds; the leader is at work");
         string a = pc.Give(leader, "task", "写接口", "title", "接口", "tool", "claude"), b = pc.Give(leader, "task", "做页面", "title", "页面", "tool", "agy");

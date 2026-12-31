@@ -26,7 +26,7 @@ public sealed class Peers : IDisposable {
     internal const string Dispatch = "用户要跟进已有工作时，先核对原目标。自己的子任务用 task_send 续派；其他对话或协作用可用的对话跟进工具，不能送达时说明原因，不要另派。只有新的独立工作才用 Remote AI 的 delegate_task。"
         + "工具若延迟加载，先搜索 remote_ai 的工具。用户点名时按可用名单指定 tool（CC 对应 claude，Codex 对应 codex，AGY 或 Antigravity 对应 agy），未点名可按 kind 选人。"
         + "写明标题、范围和验收要求。独立任务可并行，用 files 标明分工，依赖用 after。结果自动送回，不轮询或启动后台等待脚本。"
-        + "仅在用户明确要求命令行或原生派工确实不可用时才考虑直接启动其他 AI。不得绕过权限、成员限制、拒绝或重复派工。";
+        + Delegations.ReferenceGuide + "仅在用户明确要求命令行或原生派工确实不可用时才考虑直接启动其他 AI。不得绕过权限、成员限制、拒绝或重复派工。";
     const string Consult = "只需另一位 AI 提供意见或只读复核时用 ask_ai，按返回提示用 ask_result 取回。";
     const string Promote = "仅在用户明确要求开启协作任务时用 start_collaboration，按需选择写审、会审或领队分工，由用户确认。";
     public const string ToolName = "ask_ai";
@@ -337,6 +337,7 @@ public sealed class Peers : IDisposable {
             { "title", title }, { "readOnlyHint", readOnly }, { "destructiveHint", destructive }, { "idempotentHint", readOnly }, { "openWorldHint", false } };
         var taskId = text("string", "delegate_task 返回的 task_id");
         string delegateAbout = "派一位 AI 完成新的独立工作。已有对话或协作优先跟进原目标，避免另开对话。子任务可按需核对父对话，task 里要写清背景、范围和要交回的验收证据。"
+            + Delegations.ReferenceGuide
             + "调用会立即返回 task_id，子任务在后台进行，完成后结果会作为一条消息自动送回这段对话：不要查询或等待，继续做其它事，没有其它事就结束本轮回答。\n"
             + "选人：写 kind，由电脑端按专长和剩余额度选 AI，额度用尽时自动换人；用户点名或你确有理由时才写 tool。\n"
             + (dirs != null && dirs.Length > 1 ? "可派项目：" + String.Join("、", dirs) + "。用 dir 指定项目，省略时沿用当前工作目录。\n" : "")
@@ -357,6 +358,7 @@ public sealed class Peers : IDisposable {
                     { "session", text("string", "按原会话编号续派本对话的子任务，找不到唯一目标时不会新建") },
                     { "dir", text("string", "选填，仅限本次代理任务授权的项目名。普通对话请省略，默认沿用当前项目。") },
                     { "files", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" } } }, { "description", "选填：它要改的文件或文件夹（相对项目目录）" } } },
+                    { "references", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" } } }, { "description", "只读参考文件的项目相对路径，如 refs/首页.png、refs/page.html。与 files 分开，不占用写入队列。" } } },
                     { "after", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" } } }, { "description", "选填：要等哪些子任务完成（task_id），它们的结果会一并交给它" } } },
                     { "read_only", new Dictionary<string, object> { { "type", "boolean" }, { "description", "选填：只检查、不改文件" } } },
                     { "title", text("string", "卡片上显示的简短标题，不超过 20 字") },

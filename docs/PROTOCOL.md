@@ -1193,7 +1193,7 @@ A conversation the phone runs (a chat with a terminal id, not one in read mode) 
 same `remote_ai` server (`agent-windows/Delegations.cs`, `agent-linux/delegations.py`; capability `tasks`). A
 conversation that is itself such a task can consult peers (`ask_ai`, plus `list_models` on Windows), so work is given out one level deep.
 
-- `delegate_task(task, task_id?, session?, kind?, tool?, files?, after?, read_only?, title?, model?, effort?, isolation?)`
+- `delegate_task(task, task_id?, session?, kind?, tool?, files?, references?, after?, read_only?, title?, model?, effort?, isolation?)`
   with `task_id` or `session` resolves exactly one task owned by the caller and passes `task` to `task_send`.
   An optional `tool` must match. Only `title` is also accepted. Unknown or ambiguous targets and conflicting options
   fail without dispatching. An ended task needs a recoverable session to continue. Without a target this starts a new
@@ -1210,6 +1210,14 @@ conversation that is itself such a task can consult peers (`ask_ai`, plus `list_
   - `files`: what it will change, relative to the folder. A task that would change the same files as one at work in the
     same folder waits for it. `after`: ids of tasks it needs; it begins when they have completed, with their results in
     its first words, and is given up (and told) where one of them did not complete.
+  - `references` is an optional array of read-only project-relative file paths for a new task, e.g.
+    `["refs/首页.png", "refs/page.html", "refs/reference.json"]`. The leader checks that these files are
+    available in the member's project or worktree. Pass only paths, never credentials, URLs or chat text.
+    Windows and Linux put the paths in the member's first prompt (including `read_only` reviews), task
+    cards and `task_status`. The member opens them locally and reports missing files. This does not copy
+    files, grant access, enforce a new filesystem permission or reserve paths in the `files` write queue.
+    Use up to 40 paths with file extensions, each at most 512 characters. Absolute paths, traversal and
+    control characters are rejected before dispatch. For follow-ups, give new paths in `task_send.message`.
   - At most 6 tasks of a conversation are at work at once, the others wait (`queued`, with the reason in `note`); at most
     16 may be open.
 - `task_send(task_id, message)`: says something to a task. At work, it hears it now; waiting, it begins with it; ended,

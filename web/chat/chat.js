@@ -371,11 +371,14 @@
       card.body = el('div', { className: 'text md' });
       const jump = el('button', { type: 'button', className: 'task-jump', textContent: '打开子任务记录',
         onclick: () => visitTask(card.event.record, card.event.record?.terminal || (!card.event.record && card.event.terminal)) });
-      card.details = el('div', { className: 'task-details', hidden: true }, card.body, jump);
+      card.references = el('div');
+      card.details = el('div', { className: 'task-details', hidden: true }, card.references, card.body, jump);
       card.node.after(card.details);
       card.jump = jump;
     }
     if (card.jump) card.jump.hidden = !e.record && !e.terminal;
+    if (card.references) card.references.textContent = Array.isArray(e.references) && e.references.length
+      ? '只读参考文件：' + e.references.join('、') : '';
     card.node.setAttribute('aria-expanded', String(!!card.open));
     card.node.onclick = () => {
       card.open = !card.open;

@@ -540,12 +540,14 @@ public static class PeersCheck {
                     var listed = (At(At(Rpc(b1, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 2 }, { "method", "tools/list" } }), "result"), "tools") as IEnumerable).Cast<object>()
                         .First(t => Text(t, "name") == Peers.DelegateToolName);
                     string about = Text(listed, "description");
+                    Require(guidance.Contains("references") && about.Contains("references")
+                        && Text(At(At(At(listed, "inputSchema"), "properties"), "references"), "type") == "array", "delegate exposes reference paths");
                     Require(about.Contains("默认模型 gpt-6.1-sol") && about.Contains("gpt-6.2-astra") && about.Contains("list_models"), "delegate model summary");
                     Require(about.Contains("不要查询或等待") && about.Contains("简单的活自己做") && about.Contains("- claude（Claude Code") && about.Contains("已用 92%"), "delegate_task says its rules and the tools: " + about);
                     bool isErr;
-                    string said = CallText(Rpc(b1, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 3 }, { "method", "tools/call" },
-                        { "params", new Dictionary<string, object> { { "name", Peers.DelegateToolName }, { "arguments", new Dictionary<string, object> { { "tool", "codex" }, { "task", "实现导出\n细节" }, { "title", "实现导出" } } } } } }), out isErr);
-                    Require(!isErr && said.Contains("已派出子任务") && said.Contains("Codex · 实现导出") && begun.Count == 1 && begun[0].Parent == "term-9" && begun[0].Tool == "codex", "delegate_task over the pipe: " + said);
+                    string said = Call(b1, Peers.DelegateToolName, new { tool = "codex", task = "实现导出\n细节", title = "实现导出", references = new[] { "refs/export.png" } });
+                    Require(said.Contains("已派出子任务") && said.Contains("Codex · 实现导出") && begun.Count == 1 && begun[0].Parent == "term-9" && begun[0].Tool == "codex", "delegate_task over the pipe: " + said);
+                    Require(begun[0].Words.Contains("refs/export.png") && said.Contains("refs/export.png"), "reference passes over the pipe");
                     string id = delegations.Given("term-9")[0].Id;
                     string status = CallText(Rpc(b1, new Dictionary<string, object> { { "jsonrpc", "2.0" }, { "id", 4 }, { "method", "tools/call" },
                         { "params", new Dictionary<string, object> { { "name", Peers.StatusToolName }, { "arguments", new Dictionary<string, object> { { "task_id", id } } } } } }), out isErr);

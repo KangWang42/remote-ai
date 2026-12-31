@@ -3,6 +3,7 @@ peers.py offers: the same cases as tests/DelegationsCheck.cs on Windows."""
 import os
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import tool_policy
@@ -11,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import delegations  # noqa: E402
 import peers  # noqa: E402
+import task_links  # noqa: E402
 
 
 class Stand:
@@ -68,6 +70,34 @@ class DelegationsTest(unittest.TestCase):
         self.assertIn("isolation", self.tasks.start("parent", "codex", {"tool": "claude", "task": "x", "isolation": "copy"})["error"])
         self.assertIn("未安装", self.tasks.start("parent", "codex", {"tool": "nope", "task": "x"})["error"])
         self.assertEqual(self.stand.next, 0)
+
+    def test_reference_paths(self):
+        for bad in ("../outside.png", r"C:\outside.png", "/outside.png", "refs/a\nb.html", "https://example.org/a.png", "auth.json"):
+            refused = self.tasks.start("parent", "codex", {"task": "比对首页", "references": [bad]})
+            self.assertFalse(refused["ok"])
+            self.assertNotIn(bad, refused["error"])
+        self.assertEqual(self.stand.next, 0)
+        refs = [r".\refs\首页.png", "refs/page.html", "refs/首页.png"]
+        review = self.start(tool="claude", kind="review", task="比对首页", references=refs)
+        status = self.tasks.status("parent", review)
+        self.assertTrue(status["read"])
+        self.assertNotIn("files", status)
+        self.assertIn("只读参考文件", self.stand.last["words"])
+        self.assertIn("- refs/首页.png\n- refs/page.html", self.stand.last["words"])
+        self.assertEqual(task_links.assignment(self.stand.last["words"]), "比对首页")
+        self.assertEqual(self.stand.cards[-1]["references"], ["refs/首页.png", "refs/page.html"])
+        with tempfile.TemporaryDirectory() as folder:
+            links = task_links.TaskLinks(folder)
+            links.card("parent", self.stand.cards[-1])
+            links.bind(SimpleNamespace(id=self.child(review), tool="claude", session="review"),
+                       {"parent": SimpleNamespace(tool="codex", session="owner")})
+            restored = task_links.TaskLinks(folder).of("claude", "review")
+            self.assertEqual(restored["references"], status["references"])
+            self.assertEqual(restored["parent_session"], "owner")
+        self.assertIn("refs/page.html", self.tasks.said(delegations.STATUS, status))
+        for path in ("a.css", "b.css"):
+            task = self.start(tool="claude", task="修改样式", files=[path], references=refs)
+            self.assertEqual(self.tasks.status("parent", task)["state"], "running")
 
     def test_results_told_after_a_busy_turn_together(self):
         back = self.tasks.start("parent", "codex", {"tool": "claude", "task": "核对 docs/a.md 的条文\n第二行", "title": "核证公开法条"})
@@ -194,6 +224,33 @@ class DelegationsTest(unittest.TestCase):
         self.assertEqual(state(e)["state"], "failed")
         self.assertIn("没有完成", self.tasks.start("parent", "codex", {"tool": "claude", "task": "x", "after": [c]})["error"])
 
+    def test_reference_paths_are_read_only_and_reach_member(self):
+        reference = self.start(
+            tool="claude",
+            task="按参考页面样式完成",
+            references=["./.agents/skills/remote-ai-ui/references/station/reference.json", "docs/ui-reference.html"],
+        )
+        task = next(t for t in self.tasks.given("parent") if t["id"] == reference)
+        self.assertEqual(
+            task["references"],
+            [".agents/skills/remote-ai-ui/references/station/reference.json", "docs/ui-reference.html"],
+        )
+        self.assertIn("只读参考文件", self.stand.last["words"])
+        self.assertIn(".agents/skills/remote-ai-ui/references/station/reference.json", self.stand.last["words"])
+        self.assertIn("docs/ui-reference.html", self.stand.last["words"])
+        self.assertIn("只读参考文件", self.tasks.said(delegations.DELEGATE, self.tasks.status("parent", reference)))
+        for bad in (
+            ["../outside.html"],
+            [".env.example"],
+            ["secrets/auth.json"],
+            ["references/no-extension"],
+            ["references/a?.png"],
+        ):
+            self.assertFalse(
+                self.tasks.start("parent", "codex", {"tool": "claude", "task": "x", "references": bad})["ok"],
+                bad,
+            )
+
     def test_gone_on_with_in_the_same_conversation(self):
         a = self.start(tool="claude", task="写接口")
         first = self.child(a)
@@ -275,9 +332,13 @@ class TaskToolsTest(unittest.TestCase):
             hints = self.peers.handle_request({"op": "instructions", "token": self.seat_token(seat)})["instructions"]
             self.assertEqual("delegate_task" in hints, seat == giver)
             self.assertEqual("task_send" in hints, seat == giver)
+            self.assertEqual("references" in hints, seat == giver)
         names = [t["name"] for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"]]
         self.assertEqual(set(names), {"ask_ai", "ask_result", "delegate_task", "task_send", "task_status", "task_cancel", "task_answer"})
-        about = next(t for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"] if t["name"] == "delegate_task")["description"]
+        delegate = next(t for t in self.peers.handle_request({"op": "list", "token": self.seat_token(giver)})["tools"] if t["name"] == "delegate_task")
+        self.assertEqual(delegate["inputSchema"]["properties"]["references"]["type"], "array")
+        about = delegate["description"]
+        self.assertIn("references", about)
         self.assertIn("不要查询或等待", about)
         self.assertIn("简单的活自己做", about)
         names = [t["name"] for t in self.peers.handle_request({"op": "list", "token": self.seat_token(child)})["tools"]]

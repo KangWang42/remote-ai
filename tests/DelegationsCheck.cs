@@ -255,6 +255,26 @@ public static class DelegationsCheck {
         Require(tasks.Pending("parent"), "results are owed to the giver");
     }
 
+    static void ReferencePaths() {
+        var stand = new Stand(); var tasks = new Delegations(stand.Hands()); stand.States["parent"] = "busy";
+        var args = Args("tool", "claude", "task", "按参考页面样式完成");
+        args["references"] = new object[] { "./.agents/skills/remote-ai-ui/references/station/reference.json", "docs/ui-reference.html" };
+        var back = tasks.Start("parent", "codex", args);
+        string id = Id(back);
+        var task = tasks.Given("parent").Single(t => t.Id == id);
+        Require(task.References.SequenceEqual(new[] { ".agents/skills/remote-ai-ui/references/station/reference.json", "docs/ui-reference.html" }), "reference paths normalized");
+        Require(stand.Last.Words.Contains("只读参考文件") && stand.Last.Words.Contains("docs/ui-reference.html"), "reference paths reach member prompt");
+        Require(((string)Delegations.Said(Peers.DelegateToolName, back)).Contains("只读参考文件"), "reference paths shown in tool result");
+        foreach (object bad in new[] {
+            (object)new[] { "../outside.html" }, new[] { ".env.example" }, new[] { "secrets/auth.json" },
+            new[] { "references/no-extension" }, new[] { "references/a?.png" }
+        }) {
+            var rejected = Args("tool", "claude", "task", "x");
+            rejected["references"] = bad;
+            Require(!true.Equals(tasks.Start("parent", "codex", rejected)["ok"]), "unsafe reference path refused");
+        }
+    }
+
     /// More for a task: at work it hears it, over it goes on in the same conversation; given to another AI; taken over
     /// with the conversation that gave it out.
     static void Continuing() {
@@ -376,9 +396,33 @@ public static class DelegationsCheck {
         Require(Transcripts.Excerpt(new Dictionary<string, object>(), history, 6, "noise", false)["returned"].Equals(0), "no thought matches");
     }
 
+    static void References() {
+        var stand = new Stand();
+        var tasks = new Delegations(stand.Hands());
+        var args = Args("tool", "claude", "task", "比对首页", "kind", "review");
+        foreach (var bad in new[] { "../outside.png", @"C:\outside.png", "/outside.png", "refs/a\nb.html", "https://example.org/a.png", "auth.json" }) {
+            args["references"] = new[] { bad };
+            var refused = tasks.Start("parent", "codex", args);
+            Require(false.Equals(refused["ok"]) && !refused["error"].ToString().Contains(bad) && stand.Opened.Count == 0, "reject unsafe references without echo");
+        }
+        args["references"] = new[] { @".\refs\首页.png", "refs/page.html", "refs/首页.png" };
+        var started = tasks.Start("parent", "codex", args);
+        var status = tasks.Status("parent", Id(started));
+        Require(TaskLinks.Assignment(stand.Last.Words) == "比对首页", "references do not change assignment matching");
+        Require(true.Equals(status["read"]) && !status.ContainsKey("files") && stand.Last.Words.Contains("只读参考文件")
+            && stand.Last.Words.Contains("- refs/首页.png\n- refs/page.html"), "reviewer receives normalized references in first prompt");
+        Require(((string[])stand.Cards.Last()["references"]).Length == 2 && Delegations.Said(Peers.StatusToolName, status).Contains("refs/page.html"), "references visible in card and status");
+        args.Remove("kind");
+        foreach (var file in new[] { "a.css", "b.css" }) {
+            args["files"] = new[] { file };
+            Require(tasks.Start("parent", "codex", args)["state"].Equals("running"), "shared references do not block separate edits");
+        }
+    }
+
     public static int Main() {
         try {
-            ModelSelection(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); Continuing(); Watchdog(); RetriedAlerts(); ParentExcerpt();
+            References();
+            ModelSelection(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); ParentExcerpt();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
             stand.States["parent"] = "busy";

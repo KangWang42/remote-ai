@@ -385,6 +385,7 @@ export interface ChatMessageItem {
 }
 
 export interface TaskCard {
+  references?: string[];
   record?: { key: string; session: string; project: string; folder: string };
   result?: string;
   kind?: string;

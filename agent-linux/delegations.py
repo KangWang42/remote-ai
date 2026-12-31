@@ -26,6 +26,7 @@ MOST_NUDGES = 2
 SPENT_FOR = 20 * 60 * 1000          # how long a tool that said it has run out is passed over
 ISOLATIONS = ("shared", "worktree")
 DELEGATE, SEND, STATUS, CANCEL, ANSWER = "delegate_task", "task_send", "task_status", "task_cancel", "task_answer"
+REFERENCE_GUIDE = "有参考截图、页面或说明时，先确认文件在成员的项目或工作树中可读，把项目相对路径写入 references。只传路径，不传凭证、聊天正文或文件内容。"
 STATES = {"queued": "排队中", "running": "进行中", "waiting": "在等回答", "completed": "已完成", "failed": "失败", "cancelled": "已停止"}
 # A giver that is not there for the moment (a team whose leader is being replaced): its tasks go on, and what is owed
 # is kept until `adopt` names the conversation that takes them over.
@@ -103,6 +104,25 @@ def _many(given):
     return list(dict.fromkeys(one for one in (str(one or "").strip() for one in listed) if one))[:40]
 
 
+def _reference_paths(items):
+    """Only pass names. Never read or copy file contents into prompts or cards."""
+    if not isinstance(items, list) or len(items) > 40:
+        return None
+    paths = []
+    for path in items:
+        if not isinstance(path, str) or len(path) > 512 or re.search(r'[\x00-\x1f\x7f-\x9f\u2028\u2029<>:"|?*#=]', path):
+            return None
+        path = path.replace("\\", "/")
+        while path.startswith("./"):
+            path = path[2:]
+        if (path.startswith("~") or any(not part.rstrip(" .") for part in path.split("/"))
+                or not re.search(r"[^/]\.[a-zA-Z0-9_-]+$", path)
+                or re.search(r"(^|/)(\.env|credentials?|secrets?|auth)(\.|/|$)|\.(key|pem|pfx|p12)$", path, re.I)):
+            return None
+        paths.append(path)
+    return list(dict.fromkeys(paths))
+
+
 def _path(path):
     path = path.replace("\\", "/").rstrip("/*")
     while path.startswith("./"):
@@ -169,12 +189,15 @@ class Delegations:
         if len(title) > TITLE_CHARS:
             title = title[:TITLE_CHARS - 1] + "…"
         after = _many(args.get("after"))
+        references = _reference_paths(args.get("references", []))
+        if references is None:
+            return _fail("references 只接受项目内的参考文件相对路径数组，最多 40 项")
         task = {"id": secrets.token_hex(4), "parent": parent, "parent_tool": parent_tool or "", "child": "", "tool": tool, "kind": kind,
                 "title": title, "worktree": "", "branch": "", "state": "running", "result": "", "error": "", "note": "", "started": _now(), "ended": 0,
                 # what it was given to do, what it is told when it begins (or goes on), and its conversation in the tool
                 "words": words, "next": "", "session": "", "isolated": isolation == "worktree",
                 "read": crew.reads(kind) if only_reads is None else str(only_reads).lower() == "true",
-                "after": after, "files": [f for f in dict.fromkeys(_path(one) for one in _many(args.get("files"))) if f],
+                "references": references, "after": after, "files": [f for f in dict.fromkeys(_path(one) for one in _many(args.get("files"))) if f],
                 # the tool was chosen here, so that another may take over; those that were tried
                 "chosen": False, "tried": [], "turns": 0, "nudged": 0,
                 "ask": "", "question": "", "choices": [], "delivered": False}
@@ -727,7 +750,7 @@ class Delegations:
         for key in ("kind", "note", "turns", "ended", "error"):
             if task[key]:
                 shown[key] = task[key]
-        for key in ("after", "files"):
+        for key in ("after", "files", "references"):
             if task[key]:
                 shown[key] = list(task[key])
         if task["read"]:
@@ -767,6 +790,7 @@ class Delegations:
             "- " + t["title"] + ("（" + "、".join(t["files"][:8]) + "）" if t["files"] else "") for t in beside) + \
             "\n不要改它们负责的文件，也不要回退不是你做的改动。" if beside else ""
         return ("【子任务】" + self.hands.label(task["parent_tool"]) + " 在另一段对话里把这项工作派给你。你看不到那段对话，下面就是全部要求：\n\n" + task["words"]
+                + ("\n\n## 只读参考文件（相对项目目录）\n先逐一打开查看，不要修改。无法读取时向派工方说明，不要猜测。\n- " + "\n- ".join(task["references"]) if task["references"] else "")
                 + handed + ("\n\n你负责的文件：" + "、".join(task["files"]) if task["files"] and not task["read"] else "") + others
                 + ("\n\n只做检查和建议，不要修改任何文件。" if task["read"] else "")
                 + ("\n\n你在这个项目的独立 Git 工作树里工作，改动不会影响主目录；不要合并到其它分支。" if task["isolated"] else "")
@@ -794,6 +818,8 @@ class Delegations:
                 text += "\n问题：%s\n选项：%s" % (word("question"), "；".join("%d. %s" % (n + 1, c) for n, c in enumerate(back.get("choices") or [])))
             if word("result"):
                 text += "\n\n" + word("result")
+        if tool in (DELEGATE, STATUS) and back.get("references"):
+            text += "\n只读参考文件：" + "、".join(back["references"])
         if word("next"):
             text += "\n" + word("next")
         return text

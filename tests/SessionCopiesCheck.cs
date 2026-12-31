@@ -159,11 +159,13 @@ public static class SessionCopiesCheck {
         links.Bind("t", "agy", "", id => "claude:owner");
         links.Bind("t", "agy", "worker", id => "claude:owner");
         card["state"] = "completed"; card["said"] = "已核对";
+        card["references"] = new[] { "refs/首页.png" };
         links.Card("giver", card);
         links.Bind("t", "agy", "worker", id => "");
         history.Add("codex", "next", "claude", "owner", "【子任务结果】内部消息");
         link = new TaskLinks(folder, history).Of("agy", "worker");
         Require(link.parent_session == "next" && link.said == "已核对" && link.state == "completed" && history.Title("codex", "next") == "", "restart and handover");
+        Require(link.references.Single() == "refs/首页.png", "reference survives restart and handover");
         Write(folder, "task-links.json", "{");
         Require(new TaskLinks(folder, history).Of("agy", "worker") == null, "damaged index");
         Require(File.ReadAllText(Path.Combine(folder, "task-links.json.bad")).Trim() == "{", "keep corrupt file");

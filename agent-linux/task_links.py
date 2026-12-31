@@ -43,7 +43,7 @@ def assignment(text):
     if not re.match(r'^【子任务】[^\r\n]{1,64} 在另一段对话里把这项工作派给你。', text):
         return ''
     task = text.partition('要求：')[2].strip()
-    return re.split(r'\r?\n\r?\n(?=## 前置工作的结果|你负责的文件：|## 同一文件夹|只做检查和建议|你在这个项目的独立|请自己完成，不要再派出)', task)[0].strip() or '子任务'
+    return re.split(r'\r?\n\r?\n(?=## 只读参考文件|## 前置工作的结果|你负责的文件：|## 同一文件夹|只做检查和建议|你在这个项目的独立|请自己完成，不要再派出)', task)[0].strip() or '子任务'
 
 
 def collect(row, found, waiting, receipts):
@@ -232,6 +232,8 @@ def valid(row):
         return not row.get('request') and not row.get('recorded')
     if not isinstance(link,dict) or not isinstance(link.get('task_id'), str):
         return False
+    if not isinstance(link.get('references', []), list) or not all(isinstance(s, str) for s in link.get('references', [])):
+        return False
     for field in ('title','said','parent_tool','parent_session','state'):
         if link.get(field) is None:
             link[field] = {'title':'子任务','state':'history'}.get(field, '')
@@ -328,7 +330,7 @@ class TaskLinks:
             giver, card = self.cards[child.id]
             parent = terminals.get(giver)
             row = self.entries.setdefault(child.tool + ':' + child.session, dict(at=time.time_ns()))
-            link = {k: card[k] for k in ('task_id', 'title', 'started', 'ended', 'state') if k in card}
+            link = {k: card[k] for k in ('task_id', 'title', 'started', 'ended', 'state', 'references') if k in card}
             link['said'] = (card.get('said') or card.get('error') or '')[:200]
             if parent and parent.session:
                 link.update(parent_tool=parent.tool, parent_session=parent.session)

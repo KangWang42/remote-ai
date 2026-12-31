@@ -343,6 +343,8 @@ const TimelineRow = memo(function TimelineRow({
         <span class="caret">{expanded ? '▾' : '▸'}</span>
       </button>
       {!consult && expanded && <div class="relayed-body">
+        {Array.isArray(c.references) && c.references.length > 0 &&
+          <div style={{ overflowWrap: 'anywhere' }}>只读参考文件：{c.references.join('、')}</div>}
         <TaskResult card={c} />
         {(c.record || c.terminal) && <button class="link-btn" type="button" onClick={() => onOpenTask?.(c.record?.key || c.terminal)}>打开子任务记录</button>}
       </div>}</>

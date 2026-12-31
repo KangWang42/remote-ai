@@ -587,6 +587,7 @@ public sealed partial class Teams {
     /// (The user's word: working together is there to use each AI's strengths, not to add steps.)
     const string LeaderGuide = "\n\n"
         + "- 先弄清用户要拿到什么、用什么证明做好了。只调查到能分工为止，细节留给做的人。\n"
+        + "- " + Delegations.ReferenceGuide + "\n"
         + "- 你一个人就能很快做完的，直接做完，不用派。值得派的是：别的 AI 更擅长的，和可以同时进行的几块。\n"
         + "- 能同时做的一次全部派出，并写明各自要改的文件；有先后的用 after 接上。派完就结束本轮，每位成员一做完，结果会马上送来。\n"
         + "- 收到一份就处理一份：能推进的接着派或自己整合，不用等其他人。返工和补充用 task_send 交给原来那位。\n"

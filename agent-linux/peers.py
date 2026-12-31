@@ -33,7 +33,7 @@ SERVER_NAME = "remote_ai"
 DISPATCH = ("跟进已有工作时先核对原目标，本对话的子任务用 task_send 续派。无法跟进时说明原因，不要另派。只有新的独立工作才用 Remote AI 的 delegate_task。"
             "工具若延迟加载，先搜索 remote_ai 的工具。用户点名时按可用名单指定 tool（CC 对应 claude，Codex 对应 codex），未点名可按 kind 选人。"
             "写明标题、范围和验收要求。独立任务可并行，用 files 标明分工，依赖用 after。结果自动送回，不轮询或启动后台等待脚本。"
-            "仅在用户明确要求命令行或原生派工确实不可用时才考虑直接启动其他 AI。不得绕过权限、成员限制、拒绝或重复派工。")
+            + delegations_mod.REFERENCE_GUIDE + "仅在用户明确要求命令行或原生派工确实不可用时才考虑直接启动其他 AI。不得绕过权限、成员限制、拒绝或重复派工。")
 CONSULT = "只需另一位 AI 提供意见或只读复核时用 ask_ai，按返回提示用 ask_result 取回。"
 TOOL_NAME = "ask_ai"
 RESULT_NAME = "ask_result"
@@ -387,7 +387,7 @@ class Peers:
         task_id = text("delegate_task 返回的 task_id")
         many = lambda about: {"type": "array", "items": {"type": "string"}, "description": about}
         about = ("派一位 AI 完成新的独立工作。已有工作优先跟进原目标，避免另开对话。新子任务看不到你的对话历史，task 里要写清背景、范围和要交回的验收证据。"
-                 "调用会立即返回 task_id，子任务在后台进行，完成后结果会作为一条消息自动送回这段对话：不要查询或等待，继续做其它事，没有其它事就结束本轮回答。\n"
+                 + delegations_mod.REFERENCE_GUIDE + "调用会立即返回 task_id，子任务在后台进行，完成后结果会作为一条消息自动送回这段对话：不要查询或等待，继续做其它事，没有其它事就结束本轮回答。\n"
                  "选人：写 kind，由电脑端按专长和剩余额度选 AI，额度用尽时自动换人；用户点名或你确有理由时才写 tool。\n"
                  "并行：互不依赖的工作同时派出，用 files 写明各自要改的文件，写了同样文件的会自动排队；要用到别的子任务结果的用 after 写它的 task_id，前者完成后自动开始并带上结果，不必等结果回来再派。\n"
                  "续派：要补充、返工或接着做，用 task_send 交给原来的子任务，它记得之前的内容，不要另派新的。\n"
@@ -403,6 +403,7 @@ class Peers:
                 "task_id": text("续派本对话派出的子任务，等同 task_send，只需另填 task"),
                 "session": text("按原会话编号续派本对话的子任务，找不到唯一目标时不会新建"),
                 "files": many("选填：它要改的文件或文件夹（相对项目目录）"),
+                "references": many("只读参考文件的项目相对路径，如 refs/首页.png、refs/page.html。与 files 分开，不占用写入队列。"),
                 "after": many("选填：要等哪些子任务完成（task_id），它们的结果会一并交给它"),
                 "read_only": {"type": "boolean", "description": "选填：只检查、不改文件"},
                 "title": text("卡片上显示的简短标题，不超过 20 字"),

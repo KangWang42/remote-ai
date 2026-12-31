@@ -8,7 +8,8 @@ projects.splice(0, projects.length, '文档');
 terminals.length = sessions.length = 0;
 const owner = {id:'00000000-0000-4000-8000-000000000001', tool:'claude', title:'核对发布说明', dir:'文档', updated:now};
 const worker = {...owner, id:'00000000-0000-4000-8000-000000000002', tool:'codex', title:'比对数字', kind:'子任务',
-  child:{task_id:'c0ffee01', parent_tool:owner.tool, parent_session:owner.id, title:'比对数字', state:'completed', said:'三处数字一致。'}};
+  child:{task_id:'c0ffee01', parent_tool:owner.tool, parent_session:owner.id, title:'比对数字', state:'completed', said:'三处数字一致。',
+    references:['refs/首页.png','refs/page.html']}};
 const lost = {...worker, id:'00000000-0000-4000-8000-000000000003', title:'早期核对', child:{state:'history', task_id:'00000001'}};
 sessions.push(owner,worker,lost);
 const execCase = location.search.includes('exec-worker');
@@ -131,6 +132,7 @@ def check(b, origin, out):
         picture('card')
         click(card)
         wait(f"document.querySelector('{body}')?.innerText.includes('已核对表格')", tag+' details')
+        assert v(f"document.querySelector('{body}').innerText.includes('只读参考文件：refs/首页.png、refs/page.html')")
         picture('expanded')
         click(jump)
         wait("document.body.innerText.includes('返回主对话') && document.body.innerText.includes('逐条比对数字')", tag+' worker')

@@ -15,6 +15,7 @@ namespace RemoteCli {
 internal sealed partial class TaskLinks {
     internal sealed class Link {
         public string parent_tool = "", parent_session = "", task_id = "", title = "", state = "", said = "";
+        public string[] references;
         public long started, ended;
     }
     sealed class Entry {
@@ -119,6 +120,7 @@ internal sealed partial class TaskLinks {
             entry.Updated = DateTime.UtcNow.Ticks;
             entry.Recorded = true;
             entry.Child = new Link { task_id = Text(card, "task_id"), title = Text(card, "title"), state = Text(card, "state"),
+                references = card.ContainsKey("references") ? card["references"] as string[] : null,
                 started = began, ended = end, said = Text(card, card.ContainsKey("said") ? "said" : "error"),
                 parent_tool = parent.Split(':')[0], parent_session = parent.Substring(parent.IndexOf(':') + 1) };
             Save();
@@ -139,7 +141,7 @@ internal sealed partial class TaskLinks {
         var last = chains.TurnsOf(link.parent_tool, link.parent_session).LastOrDefault();
         if (last == null) return link;
         return new Link { parent_tool = last.Tool, parent_session = last.Session, task_id = link.task_id,
-            title = link.title, state = link.state, said = link.said, started = link.started, ended = link.ended };
+            title = link.title, state = link.state, said = link.said, started = link.started, ended = link.ended, references = link.references };
     }
     static string Digest(string words) {
         using (var hash = SHA256.Create())
@@ -147,9 +149,9 @@ internal sealed partial class TaskLinks {
     }
     internal static string Assignment(string first) {
         if (!Regex.IsMatch(first ?? "", @"^【子任务】[^\r\n]{1,64} 在另一段对话里把这项工作派给你。")) return "";
-        int at = first.IndexOf("要求：", StringComparison.Ordinal);
-        if (at < 0) return "子任务";
-        return Regex.Split(first.Substring(at + 3).Trim(), @"\r?\n\r?\n(?=## 前置工作的结果|你负责的文件：|## 同一文件夹|只做检查和建议|你在这个项目的独立|请自己完成，不要再派出)")[0].Trim();
+        var header = Regex.Match(first, @"^【子任务】[^\r\n]*?(?:要求：|下面就是核心要求。[^\r\n]*\r?\n\r?\n)");
+        if (!header.Success) return "子任务";
+        return Regex.Split(first.Substring(header.Length).Trim(), @"\r?\n\r?\n(?=## 只读参考文件|## 前置工作的结果|你负责的文件：|## 同一文件夹|只做检查和建议|你在这个项目的独立|请自己完成，不要再派出)")[0].Trim();
     }
     /// Only the bounded opening is needed to keep workers out of the main list.
     internal string Inspect(string tool, string id, string path, string fallback = "", bool exec = true, string workspace = "") {

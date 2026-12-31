@@ -24,6 +24,7 @@ public sealed class Delegations {
     public const int MostRunning = 6, MostOpen = 16;
     /// Of the results told in one message, how much is given in full; the rest is read with `task_status`.
     public const int ResultChars = 12000;
+    internal const string ReferenceGuide = "有参考截图、页面或说明时，先确认文件在成员的项目或工作树中可读，把项目相对路径写入 references。只传路径，不传凭证、聊天正文或文件内容。";
     const int TaskChars = 20000, TitleChars = 40, StatusChars = 24000, HandedChars = 6000, MostKept = 60;
     /// A giver that is not there for the moment (a team whose leader is being replaced): its tasks go on, and what is
     /// owed is kept until `Adopt` names the conversation that takes them over.
@@ -85,7 +86,7 @@ public sealed class Delegations {
         /// The tool was chosen here (Crew), so that another may take over; those that were tried.
         public bool Chosen;
         public readonly List<string> Tried = new List<string>();
-        public string[] After = new string[0], Files = new string[0];
+        public string[] After = new string[0], Files = new string[0], References = new string[0];
         /// What it asks while `waiting`: the request, its words and its choices.
         public string Ask = "", Question = "";
         public List<string> Choices = new List<string>();
@@ -153,9 +154,12 @@ public sealed class Delegations {
         }
         if (Array.IndexOf(Isolations, isolation) < 0) return Fail("isolation 只能是 shared 或 worktree");
         if (kind.Length > 0 && Array.IndexOf(Crew.Kinds, kind) < 0) return Fail("kind 只能是 " + String.Join("、", Crew.Kinds));
+        object rawReferences;
+        var references = args.TryGetValue("references", out rawReferences) ? ReferencePaths(rawReferences) : new string[0];
+        if (references == null) return Fail("references 只接受项目内的参考文件相对路径数组，最多 40 项");
         var task = new Task { Id = NewId(), Parent = parent, ParentTool = parentTool ?? "", Kind = kind, Words = words, Isolated = isolation == "worktree",
             Read = reads.Length > 0 ? reads == "true" : Crew.Reads(kind), Files = Many(args, "files").Select(CleanPath).Where(f => f.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-            After = Many(args, "after").Distinct().ToArray(), Started = Now() };
+            References = references, After = Many(args, "after").Distinct().ToArray(), Started = Now() };
         object rawDir;
         if (args.TryGetValue("dir", out rawDir)) {
             string primary;
@@ -806,6 +810,8 @@ public sealed class Delegations {
             if (state == "waiting") text.Append("\n问题：" + word("question") + "\n选项：" + String.Join("；", ((IEnumerable<string>)back["choices"]).Select((c, i) => (i + 1) + ". " + c)));
             if (word("result").Length > 0) text.Append("\n\n" + word("result"));
         }
+        if ((tool == Peers.DelegateToolName || tool == Peers.StatusToolName) && back.ContainsKey("references"))
+            text.Append("\n只读参考文件：" + String.Join("、", (string[])back["references"]));
         if (word("next").Length > 0) text.Append("\n" + word("next"));
         return text.ToString();
     }
@@ -819,6 +825,7 @@ public sealed class Delegations {
         if (task.Note.Length > 0) shown["note"] = task.Note;
         if (task.After.Length > 0) shown["after"] = task.After;
         if (task.Files.Length > 0) shown["files"] = task.Files;
+        if (task.References.Length > 0) shown["references"] = task.References;
         if (task.Turns > 0) shown["turns"] = task.Turns;
         if (task.Read) shown["read"] = true;
         if (task.Model.Length > 0) shown["model"] = task.Model;
@@ -858,6 +865,7 @@ public sealed class Delegations {
         string others = beside.Length == 0 ? "" : "\n\n## 同一文件夹里同时在做的工作\n" + String.Join("\n", beside.Select(t => "- " + t.Title + (t.Files.Length > 0 ? "（" + String.Join("、", t.Files.Take(8)) + "）" : "")))
             + "\n不要改它们负责的文件，也不要回退不是你做的改动。";
         return "【子任务】" + Tool.LabelOf(task.ParentTool) + " 在另一段对话里把这项工作派给你。下面就是核心要求。若需核对文件路径、前文口径或用户原话，可调用 read_parent_context 按需查看父对话最近几轮或按关键词检索，不要盲猜。\n\n" + words
+            + (task.References.Length == 0 ? "" : "\n\n## 只读参考文件（相对项目目录）\n先逐一打开查看，不要修改。无法读取时向派工方说明，不要猜测。\n- " + String.Join("\n- ", task.References))
             + handed + (task.Files.Length > 0 && !task.Read ? "\n\n你负责的文件：" + String.Join("、", task.Files) : "") + others
             + (task.Read ? "\n\n只做检查和建议，不要修改任何文件。" : "")
             + (worktree ? "\n\n你在这个项目的独立 Git 工作树里工作，改动不会影响主目录；不要合并到其它分支。" : "")
@@ -872,6 +880,23 @@ public sealed class Delegations {
         var list = value as string == null ? value as IEnumerable : null;
         return (list == null ? Convert.ToString(value, CultureInfo.InvariantCulture).Split(',') : list.Cast<object>().Select(one => Convert.ToString(one, CultureInfo.InvariantCulture)))
             .Select(one => (one ?? "").Trim()).Where(one => one.Length > 0).Take(40).ToArray();
+    }
+    // Only pass path names. Do not read or copy the referenced data into prompts or task cards.
+    static string[] ReferencePaths(object value) {
+        var items = value as IList;
+        if (items == null || items.Count > 40) return null;
+        var paths = new List<string>();
+        foreach (object item in items) {
+            string path = item as string;
+            if (path == null || path.Length > 512 || Regex.IsMatch(path, @"[\p{Cc}\u2028\u2029<>:""|?*#=]")) return null;
+            path = path.Replace('\\', '/');
+            while (path.StartsWith("./", StringComparison.Ordinal)) path = path.Substring(2);
+            if (path.StartsWith("~") || path.Split('/').Any(part => part.TrimEnd(' ', '.').Length == 0)
+                || !Regex.IsMatch(path, @"[^/]\.[a-zA-Z0-9_-]+$")
+                || Regex.IsMatch(path, @"(^|/)(\.env|credentials?|secrets?|auth)(\.|/|$)|\.(key|pem|pfx|p12)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return null;
+            paths.Add(path);
+        }
+        return paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
     static string CleanPath(string path) {
         path = path.Replace('\\', '/').TrimEnd('/', '*');
