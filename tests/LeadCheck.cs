@@ -30,7 +30,7 @@ public static class LeadCheck {
                 StateOf = StateOf, SessionOf = t => "session-" + t, Answer = (t, ask, decision) => { States[t] = "busy"; return true; },
                 Say = (t, words) => { Say(t, words); Teams.Told(t); },
                 Stop = t => Stopped.Add(t), Close = t => { Closed.Add(t); States[t] = ""; },
-                Card = (t, card) => Teams.Board(t, card), CrewOf = t => Teams.CrewOf(t),
+                Card = (t, card) => Teams.Board(t, card), CrewOf = t => Teams.CrewOf(t), DirsOf = t => Teams.DirsOf(t),
                 Available = () => Installed, Limits = Limits });
             Teams = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
                 Begin = one => {
@@ -233,6 +233,34 @@ public static class LeadCheck {
         Require(pc.Team(id).Members["leader"] == "phone-1" && pc.Task("phone-1", c).Parent == "phone-1", "opened on the phone, it leads from there");
     }
 
+    static void Projects(string folder) {
+        string file = Path.Combine(folder, "projects.dat"), id = "3333333333333333";
+        var pc = new Computer(file);
+        var dirs = new[] { "web-shop", "探针", "论文" };
+        var item = Ask(id, "codex", "claude");
+        foreach (var invalid in new object[] { null, "web-shop", new string[0], new[] { "web-shop", " " }, new[] { "web-shop", "web-shop" },
+                new object[] { "web-shop", 42 }, new[] { "论文", "web-shop" }, Enumerable.Range(1, 9).Select(i => i.ToString()).ToArray() }) {
+            item["dirs"] = invalid;
+            Refused(() => pc.Teams.Start(item), "invalid project selection");
+        }
+        item["dirs"] = dirs; item["mode"] = "review";
+        Refused(() => pc.Teams.Start(item), "only lead may span projects");
+        item["mode"] = "lead"; item.Remove("dir");
+        var team = pc.Teams.Start(item); string leader = team.Members["leader"], words = pc.Last(leader);
+        Require(team.Dir == dirs[0] && team.Dirs.SequenceEqual(dirs) && pc.Teams.DirsOf(leader).SequenceEqual(dirs), "the first project is home and the leader has all projects");
+        Require(words.Contains("覆盖项目：web-shop、探针、论文") && words.Contains("delegate_task") && words.Contains("dir") && words.Contains("按项目") && words.Contains("回滚点"), "project dispatch and acceptance instructions");
+        Require(((string[])Teams.Shown(team)["dirs"]).SequenceEqual(dirs) && ((string[])pc.Teams.Cards(null).Single()["dirs"]).SequenceEqual(dirs), "projects in details and cards");
+        string task = pc.Give(leader, "task", "检查", "dir", "论文");
+        Require(pc.Teams.DirsOf(pc.Task(leader, task).Child) == null, "children do not inherit the leader's authority");
+        var restored = new Computer(file).Team(id);
+        Require(restored.Dirs.SequenceEqual(dirs) && restored.Dir == dirs[0] && (string)restored.Tasks.Single()["dir"] == "论文", "team and child projects survive restart");
+        foreach (string field in new[] { "", ",\"dirs\":[]" }) {
+            var old = Encoding.UTF8.GetBytes("[{\"id\":\"" + id + "\",\"mode\":\"lead\",\"dir\":\"web-shop\"" + field + "}]");
+            File.WriteAllBytes(file, ProtectedData.Protect(old, null, DataProtectionScope.CurrentUser));
+            Require(new Computer(file).Team(id).Dirs.SequenceEqual(new[] { "web-shop" }), "older saved teams use dir");
+        }
+    }
+
     /// The program starts again, and tasks kept by the version that worked in rounds.
     static void Keeping(string folder) {
         string file = Path.Combine(folder, "lead.dat"), id = "5555555555555555";
@@ -373,7 +401,7 @@ public static class LeadCheck {
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-lead-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
-            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); Promoting(); Decisions(folder); LeaderWait(folder);
+            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); Projects(folder); Promoting(); Decisions(folder); LeaderWait(folder);
             Console.WriteLine("lead: " + checks + " checks passed (including autonomy, cards and answers)");
             return 0;
         } catch (Exception problem) { Console.Error.WriteLine("lead check failed: " + problem.Message + "\n" + problem.StackTrace); return 1; }

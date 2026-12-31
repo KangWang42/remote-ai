@@ -47,6 +47,7 @@ public sealed class Delegations {
         public Action<string, Dictionary<string, object>> Card;
         /// Whom a conversation may give work to; null for every AI installed here.
         public Func<string, Crew.Seat[]> CrewOf;
+        public Func<string, string[]> DirsOf;
         public readonly ToolPolicy Policy;
         public Hands(ToolPolicy policy) { Policy = policy; }
         public Func<string[]> Available;
@@ -54,6 +55,7 @@ public sealed class Delegations {
         public Func<string, Quotas.Window[]> Limits;
     }
     public sealed class Opening {
+        public string Dir = "";
         public string Parent = "", ParentTool = "", Tool = "", Model = "", Effort = "", Words = "", Title = "";
         /// The conversation's terminal, chosen beforehand so that its first turn is known for the task's.
         public string Terminal = "";
@@ -65,6 +67,8 @@ public sealed class Delegations {
     }
     public sealed class Began { public string Terminal = "", Worktree = "", WorktreeId = "", Branch = ""; }
     public sealed class Task {
+        public string Dir = "";
+        internal string FileScope = ""; // Both omitted dir and explicit first project mean the parent's folder.
         public string Id = "", Parent = "", ParentTool = "", Child = "", Tool = "", Model = "", Effort = "", DefaultModel = "", Title = "", Kind = "";
         public string Worktree = "", WorktreeId = "", Branch = "";
         /// queued, running, waiting (it asks a question), completed, failed, cancelled
@@ -104,6 +108,7 @@ public sealed class Delegations {
     public Delegations(Hands hands) { this.hands = hands; models = hands.Models ?? new Models(hands.Policy, null); }
 
     public static readonly string[] Isolations = { "shared", "worktree" };
+    public string[] DirsOf(string parent) { return hands.DirsOf == null ? null : hands.DirsOf(parent); }
 
     // ---- what the AI that gives work out asks for (Peers.cs)
     public Dictionary<string, object> Start(string parent, string parentTool, IDictionary<string, object> args) {
@@ -117,6 +122,15 @@ public sealed class Delegations {
         var task = new Task { Id = NewId(), Parent = parent, ParentTool = parentTool ?? "", Kind = kind, Words = words, Isolated = isolation == "worktree",
             Read = reads.Length > 0 ? reads == "true" : Crew.Reads(kind), Files = Many(args, "files").Select(CleanPath).Where(f => f.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             After = Many(args, "after").Distinct().ToArray(), Started = Now() };
+        object rawDir;
+        if (args.TryGetValue("dir", out rawDir)) {
+            var allowed = DirsOf(parent);
+            var dir = rawDir as string;
+            if (String.IsNullOrWhiteSpace(dir) || allowed == null || !allowed.Contains(dir))
+                return Fail("只允许派往本次代理任务授权的项目。未指定项目时请省略 dir。");
+            task.Dir = dir;
+            task.FileScope = String.Equals(dir, allowed[0], StringComparison.OrdinalIgnoreCase) ? "" : dir;
+        }
         lock (gate) {
             foreach (string id in task.After) {
                 Task before;
@@ -473,11 +487,12 @@ public sealed class Delegations {
         // two that change the same files in one folder do not work at once; the earlier one goes first
         var others = tasks.Values.Where(t => t != task && t.Parent == task.Parent && t.State != "queued" && Open(t)).ToArray();
         if (!task.Read && !task.Isolated) {
-            var clash = others.FirstOrDefault(t => !t.Read && !t.Isolated && t.Files.Any(a => task.Files.Any(b => Overlap(a, b))));
+            var clash = others.FirstOrDefault(t => !t.Read && !t.Isolated && SameProject(t, task) && t.Files.Any(a => task.Files.Any(b => Overlap(a, b))));
             if (clash != null) return name(clash) + " 正在改同样的文件，等它完成";
         }
         return others.Length >= MostRunning ? "同时进行的子任务已满，等空位" : "";
     }
+    static bool SameProject(Task a, Task b) { return String.Equals(a.FileScope, b.FileScope, StringComparison.OrdinalIgnoreCase); }
     static bool Overlap(string a, string b) {
         return String.Equals(a, b, StringComparison.OrdinalIgnoreCase) || a.StartsWith(b + "/", StringComparison.OrdinalIgnoreCase) || b.StartsWith(a + "/", StringComparison.OrdinalIgnoreCase);
     }
@@ -511,7 +526,7 @@ public sealed class Delegations {
             task.Next = "";
             task.Child = Guid.NewGuid().ToString("N");
             one = new Opening { Terminal = task.Child, Parent = task.Parent, ParentTool = task.ParentTool, Tool = task.Tool, Model = task.Model, Effort = task.Effort, Title = task.Title,
-                Words = words, Session = goesOn ? task.Session : "", Read = task.Read, Worktree = task.Isolated,
+                Words = words, Dir = task.Dir, Session = goesOn ? task.Session : "", Read = task.Read, Worktree = task.Isolated,
                 WorktreePath = task.Worktree, WorktreeId = task.WorktreeId, Branch = task.Branch };
         }
         Began began;
@@ -706,7 +721,7 @@ public sealed class Delegations {
         string display = model.Length > 0 ? model : defaultModel.Length > 0 ? "工具默认 " + defaultModel : "";
         return (display.Length > 0 ? " · " + display : "") + (effort.Length > 0 ? " · " + effort : "");
     }
-    static string Who(Task task) { return Tool.LabelOf(task.Tool) + " · " + task.Title + Selection(task.Model, task.Effort, task.DefaultModel); }
+    static string Who(Task task) { return (task.Dir.Length > 0 ? "【" + task.Dir + "】" : "") + Tool.LabelOf(task.Tool) + " · " + task.Title + Selection(task.Model, task.Effort, task.DefaultModel); }
     static string Ending(Task task) {
         string took = Took(task);
         if (task.State == "completed") return "已完成" + (took.Length > 0 ? "，用时 " + took : "");
@@ -728,6 +743,7 @@ public sealed class Delegations {
     public static string Said(string tool, Dictionary<string, object> back) {
         Func<string, string> word = key => back.ContainsKey(key) && back[key] != null ? Convert.ToString(back[key], CultureInfo.InvariantCulture) : "";
         string id = word("task_id"), state = word("state"), who = Tool.LabelOf(word("tool")) + " · " + word("title") + Selection(word("model"), word("effort"), word("default_model"));
+        if (word("dir").Length > 0) who = "【" + word("dir") + "】" + who;
         string stateWords = States.ContainsKey(state) ? States[state] : state;
         var text = new StringBuilder();
         if (tool == Peers.DelegateToolName) {
@@ -752,6 +768,7 @@ public sealed class Delegations {
         var shown = new Dictionary<string, object> {
             { "task_id", task.Id }, { "tool", task.Tool }, { "title", task.Title }, { "state", task.State }, { "terminal", task.Child },
             { "started", task.Started } };
+        if (task.Dir.Length > 0) shown["dir"] = task.Dir;
         if (task.Kind.Length > 0) shown["kind"] = task.Kind;
         if (task.Note.Length > 0) shown["note"] = task.Note;
         if (task.After.Length > 0) shown["after"] = task.After;
@@ -791,7 +808,7 @@ public sealed class Delegations {
         int each = before.Length == 0 ? 0 : HandedChars / before.Length;
         string handed = String.Join("", before.Select(t => "\n\n## 前置工作的结果：" + t.Title + "（" + Tool.LabelOf(t.Tool) + "）"
             + (t.Worktree.Length > 0 ? "\n改动在工作树 " + t.Worktree + "（分支 " + t.Branch + "）" : "") + "\n" + ProcessText.FoldHeadTail(t.Result, each)));
-        var beside = task.Isolated ? new Task[0] : tasks.Values.Where(t => t != task && t.Parent == task.Parent && Open(t) && !t.Read && !t.Isolated).ToArray();
+        var beside = task.Isolated ? new Task[0] : tasks.Values.Where(t => t != task && t.Parent == task.Parent && SameProject(t, task) && Open(t) && !t.Read && !t.Isolated).ToArray();
         string others = beside.Length == 0 ? "" : "\n\n## 同一文件夹里同时在做的工作\n" + String.Join("\n", beside.Select(t => "- " + t.Title + (t.Files.Length > 0 ? "（" + String.Join("、", t.Files.Take(8)) + "）" : "")))
             + "\n不要改它们负责的文件，也不要回退不是你做的改动。";
         return "【子任务】" + Tool.LabelOf(task.ParentTool) + " 在另一段对话里把这项工作派给你。你看不到那段对话，下面就是全部要求：\n\n" + words

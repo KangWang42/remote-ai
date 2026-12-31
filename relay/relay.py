@@ -220,6 +220,27 @@ def _team_roster(raw, tools, minimum=1, maximum=4):
     return roster
 
 
+def _project_dirs(item, workspaces=None):
+    """The first workspace is also the single-project field used by older clients."""
+    dirs = item.get("dirs", [item.get("dir")])
+    if not isinstance(dirs, list) or not 1 <= len(dirs) <= 8:
+        raise RemoteError("请选择 1 至 8 个项目")
+    if any(not _name(d, 60) or len(d) > 60 or workspaces is not None and d not in workspaces for d in dirs):
+        raise RemoteError("电脑没有报告这个项目")
+    if len(set(dirs)) != len(dirs):
+        raise RemoteError("项目不能重复")
+    if "dir" in item and item["dir"] != dirs[0]:
+        raise RemoteError("项目 dir 必须与 dirs 的首项一致")
+    return list(dirs)
+
+
+def _reported_dirs(item):
+    try:
+        return _project_dirs(item)
+    except RemoteError:
+        return [str(item.get("dir") or "")[:60]]
+
+
 def _team_cards(items):
     """The computer's collaboration tasks in short (agent-windows/Teams.cs, agent-linux/teams.py), for the lists:
     what each is, how it stands, whom it waits for, and whether one of them asks for a confirmation."""
@@ -232,7 +253,8 @@ def _team_cards(items):
         models = c.get("models") if isinstance(c.get("models"), dict) else {}
         efforts_raw = c.get("efforts") if isinstance(c.get("efforts"), dict) else {}
         efforts = {tool: e.strip().lower() for tool, e in efforts_raw.items() if tool in tools and isinstance(e, str) and e.strip() and _effort.fullmatch(e.strip().lower())}
-        card = {"id": c["id"], "dir": str(c.get("dir") or "")[:60], "goal": str(c.get("goal") or "")[:200], "mode": c["mode"], "state": c["state"],
+        dirs = _reported_dirs(c)
+        card = {"id": c["id"], "dir": dirs[0], "dirs": dirs, "goal": str(c.get("goal") or "")[:200], "mode": c["mode"], "state": c["state"],
                 "phase": c.get("phase") if c.get("phase") in ("discuss", "members", "decision", "verify", "inspect", "edit", "brief") else "", "note": str(c.get("note") or "")[:200], "updated": c["updated"],
                 "awaited": [a for a in c["awaited"][:8] if isinstance(a, str) and re.fullmatch(r"(?:discuss:)?(?:[a-z]{1,16}|member-[123])", a)] if isinstance(c.get("awaited"), list) else [],
                 "tools": tools, "models": {tool: m for tool, m in models.items() if tool in tools and isinstance(m, str) and _model.fullmatch(m)}}
@@ -677,7 +699,7 @@ ALLOWED_FEATURES = frozenset(
         "attachments", "file-attachments", "update", "peek", "organize", "settings", "routes",
         "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work",
         "chains", "brief", "schedule-days", "robots", "robots-v2", "teams-autonomy", "teams-answer", "codex-desktop-control", "agy-desktop-control",
-        "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-models", "teams-grouped",
+        "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-models", "teams-grouped",
         "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote",
         "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy", "limit-handover", "task-links",
     )
@@ -2354,14 +2376,15 @@ class Relay:
             raise RemoteError("自动任务无效")
         features = self._device.get("features", [])
         chats = [t for t in CHAT_TOOLS if t in self._device["tools"] and "chat" in features and CHAT_FEATURES.get(t, "chat") in features]
-        name, text, folder, crew = item.get("name"), item.get("text"), item.get("dir"), item.get("crew", [])
+        name, text, crew = item.get("name"), item.get("text"), item.get("crew", [])
         model, effort = item.get("model", ""), item.get("effort", "")
         if not isinstance(name, str) or not 0 < len(name.strip()) <= 40 or "\0" in name:
             raise RemoteError("名称需为 1 至 40 字")
         if not isinstance(text, str) or not 0 < len(text.strip()) <= 4000 or "\0" in text:
             raise RemoteError("要做的事需为 1 至 4000 字")
-        if not isinstance(folder, str) or folder not in self._device["workspaces"]:
-            raise RemoteError("电脑没有报告这个项目")
+        dirs = _project_dirs(item, self._device["workspaces"])
+        if len(dirs) > 1 and ("robots-v2" not in features or "teams-multi-dir" not in features):
+            raise RemoteError("电脑端版本不支持多项目自动任务，请更新电脑端")
         if item.get("tool") not in chats:
             raise RemoteError("这台电脑不能让这个工具执行自动任务")
         if not isinstance(crew, list) or len(crew) > len(CHAT_TOOLS) or any(not isinstance(t, str) or t not in chats for t in crew) or len(set(crew)) != len(crew):
@@ -2389,7 +2412,10 @@ class Relay:
         for key, value in (("check", check), ("failover", failover), ("autonomy", autonomy)):
             if key in item:
                 flags[key] = value
-        return dict(_timing(item, features), id=item["id"], name=name.strip(), text=text.strip(), dir=folder, tool=item["tool"],
+        # Omission lets the computer preserve the stored scope on an edit from an older client.
+        if "dirs" in item:
+            flags["dirs"] = dirs
+        return dict(_timing(item, features), id=item["id"], name=name.strip(), text=text.strip(), dir=dirs[0], tool=item["tool"],
                     model=model.strip(), effort=effort.strip().lower(), crew=crew, **flags)
 
     def work(self, payload, now=None, wait=FILE_SECONDS):
@@ -2483,11 +2509,14 @@ class Relay:
                 item = payload.get("item")
                 if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not _id.fullmatch(item["id"]):
                     raise RemoteError("协作任务无效")
-                mode, goal, tools, rounds, folder = item.get("mode"), item.get("goal"), item.get("tools"), item.get("rounds", 3), item.get("dir")
+                mode, goal, tools, rounds = item.get("mode"), item.get("goal"), item.get("tools"), item.get("rounds", 3)
                 if mode not in ("review", "lead", "compare", "panel"):
                     raise RemoteError("协作方式无效")
-                if not isinstance(folder, str) or folder not in self._device["workspaces"]:
-                    raise RemoteError("电脑没有报告这个项目")
+                dirs = _project_dirs(item, self._device["workspaces"])
+                if len(dirs) > 1 and mode != "lead":
+                    raise RemoteError("只有分工协作支持多个项目")
+                if len(dirs) > 1 and "teams-multi-dir" not in self._device.get("features", []):
+                    raise RemoteError("电脑端版本不支持多项目协作，请更新电脑端")
                 if not isinstance(goal, str) or not 0 < len(goal.strip()) <= 4000 or "\0" in goal:
                     raise RemoteError("目标需为 1 至 4000 字")
                 features = self._device.get("features", [])
@@ -2561,7 +2590,7 @@ class Relay:
                     raise RemoteError("对话转为协作不支持比稿")
                 if from_terminal and discuss:
                     raise RemoteError("对话转为协作不支持先议后写")
-                question["item"] = {"id": item["id"], "mode": mode, "dir": folder, "goal": goal.strip(), "tools": tools, "rounds": rounds}
+                question["item"] = {"id": item["id"], "mode": mode, "dir": dirs[0], "dirs": dirs, "goal": goal.strip(), "tools": tools, "rounds": rounds}
                 if "autonomy" in item:
                     question["item"]["autonomy"] = _autonomy(item)
                     if question["item"]["autonomy"] != "auto" and "teams-autonomy" not in features:
@@ -2687,7 +2716,12 @@ class Relay:
                 if not isinstance(note, str) or len(note) > 1000:
                     raise RemoteError("补充说明需在 1000 字以内")
                 question.update({"from": given["id"], "from_tool": given["tool"], "note": note})
-            return self._held(question, now, wait)
+            result = self._held(question, now, wait)
+            if action in ("teams", "robots") and isinstance(result.get(action), list):
+                for entry in result[action]:
+                    if isinstance(entry, dict) and "dir" in entry:
+                        entry["dirs"] = _reported_dirs(entry)
+            return result
 
     def pull(self, payload, now=None):
         """Held open by the computer: answers with the operations it has not been given yet, as soon as there is one.

@@ -11,6 +11,37 @@ using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace RemoteCli {
+/// Shared by teams and robots. The first project is the leader's working directory.
+internal static class TaskProjects {
+    internal static string[] Parse(IDictionary<string, object> item, bool saved = false, string[] previous = null) {
+        object first, raw;
+        bool hasDir = item.TryGetValue("dir", out first);
+        var dir = first as string;
+        bool hasDirs = item.TryGetValue("dirs", out raw);
+        var list = raw as IList;
+        if (!hasDirs || saved && (list == null || list.Count == 0)) {
+            if (previous != null && previous.Length > 0 && (!hasDir || dir == previous[0])) return previous.ToArray();
+            if (saved && String.IsNullOrEmpty(dir)) return new string[0];
+            if (String.IsNullOrWhiteSpace(dir)) throw new ArgumentException("请选择项目");
+            return new[] { dir };
+        }
+        if (list == null || list.Count < 1 || list.Count > 8) throw new ArgumentException("请选择 1 至 8 个项目");
+        var dirs = list.Cast<object>().Select(value => value as string).ToArray();
+        if (dirs.Any(String.IsNullOrWhiteSpace) || dirs.Distinct().Count() != dirs.Length)
+            throw new ArgumentException("项目名不能为空或重复");
+        if (hasDir && dir != dirs[0]) throw new ArgumentException("项目 dir 必须与 dirs 的首项一致");
+        return dirs;
+    }
+
+    internal static string Guide(string[] dirs, bool canDelegate = true) {
+        if (dirs.Length < 2) return "";
+        return "\n\n覆盖项目：" + String.Join("、", dirs) + "。当前目录是第一个项目。"
+            + (canDelegate ? "按项目并行派出子任务，每次调用 delegate_task 都用 dir 指定项目名。不同项目的同名文件互不阻塞。"
+                : "本次未启用派工，无法跟进的项目请标明未验证。启用派工后可用 delegate_task 的 dir 参数分项目并行跟进。")
+            + "最终用一屏验收单按项目分段汇总，每段写明【项目名】结果 / 改动与证据 / 回滚点 / 未验证。";
+    }
+}
+
 /// A piece of work several AIs do together on this computer (协作任务). Each member is a conversation the phone runs
 /// (a chat, Chats.cs), started by this program in the task's project (or an isolated git worktree for `compare`): its
 /// owner can open, watch, stop, answer, interject (`Say`), or continue any of them on the phone.
@@ -35,6 +66,7 @@ public sealed partial class Teams {
     public sealed class Team {
         public string Autonomy = "auto";
         public string Id = "", Dir = "", Mode = "", Goal = "", Context = "", Rules = "", State = "running", Note = "", Phase = "", Picked = "";
+        public string[] Dirs = new string[0];
         public bool Discuss;
         public string Guidance = "", QueuedGuidance = "";
         internal HashSet<string> Reviewing = new HashSet<string>();
@@ -79,6 +111,7 @@ public sealed partial class Teams {
         public List<string> Opened = new List<string>();
         internal Team Copy() {
             var copy = (Team)MemberwiseClone();
+            copy.Dirs = Dirs.ToArray();
             copy.Reviewing = new HashSet<string>(Reviewing);
             copy.Log = Log.ToList(); copy.Members = new Dictionary<string, string>(Members); copy.Awaited = Awaited.ToList();
             copy.Tasks = Tasks.Select(t => new Dictionary<string, object>(t)).ToList();
@@ -122,6 +155,7 @@ public sealed partial class Teams {
     /// What the program does for a team: begin a member's conversation, tell it something, stop or close one, read project
     /// changes, read quota limits, list available chat tools, and manage Git worktrees for `compare`.
     public sealed class Hands {
+        public Func<ICollection<string>> Workspaces;
         public Func<Opening, string> Begin;                                      // -> terminal
         public Action<string, string> Say;                                       // terminal, words
         /// Native image-aware member delivery. Older callers may keep using Say,
@@ -180,7 +214,7 @@ public sealed partial class Teams {
         int number;
         var team = new Team {
             Autonomy = SavedAutonomy(word("autonomy")),
-            Id = word("id"), Dir = word("dir"), Mode = word("mode"), Goal = word("goal"), Context = word("context"), Rules = word("rules"),
+            Id = word("id"), Dirs = TaskProjects.Parse(kept, saved: true), Mode = word("mode"), Goal = word("goal"), Context = word("context"), Rules = word("rules"),
             State = word("state"), Note = word("note"), Phase = word("phase"), Picked = word("picked"),
             Discuss = String.Equals(word("discuss"), "True", StringComparison.OrdinalIgnoreCase),
             AutoRoster = String.Equals(word("auto_roster"), "True", StringComparison.OrdinalIgnoreCase),
@@ -196,6 +230,7 @@ public sealed partial class Teams {
             Efforts = map("efforts").Select(p => new KeyValuePair<string, string>(p.Key, RemoteCli.Models.CleanEffort(p.Value))).Where(p => p.Value.Length > 0).ToDictionary(p => p.Key, p => p.Value),
             Past = many("past").Select(Convert.ToString).Select(SeatOf).Where(s => s != null).ToList()
         };
+        team.Dir = team.Dirs.FirstOrDefault() ?? "";
         // Retain the known terminals of older saved tasks even if those members are replaced after upgrading.
         team.Opened = many("opened").Select(Convert.ToString).Concat(team.Members.Values)
             .Where(t => !String.IsNullOrEmpty(t)).Distinct().ToList();
@@ -218,7 +253,7 @@ public sealed partial class Teams {
         if (file == null) return;
         var all = items.Select(t => new Dictionary<string, object> {
             { "autonomy", t.Autonomy },
-            { "id", t.Id }, { "dir", t.Dir }, { "mode", t.Mode }, { "goal", t.Goal }, { "context", t.Context }, { "rules", t.Rules },
+            { "id", t.Id }, { "dir", t.Dir }, { "dirs", t.Dirs }, { "mode", t.Mode }, { "goal", t.Goal }, { "context", t.Context }, { "rules", t.Rules },
             { "state", t.State }, { "note", t.Note }, { "phase", t.Phase }, { "picked", t.Picked },
             { "discuss", t.Discuss }, { "spent", t.Spent }, { "held", t.Held },
             { "guidance", t.Guidance }, { "queued_guidance", t.QueuedGuidance },
@@ -257,7 +292,7 @@ public sealed partial class Teams {
     public static Dictionary<string, object> Shown(Team t) {
         var shown = new Dictionary<string, object> {
             { "autonomy", t.Autonomy },
-            { "id", t.Id }, { "dir", t.Dir }, { "mode", t.Mode }, { "goal", t.Goal }, { "rules", t.Rules },
+            { "id", t.Id }, { "dir", t.Dir }, { "dirs", t.Dirs.Length > 0 ? t.Dirs.ToArray() : new[] { t.Dir } }, { "mode", t.Mode }, { "goal", t.Goal }, { "rules", t.Rules },
             { "state", t.State }, { "note", t.Note }, { "phase", t.Phase }, { "discuss", t.Discuss }, { "picked", t.Picked },
             { "tools", t.Tools }, { "rounds", t.Rounds }, { "round", t.Round }, { "created", t.Created }, { "models", t.Models },
             { "members", t.Members }, { "awaited", t.Awaited.ToArray() }, { "failed", t.Failed },
@@ -290,7 +325,7 @@ public sealed partial class Teams {
             foreach (var t in items.OrderByDescending(t => t.Updated)) {
                 var card = new Dictionary<string, object> {
                     { "autonomy", t.Autonomy },
-                    { "id", t.Id }, { "dir", t.Dir }, { "goal", Short(t.Goal, 200) }, { "mode", t.Mode }, { "state", t.State }, { "phase", t.Phase },
+                    { "id", t.Id }, { "dir", t.Dir }, { "dirs", t.Dirs.Length > 0 ? t.Dirs.ToArray() : new[] { t.Dir } }, { "goal", Short(t.Goal, 200) }, { "mode", t.Mode }, { "state", t.State }, { "phase", t.Phase },
                     { "note", Short(t.Note, 200) }, { "updated", t.Updated }, { "awaited", t.Awaited.ToArray() }, { "tools", t.Tools.ToArray() },
                     { "models", new Dictionary<string, string>(t.Models) } };
                 if (t.Mode == "lead" && t.Tasks.Count > 0) {
@@ -471,7 +506,7 @@ public sealed partial class Teams {
         string crew = t.AutoRoster ? "成员由你按需要派，不写 tool 时电脑端按工作类型和剩余额度选 AI。"
             : "用户指定的成员：" + String.Join("、", CrewOf(t).Where(s => policy.Allows(s.Tool)).Select(s => Label(s.Tool) + (s.Model.Length > 0 ? " · " + s.Model : "") + (s.Effort.Length > 0 ? " · " + s.Effort : ""))) + "。只派给他们。";
         return "【协作任务 · 领队】目标：" + t.Goal + ContextBlock(t) + ExtraRules(t) + SnapshotBlock(snapshot)
-            + "\n\n你带几位 AI 完成这件事，用 delegate_task 派工。" + crew + LeaderGuide
+            + "\n\n你带几位 AI 完成这件事，用 delegate_task 派工。" + crew + TaskProjects.Guide(t.Dirs) + LeaderGuide
             + (t.Discuss ? "\n\n用户希望先讨论再动手：先用只读子任务请成员各自给出方案要点，方案确定后再派实现。" : "")
             + AutonomyGuide(t.Autonomy);
     }
@@ -561,6 +596,9 @@ public sealed partial class Teams {
         string context = word("context").Trim();
         if (context.Length > 6000) context = context.Substring(0, 6000);
         string mode = word("mode");
+        string[] dirs = TaskProjects.Parse(given);
+        if (dirs.Length > 1 && mode != "lead") throw new ArgumentException("只有分工协作支持多个项目");
+        if (hands.Workspaces != null && dirs.Except(hands.Workspaces()).Any()) throw new ArgumentException("项目目录未获允许或不存在");
         bool discuss = (mode == "review" || mode == "lead") && String.Equals(word("discuss"), "True", StringComparison.OrdinalIgnoreCase);
         object automatic;
         bool auto = given.TryGetValue("auto_roster", out automatic) && Object.Equals(automatic, true);
@@ -580,7 +618,7 @@ public sealed partial class Teams {
         object efforts; given.TryGetValue("efforts", out efforts);
         var team = new Team {
             Autonomy = ParseAutonomy(word("autonomy")),
-            Id = word("id"), Dir = word("dir"), Mode = mode, Goal = word("goal").Trim(), Context = context, Rules = rules,
+            Id = word("id"), Dir = dirs[0], Dirs = dirs, Mode = mode, Goal = word("goal").Trim(), Context = context, Rules = rules,
             Discuss = discuss, Tools = tools, Models = RemoteCli.Models.Chosen(models, tools), Efforts = RemoteCli.Models.ChosenEfforts(efforts, tools), Roster = roster, AutoRoster = auto,
             Rounds = mode == "lead" ? 0 : Math.Max(1, Math.Min(MostRounds, rounds == 0 ? (mode == "compare" ? 1 : 3) : rounds)),
             Created = Now()
@@ -1275,7 +1313,8 @@ public sealed partial class Teams {
     /// The tasks given out so far, for a leader that takes over. (Inside the gate.)
     static string BoardWords(Team team) {
         if (team.Tasks.Count == 0) return "";
-        return "\n\n## 已派出的子任务\n" + String.Join("\n", team.Tasks.Select(t => "- " + Word(t, "task_id") + " · " + Label(Word(t, "tool")) + " · " + Word(t, "title") + "：" + Delegations.StateWord(Word(t, "state"))
+        return "\n\n## 已派出的子任务\n" + String.Join("\n", team.Tasks.Select(t => "- " + Word(t, "task_id") + " · " + Label(Word(t, "tool")) + " · "
+            + (Word(t, "dir").Length > 0 ? "【" + Word(t, "dir") + "】" : "") + Word(t, "title") + "：" + Delegations.StateWord(Word(t, "state"))
             + (Word(t, "error").Length > 0 ? "（" + Word(t, "error") + "）" : "") + (Word(t, "said").Length > 0 ? "，" + Word(t, "said") : "")))
             + "\n还在进行的会把结果送给你；中断的按需要重新派。";
     }
@@ -1291,6 +1330,7 @@ public sealed partial class Teams {
             : t.Tools.Skip(1).Select(tool => new Crew.Seat { Tool = tool, Model = t.Models.ContainsKey(tool) ? t.Models[tool] : "", Effort = t.Efforts.ContainsKey(tool) ? t.Efforts[tool] : "" }).ToArray();
     }
     public Crew.Seat[] CrewOf(string terminal) { lock (gate) { var team = LedBy(terminal); return team == null ? null : CrewOf(team); } }
+    public string[] DirsOf(string terminal) { lock (gate) { var team = LedBy(terminal); return team == null ? null : team.Dirs.ToArray(); } }
     Team LedBy(string terminal) { return String.IsNullOrEmpty(terminal) ? null : items.FirstOrDefault(t => t.Mode == "lead" && (t.Lead == terminal || t.Members.Any(m => m.Key == "leader" && m.Value == terminal))); }
     public bool Leads(string terminal) { lock (gate) return LedBy(terminal) != null; }
     /// A task of a leader's moved on: its card is kept with the team, and said in the record where it began or ended.

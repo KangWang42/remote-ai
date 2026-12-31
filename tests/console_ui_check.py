@@ -236,24 +236,17 @@ def main():
             assert value("Array.from(document.querySelectorAll('.proj .th-row')).filter(n => n.querySelector('.th-time:is(.is-recent, .is-today)')).map(n => n.querySelector('.th-title').textContent).sort()") == sorted(["补充单元测试", "结算页金额多一位小数"])
             assert value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'web-shop')?.querySelector('.proj-today')?.textContent") == "今日 2"
             assert not value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'notes')?.querySelector('.proj-today')")
-            value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).find(b => b.textContent.startsWith('今日')).click()")
-            until("document.querySelectorAll('.proj .th-row').length === 2", "today sidebar filter")
-            assert sorted(value(titles)) == sorted(["补充单元测试", "结算页金额多一位小数"]), value(titles)
-            # Folding/unfolding a project must work inside filtered views too (e.g. 今日 / 运行中 / 已打开).
             value("document.querySelector('.proj .proj-toggle').click()")
-            until("document.querySelectorAll('.proj .th-row').length === 0 && document.querySelector('.proj .proj-toggle')?.getAttribute('aria-expanded') === 'false'", "project folds inside filtered view")
+            until("document.querySelector('.proj .proj-toggle')?.getAttribute('aria-expanded') === 'false'", "project folds")
             value("document.querySelector('.proj .proj-toggle').click()")
-            until("document.querySelectorAll('.proj .th-row').length === 2 && document.querySelector('.proj .proj-toggle')?.getAttribute('aria-expanded') === 'true'", "project unfolds inside filtered view")
-            # Separate 运行中 vs 已打开 filters both exist in sidebar
-            filter_labels = value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).map(b => b.textContent.trim())")
-            assert any(l.startswith("运行中") for l in filter_labels) and any(l.startswith("已打开") for l in filter_labels), filter_labels
+            until("document.querySelectorAll('.proj .th-row').length === 3 && document.querySelector('.proj .proj-toggle')?.getAttribute('aria-expanded') === 'true'", "project unfolds")
+            filter_labels = value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).map(b => b.firstChild.textContent.trim())")
+            assert filter_labels == ["全部", "待处理", "运行中"], filter_labels
             # T3-style status grouping toggle in sidebar
             press(".view-switch button", "按状态")
             until("document.querySelectorAll('.status-shelf').length >= 1", "status shelves rendered")
             press(".view-switch button", "按项目")
-            until("document.querySelectorAll('.proj .th-row').length === 2", "project grouping restored")
-            value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).find(b => b.textContent.startsWith('全部')).click()")
-            until("document.querySelectorAll('.proj .th-row').length === 3", "all sidebar filter restored")
+            until("document.querySelectorAll('.proj .th-row').length === 3", "project grouping restored")
             # Sidebar workspace nav -> 并行看板 -> add a thread to board -> back to 总览
             press(".side-nav .nav-item", "并行看板")
             until("!!document.querySelector('.board-page')", "parallel board opened from sidebar nav")
@@ -264,12 +257,10 @@ def main():
             press(".side-nav .nav-item", "总览")
             until("!!document.querySelector('.home-kpi-strip')", "returned to overview from sidebar nav")
             home_geom = value("(() => { const kpis = Array.from(document.querySelectorAll('.home-kpi-strip .kpi-val')).map(n => n.textContent); const cards = Array.from(document.querySelectorAll('.home-grid .home-card')).map(n => { const r = n.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }); const earlier = Array.from(document.querySelectorAll('.home-list-row .hl-title')).map(n => n.textContent); const stripes = [...document.querySelectorAll('.th-row, .home-card')].filter(n => getComputedStyle(n, '::before').content !== 'none').length; return { kpis, cards, earlier, stripes }; })()")
-            assert home_geom["kpis"] == ["0", "0", "0", "2", "3"], home_geom
-            assert len(home_geom["cards"]) == 2 and abs(home_geom["cards"][0][0] - home_geom["cards"][1][0]) <= 2 and abs(home_geom["cards"][0][1] - home_geom["cards"][1][1]) <= 2, home_geom
-            assert home_geom["earlier"] == ["整理周报"], home_geom
+            assert home_geom["kpis"] == ["0", "0", "3"], home_geom
+            assert not home_geom["cards"] and sorted(home_geom["earlier"]) == sorted(["整理周报", "补充单元测试", "结算页金额多一位小数"]), home_geom
             assert home_geom["stripes"] == 0, ("no left accent stripes on rows/cards", home_geom)
-            assert value("document.querySelectorAll('.home-hub .hub-tile').length") >= 3, "overview task hub shows teams, schedules and chains"
-            until("!document.querySelector('.home-hub').innerText.includes('读取中')", "loaded workspace counts")
+            assert value("document.querySelector('.hub-summary strong').textContent") == "代理任务" and not value("!!document.querySelector('.home .quick-dispatch')")
             check_skin_colors(value, [
                 (".side-nav", "backgroundColor", "panel"),
                 (".nav-item.on", "backgroundColor", "accent-soft"),
@@ -281,7 +272,12 @@ def main():
             ])
             browser.picture(out / "list.png")
             # The hover checkbox must never replace the tool badge or move the title.
-            for row in (".home-card", ".home-list-row"):
+            for row in (".home-list-row", ".home-card"):
+                if row == ".home-card":     # the full history is laid out as cards of one size
+                    press(".kpi-cell .kpi-label", "全部")
+                    until("document.querySelectorAll('.home-grid .home-card').length === 3", "every conversation as a card")
+                    sizes = value("Array.from(document.querySelectorAll('.home-grid .home-card')).map(n => [n.offsetWidth, n.offsetHeight])")
+                    assert all(abs(size[0] - sizes[0][0]) <= 2 and abs(size[1] - sizes[0][1]) <= 2 for size in sizes), sizes
                 browser.ask("Input.dispatchMouseEvent", type="mouseMoved", x=1, y=1)
                 value(f"document.querySelector('{row}').scrollIntoView({{block:'center'}})")
                 badge = f"""(() => {{
@@ -297,6 +293,8 @@ def main():
                 until(f"document.querySelector('{row}').matches(':hover')", "hover overview row")
                 assert value(badge) == before and on_top(row + " .tool-mark"), (row, before, value(badge))
                 assert on_top(row + " .hc-check"), row
+            press(".kpi-cell .kpi-label", "全部")
+            until("!!document.querySelector('.resume-thread')", "back on the overview")
             value("document.querySelector('.resume-thread').scrollIntoView({block:'center'})")
             assert on_top(".resume-thread")
             value("window.resumeTitle = document.querySelector('.resume-thread strong').textContent; document.querySelector('.resume-thread').click()")
@@ -307,15 +305,15 @@ def main():
             press(".home-head-acts button", "多选")
             until("!!document.querySelector('.home-batch-bar')", "overview batch selection bar")
             assert value("RemoteAiConsoleIdle()") == "keep"
-            value("document.querySelectorAll('.home-grid .home-card')[0].click()")
-            value("document.querySelectorAll('.home-grid .home-card')[1].click()")
-            until("document.querySelector('.batch-count')?.textContent === '已选 2 个对话' && document.querySelectorAll('.home-card.is-picked .hc-check.on').length === 2", "two overview cards selected")
+            value("document.querySelectorAll('.home-list-row')[0].click()")
+            value("document.querySelectorAll('.home-list-row')[1].click()")
+            until("document.querySelector('.batch-count')?.textContent === '已选 2 个对话' && document.querySelectorAll('.home-list-row.is-picked .hc-check.on').length === 2", "two overview cards selected")
             time.sleep(0.2)
             browser.picture(out / "batch.png")
             press(".home-batch-bar button", "完成")
             until("!document.querySelector('.home-batch-bar')", "exited multi-select mode")
             # Schedule creation & management in the hub's legacy section
-            press(".side-nav .nav-label", "托管中心")
+            press(".side-nav .nav-label", "代理任务")
             until("(s => s && (s.click(), true))(document.querySelector('.legacy-rules:not([open]) > summary'))", "expand legacy rules")
             until("document.querySelector('.legacy-rules[open] .legacy-schedules h2')?.textContent.includes('定时提问')", "legacy schedules opened")
             press(".home-sec-head button", "新建定时")
@@ -325,7 +323,7 @@ def main():
             until("!document.querySelector('.dlg') && document.querySelectorAll('.auto-grid .auto-card').length === 1", "created schedule card visible")
             browser.picture(out / "schedules.png")
             press(".side-nav .nav-label", "总览")
-            until("document.querySelectorAll('.home-grid .home-card').length === 2", "back to overview")
+            until("document.querySelectorAll('.home-list-row').length === 3", "back to overview")
             press(".side-foot button", "设置")
             until("document.querySelectorAll('.quota-bar').length >= 4", "account quota windows")
             assert not value("document.querySelector('.dlg a[href*=\"/computer/\"]')"), "settings dialog must never navigate away to mobile /computer/"
@@ -344,9 +342,7 @@ def main():
             assert value("Array.from(document.querySelectorAll('.ctx-item')).find(n => n.textContent.startsWith('转发给其他对话…')).disabled"), "forwarding is disabled when no other open conversation exists"
             assert value("Array.from(document.querySelectorAll('.ctx-item')).find(n => n.textContent.startsWith('停止这一轮')).disabled"), "a stop of what does not run is greyed"
             assert on_top(".ctx-menu .ctx-item"), "the menu is on top"
-            press(".ctx-item .ctx-label", "转为协作…")
-            until("document.querySelector('.promote-source')?.innerText.includes('恢复原对话')", "saved session promotion")
-            assert listed() == [], "opening setup does not resume or send"
+            assert not any("协作" in item for item in items), items
             value("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
             until("!document.querySelector('.ctx-menu,.dlg')", "the menu closed")
 
@@ -609,20 +605,7 @@ def main():
             last_claude = claude_prompts[-1]
             assert "--resume" in last_claude["args"] and last_claude["args"][last_claude["args"].index("--resume") + 1] == SAVED, last_claude["args"]
             assert last_claude["text"].startswith("【对话交接】上面你暂停之后，我切到 Codex"), last_claude["text"]
-            value("(b => { b.value = '优先审查表 2'; b.dispatchEvent(new Event('input',{bubbles:true})); })(document.querySelector('.composer textarea'))")
-            press(".head-actions .promote-btn", "转为协作")
-            until("document.querySelector('.promote-plan .seg .on')?.innerText==='会审'", "default to panel")
-            press(".promote-goals button", "使用输入框草稿")
-            assert value("document.querySelector('.promote-goal').value") == '优先审查表 2'
-            press(".promote-goals button", "论文精修")
-            assert value("document.querySelector('.promote-goal').value.includes('稿件版本')")
-            press(".promote-plan .team-row .seg button", "5 轮")
-            assert on_top(".dlg-foot .primary")
-            time.sleep(.25)
-            browser.picture(out / "promote-desktop.png")
-            press(".dlg-foot button", "取消")
-            until("!document.querySelector('.dlg')", "cancel promotion")
-            assert value("document.querySelector('.composer textarea').value") == '优先审查表 2'
+            assert not value("document.querySelector('.thread-head').innerText.includes('转为协作')")
             assert "继续核对优惠券边界" in last_claude["text"] and "【现在的要求】\n回到 Claude 汇总确认" in last_claude["text"], last_claude["text"]
             assert "下面是我在另一段对话里的进展" not in last_claude["text"], last_claude["text"]
 
@@ -635,7 +618,8 @@ def main():
             press(".cselect-menu .cselect-item-label", "notes")
             assert value("document.querySelector('.new-field .cselect-val').textContent") == "notes"
             browser.picture(out / "new.png")
-            press(".new-field .seg button", "多个 AI 协作")
+            press(".new-field .seg button", "Agent 代理任务")
+            value("document.querySelector('.team-advanced').click()")
             press(".team-mode-bar button", "会审")
             until("document.querySelector('.team-plan')?.innerText.includes('只读审查')", "panel reviewer selection")
             press(".team-row .seg button", "5 轮")
@@ -840,16 +824,10 @@ def main():
             until("getComputedStyle(document.querySelector('.col-side')).display === 'none' && !!document.querySelector('.thread-head')", "the conversation, narrow")
             assert value("document.documentElement.scrollWidth <= innerWidth"), "nothing wider than the window"
             browser.picture(out / "narrow.png")
-            value("document.querySelector('.thread-head [title=更多操作]').click()")
-            press(".ctx-item .ctx-label", "转为协作…")
-            until("!!document.querySelector('.promote-plan')", "narrow promotion dialog")
             for width in (320, 390, 430):
                 browser.ask("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=True)
                 until(f"innerWidth === {width}", "mobile viewport")
                 assert value("[innerWidth,document.documentElement.clientWidth,document.documentElement.scrollWidth,document.body.scrollWidth]") == [width] * 4
-                assert value("Array.from(document.querySelectorAll('.dlg,.dlg-body,.promote-plan,.team-row')).every(el=>el.scrollWidth<=el.clientWidth+1)")
-                browser.picture(out / f"promote-{width}.png")
-            press(".dlg-foot button", "取消")
             assert errors() == "[]", errors()
 
             # An empty Claude chat has an ID but no transcript until its first message.
@@ -890,43 +868,9 @@ def main():
             until("document.querySelector('.user:not(.going)')?.textContent.includes('手机首条消息草稿')", "first message reaches the switched chat")
             assert errors() == "[]", errors()
 
-            # Convert a saved conversation with two real CLI protocol stand-ins. The original session edits.
-            saved_row = "Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.querySelector('.th-title')?.textContent === '结算页金额多一位小数')"
-            browser.open(origin + "/console/", "!!document.querySelector('.proj .th-row')", "projects for promotion", **WIDE)
-            # The empty-chat model switches above can push the saved chat below the visible history limit.
-            value("document.querySelectorAll('.proj .th-more').forEach(b => { if (b.textContent.includes('更早的')) b.click(); })")
-            until(f"!!{saved_row}", "saved chat for promotion")
-            value(saved_row + ".click()")
-            until("document.querySelector('.head-title')?.textContent === '结算页金额多一位小数' && !!document.querySelector('.head-actions .promote-btn')", "saved chat eligible")
-            press(".head-actions .promote-btn", "转为协作")
-            until("document.querySelector('.promote-source')?.innerText.includes('恢复原对话')", "will resume saved editor")
-            press(".promote-goals button", "论文精修")
-            # Only these two tools have scripted panel responses.
-            for wanted in (False, True):
-                value("""Array.from(document.querySelectorAll('.promote-plan .team-row .chip')).filter(n =>
-                    /Claude|Codex/.test(n.innerText) === %s && n.getAttribute('aria-pressed') !== '%s'
-                ).forEach(n => n.click())""" % (json.dumps(wanted), json.dumps(wanted)))
-            assert value("document.querySelectorAll('.promote-plan .chip.on').length") == 2
-            press(".dlg-foot button", "开始会审")
-            until("!!document.querySelector('.team-body')", "original chat promoted")
-            try:
-                until("document.querySelector('.thread-head')?.textContent.includes('已完成')", "editor received both reviews")
-            except AssertionError:
-                browser.picture(out / "promotion-failed.png")
-                print(value("document.querySelector('.team-body').innerText.slice(0, 1000)"))
-                raise
-            turns = [json.loads(line) for line in prompt_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-            reviews = [p for p in turns if p['text'].startswith('【协作任务 · 独立会审')]
-            edits = [p for p in turns if p['text'].startswith('【协作任务 · 会审主笔')]
-            assert len(reviews) == 2 and {p['tool'] for p in reviews} == {'claude', 'codex'}
-            assert reviews[0]['text'] == reviews[1]['text'] and '当前论文' in reviews[0]['text'] and '回到 Claude 汇总确认' in reviews[0]['text']
-            assert '优先审查表 2' not in reviews[0]['text']
-            assert len(edits) == 1 and edits[0]['session'] == SAVED and all(p['session'] != SAVED for p in reviews)
-            assert '已核对表图' in edits[0]['text'] and '已核对原稿' in edits[0]['text']
-            assert value("((el) => el.scrollWidth <= el.clientWidth + 1)(document.querySelector('.head-main .chip'))")
-            browser.picture(out / "promoted-team.png")
+            browser.open(origin + "/console/", "!!document.querySelector('.proj .th-row')", "back on the console", **WIDE)
             # 自动任务: made from an example, begun at once, its answer read, and removed
-            press(".side-nav .nav-label", "托管中心")
+            press(".side-nav .nav-label", "代理任务")
             until("document.querySelector('.hub-robots .home-sec h2')?.textContent === '自动任务'", "robots in the hub")
             press(".home-sec-head button", "新建自动任务")
             until("document.querySelectorAll('.dlg .robot-example').length === 4", "the examples of a new robot")
@@ -938,18 +882,18 @@ def main():
             press(".dlg .chip", "Codex")
             until("document.querySelector('.dlg .robot-whole').textContent.startsWith('每天 09:30，Codex 在 ')", "said in a sentence")
             press(".dlg-foot button", "保存")
-            until("!document.querySelector('.dlg') && document.querySelectorAll('.auto-grid .auto-card').length === 1", "the robot is listed")
-            press(".auto-card-acts button", "立即执行")
-            until("document.querySelector('.auto-card .auto-ok')?.textContent.includes('已完成')", "the robot is done")
-            press(".auto-card-acts button", "记录")
+            until("!document.querySelector('.dlg') && document.querySelectorAll('.hub-robots .auto-card').length === 1", "the robot is listed")
+            press(".hub-robots .auto-card-acts button", "立即执行")
+            until("document.querySelector('.hub-robots .auto-ok')?.textContent.includes('已完成')", "the robot is done")
+            press(".hub-robots .auto-card-acts button", "记录")
             until("document.querySelector('.robot-run[open] .md-root')?.textContent.includes('已检查 3 个文件')", "its answer")
             time.sleep(0.2)
             browser.picture(out / "robot-runs.png")
             press(".dlg-foot button", "关闭")
             browser.picture(out / "robots.png")
-            press(".auto-card-acts button", "编辑")
+            press(".hub-robots .auto-card-acts button", "编辑")
             press(".dlg-foot button", "删除"); press(".dlg-foot button", "确认删除")
-            until("!document.querySelector('.dlg') && !document.querySelector('.auto-card')", "the robot is removed")
+            until("!document.querySelector('.dlg') && !document.querySelector('.hub-robots .auto-card')", "the robot is removed")
             assert errors() == "[]", errors()
         finally:
             if browser:

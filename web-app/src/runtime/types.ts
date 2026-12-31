@@ -56,6 +56,8 @@ export interface TeamCardEntry {
   phase?: string;
   goal: string;
   dir: string;
+  /** Every project of a task that spans several; `dir` is the first of them. */
+  dirs?: string[];
   state: string;
   round?: number;
   rounds?: number;
@@ -67,6 +69,24 @@ export interface TeamCardEntry {
   autonomy?: Autonomy;
   task_counts?: { running: number; waiting: number; failed: number; done: number; total: number };
   waiting_question?: { task_id: string; ask_id?: string; title: string; tool: string; question: string; choices: string[] };
+}
+
+/** One task may work in this many projects. */
+export const MOST_PROJECTS = 8;
+
+export function projectsOf(item: { dir: string; dirs?: string[] }): string[] {
+  return item.dirs?.length ? item.dirs : item.dir ? [item.dir] : [];
+}
+
+/** The project of one piece of work, told where the whole has others beside it. */
+export function taskProject(whole: { dir: string; dirs?: string[] }, task: { dir?: string }): string[] {
+  const all = projectsOf(whole);
+  return task.dir && !(all.length === 1 && all[0] === task.dir) ? [task.dir] : [];
+}
+
+/** `dirs` is only sent for several projects, so a computer that knows one project is asked as before. */
+export function projectFields(dirs: string[]): { dir: string; dirs?: string[] } {
+  return { dir: dirs[0] || '', ...(dirs.length > 1 ? { dirs } : {}) };
 }
 
 export function teamNeedsAttention(card: TeamCardEntry): boolean {
@@ -91,7 +111,7 @@ export interface RobotRun {
 }
 
 /** What its owner chooses of a robot beside its time. */
-export type RobotDraft = Pick<RobotEntry, 'id' | 'name' | 'tool' | 'model' | 'effort' | 'dir' | 'text' | 'read' | 'quiet' | 'keep' | 'crew' | 'check' | 'failover' | 'autonomy'>;
+export type RobotDraft = Pick<RobotEntry, 'id' | 'name' | 'tool' | 'model' | 'effort' | 'dir' | 'dirs' | 'text' | 'read' | 'quiet' | 'keep' | 'crew' | 'check' | 'failover' | 'autonomy'>;
 export interface RobotExample { name: string; hint: string; text: string; quiet?: boolean; read?: boolean; crew?: boolean; precheck?: boolean }
 
 export interface RobotEntry extends Timing {
@@ -101,6 +121,7 @@ export interface RobotEntry extends Timing {
   model: string;
   effort: string;
   dir: string;
+  dirs?: string[];
   text: string;
   read: boolean;
   quiet: boolean;

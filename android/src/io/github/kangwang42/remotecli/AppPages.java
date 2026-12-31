@@ -1,20 +1,31 @@
 package io.github.kangwang42.remotecli;
 
+import android.app.Dialog;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
 import android.webkit.CookieManager;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -22,7 +33,7 @@ import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Native collaboration inbox and personal statistics. Each computer uses its own cookie. */
+/** Agent 代理任务 (hand work out, answer, follow) and 我的. Each computer uses its own cookie. */
 final class AppPages {
     private static final int TINT_WARN = 0xff9a5b00, TINT_RELAY = 0xff5536c9, TINT_AGY = 0xff5536c9;
 
@@ -34,9 +45,13 @@ final class AppPages {
     private final Set<String> acting = new HashSet<>();
     private LinearLayout decisions, running, legacy;
     private EditText goal;
-    private TextView send, computer, project, level;
-    private String selected = "", dir = "", autonomy = "auto", draft = "", draftOpId = "";
-    private boolean pinned, sending, legacyOpen;
+    private TextView send, target, project, level;
+    private View ideas;
+    private String selected = "", autonomy = "auto", draft = "", draftOpId = "";
+    /** The projects the draft is for, in the order they were ticked; the first is the main one. */
+    private final List<String> dirs = new ArrayList<>();
+    private boolean pinned, sending, legacyOpen, pastOpen;
+    private Runnable projectPanel;      // redraws the open sheet of projects when its computer answers anew
     private final Map<String, TextView> deviceSummaries = new HashMap<>();
     private final Map<String, JSONObject> stats = new HashMap<>();
     private final Map<String, Long> statsSavedAt = new HashMap<>();
@@ -67,9 +82,9 @@ final class AppPages {
             else activity.appPage(tab);
         });
         refreshHolder[0] = refreshAction;
-        page.addView(kit.head(mine ? "我的" : "协作", kit.text(mine ? "设备连接与个人偏好" : "随手交代一句，待拍板与运行进展一目了然", 14, kit.MUTED), refreshAction));
         JSONArray computers = activity.computers();
         expected = computers.length();
+        page.addView(mine ? kit.head("我的", kit.text("设备连接与个人偏好", 14, kit.MUTED), refreshAction) : agentHead(refreshAction));
 
         if (mine) {
             buildMe(page, computers);
@@ -359,12 +374,32 @@ final class AppPages {
         return new TextView[] { value, delta };
     }
 
+    /** The most projects a computer takes in one task ("teams-multi-dir"). */
+    private static final int MOST_PROJECTS = 8;
+    /** How many ended tasks are listed before 全部 is pressed. */
+    private static final int PAST = 3;
+
     private static final class DeviceWork {
         final String url, name;
         WorkList teams, robots, schedules, chains;
         int revision;
         boolean readingTeams, teamsDirty;
         DeviceWork(String url, String name) { this.url = url; this.name = name; }
+    }
+
+    /** A longer name than the other tabs have: at the size of 工作台 it stays on one line beside two buttons. */
+    private LinearLayout agentHead(View refreshAction) {
+        LinearLayout head = kit.row(), titles = kit.column();
+        TextView name = kit.bold("Agent 代理任务", 26, kit.INK);
+        kit.decorateHeading(name);
+        name.setIncludeFontPadding(false);
+        name.setLetterSpacing(-0.02f);
+        titles.addView(name);
+        titles.addView(kit.line("随时交代，多项目持续跟进", 13, kit.MUTED, false), kit.below(4));
+        head.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(refreshAction);
+        if (expected > 0) head.addView(kit.circleAction(R.drawable.ic_more, "更多", false, this::moreTools));
+        return head;
     }
 
     private void buildTogether(LinearLayout page, JSONArray computers) {
@@ -375,7 +410,7 @@ final class AppPages {
             devices.put(url, new DeviceWork(url, saved.optString("name", MainActivity.host(url))));
         }
         if (devices.isEmpty()) {
-            page.addView(kit.text("添加电脑后，就能交代任务、回答问题和查看进展。", 14, kit.MUTED), kit.below(18));
+            page.addView(kit.text("添加电脑后，就能派任务、回答问题和查看进展。", 14, kit.MUTED), kit.below(18));
             page.addView(kit.button("扫码添加电脑", 0, activity::scan), kit.below(12));
             return;
         }
@@ -383,28 +418,42 @@ final class AppPages {
             pinned = false;
             selectComputer(devices.keySet().iterator().next());
         }
-        page.addView(dispatchCard(), kit.below(14));
+        page.addView(dispatchCard(), kit.below(18));
+        page.addView(ideas, kit.below(2));
         decisions = kit.column();
         running = kit.column();
         legacy = kit.column();
-        legacyOpen = false;
-        page.addView(decisions, kit.below(16));
-        page.addView(running, kit.below(16));
+        legacyOpen = pastOpen = false;
+        page.addView(decisions, kit.below(18));
+        page.addView(running, kit.below(18));
         page.addView(legacy, kit.below(12));
+        showSending();
         updateOptions();
     }
 
+    /** One surface: what is to be done above the line; where, how freely, and the one solid button below it. */
     private LinearLayout dispatchCard() {
         LinearLayout card = kit.cardBox(22);
-        card.setPadding(kit.dp(12), kit.dp(12), kit.dp(12), kit.dp(8));
-        card.addView(kit.semibold("交代一件事", 15, kit.INK));
-        LinearLayout line = kit.row();
-        goal = kit.field("随手交代一句，AI 自动分工推进…", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        card.setPadding(kit.dp(16), kit.dp(16), kit.dp(16), kit.dp(4));
+        target = kit.line("", 12.5f, kit.MUTED, false);
+        target.setPadding(0, 0, 0, kit.dp(6));
+        target.setVisibility(devices.size() > 1 ? View.VISIBLE : View.GONE);
+        card.addView(target);
+
+        goal = new EditText(activity);
+        goal.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         goal.setSingleLine(false);
+        goal.setBackground(null);
+        goal.setPadding(0, 0, 0, 0);
+        goal.setHint("交代一件事，支持同时跟进多个项目…");
+        goal.setHintTextColor(kit.MUTED);
+        goal.setTextColor(kit.INK);
+        goal.setTextSize(15);
+        goal.setLineSpacing(kit.dp(4), 1f);
+        goal.setMinHeight(kit.dp(48));
         goal.setMinLines(2);
-        goal.setMaxLines(3);
-        goal.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        goal.setPadding(kit.dp(12), kit.dp(8), kit.dp(12), kit.dp(8));
+        goal.setMaxLines(4);
+        goal.setGravity(Gravity.TOP | Gravity.START);
         goal.setText(draft);
         goal.setSelection(draft.length());
         goal.addTextChangedListener(new TextWatcher() {
@@ -413,125 +462,264 @@ final class AppPages {
                 if (draft.contentEquals(text)) return;
                 draft = text.toString();
                 draftOpId = "";
+                showIdeas();
             }
             public void afterTextChanged(Editable text) { }
         });
-        LinearLayout.LayoutParams input = new LinearLayout.LayoutParams(0, -2, 1);
-        input.rightMargin = kit.dp(8);
-        line.addView(goal, input);
-        send = kit.button("交代", 0, this::dispatch);
-        line.addView(send);
-        card.addView(line, kit.below(8));
-        LinearLayout options = strip(card, 8);
-        computer = chip(options, "电脑", this::pickComputer);
-        computer.setVisibility(devices.size() > 1 ? View.VISIBLE : View.GONE);
-        project = chip(options, "项目", this::pickProject);
-        level = chip(options, "全托管", this::pickLevel);
-        chip(options, "+ 定时自动", () -> activity.together(selected, "robot"));
-        chip(options, "更多工具 ▾", this::moreTools);
-        LinearLayout templates = strip(card, 4);
-        chip(templates, "多线开发", () -> template("把开发任务拆成独立模块并行实现，合并后跑测试并汇报。需求：", "auto"));
-        chip(templates, "文档审查", () -> template("请交叉审查项目文档，列出矛盾、遗漏和修改建议，先不改文件。", "semi"));
-        chip(templates, "好价巡检", () -> template("比较各平台到手价，低于目标价时告诉我，不下单。商品与目标价：", "semi"));
-        chip(templates, "夜间托管", () -> template("今晚按优先级推进未完成事项，遇到需要确认的先跳过，早上汇总进展和测试结果。", "auto"));
-        showSending();
-        return card;
-    }
+        card.addView(goal, new LinearLayout.LayoutParams(-1, -2));
 
-    private LinearLayout strip(LinearLayout card, int gap) {
+        View divider = new View(activity);
+        divider.setBackgroundColor(kit.dividerColor());
+        LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(-1, kit.hairline());
+        line.topMargin = kit.dp(12);
+        line.bottomMargin = kit.dp(4);
+        card.addView(divider, line);
+
+        LinearLayout foot = kit.row(), choices = kit.row();
+        project = quiet("选择项目 ▾", 13, kit.INK, kit.subSurface(), kit.cardBorder(), 8, () -> { if (!sending) pickProjects(dirs); });
+        // What a 360dp screen leaves beside the level and the button; wider screens give the name the rest.
+        int spare = activity.getResources().getDisplayMetrics().widthPixels - kit.dp(360);
+        project.setMaxWidth(kit.dp(106) + Math.max(0, Math.min(spare, kit.dp(130))));
+        choices.addView(project);
+        level = quiet("全托管 ▾", 13, kit.MUTED, kit.subSurface(), kit.cardBorder(), 8, () -> { if (!sending) pickLevel(); });
+        LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(-2, -2);
+        beside.leftMargin = kit.dp(6);
+        choices.addView(level, beside);
+        foot.addView(choices, new LinearLayout.LayoutParams(0, -2, 1));
+        send = quiet("派给 Agent", 14, kit.onSolidInk(), kit.solidInk(), 0, 4, this::dispatch);
+        send.setPadding(kit.dp(14), 0, kit.dp(14), 0);
+        LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(-2, -2);
+        end.leftMargin = kit.dp(8);
+        foot.addView(send, end);
+        card.addView(foot);
+
         HorizontalScrollView scroll = new HorizontalScrollView(activity);
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout row = kit.row();
         scroll.addView(row);
-        card.addView(scroll, kit.below(gap));
-        return row;
+        idea(row, "夜间多项目", this::nightTemplate);
+        idea(row, "多线开发", () -> template("把开发任务拆成独立模块并行实现，合并后跑测试并汇报。需求：", "auto"));
+        idea(row, "文档审查", () -> template("请交叉审查项目文档，列出矛盾、遗漏和修改建议，先不改文件。", "semi"));
+        idea(row, "好价巡检", () -> template("比较各平台到手价，低于目标价时告诉我，不下单。商品与目标价：", "semi"));
+        ideas = scroll;
+        return card;
     }
 
-    private TextView pill(String label, Runnable action) {
-        TextView button = kit.medium(label, 13, kit.accentInk());
-        button.setGravity(Gravity.CENTER);
-        button.setMinHeight(kit.dp(48));
-        button.setMinWidth(kit.dp(48));
-        button.setPadding(kit.dp(10), kit.dp(6), kit.dp(10), kit.dp(6));
-        button.setBackground(kit.shape(kit.accentSoft(), 0, 99));
-        kit.press(button, action);
-        return button;
+    /** A pill that looks small and is pressed over 48dp: `inset` is what it stays short of that above and below. */
+    private TextView quiet(String label, float size, int ink, int fill, int stroke, int inset, Runnable action) {
+        TextView view = kit.medium(label, size, ink);
+        view.setSingleLine(true);
+        view.setEllipsize(TextUtils.TruncateAt.END);
+        view.setGravity(Gravity.CENTER);
+        view.setMinHeight(kit.dp(48));
+        view.setMinWidth(kit.dp(48));
+        dress(view, fill, stroke, inset, action);
+        Motion.springPress(view, 0.96f);
+        return view;
     }
 
-    private TextView chip(LinearLayout row, String label, Runnable action) {
-        TextView button = pill(label, () -> { if (!sending) action.run(); });
-        button.setSingleLine(true);
-        button.setMaxWidth(kit.dp(150));
-        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    private void dress(TextView view, int fill, int stroke, int inset, Runnable action) {
+        view.setBackground(new InsetDrawable(kit.hairlineShape(fill, stroke, 99), 0, kit.dp(inset), 0, kit.dp(inset)));
+        kit.press(view, action);
+        view.setPadding(kit.dp(10), 0, kit.dp(10), 0);      // (a new background brings its own padding)
+    }
+
+    private void idea(LinearLayout row, String label, Runnable action) {
+        TextView view = quiet(label, 12.5f, kit.MUTED, kit.BG, kit.cardBorder(), 9, () -> { if (!sending) action.run(); });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        if (row.getChildCount() > 0) lp.leftMargin = kit.dp(5);
-        row.addView(button, lp);
-        return button;
+        if (row.getChildCount() > 0) lp.leftMargin = kit.dp(6);
+        row.addView(view, lp);
     }
+
+    private void showIdeas() { ideas.setVisibility(draft.isEmpty() && !sending ? View.VISIBLE : View.GONE); }
 
     private void selectComputer(String url) {
         if (!url.equals(selected)) {
             selected = url;
-            dir = draftOpId = "";
+            dirs.clear();
+            draftOpId = "";
         }
     }
 
+    private boolean manyProjects(String url) { return bench.featuresOf(url).contains("teams-multi-dir"); }
+
     private void updateOptions() {
         // A failed request or a draft with a destination must never silently move to another PC.
-        if (!pinned && !sending && draftOpId.isEmpty() && (draft.isEmpty() || dir.isEmpty())) {
+        if (!pinned && !sending && draftOpId.isEmpty() && (draft.isEmpty() || dirs.isEmpty())) {
             for (String url : devices.keySet()) {
                 if ("".equals(bench.connectionProblem(url))) { selectComputer(url); break; }
             }
         }
         List<String> folders = bench.workspacesOf(selected);
-        if (!sending && !folders.isEmpty() && (dir.isEmpty() || draft.isEmpty() && !folders.contains(dir))) {
-            dir = folders.get(0);
-            draftOpId = "";
+        if (!sending && !folders.isEmpty() && (dirs.isEmpty() || draft.isEmpty())) {
+            List<String> kept = new ArrayList<>(dirs);
+            kept.retainAll(folders);
+            if (kept.size() > 1 && !manyProjects(selected)) kept.subList(1, kept.size()).clear();
+            if (kept.isEmpty()) kept.add(folders.get(0));
+            choose(kept);
         }
-        computer.setText(devices.get(selected).name + " ▾");
-        computer.setContentDescription("选择电脑，当前为" + devices.get(selected).name);
-        project.setText((dir.isEmpty() ? "选择项目" : dir) + " ▾");
-        project.setContentDescription(dir.isEmpty() ? "选择项目" : "选择项目，当前为" + dir);
+        String name = devices.get(selected).name;
+        boolean several = dirs.size() > 1;
+        target.setText("发到 " + name);
+        project.setText((dirs.isEmpty() ? "选择项目" : several ? dirs.size() + " 个项目" : dirs.get(0)) + " ▾");
+        project.setTextColor(several ? kit.accentInk() : kit.INK);
+        project.setContentDescription("选择项目，" + (dirs.isEmpty() ? "尚未选择" : "当前为" + TextUtils.join("、", dirs)) + "，电脑：" + name);
         level.setText(levelName(autonomy) + " ▾");
-        Set<String> features = bench.featuresOf(selected);
-        level.setVisibility(features.isEmpty() || features.contains("teams-autonomy")
-            ? View.VISIBLE : View.GONE);
+        level.setContentDescription("自治档位，当前为" + levelName(autonomy));
+        level.setVisibility(bench.featuresOf(selected).contains("teams-autonomy") ? View.VISIBLE : View.GONE);
     }
 
-    private void pickComputer() {
-        List<DeviceWork> list = new ArrayList<>(devices.values());
-        String[] labels = new String[list.size()], notes = new String[list.size()];
-        for (int i = 0; i < list.size(); i++) {
-            DeviceWork device = list.get(i);
-            labels[i] = device.name;
-            String why = bench.connectionProblem(device.url);
-            notes[i] = (selected.equals(device.url) ? "当前使用 · " : "") + (why == null ? "连接中" : why.isEmpty() ? "在线" : why);
-        }
-        kit.sheet("选择电脑", "", labels, notes, -1, i -> {
-            pinned = true;
-            selectComputer(list.get(i).url);
-            updateOptions();
-        });
+    /** Another set of projects makes the draft another task: a retry must not reuse the first one's ID. */
+    private void choose(List<String> chosen) {
+        if (dirs.equals(chosen)) return;
+        List<String> next = new ArrayList<>(chosen);
+        dirs.clear();
+        dirs.addAll(next);
+        draftOpId = "";
     }
 
-    private void pickProject() {
-        String url = selected;
-        List<String> folders = bench.workspacesOf(url);
-        if (folders.isEmpty()) {
-            String why = bench.connectionProblem(url);
-            toast(why == null ? "正在读取项目，请稍后再试" : why.isEmpty() ? "请先在电脑端添加项目" : why);
-            bench.refresh();
-            return;
+    /** The sheet of projects: ticked and confirmed where the computer takes several, otherwise a tap decides. */
+    private void pickProjects(List<String> suggested) {
+        final Dialog dialog = new Dialog(activity);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final String[] at = {selected}, drawn = {null};
+        final Set<String> picks = new LinkedHashSet<>(suggested);
+        LinearLayout box = kit.column();
+        box.setPadding(kit.dp(16), kit.dp(8), kit.dp(16), kit.dp(16));
+        GradientDrawable back = new GradientDrawable();
+        back.setColor(kit.BG);
+        float round = kit.dp(24);
+        back.setCornerRadii(new float[]{round, round, round, round, 0, 0, 0, 0});
+        box.setBackground(back);
+        View grip = new View(activity);
+        grip.setBackground(kit.shape(Kit.tint(kit.MUTED, 97), 0, 3));
+        LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(kit.dp(38), kit.dp(5));
+        middle.gravity = Gravity.CENTER_HORIZONTAL;
+        box.addView(grip, middle);
+
+        LinearLayout heading = kit.row();
+        heading.setMinimumHeight(kit.dp(48));
+        heading.addView(kit.bold("选择项目", 17, kit.INK), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView all = kit.medium("全选", 14, kit.accentInk());
+        all.setGravity(Gravity.CENTER);
+        all.setMinHeight(kit.dp(48));
+        all.setMinWidth(kit.dp(48));
+        heading.addView(all);
+        box.addView(heading, kit.below(4));
+
+        final LinearLayout machines = kit.row();
+        if (devices.size() > 1) {
+            HorizontalScrollView strip = new HorizontalScrollView(activity);
+            strip.setHorizontalScrollBarEnabled(false);
+            strip.addView(machines);
+            LinearLayout.LayoutParams under = kit.below(0);
+            under.bottomMargin = kit.dp(4);
+            box.addView(strip, under);
         }
-        String[] notes = new String[folders.size()];
-        if (folders.contains(dir)) notes[folders.indexOf(dir)] = "当前使用";
-        kit.sheet("选择项目", devices.get(url).name, folders.toArray(new String[0]), notes, -1, i -> {
+        final int most = activity.getResources().getDisplayMetrics().heightPixels / 2;
+        ScrollView scroll = new ScrollView(activity) {
+            @Override protected void onMeasure(int width, int height) {
+                if (MeasureSpec.getMode(height) == MeasureSpec.EXACTLY) { super.onMeasure(width, height); return; }
+                int room = MeasureSpec.getMode(height) == MeasureSpec.AT_MOST ? Math.min(most, MeasureSpec.getSize(height)) : most;
+                super.onMeasure(width, MeasureSpec.makeMeasureSpec(room, MeasureSpec.AT_MOST));
+            }
+        };
+        final LinearLayout list = kit.cardBox(20);
+        scroll.addView(list);
+        box.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        final Runnable[] commit = new Runnable[1];
+        final TextView confirm = kit.button("确认", 0, () -> commit[0].run());
+        box.addView(confirm, kit.below(12));
+
+        commit[0] = () -> {
+            if (picks.isEmpty()) return;
+            dialog.dismiss();
             pinned = true;
-            selectComputer(url);
-            if (!dir.equals(folders.get(i))) draftOpId = "";
-            dir = folders.get(i);
+            selectComputer(at[0]);
+            choose(new ArrayList<>(picks));
             updateOptions();
-        });
+        };
+        final Runnable[] draw = new Runnable[1];
+        draw[0] = () -> {
+            final List<String> folders = bench.workspacesOf(at[0]);
+            final boolean many = manyProjects(at[0]);
+            String why = bench.connectionProblem(at[0]);
+            // Called again whenever the computer answers: rows are rebuilt only for something new.
+            String now = at[0] + "\n" + folders + many + why + picks;
+            if (now.equals(drawn[0])) return;
+            if (!folders.isEmpty()) picks.retainAll(folders);
+            drawn[0] = at[0] + "\n" + folders + many + why + picks;
+            machines.removeAllViews();
+            for (DeviceWork device : devices.values()) {
+                boolean on = device.url.equals(at[0]), ready = "".equals(bench.connectionProblem(device.url));
+                TextView machine = quiet(device.name, 13, on ? kit.accentInk() : ready ? kit.INK : kit.MUTED,
+                    on ? kit.accentSoft() : kit.PANEL, on ? 0 : kit.cardBorder(), 7, () -> {
+                        if (device.url.equals(at[0])) return;
+                        at[0] = device.url;
+                        picks.clear();
+                        if (device.url.equals(selected)) picks.addAll(dirs);
+                        if (!"".equals(bench.connectionProblem(device.url))) bench.refresh();
+                        draw[0].run();
+                    });
+                machine.setMaxWidth(kit.dp(180));
+                machine.setSelected(on);
+                machine.setContentDescription(device.name + (on ? "，已选中" : "") + (ready ? "" : "，未连接"));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                if (machines.getChildCount() > 0) lp.leftMargin = kit.dp(6);
+                machines.addView(machine, lp);
+            }
+            list.removeAllViews();
+            if (folders.isEmpty()) {
+                addRowMessage(list, why == null ? "正在读取项目…" : why.isEmpty() ? "请先在电脑端添加项目" : why, kit.MUTED);
+            }
+            for (String folder : folders) {
+                boolean on = picks.contains(folder);
+                if (list.getChildCount() > 0) list.addView(kit.insetDivider(16));
+                LinearLayout row = kit.row();
+                row.setMinimumHeight(kit.dp(54));
+                row.setPadding(kit.dp(16), kit.dp(8), kit.dp(16), kit.dp(8));
+                row.addView(kit.title(folder, 15.5f, kit.INK, on), new LinearLayout.LayoutParams(0, -2, 1));
+                boolean main = many && picks.size() > 1 && folder.equals(picks.iterator().next());
+                if (main) row.addView(kit.text("主项目", 12, kit.MUTED));
+                View mark = many ? kit.tintedTile(R.drawable.ic_check, on ? kit.solidInk() : kit.PANEL, on ? kit.onSolidInk() : kit.PANEL, 22, 11)
+                    : kit.icon(R.drawable.ic_check, on ? kit.accentInk() : Color.TRANSPARENT, 20);
+                if (many && !on) mark.setBackground(kit.shape(kit.PANEL, Kit.tint(kit.MUTED, 120), 11));
+                ((LinearLayout.LayoutParams) mark.getLayoutParams()).leftMargin = kit.dp(10);
+                row.addView(mark);
+                row.setSelected(on);
+                row.setContentDescription(folder + (on ? "，已选中" : "") + (main ? "，主项目" : ""));
+                kit.press(row, () -> {
+                    if (!many) { picks.clear(); picks.add(folder); commit[0].run(); return; }
+                    if (!picks.remove(folder)) {
+                        if (picks.size() >= MOST_PROJECTS) { toast("一次最多 " + MOST_PROJECTS + " 个项目"); return; }
+                        picks.add(folder);
+                    }
+                    draw[0].run();
+                });
+                list.addView(row);
+            }
+            boolean full = picks.size() == folders.size();
+            all.setVisibility(many && folders.size() > 1 && folders.size() <= MOST_PROJECTS ? View.VISIBLE : View.GONE);
+            all.setText(full ? "清空" : "全选");
+            kit.press(all, () -> { if (full) picks.clear(); else picks.addAll(folders); draw[0].run(); });
+            confirm.setVisibility(many && !folders.isEmpty() ? View.VISIBLE : View.GONE);
+            confirm.setText(picks.size() > 1 ? "确认 · " + picks.size() + " 个项目" : "确认");
+            confirm.setEnabled(!picks.isEmpty());
+            confirm.setAlpha(picks.isEmpty() ? .45f : 1f);
+        };
+        draw[0].run();
+        projectPanel = draw[0];
+        dialog.setOnDismissListener(gone -> { if (projectPanel == draw[0]) projectPanel = null; });
+        if (bench.workspacesOf(at[0]).isEmpty()) bench.refresh();
+        dialog.setContentView(box);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window == null) return;
+        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        window.setDimAmount(0.36f);
+        window.setLayout(-1, -2);
+        window.setGravity(Gravity.BOTTOM);
+        Motion.riseIn(box, kit.dp(36), 0);
     }
 
     private static String levelName(String value) {
@@ -540,7 +728,9 @@ final class AppPages {
 
     private void pickLevel() {
         String[] levels = {"auto", "semi", "manual"};
-        kit.sheet("自治档位", "", new String[]{"全托管", "半托管", "手动"}, null, -1, i -> {
+        String[] says = {"自己拆派、推进到完成", "关键节点停下来等你确认", "先列计划，你同意后再做"};
+        for (int i = 0; i < levels.length; i++) if (levels[i].equals(autonomy)) says[i] = "当前使用 · " + says[i];
+        kit.sheet("自治档位", "", new String[]{"全托管", "半托管", "手动"}, says, -1, i -> {
             if (!autonomy.equals(levels[i])) draftOpId = "";
             autonomy = levels[i];
             updateOptions();
@@ -556,12 +746,20 @@ final class AppPages {
         updateOptions();
     }
 
+    /** All projects come ticked in the sheet, so that a night's work over them starts with a look at which. */
+    private void nightTemplate() {
+        List<String> folders = bench.workspacesOf(selected);
+        boolean many = manyProjects(selected) && folders.size() > 1;
+        template(many ? "今晚依次推进所选项目里未完成的事项，遇到需要确认的先跳过，早上按项目汇总进展和测试结果。"
+            : "今晚按优先级推进未完成事项，遇到需要确认的先跳过，早上汇总进展和测试结果。", "auto");
+        if (many) pickProjects(folders.size() <= MOST_PROJECTS ? folders : dirs);
+    }
+
+    /** What is needed now and then, on the computer it is for. */
     private void moreTools() {
-        String url = selected;
-        String[] actions = {"team", "robot", "handoff", "many", "schedule", "chain"};
-        kit.sheet("更多工具", devices.get(url).name,
-            new String[]{"高级协作任务", "新建自动任务", "转发给其他对话", "同时提问", "定时提问", "自动接力"},
-            null, -1, i -> activity.together(url, actions[i]));
+        String[] actions = {"robot", "handoff", "many", "schedule", "chain", "team"};
+        kit.sheet("更多", "", new String[]{"新建定时自动任务", "转发对话", "同时提问", "定时提问", "自动接力", "讨论与方案对比"},
+            null, -1, i -> activity.pick("选择电脑", bench.reachable(), url -> activity.together(url, actions[i])));
     }
 
     private void toast(String text) {
@@ -602,13 +800,16 @@ final class AppPages {
     private void showSending() {
         if (!draft.contentEquals(goal.getText())) goal.setText(draft);
         send.setEnabled(!sending);
-        send.setText(sending ? "交代中" : "交代");
+        send.setText(sending ? "派出中…" : "派给 Agent");
+        send.setAlpha(sending ? .5f : 1f);
         goal.setEnabled(!sending);
+        showIdeas();
     }
 
     private void dispatch() {
         if (sending) return;
-        String text = draft.trim(), url = selected, folder = dir, mode = autonomy;
+        String text = draft.trim(), url = selected, mode = autonomy;
+        List<String> folders = new ArrayList<>(dirs);
         if (text.isEmpty()) { goal.requestFocus(); toast("请先写下要做的事"); return; }
         if (text.length() > 4000) { toast("任务目标最多 4000 字"); return; }
         String why = bench.connectionProblem(url);
@@ -619,17 +820,23 @@ final class AppPages {
         }
         Set<String> can = bench.featuresOf(url);
         List<String> tools = bench.chatToolsOf(url);
-        if (!can.contains("teams")) { toast("这台电脑不支持协作，请更新电脑端"); return; }
+        if (!can.contains("teams")) { toast("这台电脑不支持代理任务，请更新电脑端"); return; }
         if (tools.isEmpty()) { toast("没有可自动使用的聊天工具，请检查电脑端的登录与 AI 设置"); return; }
-        if (!can.contains("teams-roster") && tools.size() < 2) { toast("这台电脑需要两个可用的聊天工具才能协作"); return; }
-        if (!bench.workspacesOf(url).contains(folder)) { pickProject(); return; }
+        if (!can.contains("teams-roster") && tools.size() < 2) { toast("这台电脑需要两个可用的聊天工具才能接任务"); return; }
+        if (folders.isEmpty() || !bench.workspacesOf(url).containsAll(folders)) { toast("请选择项目"); pickProjects(dirs); return; }
+        if (folders.size() > 1 && !can.contains("teams-multi-dir")) {
+            toast("这台电脑一次只能跟进一个项目，请选一个或更新电脑端");
+            pickProjects(folders.subList(0, 1));
+            return;
+        }
         if (draftOpId.isEmpty()) draftOpId = newId();
         String itemId = draftOpId;
         int request = generation;
         sending = true;
         showSending();
         postWork(url, "team_start", op -> {
-            JSONObject item = new JSONObject().put("id", itemId).put("mode", "lead").put("dir", folder).put("goal", text);
+            JSONObject item = new JSONObject().put("id", itemId).put("mode", "lead").put("dir", folders.get(0)).put("goal", text);
+            if (folders.size() > 1) item.put("dirs", new JSONArray(folders));
             if (can.contains("teams-roster")) {
                 String leaderTool = tools.get(0);
                 for (String preferred : new String[]{"codex", "claude", "agy"}) {
@@ -713,6 +920,7 @@ final class AppPages {
         DeviceWork device = devices.get(url);
         if (device == null || !activity.showing("together")) return;
         updateOptions();
+        if (projectPanel != null) projectPanel.run();
         if (teamsChanged) {
             loadTeams(device, generation);
             return;
@@ -794,33 +1002,111 @@ final class AppPages {
     private void drawWork() {
         decisions.removeAllViews();
         running.removeAllViews();
-        running.addView(kit.semibold("正在进行与自动托管", 15, kit.INK));
+        LinearLayout tasks = kit.cardBox(20), robots = kit.cardBox(20), ended = kit.cardBox(20), notices = kit.column();
+        List<Runnable> past = new ArrayList<>();
+        boolean reading = false;
         for (DeviceWork device : devices.values()) {
-            if (devices.size() > 1) running.addView(kit.medium(device.name, 13, kit.MUTED), kit.below(12));
-            LinearLayout card = kit.cardBox(22);
-            running.addView(card, kit.below(8));
-            if (device.teams == null && device.robots == null) {
-                String why = bench.connectionProblem(device.url);
-                addRowMessage(card, why == null || why.isEmpty() ? "正在读取…" : why, kit.MUTED);
+            String why = bench.connectionProblem(device.url);
+            if (device.teams == null && device.robots == null && why != null && !why.isEmpty()) {
+                notice(notices, device, why, kit.MUTED);
                 continue;
             }
+            reading |= device.teams == null || device.robots == null;
             if (device.teams != null) {
-                if (!device.teams.error.isEmpty()) addRowMessage(card, "协作任务读取失败：" + device.teams.error, kit.BAD);
-                teamRows(card, device, false);
+                if (!device.teams.error.isEmpty()) notice(notices, device, "代理任务读取失败：" + device.teams.error, kit.BAD);
+                teamRows(tasks, ended, past, device);
             }
             if (device.robots != null) {
-                if (!device.robots.error.isEmpty()) addRowMessage(card, "自动任务读取失败：" + device.robots.error, kit.BAD);
-                robotRows(card, device);
+                if (!device.robots.error.isEmpty()) notice(notices, device, "自动任务读取失败：" + device.robots.error, kit.BAD);
+                robotRows(robots, device);
             }
-            if (device.teams != null) teamRows(card, device, true);
-            if (device.teams == null || device.robots == null) addRowMessage(card, "正在读取…", kit.MUTED);
-            else if (card.getChildCount() == 0) addRowMessage(card, "暂无协作或自动任务", kit.MUTED);
         }
-        decisions.setVisibility(decisions.getChildCount() == 0 ? View.GONE : View.VISIBLE);
-        if (decisions.getChildCount() > 0) {
-            decisions.addView(kit.semibold("待我拍板（" + decisions.getChildCount() + "）", 15, kit.busyInk()), 0);
+        section("进行中", tasks);
+        section("定时自动任务", robots);
+        for (int i = 0; i < past.size() && (pastOpen || i < PAST); i++) past.get(i).run();
+        if (past.size() > PAST) {
+            TextView more = kit.medium(pastOpen ? "收起 ▴" : "全部 " + past.size() + " 项 ▾", 13, kit.MUTED);
+            more.setGravity(Gravity.CENTER);
+            more.setMinHeight(kit.dp(48));
+            kit.press(more, () -> { pastOpen = !pastOpen; drawWork(); });
+            ended.addView(kit.insetDivider(16));
+            ended.addView(more);
+        }
+        section("已结束", ended);
+        if (reading) notice(notices, null, "正在读取…", kit.MUTED);
+        else if (running.getChildCount() == 0 && notices.getChildCount() == 0) notice(notices, null, "还没有任务", kit.MUTED);
+        if (notices.getChildCount() > 0) running.addView(notices);
+
+        int waiting = decisions.getChildCount();
+        decisions.setVisibility(waiting == 0 ? View.GONE : View.VISIBLE);
+        if (waiting > 0) {
+            LinearLayout heading = kit.row();
+            heading.setPadding(kit.dp(4), 0, kit.dp(4), 0);
+            heading.addView(kit.semibold("待我拍板", 14, kit.INK));
+            LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(-2, -2);
+            beside.leftMargin = kit.dp(8);
+            heading.addView(kit.statusPill(String.valueOf(waiting), kit.BAD, kit.badSoft(), 0), beside);
+            decisions.addView(heading, 0);
         }
     }
+
+    private void section(String title, LinearLayout card) {
+        if (card.getChildCount() == 0) return;
+        TextView heading = kit.semibold(title, 14, kit.INK);
+        heading.setPadding(kit.dp(4), 0, kit.dp(4), 0);
+        running.addView(heading, kit.below(running.getChildCount() == 0 ? 0 : 20));
+        running.addView(card, kit.below(8));
+    }
+
+    private void notice(LinearLayout notices, DeviceWork device, String text, int color) {
+        TextView line = kit.text(device != null && devices.size() > 1 ? device.name + " · " + text : text, 13, color);
+        line.setPadding(kit.dp(4), kit.dp(10), kit.dp(4), 0);
+        notices.addView(line);
+    }
+
+    /** The projects of a task: `dirs` where it has several, `dir` from a computer that knows only one. */
+    private static String projectsOf(JSONObject item) {
+        JSONArray many = item.optJSONArray("dirs");
+        int size = many == null ? 0 : many.length();
+        if (size > 2) return many.optString(0) + " 等 " + size + " 个项目";
+        if (size == 2) return many.optString(0) + " · " + many.optString(1);
+        return size == 1 ? many.optString(0) : item.optString("dir");
+    }
+
+    /** Where a task is: its computer, when there are several, and its projects. */
+    private List<String> placeOf(DeviceWork device, JSONObject item) {
+        List<String> meta = new ArrayList<>();
+        if (devices.size() > 1) meta.add(device.name);
+        String projects = projectsOf(item);
+        if (!projects.isEmpty()) meta.add(projects);
+        return meta;
+    }
+
+    private void taskRow(LinearLayout card, String title, List<String> meta, TextView state, Runnable open) {
+        if (card.getChildCount() > 0) card.addView(kit.insetDivider(16));
+        LinearLayout row = kit.column();
+        row.setMinimumHeight(kit.dp(64));
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout top = kit.row();
+        top.addView(kit.title(title, 15, kit.INK, false), new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(-2, -2);
+        right.leftMargin = kit.dp(10);
+        top.addView(state, right);
+        row.addView(top);
+        if (!meta.isEmpty()) {
+            TextView line = kit.text(TextUtils.join(" · ", meta), 12.5f, kit.MUTED);
+            line.setMaxLines(2);
+            line.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(line, kit.below(3));
+        }
+        kit.press(row, open);
+        row.setPadding(kit.dp(16), kit.dp(12), kit.dp(14), kit.dp(12));
+        card.addView(row);
+    }
+
+    private TextView asksPill(String label) { return kit.statusPill(label, kit.BAD, kit.badSoft(), 0); }
+    private TextView worksPill(String label) { return kit.statusPill(label, kit.goodInk(), kit.goodSoft(), kit.goodDot()); }
+    private TextView restsPill(String label) { return kit.statusPill(label, kit.MUTED, kit.RAISED, 0); }
 
     private void drawLegacy() {
         legacy.removeAllViews();
@@ -833,10 +1119,11 @@ final class AppPages {
         }
         legacy.setVisibility(count == 0 && !errors ? View.GONE : View.VISIBLE);
         if (legacy.getVisibility() == View.GONE) return;
-        TextView toggle = kit.medium("旧版定时提问与接力（" + count + "）" + (legacyOpen ? "▴" : "▾"), 14, kit.MUTED);
+        TextView toggle = kit.text("旧版定时提问与接力 " + count + (legacyOpen ? " ▴" : " ▾"), 12.5f, kit.MUTED);
         toggle.setMinHeight(kit.dp(48));
         toggle.setGravity(Gravity.CENTER_VERTICAL);
         kit.press(toggle, () -> { legacyOpen = !legacyOpen; drawLegacy(); });
+        toggle.setPadding(kit.dp(4), 0, kit.dp(4), 0);
         legacy.addView(toggle);
         if (!legacyOpen) return;
         for (DeviceWork device : devices.values()) {
@@ -978,33 +1265,75 @@ final class AppPages {
         }
     }
 
-    private LinearLayout decision(DeviceWork device, String type, String id, String title, String status, String note) {
-        LinearLayout card = kit.cardBox(22);
-        card.setPadding(kit.dp(12), kit.dp(10), kit.dp(12), kit.dp(10));
-        card.setBackground(kit.shape(kit.PANEL, Kit.tint(kit.BUSY, 130), 22));
-        LinearLayout body = kit.column();
-        body.setMinimumHeight(kit.dp(48));
-        LinearLayout heading = kit.row();
-        heading.addView(kit.title(title, 15, kit.INK, true), new LinearLayout.LayoutParams(0, -2, 1));
+    /** What waits for the owner. Pressing the question opens the task; its answers go into the box returned. */
+    private Answers decision(DeviceWork device, JSONObject item, String type, String title, String status, String note) {
         boolean failed = "执行失败".equals(status);
-        heading.addView(kit.statusPill(status, failed ? kit.BAD : kit.busyInk(), failed ? kit.badSoft() : kit.busySoft(), 0));
+        LinearLayout card = kit.cardBox(18), inner = kit.column();
+        LayerDrawable edge = new LayerDrawable(new Drawable[]{new ColorDrawable(failed ? kit.BAD : kit.busyDot())});
+        edge.setLayerWidth(0, kit.dp(3));
+        edge.setLayerGravity(0, Gravity.START | Gravity.FILL_VERTICAL);
+        inner.setBackground(edge);
+        inner.setPadding(kit.dp(3), 0, 0, 0);
+        LinearLayout body = kit.column();
+        LinearLayout heading = kit.row();
+        LinearLayout where = kit.row();
+        String place = TextUtils.join(" · ", placeOf(device, item));
+        if (!place.isEmpty()) {
+            TextView badge = kit.statusPill(place, kit.MUTED, kit.subSurface(), 0);
+            badge.setEllipsize(TextUtils.TruncateAt.END);
+            where.addView(badge);
+        }
+        heading.addView(where, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView state = kit.semibold(status, 12.5f, failed ? kit.BAD : kit.busyInk());
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(-2, -2);
+        right.leftMargin = kit.dp(10);
+        heading.addView(state, right);
+        heading.addView(kit.icon(R.drawable.ic_chevron, Kit.tint(kit.MUTED, 150), 14));
         body.addView(heading);
-        if (devices.size() > 1) body.addView(kit.line(device.name, 12, kit.MUTED, false), kit.below(3));
-        if (!note.isEmpty()) body.addView(kit.text(note, 14, kit.INK), kit.below(6));
+        body.addView(kit.line(title, 13, kit.MUTED, false), kit.below(8));
+        body.addView(kit.medium(note, 15, kit.INK), kit.below(3));
+        String id = item.optString("id");
         kit.press(body, () -> activity.together(device.url, type, id));
-        card.addView(body);
-        LinearLayout actions = kit.column();
-        card.addView(actions);
+        body.setPadding(kit.dp(13), kit.dp(12), kit.dp(12), kit.dp(14));
+        inner.addView(body);
+        Answers answers = new Answers(kit.column());
+        inner.addView(answers.box);
+        card.addView(inner);
         decisions.addView(card, kit.below(8));
-        return actions;
+        return answers;
     }
 
-    private void actionButton(LinearLayout actions, String label, String url, String key, String action,
+    /** The answers under one question: two short ones share a line, a long one has its own. */
+    private final class Answers {
+        final LinearLayout box;
+        final List<TextView> buttons = new ArrayList<>();
+        private LinearLayout open;
+        Answers(LinearLayout box) { this.box = box; }
+
+        void add(TextView button, boolean small, boolean single) {
+            box.setPadding(kit.dp(13), 0, kit.dp(12), kit.dp(12));
+            buttons.add(button);
+            boolean beside = small && open != null;
+            LinearLayout line = beside ? open : kit.row();
+            if (!beside) box.addView(line, kit.below(buttons.size() == 1 ? 0 : 8));
+            LinearLayout.LayoutParams lp = single ? new LinearLayout.LayoutParams(-2, -2) : new LinearLayout.LayoutParams(0, -1, 1);
+            if (beside) lp.leftMargin = kit.dp(8);
+            line.addView(button, lp);
+            open = small && !single && !beside ? line : null;
+        }
+    }
+
+    /** `single`: the one thing to do about it (重试, 继续), as wide as its word; otherwise one of several answers. */
+    private void actionButton(Answers answers, String label, boolean single, String url, String key, String action,
                               Fields fields, String success) {
-        TextView button = pill(label, () -> {
-            if (!actions.isShown() || !acting.add(key)) return;
-            for (int i = 0; i < actions.getChildCount(); i++) actions.getChildAt(i).setEnabled(false);
-            actions.setAlpha(.5f);
+        TextView button = kit.medium(label, 14, kit.INK);
+        button.setGravity(Gravity.CENTER);
+        button.setMinHeight(kit.dp(48));
+        button.setBackground(kit.shape(kit.subSurface(), kit.cardBorder(), 12));
+        kit.press(button, () -> {
+            if (!answers.box.isShown() || !acting.add(key)) return;
+            for (TextView one : answers.buttons) one.setEnabled(false);
+            answers.box.setAlpha(.5f);
             int request = generation;
             postWork(url, action, fields, (result, error) -> {
                 acting.remove(key);
@@ -1014,23 +1343,25 @@ final class AppPages {
                 refresh("together");
             });
         });
+        button.setPadding(kit.dp(single ? 20 : 12), kit.dp(8), kit.dp(single ? 20 : 12), kit.dp(8));
+        Motion.springPress(button, 0.97f);
         button.setEnabled(!acting.contains(key));
         if (!button.isEnabled()) button.setAlpha(.5f);
-        actions.addView(button, kit.below(6));
+        answers.add(button, label.length() <= 8, single);
     }
 
     private void teamDecision(DeviceWork device, JSONObject team, List<JSONObject> waiting, boolean confirm) {
         String state = team.optString("state"), id = team.optString("id"), url = device.url;
         boolean paused = "paused".equals(state), failed = "failed".equals(state), choose = "choose".equals(state);
         if (!confirm && waiting.isEmpty() && !paused && !failed && !choose) return;
-        String title = team.optString("goal", "协作任务");
+        String title = team.optString("goal", "代理任务");
         String key = url + "\nteam\n" + id;
         for (JSONObject task : waiting) {
             String question = task.optString("question");
             String subject = task.optString("title");
             if (!subject.isEmpty()) question = subject + (question.isEmpty() ? "" : " · " + question);
             if (question.isEmpty()) question = team.optString("note");
-            LinearLayout actions = decision(device, "team", id, title, "等你回答", question.isEmpty() ? "打开详情查看子任务问题" : question);
+            Answers answers = decision(device, team, "team", title, "等你回答", question.isEmpty() ? "打开详情查看子任务问题" : question);
             JSONArray choices = task.optJSONArray("choices");
             String taskId = task.optString("task_id"), askId = task.isNull("ask_id") ? "" : task.optString("ask_id");
             if (!bench.featuresOf(url).contains("teams-answer") || taskId.isEmpty() || choices == null) continue;
@@ -1038,7 +1369,7 @@ final class AppPages {
                 final int idx = i;
                 String choice = choices.optString(i);
                 if (choice.isEmpty()) continue;
-                actionButton(actions, choice, url, key + "\n" + taskId, "team_answer", op -> {
+                actionButton(answers, choice, false, url, key + "\n" + taskId, "team_answer", op -> {
                     op.put("team", id).put("task", taskId).put("answer", String.valueOf(idx + 1));
                     if (!askId.isEmpty()) op.put("ask_id", askId);
                 }, "已回答");
@@ -1049,14 +1380,15 @@ final class AppPages {
         String note = confirm ? bench.questionOf(url, id) : "";
         if (note.isEmpty()) note = team.optString("note");
         if (note.isEmpty()) note = choose ? "打开详情选择要采用的方案" : paused ? "打开详情查看暂停原因"
-            : failed ? "打开详情查看失败原因" : "协作成员正在等待你的确认";
-        LinearLayout actions = decision(device, "team", id, title, status, note);
+            : failed ? "打开详情查看失败原因" : "正在等待你的确认";
+        Answers answers = decision(device, team, "team", title, status, note);
         if (paused && !"decision".equals(team.optString("phase"))) {
-            actionButton(actions, "继续", url, key, "team_resume", op -> op.put("team", id), "已继续");
+            actionButton(answers, "继续", true, url, key, "team_resume", op -> op.put("team", id), "已继续");
         }
     }
 
-    private void teamRows(LinearLayout body, DeviceWork device, boolean past) {
+    /** The tasks under way into `tasks`; each ended one is left in `past` as what adds its row to `ended`. */
+    private void teamRows(LinearLayout tasks, LinearLayout ended, List<Runnable> past, DeviceWork device) {
         JSONArray items = device.teams.items;
         String url = device.url;
         for (int i = 0; i < items.length(); i++) {
@@ -1065,36 +1397,37 @@ final class AppPages {
             String id = item.optString("id"), state = item.optString("state", "failed"), mode = item.optString("mode");
             boolean confirm = item.optBoolean("confirm") || "confirm".equals(state) || bench.teamNeedsConfirmation(url, id, state);
             String kind = AggregateSessions.teamKind(state, item.optString("phase"), confirm);
-            if (past != AggregateSessions.isPast(kind)) continue;
-            String desc = ("team-failed".equals(kind) ? "执行失败" : AggregateSessions.label(kind)) + " · " + AggregateSessions.teamModeLabel(mode);
-            if (!"compare".equals(mode) && (item.has("autonomy") || bench.featuresOf(url).contains("teams-autonomy"))) {
-                desc += " · " + levelName(item.optString("autonomy"));
-            }
-            if ("review".equals(mode) || "panel".equals(mode)) desc += " · 第 " + item.optInt("round", 1) + " / " + item.optInt("rounds", 3) + " 轮";
             JSONArray pieces = item.optJSONArray("tasks");
             List<JSONObject> waiting = new ArrayList<>();
-            int active = 0, done = 0;
-            for (int n = 0; pieces != null && n < pieces.length(); n++) {
+            int total = pieces == null ? 0 : pieces.length(), done = 0;
+            for (int n = 0; n < total; n++) {
                 JSONObject task = pieces.optJSONObject(n);
                 if (task == null) continue;
-                switch (task.optString("state")) {
-                    case "waiting": waiting.add(task); break;
-                    case "running": active++; break;
-                    case "completed": done++; break;
-                }
+                if ("waiting".equals(task.optString("state"))) waiting.add(task);
+                else if ("completed".equals(task.optString("state"))) done++;
             }
             teamDecision(device, item, waiting, confirm);
-            if (pieces != null && pieces.length() > 0) {
-                desc += " · " + (active > 0 ? active + " 进行中" : done + " 已完成") + " / " + pieces.length() + " 项";
-                if (!waiting.isEmpty()) desc += " · " + waiting.size() + " 待拍板";
+
+            List<String> meta = placeOf(device, item);
+            if (!"lead".equals(mode)) meta.add(AggregateSessions.teamModeLabel(mode));
+            if (!"compare".equals(mode) && (item.has("autonomy") || bench.featuresOf(url).contains("teams-autonomy"))) {
+                meta.add(levelName(item.optString("autonomy")));
             }
-            if (!item.optString("note").isEmpty()) desc += " · " + item.optString("note");
-            kit.setting(body, R.drawable.ic_tab_together, TINT_AGY, item.optString("goal", "协作任务"), desc, "",
+            if ("review".equals(mode) || "panel".equals(mode)) meta.add("第 " + item.optInt("round", 1) + " / " + item.optInt("rounds", 3) + " 轮");
+            if (total > 0) meta.add(done + "/" + total + " 项");
+            boolean over = AggregateSessions.isPast(kind);
+            boolean failed = "team-failed".equals(kind);
+            boolean asks = !over && (confirm || !waiting.isEmpty());
+            String label = failed ? "执行失败" : asks ? "待拍板" : AggregateSessions.label(kind);
+            TextView pill = failed || asks || "team-choose".equals(kind) ? asksPill(label)
+                : over || "team-paused".equals(kind) ? restsPill(label) : worksPill(label);
+            Runnable add = () -> taskRow(over ? ended : tasks, item.optString("goal", "代理任务"), meta, pill,
                 () -> activity.together(url, "team", id));
+            if (over) past.add(add); else add.run();
         }
     }
 
-    private void robotRows(LinearLayout body, DeviceWork device) {
+    private void robotRows(LinearLayout card, DeviceWork device) {
         JSONArray robots = device.robots.items;
         String url = device.url;
         for (int i = 0; i < robots.length(); i++) {
@@ -1108,20 +1441,20 @@ final class AppPages {
             if (confirm || failed) {
                 String reason = confirm && last != null ? bench.questionOf(url, last.optString("terminal")) : "";
                 if (reason.isEmpty()) reason = note.isEmpty() ? (confirm ? "打开详情确认本次执行" : "打开详情查看上次失败原因") : note;
-                LinearLayout actions = decision(device, "robot", id, title, confirm ? "待决定" : "执行失败", reason);
+                Answers answers = decision(device, robot, "robot", title, confirm ? "待决定" : "执行失败", reason);
                 if (failed && !confirm && !active) {
-                    actionButton(actions, "重试", url, url + "\nrobot\n" + id, "robot_run", op -> op.put("robot", id), "已开始重试");
+                    actionButton(answers, "重试", true, url, url + "\nrobot\n" + id, "robot_run", op -> op.put("robot", id), "已开始重试");
                 }
             }
-            String desc = confirm ? "等你确认" : active ? "执行中" : robot.optBoolean("on") ? "已启用"
-                : "once".equals(robot.optString("kind")) && last != null ? "已执行" : "已停用";
+            List<String> meta = placeOf(device, robot);
             if (robot.optBoolean("on") && robot.optLong("next") > 0) {
-                desc += " · 下次 " + android.text.format.DateFormat.format("MM-dd HH:mm", robot.optLong("next"));
+                meta.add("下次 " + android.text.format.DateFormat.format("MM-dd HH:mm", robot.optLong("next")));
             }
-            if (!robot.isNull("check") && !robot.optString("check").trim().isEmpty()) desc += " · 带预检";
-            if (failed) desc += " · 上次失败";
-            if (!note.isEmpty()) desc += " · " + note;
-            kit.setting(body, R.drawable.ic_auto_task, TINT_AGY, title, desc, "", () -> activity.together(url, "robot", id));
+            if (!robot.isNull("check") && !robot.optString("check").trim().isEmpty()) meta.add("带预检");
+            if (robot.has("autonomy")) meta.add(levelName(robot.optString("autonomy")));
+            TextView pill = confirm ? asksPill("待拍板") : active ? worksPill("运行中") : failed ? asksPill("上次失败")
+                : restsPill(robot.optBoolean("on") ? "已启用" : "once".equals(robot.optString("kind")) && last != null ? "已执行" : "已停用");
+            taskRow(card, title, meta, pill, () -> activity.together(url, "robot", id));
         }
     }
 

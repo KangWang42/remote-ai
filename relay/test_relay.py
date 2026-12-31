@@ -970,7 +970,7 @@ class TerminalRelayTests(unittest.TestCase):
             asking.join(5)
             return {k: v for k, v in asked.items() if k not in ("at", "terminal")}, got.get("value")
         asked, got = carried({"id": "3" * 32, "action": "team_start", "item": item}, {"team": {"id": "d" * 32, "state": "running"}})
-        self.assertEqual(asked, {"id": "3" * 32, "action": "work_team_start", "item": dict(item, goal="给结算页加上优惠券")})
+        self.assertEqual(asked, {"id": "3" * 32, "action": "work_team_start", "item": dict(item, dirs=["demo"], goal="给结算页加上优惠券")})
         self.assertEqual(got["team"]["state"], "running")
         # agy takes part where the computer runs it as a conversation; older `teams`-only agents reject v2 actions clearly
         self.info["features"] = ["work", "chat", "teams", "chat-agy"]
@@ -1037,6 +1037,48 @@ class TerminalRelayTests(unittest.TestCase):
         asking.join(5)
         return {k: v for k, v in asked.items() if k not in ("at", "terminal")}, got.get("value")
 
+    def test_multi_project_work(self):
+        dirs = ["demo", "探针", "论文"] + [f"app{i}" for i in range(6)]
+        self.info.update(workspaces=dirs, features=["work", "chat", "teams", "robots"])
+        self.relay.agent({"info": self.info}, now=1001)
+        team = dict(id="d"*32, mode="lead", tools=["codex", "claude"], goal="检查", dirs=dirs[:3])
+        robot = dict(id="e"*32, name="夜检", tool="codex", text="检查", kind="daily", time="22:00", dirs=dirs[:3])
+
+        def refused(action, item, why):
+            with self.assertRaisesRegex(RemoteError, why):
+                self.relay.work(dict(action=action, item=item, id="a"*32), now=1003, wait=0)
+
+        for action, item in (("team_start", team), ("robot_set", robot)):
+            refused(action, item, "请更新电脑端")
+            asked, _ = self._carried(dict(action=action, item=dict(item, dirs=["demo"]), id="b"*32), {})
+            self.assertEqual(asked["item"]["dir"], "demo")
+        self.info["features"].append("robots-v2")
+        self.relay.agent({"info": self.info}, now=1001)
+        refused("robot_set", robot, "更新电脑端")
+        self.info["features"].append("teams-multi-dir")
+        self.relay.agent({"info": self.info}, now=1002)
+        self.assertIn("teams-multi-dir", self.relay.overview(now=1003)["device"]["features"])
+        for mode in ("review", "compare", "panel"):
+            refused("team_start", dict(team, mode=mode), "分工协作")
+        for action, item in (("team_start", team), ("robot_set", robot)):
+            for invalid in ([], None, "demo", {}, ["demo", 1], [""], ["demo", "demo"], ["demo", "other"], dirs):
+                refused(action, dict(item, dirs=invalid), "项目")
+            refused(action, dict(item, dir="论文"), "首项")
+            for fields in (dict(dirs=dirs[:8]), dict(dir="demo")):
+                given = dict(item, **fields)
+                asked, _ = self._carried(dict(action=action, item=given, id="c"*32), {})
+                self.assertEqual((asked["item"]["dir"], asked["item"]["dirs"]), ("demo", given["dirs"]))
+        for action in ("teams", "robots"):
+            entries = [dict(dir="demo"), dict(dir="探针", dirs=dirs[1:3])]
+            _, got = self._carried(dict(action=action, id="f"*32), {action: entries})
+            self.assertEqual([entry["dirs"] for entry in got[action]], [["demo"], dirs[1:3]])
+
+    def test_multi_project_cards(self):
+        card = dict(id="a"*32, mode="lead", dir="demo", state="running", updated=1000)
+        dirs = ["demo", "探针", "论文"]
+        cards = tr._team_cards([dict(card, dirs=dirs), card, dict(card, dirs=[]), dict(card, dirs=["demo", {}])])
+        self.assertEqual([c["dirs"] for c in cards], [dirs, ["demo"], ["demo"], ["demo"]])
+
     def test_team_answer_and_autonomy(self):
         team = "d"*32
         self.info.update(tools=["codex", "claude"], features=["work", "chat", "teams"])
@@ -1102,7 +1144,7 @@ class TerminalRelayTests(unittest.TestCase):
             with self.assertRaises(RemoteError):
                 self.relay.work(dict(id="b"*32, action="team_start", item=bad), now=1003, wait=0)
         asked, _ = self._carried(dict(id="c"*32, action="team_start", item=item), {"team": {}})
-        self.assertEqual(asked["item"], item)
+        self.assertEqual(asked["item"], dict(item, dirs=["demo"]))
 
     def test_a_team_member_model_is_checked_and_passed_on(self):
         # a computer without `teams-models`: no list, no model with a task or a swap (an empty choice is the default)
@@ -1242,7 +1284,7 @@ class TerminalRelayTests(unittest.TestCase):
             {"id": "66666666-7777-8888-9999-000000000000", "tool": "codex", "dir": "demo", "title": "其它", "updated": 1700000000000, "team": "not-an-id"}],
             "terminals": [{"id": terminal, "tool": "claude", "dir": "demo", "created": 1700000000000, "state": "running", "form": "chat", "session": sid, "team": team}]}, now=1001)
         overview = self.relay.overview(now=1001)
-        self.assertEqual(overview["device"]["team_cards"], [{"id": team, "dir": "demo", "goal": "g" * 200, "mode": "lead", "state": "running", "phase": "verify", "note": "", "updated": 1700000000,
+        self.assertEqual(overview["device"]["team_cards"], [{"id": team, "dir": "demo", "dirs": ["demo"], "goal": "g" * 200, "mode": "lead", "state": "running", "phase": "verify", "note": "", "updated": 1700000000,
                                                              "awaited": ["leader", "discuss:agy"], "tools": ["codex", "claude"], "models": {"claude": "sonnet"}, "confirm": True}])
         self.assertIn("teams-grouped", overview["device"]["features"])
         self.assertEqual({s["id"]: s["team"] for s in overview["sessions"]}, {sid: team, "66666666-7777-8888-9999-000000000000": ""})

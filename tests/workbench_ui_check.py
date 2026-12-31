@@ -127,4 +127,15 @@ assert 'teamSignatures.put(card.optString("id"), teamSignature(card, confirm))' 
     'if (teamsChanged) {' in together and 'loadTeams(device, generation)' in together and \
     'if (device.readingTeams)' in together and 'if (device.teamsDirty)' in together, \
     "coalesce team changes per computer and refresh questions without repeatedly loading other lists"
+assert '"任务", "项目", "代理任务", "我的"' in tabs and '"Agent 代理任务"' in app_pages, "the tab and its page are named for agent tasks"
+assert 'item.put("dirs", new JSONArray(folders))' in together and 'put("dir", folders.get(0))' in together and \
+    'folders.size() > 1 && !can.contains("teams-multi-dir")' in together and "MOST_PROJECTS = 8" in app_pages, \
+    "several projects go out together only to a computer that takes them, with the first as the main one"
+assert 'optJSONArray("dirs")' in together and 'item.optString("dir")' in together, "a task without dirs still names its project"
+choose = together.split("private void choose(", 1)[1].split("private void pickProjects(", 1)[0]
+assert "if (dirs.equals(chosen)) return;" in choose and 'draftOpId = "";' in choose, "other projects make another task, not a retry"
+dispatch_card = together.split("private LinearLayout dispatchCard(", 1)[1].split("private TextView quiet(", 1)[0]
+assert dispatch_card.count("kit.solidInk()") == 1 and "accentSoft" not in dispatch_card and "定时自动" not in dispatch_card and \
+    "goal.setBackground(null)" in dispatch_card, "the card has one solid button, a frameless input and no rare tools"
+print("Agent task page guards passed: name, several projects and one main action")
 print("Native collaboration lifecycle, active route, operation IDs and question polling guards passed")

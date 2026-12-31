@@ -679,9 +679,6 @@
     $('send').hidden = working && !typed && !sendingPictures && !handingOver && !startingChat;
     $('send').classList.toggle('ready', typed);
     $('again').hidden = !(ended && terminal.session && !lazy);
-    $('promote').hidden = !terminal?.dir || !!terminal.team || !work.has('teams-promote') || !work.usable() ||
-      !!pendingSwitch || kind === 'starting' || kind === 'confirm' || kind === 'busy' || (ended && !lazy) ||
-      terminal.mode === 'read' || !!terminal.worktree || work.data?.device?.max_mode === 'read';
     drawParams(ended && !lazy);
     drawLimit();
     $('write').hidden = !!(ended && !lazy);
@@ -786,7 +783,7 @@
     const teamBar = $('team-bar');
     if (teamBar) {
       teamBar.hidden = !terminal.team;
-      if (terminal.team) $('team-bar-text').textContent = '协作任务进行中 · 当前对话已加入协作';
+      if (terminal.team) $('team-bar-text').textContent = '代理任务进行中 · 当前对话已加入';
     }
     canPicture();
     ensureModelCatalog();
@@ -1313,23 +1310,6 @@
     readfont: ['字体', [['sans', '默认'], ['serif', '衬线'], ['mono', '等宽']], 'sans'] };
   const STATE = { busy: ['正在执行', 'var(--busy)'], confirm: ['等你确认', 'var(--bad)'], starting: ['正在启动', 'var(--accent)'], idle: ['等你的消息', 'var(--good)'], ended: ['已结束', 'var(--muted)'] };
   const of = () => ({ limit: limitOf(), id: terminal.session || '', empty: terminal.empty, tool: terminal.tool, title: terminal.title || TOOLS[terminal.tool], dir: terminal.dir || '', terminal: terminal.id, model: terminal.model || '', effort: terminal.effort || '', mode: terminal.mode || '' });
-  function promoteWhy() {
-    if (!terminal.dir) return '这段对话不在项目里';
-    if (terminal.worktree) return '独立工作区与项目文件不同，请先回到主项目';
-    if (terminal.mode === 'read' || work.data?.device?.max_mode === 'read') return '只读对话不能担任主笔或领队';
-    if (terminal.state === 'closed') return canLazyResume() ? '' : '请先继续这段对话';
-    if (state === 'busy' || state === 'confirm' || terminal.state === 'starting') return '请等本轮结束后再转为协作';
-    return '';
-  }
-  function promote(sheet) {
-    const why = promoteWhy();
-    if (why) return toast(why);
-    const page = work.promotePage({ ...of(), terminal: canLazyResume() ? '' : terminal.id, draft: box.value.trim() },
-      team => { if (team?.id) openTeam(team.id); });
-    if (sheet) sheet.push(page);
-    else RemoteSheet.open(page, '转为协作');
-  }
-  $('promote').onclick = () => promote();
   function menuPage() {
     const { ui } = RemoteSheet;
     let refreshed = false;
@@ -1350,16 +1330,9 @@
         { id: 'menu-copy', icon: 'copy', tint: 'copy', label: '复制全文', say: toast, act: async () => { p.sheet.close(null); toast(await RemoteSheet.copy(said.innerText.trim()) ? '已复制整段对话' : '没能复制，请长按选择文字'); } }]));
       const rows = [];
       if (terminal.team) {
-        rows.push(ui.row({ icon: 'relay', tint: 'agy', id: 'menu-team', label: '查看协作任务', value: '已加入', go: () => { p.sheet.close(null, true); openTeam(terminal.team); } }));
-      } else {
-        if (terminal.session && work.has('work') && work.takersOf(terminal.session).length > 0) {
-          rows.push(ui.row({ icon: 'hand', tint: 'muted', id: 'menu-forward', label: '转发给其他对话', detail: '把当前进展摘要发给另一段开着的对话', go: () => work.handoff(p.sheet, of()) }));
-        }
-        rows.push(ui.row({
-          icon: 'spark', tint: 'agy', id: 'menu-promote', label: '转为协作',
-          detail: promoteWhy() || '保留原对话，邀请其他 AI 会审、写审或分工',
-          go: () => promote(p.sheet)
-        }));
+        rows.push(ui.row({ icon: 'relay', tint: 'agy', id: 'menu-team', label: '查看代理任务', value: '已加入', go: () => { p.sheet.close(null, true); openTeam(terminal.team); } }));
+      } else if (terminal.session && work.has('work') && work.takersOf(terminal.session).length > 0) {
+        rows.push(ui.row({ icon: 'hand', tint: 'muted', id: 'menu-forward', label: '转发给其他对话', detail: '把当前进展摘要发给另一段开着的对话', go: () => work.handoff(p.sheet, of()) }));
       }
       if (!ended && (work.has('teams-models') || work.has('chat-params'))) {
         rows.push(ui.row({ icon: 'sliders', tint: 'codex', id: 'menu-params', label: '模型与参数', value: paramsSummary() || '默认', go: () => p.sheet.push(RemoteRestart.paramsPage(work, of(), choice => reopen('chat', choice))) }));

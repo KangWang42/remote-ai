@@ -3,23 +3,26 @@ import { fetchTeamModels, opId, workAction } from '../runtime/api';
 import { isChatTool, type Thread } from '../runtime/threads';
 import { formatExactTime, formatRelativeTime } from '../runtime/time';
 import { formatNextDue, formatTimingRule, timingItem, type Timing } from '../runtime/timing';
-import { robotWords, toolBadgeStyle, toolLabel, toolMeta, toolPolicy, type DeviceInfo, type RobotDraft, type RobotEntry, type RobotRun, type ToolModelOption } from '../runtime/types';
+import { projectsOf, robotWords, toolBadgeStyle, toolLabel, toolMeta, toolPolicy, type DeviceInfo, type RobotDraft, type RobotEntry, type RobotRun, type ToolModelOption } from '../runtime/types';
 import { Dialog } from './Dialog';
 import { MarkdownView } from './MarkdownView';
-import { AutonomyPicker } from './NewThread';
+import { AutonomyPicker, ProjectPicker, ProjectTags } from './NewThread';
 import { PagedGrid } from './PagedGrid';
 import { SelectPopover } from './SelectPopover';
 import { TimingFields, beginTiming, timingProblem } from './TimingFields';
 
 export const atWork = (r: RobotEntry) => r.state !== 'idle';
 
+// Where `dirs` is left out the computer keeps the earlier projects, so going back to one is told there too.
 const draftOf = (r: RobotDraft, v2: boolean): RobotDraft => ({
-  id: r.id, name: r.name, tool: r.tool, model: r.model, effort: r.effort, dir: r.dir, text: r.text, read: r.read, quiet: r.quiet, keep: r.keep, crew: r.crew,
+  id: r.id, name: r.name, tool: r.tool, model: r.model, effort: r.effort, dir: r.dir, ...(r.dirs?.length ? { dirs: r.dirs } : {}), text: r.text, read: r.read, quiet: r.quiet, keep: r.keep, crew: r.crew,
   ...(v2 ? { check: r.read ? '' : r.check?.trim(), failover: r.failover, autonomy: r.autonomy } : {}),
 });
 const itemOf = (r: RobotDraft, timing: Timing, v2: boolean) => ({
   ...draftOf(r, v2), name: r.name.trim() || robotWords.title(r.text), text: r.text.trim(), crew: r.read ? [] : r.crew.filter((tool) => tool !== r.tool), ...timingItem(timing),
 });
+/** `robots-v2` alone is also said by computers that keep one project only and would drop the others. */
+export const manyProjects = (features: string[]) => features.includes('robots-v2') && features.includes('teams-multi-dir');
 const chatTools = (device: DeviceInfo | null) =>
   (device?.tools || []).filter((tool) => isChatTool(tool, device?.features || []) && toolPolicy.visible(device, tool));
 
@@ -94,8 +97,7 @@ export function Robots({ robots, device, threads, online, loading, failed, now, 
         <p class="hc-body" title={r.text}>{r.text}</p>
         <div class="hc-foot">
           <span class="hc-where">
-            <span class="hc-proj">{r.dir}</span>
-            <span class="hc-sep">·</span>
+            <ProjectTags dirs={projectsOf(r)} />
             <span>{formatTimingRule(r)}</span>
             {r.crew.length > 0 && (
               <span class="team-tools-inline" title={`可指挥 ${r.crew.map(toolLabel).join('、')}`}>
@@ -133,7 +135,7 @@ export function Robots({ robots, device, threads, online, loading, failed, now, 
         <h2>自动任务</h2>
         <span class="sec-count">{count}</span>
         <button type="button" class="link-btn sec-act" disabled={!online || loading} onClick={() => void reload()}>{loading ? '刷新中…' : '刷新'}</button>
-        <button type="button" class="btn primary small" disabled={!online || !ready} onClick={() => setEditing({ robot: null })}>新建自动任务</button>
+        <button type="button" class="btn quiet small" disabled={!online || !ready} onClick={() => setEditing({ robot: null })}>新建自动任务</button>
       </div>
       {robots.length > 0 ? (
         <PagedGrid key="robots" className="auto-grid" items={robots} render={card} />
@@ -205,18 +207,19 @@ function RunsDialog({ robot, threadOf, onOpen, onClose }: { robot: RobotEntry; t
 export function RobotDialog({ device, editing, initial, onSaved, onClose }: {
   device: DeviceInfo | null;
   editing: RobotEntry | null;
-  initial?: Pick<RobotDraft, 'dir' | 'text' | 'autonomy'>;
+  initial?: Pick<RobotDraft, 'dir' | 'dirs' | 'text' | 'autonomy'>;
   onSaved: (done: string) => void;
   onClose: () => void;
 }) {
   const features = device?.features || [];
   const v2 = features.includes('robots-v2');
+  const multi = manyProjects(features);
   const workspaces = device?.workspaces || [];
   const offered = chatTools(device);
   const tools = editing && !offered.includes(editing.tool) ? [editing.tool, ...offered] : offered;
   const [robot, setRobot] = useState<RobotDraft>(() =>
     editing ? draftOf(editing, v2) : {
-      id: opId(), name: '', tool: offered[0] || '', model: '', effort: '', dir: initial?.dir || workspaces[0] || '', text: initial?.text || '',
+      id: opId(), name: '', tool: offered[0] || '', model: '', effort: '', dir: initial?.dir || workspaces[0] || '', dirs: multi ? initial?.dirs || [initial?.dir || workspaces[0] || ''] : undefined, text: initial?.text || '',
       read: false, quiet: false, keep: false, crew: [],
       ...(v2 ? { failover: true, autonomy: initial?.autonomy || 'auto' } : {}),
     },
@@ -246,7 +249,7 @@ export function RobotDialog({ device, editing, initial, onSaved, onClose }: {
   const efforts = [...new Set([...(model?.efforts || []), ...(robot.effort ? [robot.effort] : [])])];
   const modelOptions = [{ value: '', label: '工具默认' }, ...models.map((m) => ({ value: m.id, label: m.label || m.id }))];
   if (robot.model && !models.some((m) => m.id === robot.model)) modelOptions.push({ value: robot.model, label: robot.model });
-  const folders = [...new Set([...(robot.dir ? [robot.dir] : []), ...workspaces])];
+  const dirs = projectsOf(robot);
 
   const send = async (action: string, payload: Record<string, unknown>, done: string) => {
     setBusy(true);
@@ -273,7 +276,7 @@ export function RobotDialog({ device, editing, initial, onSaved, onClose }: {
       onClose={onClose}
       foot={
         <>
-          <p class="robot-whole" role="status">{robotWords.sentence(draftOf(robot, v2), formatTimingRule(timing), toolLabel)}</p>
+          <p class="robot-whole" role="status">{robotWords.sentence({ ...draftOf(robot, v2), dir: dirs.join('、') }, formatTimingRule(timing), toolLabel)}</p>
           {editing && (
             <button type="button" class="btn quiet danger-link" disabled={busy} onClick={remove}>{confirming ? '确认删除' : '删除'}</button>
           )}
@@ -315,7 +318,7 @@ export function RobotDialog({ device, editing, initial, onSaved, onClose }: {
         <div class="new-line">
           <div class="new-field">
             <span>项目</span>
-            <SelectPopover label="项目" value={robot.dir} options={folders.map((dir) => ({ value: dir, label: dir }))} onChange={(dir) => change({ dir })} />
+            <ProjectPicker multi={multi} value={dirs} projects={workspaces} onChange={(next) => change({ dir: next[0] || '', dirs: multi ? next : undefined })} />
           </div>
           {models.length > 0 && (
             <div class="new-field">

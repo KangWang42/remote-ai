@@ -1,7 +1,7 @@
-/* 协作: conversations working together. One conversation's progress can be forwarded to another open conversation;
+/* 代理任务: work given to Agents, and conversations working together. One conversation's progress can be forwarded to another open conversation;
    one question can be put to several at once; when a conversation stops, what it said last goes on to another (接力);
    a question can be asked of a conversation at a set time; an AI does standing work by itself at its time (自动任务,
-   robots.js); and several AIs do one piece of work together (协作任务, teams.js). The computer keeps the rules and does the passing on (docs/PROTOCOL.md, `/api/work`); this draws them,
+   robots.js); and several AIs do one piece of work together (Agent 代理任务, teams.js). The computer keeps the rules and does the passing on (docs/PROTOCOL.md, `/api/work`); this draws them,
    and sets them in sheets (ui/sheet.js; forwarding and scheduled questions are ui/work.js, shared with each
    conversation's own menu). */
 (() => {
@@ -10,6 +10,7 @@
   const kit = window.RemoteSheet.ui;
   const box = $('together'), APP = 'codex-desktop', MOST_ROUNDS = [1, 2, 3, 5, 10];
   const CLOCK = svg('<circle cx="12" cy="12" r="8.6"/><path d="M12 7.300V12l3.1 2"/>');
+  const TUNE = svg('<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>');
   const HAND = svg('<path d="M4 8.500h11.500M12 5l3.500 3.500L12 12M20 15.500H8.500M12 12l-3.500 3.500L12 19"/>'), MANY = svg('<path d="M4.500 6.500h15M4.500 12h15M4.500 17.500h9"/><circle cx="18" cy="17.500" r="1.6"/>');
   const TEMPLATES = [['审查改动', '审查上述改动，指出影响正确性和使用体验的问题，并给出具体修改建议。'], ['补充测试', '根据上述实现补充有意义的测试，验证关键行为和失败路径。'], ['整理文档', '根据上述工作更新使用说明，写清功能、操作步骤和必要限制。']];
   let chains = null, schedules = null, asked = 0, asking = false, reload = false;
@@ -224,64 +225,78 @@
   const parts = {};
   const act = (id, label, icon, run, name = label) => el('button', { type: 'button', id, className: 'act', ariaLabel: name, onclick: run },
     el('span', { className: 'tool', html: icon }), el('small', { textContent: label }));
+  // What is to be done, where, and how freely: one card. Its one button gives it to the Agents.
+  let picked = null;       // the projects; none until one is chosen or something is written: until then the open project
+  const projectsNow = () => {
+    const projects = (page.data.device || {}).workspaces || [];
+    const dirs = picked || [projects.includes(page.project) ? page.project : projects[0]].filter(Boolean);
+    return teams.manyProjects() ? dirs : dirs.slice(0, 1);
+  };
+  const goneProjects = () => projectsNow().filter(dir => !(page.data.device.workspaces || []).includes(dir));
   function quickDispatch() {
-    const goal = el('input', { id: 'quick-goal', maxLength: 4000, autocomplete: 'off', enterKeyHint: 'send',
-      ariaLabel: '随手交代一件事', placeholder: '随手交代一句，AI 自动分工推进…' });
-    const send = el('button', { type: 'submit', id: 'quick-send', textContent: '交代' });
+    const goal = el('textarea', { id: 'quick-goal', rows: 2, maxLength: 4000, ariaLabel: '任务内容', placeholder: '要 Agent 完成什么？', oninput: () => {
+      if (!picked && goal.value) picked = projectsNow();
+      goal.style.height = 'auto'; goal.style.height = goal.scrollHeight + 'px';
+    } });
+    const send = el('button', { type: 'submit', id: 'quick-send', textContent: '派给 Agent' });
     const levels = Object.keys(teams.autonomy);
     const level = parts.level = el('button', { type: 'button', id: 'quick-autonomy', value: 'auto', textContent: teams.autonomy.auto,
       title: '切换自治档位', onclick: () => {
         level.value = levels[(levels.indexOf(level.value) + 1) % levels.length];
         level.textContent = teams.autonomy[level.value];
       } });
-    parts.project = el('select', { id: 'quick-project', ariaLabel: '选择项目' });
-    const seed = () => ({ dir: parts.project.value, goal: goal.value.trim(), autonomy: level.hidden ? 'auto' : level.value });
+    parts.projectName = el('span');
+    parts.project = el('button', { type: 'button', id: 'quick-project', onclick: () => {
+      if (!(page.data.device.workspaces || []).length) { toast('请先添加一个项目'); return page.go('projects', true); }
+      window.RemoteSheet.open(teams.projectsPage({ value: projectsNow(), multi: teams.manyProjects(), changed: dirs => { picked = dirs; drawDispatch(page.usable()); } }));
+    } }, el('span', { className: 'glyph', html: ICON.folder }), parts.projectName);
+    const seed = () => ({ dirs: projectsNow(), goal: goal.value.trim(), autonomy: level.hidden ? 'auto' : level.value });
     const beginRobot = () => {
-      const { goal: text, dir, autonomy } = seed();
-      return robots.begin(text ? { text, dir, autonomy } : undefined);
+      const { goal: text, dirs, autonomy } = seed();
+      return robots.begin(text ? { text, ...teams.projectFields(dirs), autonomy } : undefined);
     };
-    parts.addTeam = act('add-team', '协作', ICON.plus, () => teams.begin(seed()), '新建协作任务');
-    parts.addRobot = act('add-robot', '自动任务', ICON.plus, beginRobot, '新建自动任务');
-    const form = el('form', { id: 'quick-dispatch', ariaLabel: '随手交代一件事' },
-      el('div', { className: 'dispatch-line' }, goal, send),
-      el('div', { className: 'dispatch-options collaboration-actions' }, parts.project, level, parts.addTeam, parts.addRobot));
+    parts.addRobot = act('add-robot', '定时执行', CLOCK, beginRobot, '新建自动任务');
+    parts.addTeam = act('add-team', '高级方式', TUNE, () => teams.begin(seed()), '用高级方式新建 Agent 代理任务');
+    const form = el('form', { id: 'quick-dispatch', ariaLabel: '派任务' }, goal,
+      el('div', { className: 'dispatch-options' }, parts.project, level, send));
     // Retrying the same request after a lost reply must not start a second team.
     let last = null;
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (send.disabled || !ready('交代任务')) return;
+      if (send.disabled || !ready('派任务')) return;
       const draft = seed();
       if (!draft.goal) { goal.focus(); return toast('请先写下要做的事'); }
-      if (!draft.dir) return toast('请先添加一个项目');
+      if (!draft.dirs.length) return toast((page.data.device.workspaces || []).length ? '请选择项目' : '请先添加一个项目');
+      if (goneProjects().length) return toast('原项目已不可用，请重新选择项目');
       if (!page.has('teams')) return beginRobot();
       if (!page.has('teams-roster')) return teams.begin(draft);
       const key = JSON.stringify(draft);
       if (last?.key !== key) last = { key, id: newId() };
       send.disabled = goal.readOnly = true;
-      send.textContent = '交代中';
+      send.textContent = '正在派出…';
       try {
         await teams.dispatch({ ...draft, id: last.id });
-        goal.value = '';
-        last = null;
+        goal.value = ''; goal.style.height = '';
+        last = picked = null;
         draw();
       } catch (error) { toast(error.message); }
-      finally { send.disabled = goal.readOnly = false; send.textContent = '交代'; }
+      finally { send.disabled = goal.readOnly = false; send.textContent = '派给 Agent'; }
     });
-    return form;
+    goal.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
+    });
+    return el('div', { className: 'dispatch' }, form, el('div', { className: 'dispatch-more collaboration-actions' }, parts.addRobot, parts.addTeam));
   }
 
   function drawDispatch(online) {
-    const projects = page.data.device.workspaces || [], selected = parts.project.value;
     parts.addTeam.hidden = !page.has('teams');
     parts.addRobot.hidden = !robots.supported();
     parts.level.hidden = !page.has(parts.addTeam.hidden ? 'robots-v2' : 'teams-autonomy');
     parts.quick.hidden = !online || (parts.addTeam.hidden && parts.addRobot.hidden);
-    const signature = JSON.stringify(projects);
-    if (parts.project.dataset.signature === signature) return;
-    parts.project.dataset.signature = signature;
-    parts.project.replaceChildren(...projects.map(dir => el('option', { value: dir, textContent: dir })));
-    if (projects.includes(selected)) parts.project.value = selected;
-    if (!projects.length) parts.project.append(el('option', { value: '', textContent: '无项目' }));
+    const dirs = projectsNow(), gone = goneProjects().length > 0, names = dirs.map(dir => dir.split(/[\\/]/).pop());
+    parts.projectName.textContent = !dirs.length ? '选择项目' : (dirs.length > 1 ? dirs.length + ' 个项目' : names[0]) + (gone ? '（不可用）' : '');
+    parts.project.classList.toggle('gone', gone);
+    parts.project.ariaLabel = '项目：' + (names.join('、') || '未选择') + (gone ? '，有项目不可用' : '');
   }
 
   function decision(title, status, note, open, ...actions) {
@@ -333,18 +348,18 @@
     parts.chainStatus = el('p', { className: 'hint', role: 'status' }); parts.scheduleStatus = el('p', { className: 'hint', role: 'status' });
     parts.passing = el('section', { id: 'chains' }, el('div', { className: 'section-head' }, el('h2', { textContent: '自动接力' }), parts.chainCount), parts.chainStatus, parts.chains);
     parts.teams = el('ul', { className: 'cards' }); parts.teamCount = el('p'); parts.teamStatus = el('p', { className: 'hint', role: 'status' });
-    parts.working = el('section', { id: 'teams' }, el('div', { className: 'section-head' }, el('h2', { textContent: '协作任务' }), parts.teamCount), parts.teamStatus, parts.teams);
+    parts.working = el('section', { id: 'teams' }, el('div', { className: 'section-head' }, el('h2', { textContent: '代理任务' }), parts.teamCount), parts.teamStatus, parts.teams);
     parts.robots = el('ul', { className: 'cards' }); parts.robotCount = el('p'); parts.robotStatus = el('p', { className: 'hint', role: 'status' });
     parts.standing = el('section', { id: 'robots' }, el('div', { className: 'section-head' }, el('h2', { textContent: '自动任务' }), parts.robotCount), parts.robotStatus, parts.robots);
     const more = el('section', { id: 'more-tools' },
-      el('div', { className: 'section-head' }, el('h2', { textContent: '更多工具' })),
-      el('div', { className: 'collaboration-actions' },
+      el('h2', { textContent: '对话工具' }),
+      el('div', { className: 'tool-links collaboration-actions' },
         act('handoff', '转发对话', HAND, () => handoff(), '转发给其他对话'),
         act('ask-many', '同时提问', MANY, askMany),
         act('add-schedule', '定时提问', CLOCK, () => editSchedule()),
         act('add-chain', '自动接力', ICON.together, () => editChain())));
-    parts.lists = el('div', null, parts.decisions, parts.working, parts.standing, more,
-      el('section', { id: 'schedules' }, el('div', { className: 'section-head' }, el('h2', { textContent: '定时提问' }), parts.scheduleCount), parts.scheduleStatus, parts.schedules), parts.passing);
+    parts.asking = el('section', { id: 'schedules' }, el('div', { className: 'section-head' }, el('h2', { textContent: '定时提问' }), parts.scheduleCount), parts.scheduleStatus, parts.schedules);
+    parts.lists = el('div', null, parts.decisions, parts.working, parts.standing, parts.asking, parts.passing, more);
     box.append(parts.quick, parts.notice, parts.lists);
   }
   function fill(list, cards, signature) {
@@ -354,6 +369,7 @@
   }
   function draw() {
     if (!parts.lists) build();
+    $('heading').textContent = 'Agent 代理任务';
     const supported = page.has('work'), online = page.usable();
     if (supported && online && Date.now() - asked > 15000) load();
     const errors = Object.entries(failures).filter(([, error]) => error).map(([key, error]) => (key === 'chains' ? '接力：' : '定时提问：') + error).join('；');
@@ -361,7 +377,9 @@
     parts.notice.hidden = !notice;
     if (notice) parts.notice.replaceChildren(el('b', { textContent: notice[0] }), el('span', { textContent: notice[1] }), online && supported ? el('button', { type: 'button', textContent: asking ? '正在重试…' : '重新读取', disabled: asking, onclick: () => load(true) }) : '');
     parts.lists.hidden = !supported;
-    parts.passing.hidden = !page.has('chains');
+    // the rules of earlier versions take room only where there are some; what adds one is among the tools below
+    parts.passing.hidden = !page.has('chains') || !(chains?.length || failures.chains);
+    parts.asking.hidden = !(schedules?.length || failures.schedules);
     parts.working.hidden = !page.has('teams');
     parts.standing.hidden = !robots.supported();
     drawDispatch(online);
@@ -381,13 +399,13 @@
     parts.robotCount.textContent = robots.count(); parts.robotStatus.textContent = robots.status(); parts.robotStatus.hidden = !parts.robotStatus.textContent;
     parts.chainCount.textContent = chains && chains.length ? chains.filter(c => c.left > 0).length + ' 条待触发 / ' + chains.length + ' 条' : '';
     parts.scheduleCount.textContent = schedules && schedules.length ? schedules.filter(s => s.on && s.next > 0).length + ' 个待执行 / ' + schedules.length + ' 个' : '';
-    parts.chainStatus.textContent = failures.chains ? '读取失败，请重试；显示上次读取的规则。' : chains === null ? '正在读取接力…' : chains.length ? '' : '还没有接力。可以让 Claude Code 做完实现后，交给 Codex 审查。';
-    parts.scheduleStatus.textContent = failures.schedules ? '读取失败，请重试；显示上次读取的安排。' : schedules === null ? '正在读取定时提问…' : schedules.length ? '' : '还没有安排。到时间由电脑替你发出，手机可以离线。';
+    parts.chainStatus.textContent = failures.chains ? '读取失败，请重试；显示上次读取的规则。' : '';
+    parts.scheduleStatus.textContent = failures.schedules ? '读取失败，请重试；显示上次读取的安排。' : '';
     parts.chainStatus.hidden = !parts.chainStatus.textContent; parts.scheduleStatus.hidden = !parts.scheduleStatus.textContent;
     launchWanted();
   }
 
-  // ?do=<name> comes from the app's own 协作, which lists every computer: what was pressed there is begun here at
+  // ?do=<name> comes from the app's own 代理任务, which lists every computer: what was pressed there is begun here at
   // once, on this computer. (?newchain=1 is how the app of an earlier version asks for a new rule.)
   const DO = { handoff: () => handoff(), many: askMany, chain: () => editChain(), schedule: () => editSchedule(), team: () => window.RemoteTeams.begin(), robot: () => robots.begin() };
   const asks = new URLSearchParams(location.search);
@@ -404,7 +422,7 @@
       if (list === null || asking || failed) return;
       wanted = '';
       const known = list.find(item => item.id === wantedItem);
-      if (!known) return toast(action === 'team' ? '这个协作任务已不存在，请刷新协作列表' : '这条安排已不存在，请刷新协作列表');
+      if (!known) return toast(action === 'team' ? '这个代理任务已不存在，请刷新列表' : '这条安排已不存在，请刷新列表');
       show(known);
     } else { wanted = ''; DO[action](); }
   }

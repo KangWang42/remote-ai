@@ -14,7 +14,6 @@ import {
   canRestart,
   canStop,
   canTakeOver,
-  promotionBlock,
   loadPinned,
   loadSeen,
   savePinned,
@@ -31,7 +30,6 @@ import { DiffView } from './components/DiffView';
 import { EndThreadsDialog } from './components/EndThreadsDialog';
 import { FilePreviewBody } from './components/FileExplorer';
 import { HandoffDialog } from './components/HandoffDialog';
-import { PromoteDialog } from './components/PromoteDialog';
 import { Home, QuickDispatch, TaskProvider, type HomeView } from './components/Home';
 import { Inspector, type InspectorTab } from './components/Inspector';
 import { NewThread, type NewThreadDraft } from './components/NewThread';
@@ -101,7 +99,6 @@ export function App() {
 
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [handoff, setHandoff] = useState('');
-  const [promote, setPromote] = useState<{ key: string; terminal: string } | null>(null);
   const [settings, setSettings] = useState(false);
   const [palette, setPalette] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -552,8 +549,6 @@ export function App() {
     refresh();
   };
 
-  const collaborate = (t: Thread) => t.team ? openTeam(t.team) :
-    setPromote({ key: t.key, terminal: t.terminal?.id || '' });
   const threadMenu = (t: Thread): MenuItem[] => {
     const many = model.all.filter((x) => picked[x.key]);
     if (many.length > 1 && picked[t.key]) return manyMenu(many);
@@ -565,8 +560,9 @@ export function App() {
     const archive = canArchive(t);
     const items: MenuItem[] = [{ label: '打开', run: () => open(t) }];
     if (current && current.key !== t.key) items.push({ label: '在右侧分屏打开', run: () => setSplit(t.key) });
-    items.push(SEP, { label: t.team ? '查看协作任务' : '转为协作…', disabled: !t.team && (promotionBlock(t, device) || false), run: () => collaborate(t) },
-      { label: t.team ? '在协作中换 AI…' : '转发给其他对话…', disabled: handOff.ok ? false : handOff.why, run: () => setHandoff(t.key) });
+    const team = t.team;
+    items.push(SEP, ...(team ? [{ label: '查看代理任务', run: () => openTeam(team) }] : []),
+      { label: team ? '在代理任务中换 AI…' : '转发给其他对话…', disabled: handOff.ok ? false : handOff.why, run: () => setHandoff(t.key) });
     if (t.runtime === 'chat' || t.runtime === 'screen') {
       items.push({
         label: '重启对话',
@@ -1070,7 +1066,6 @@ export function App() {
   }
 
   const handoffThread = handoff ? model.byKey.get(handoff) || null : null;
-  const promotionThread = promote && findThread(promote.key, promote.terminal);
   const threadView = (t: Thread, isSplit: boolean) => {
     const childTasks = [...model.byKey.values()].filter((x) => x.parentThread === t);
     return (
@@ -1088,7 +1083,7 @@ export function App() {
         onDraftDirtyChange={isSplit ? undefined : (dirty) => { composerDirtyRef.current = dirty; }}
         onTurnSettled={() => setChangesRefreshNonce((n) => n + 1)}
         onMenu={(e) => showMenu(threadMenu(t), e)}
-        onCollaborate={t.team || !promotionBlock(t, device) ? () => collaborate(t) : undefined}
+        onOpenTeam={t.team ? () => openTeam(t.team!) : undefined}
         onReopen={(to) => reopenThread(t, to)}
         onRestart={() => restartThread(t)}
         onTakeOver={async (text) => openTerminal(await act.takeOver(t, text, features))}
@@ -1145,7 +1140,7 @@ export function App() {
       <TeamView
         id={center.id}
         features={features}
-        onGone={goHome}
+        onGone={openHub}
         onChanged={refresh}
         onOpenMember={(tool, session, terminal) => {
           const t = (session && model.byKey.get(`${tool}:${session}`)) || model.byTerminal.get(terminal);
@@ -1275,7 +1270,7 @@ export function App() {
       <div class="col-main">
         <div class="compact-actions">
           {!current && <button type="button" class="back-to-list" onClick={() => setNarrowList(true)}>← 对话列表</button>}
-          <button type="button" class="link-btn" aria-haspopup="dialog" onClick={dispatch}>交代</button>
+          <button type="button" class="link-btn" aria-haspopup="dialog" onClick={dispatch}>派任务</button>
         </div>
         {(() => {
           if (center.kind !== 'thread' || activePool.length < 1) return null;
@@ -1462,8 +1457,6 @@ export function App() {
       )}
 
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
-      {promotionThread && <PromoteDialog from={promotionThread} device={device} onClose={() => setPromote(null)}
-        onStarted={id => { setPromote(null); openTeam(id); refresh(); }} />}
       {handoffThread && (
         <HandoffDialog
           from={handoffThread}
@@ -1481,7 +1474,7 @@ export function App() {
       {device && (
         <QuickDispatch device={device} online={connected && device.online}
           dialog={{ open: dispatchOpen, project: current?.project, close: () => setDispatchOpen(false) }}
-          onOpenTeam={(team) => { refresh(); say('已发起协作', false, team.id); }}
+          onOpenTeam={(team) => { refresh(); say('已派给 Agent', false, team.id); }}
           onStarted={() => { refresh(); say('已新建对话'); }}
           onSaved={say} />
       )}
@@ -1496,9 +1489,9 @@ export function App() {
               ? [{ label: '重启当前对话（重读 MCP / 规则等冷加载配置）', run: () => attempt(() => restartThread(current)) }]
               : []),
             { label: '并行看板（多对话同屏监控）', run: openBoard },
-            { label: '交代一件事', keys: 'Ctrl+Shift+N', run: dispatch },
+            { label: '派任务', keys: 'Ctrl+Shift+N', run: dispatch },
             { label: '总览', keys: 'Ctrl+0', run: goHome },
-            { label: '托管中心', run: openHub },
+            { label: 'Agent 代理任务', run: openHub },
             { label: `切换侧栏分组：${groupMode === 'project' ? '按状态' : '按项目'}`, run: () => changeGroupMode(groupMode === 'project' ? 'status' : 'project') },
             { label: sideSelect ? '退出侧栏多选管理' : '侧栏多选管理对话', run: () => setSideSelect((v) => { if (v) setPicked({}); return !v; }) },
             ...(() => {

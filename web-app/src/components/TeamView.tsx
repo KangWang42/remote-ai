@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { fetchOverview, workAction } from '../runtime/api';
 import { teamToolsFor } from '../runtime/threads';
 import { formatExactTime, formatRelativeTime } from '../runtime/time';
-import { autonomyLabels, teamAnswerFields, toolBadgeStyle, toolLabel, toolMeta, type Autonomy } from '../runtime/types';
+import { autonomyLabels, projectsOf, taskProject, teamAnswerFields, toolBadgeStyle, toolLabel, toolMeta, type Autonomy } from '../runtime/types';
 import { Composer } from './Composer';
 import { ContextMenu, type MenuState } from './ContextMenu';
 import { Dialog } from './Dialog';
 import { MarkdownView } from './MarkdownView';
+import { ProjectTags } from './NewThread';
 import { Dots } from './Sidebar';
 
 /** A piece of work the leader gave out (docs/PROTOCOL.md, `tasks` of a team). */
@@ -16,6 +17,8 @@ interface TeamTask {
   tool: string;
   title: string;
   state: string;
+  /** Which of the task's projects it works in, where there are several. */
+  dir?: string;
   terminal?: string;
   session?: string;
   note?: string;
@@ -28,6 +31,7 @@ interface TeamTask {
 interface Team {
   id: string;
   dir: string;
+  dirs?: string[];
   mode: string;
   goal: string;
   state: string;
@@ -114,7 +118,7 @@ function SwapDialog({ target, onClose, onPick }: { target: SwapTarget; onClose: 
     <Dialog title={target.role === 'leader' ? '换领队 AI' : '换 AI 接手'} onClose={onClose}>
       <div class="swap-options">
         <strong>{target.title} · 当前由 {toolLabel(target.tool)} 负责</strong>
-        {problem ? <span class="auto-bad" role="alert">{problem}</span> : !tools ? '正在读取可用 AI…' : !tools.length ? '没有其他可用的协作 AI' : (
+        {problem ? <span class="auto-bad" role="alert">{problem}</span> : !tools ? '正在读取可用 AI…' : !tools.length ? '没有其他可用的 AI' : (
           <div class="decision-actions">
             {tools.map((tool) => <button key={tool} type="button" class="btn quiet" onClick={() => onPick(tool)}>{toolLabel(tool)}</button>)}
           </div>
@@ -124,7 +128,7 @@ function SwapDialog({ target, onClose, onPick }: { target: SwapTarget; onClose: 
   );
 }
 
-/** A collaboration task: what it is to do, who is in it and how far they are, and telling it more. */
+/** An Agent task: what it is to do, who is in it and how far they are, and telling it more. */
 export function TeamView(props: Props) {
   return <TeamDetail key={props.id} {...props} />;
 }
@@ -155,7 +159,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
         setProblem('');
       }
     } catch (err: any) {
-      if (request.current === version) setProblem(err?.message || '读不到协作任务');
+      if (request.current === version) setProblem(err?.message || '读不到代理任务');
     }
   };
 
@@ -204,7 +208,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
     }
   };
 
-  if (!team) return <main class="thread">{problem ? <div class="banner bad">{problem}</div> : <div class="pane-empty">正在读取协作任务…</div>}</main>;
+  if (!team) return <main class="thread">{problem ? <div class="banner bad">{problem}</div> : <div class="pane-empty">正在读取代理任务…</div>}</main>;
 
   const running = team.state === 'running';
   const lead = team.mode === 'lead';
@@ -238,9 +242,9 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
     <main ref={root} class="thread team-detail">
       <header class="thread-head">
         <div class="head-main">
-          <span class="tool-mark team-mark">协</span>
+          <span class="tool-mark team-mark">代</span>
           <h1 class="head-title" title={team.goal}>
-            {team.goal || '协作任务'}
+            {team.goal || '代理任务'}
           </h1>
           {waiting.length ? <span class="head-state st-bad">等你确认</span>
             : <span class={`chip soft st-${team.state}`}>{STATE[team.state] || team.state}</span>}
@@ -248,7 +252,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
         <div class="head-meta">
           <span class="chip soft">{MODE[team.mode] || team.mode}</span>
           {!compare && features.includes('teams-autonomy') && team.autonomy && <span class="chip soft">{autonomyLabels[team.autonomy]}</span>}
-          <span class="chip soft team-dir" title={team.dir}>{team.dir}</span>
+          <ProjectTags dirs={projectsOf(team)} max={3} />
           {(team.mode === 'review' || panel) && team.rounds ? (
             <span class="chip soft">
               第 {team.round || 1} / {team.rounds} 轮
@@ -283,10 +287,10 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
                     } },
                   ] : []),
                   {
-                    label: '删除协作任务',
+                    label: '删除代理任务',
                     danger: true,
                     disabled: running ? '先停止' : false,
-                    run: () => window.confirm('删除这个协作任务？成员的对话记录会保留。') && doWork('team_remove'),
+                    run: () => window.confirm('删除这个代理任务？成员的对话记录会保留。') && doWork('team_remove'),
                   },
                 ],
               })
@@ -304,6 +308,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
         {waiting.map((task) => (
           <section key={task.task_id} class="team-decision decision-question">
             <strong>待你拍板 · {task.title} · {toolLabel(task.tool)}</strong>
+            <ProjectTags dirs={taskProject(team, task)} />
             <p>{task.question || task.note || '请查看子对话并回复。'}</p>
             <div class="decision-actions">
               {canAnswer && task.choices?.map((choice, index) => (
@@ -374,6 +379,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
                   <span class="tool-mark" style={toolBadgeStyle(task.tool)}>{toolMeta(task.tool).mono}</span>
                   <span class="member-text">
                     <strong title={task.title}>{task.title.split(' · ')[0]}</strong>
+                    <ProjectTags dirs={taskProject(team, task)} />
                     <span title={task.question || task.error || task.note || task.said || ''}>
                       {toolLabel(task.tool)} · {TASK_STATE[task.state] || task.state}
                       {task.question || task.error || task.note ? ` · ${task.question || task.error || task.note}` : ''}
@@ -445,7 +451,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
         <Composer
           draftKey={`rcli-draft:team:${id}`}
           insert={insert}
-          placeholder={lead && target !== 'leader' ? '给选中的子任务发送消息' : decision ? '请回复确认，例如只改第 1、3 条' : running ? panel ? '补充要求，下一步生效' : '对整个协作补充要求' : '发新的要求，协作会接着做'}
+          placeholder={lead && target !== 'leader' ? '给选中的子任务发送消息' : decision ? '请回复确认，例如只改第 1、3 条' : running ? panel ? '补充要求，下一步生效' : '对整个任务补充要求' : '发新的要求，AI 会接着做'}
           key={id}
           allowFiles={features.includes('file-attachments')}
           attachmentDir={features.includes('attachments') ? team.dir : ''}

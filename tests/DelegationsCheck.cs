@@ -163,6 +163,48 @@ public static class DelegationsCheck {
         Require((string)tasks.Status("parent", id)["state"] == "failed", "a tool asked for by name is not replaced");
     }
 
+    static void Projects() {
+        var stand = new Stand(); var hands = stand.Hands();
+        hands.DirsOf = t => t == "lead" ? new[] { "shop", "论文" } : null;
+        var tasks = new Delegations(hands);
+        stand.States["lead"] = "busy";
+        var args = Args("tool", "claude", "task", "改说明", "files", "README.md", "dir", "shop");
+        Require(((string)tasks.Start("chat", "codex", args)["error"]).Contains("授权"), "ordinary chats cannot name a project");
+        foreach (var bad in new object[] { "other", "../shop", "", null, 1 }) {
+            args["dir"] = bad;
+            Require(((string)tasks.Start("lead", "codex", args)["error"]).Contains("授权"), "only named authorized projects");
+        }
+        Require(stand.Opened.Count == 0, "no rejected task reached the launcher");
+        args["dir"] = "shop";
+        var shop = tasks.Start("lead", "codex", args);
+        Require((string)shop["state"] == "running" && stand.Last.Dir == "shop", "the first project starts");
+        args["dir"] = "论文";
+        var paper = tasks.Start("lead", "codex", args);
+        Require((string)paper["state"] == "running" && stand.Last.Dir == "论文" && stand.Opened.Count == 2, "same path in another project starts immediately");
+        Require(!stand.Last.Words.Contains("同时在做的工作"), "no warning about unrelated projects");
+        Require((string)paper["dir"] == "论文" && (string)stand.Cards.Last()["dir"] == "论文", "card and tool result name the project");
+        var parent = new TerminalAgent.LiveTerminal { Dir = "shop", Folder = "shop-folder", WorktreeId = "shop-tree", WorktreePath = "shop-path", Branch = "shop-branch" };
+        var folders = new Dictionary<string, string> { { "论文", AppDomain.CurrentDomain.BaseDirectory } };
+        var live = TerminalAgent.TaskTerminal(stand.Last, parent, folders, "edit");
+        Require(live.Dir == "论文" && live.Folder == folders["论文"] && live.WorktreeId == "" && live.WorktreePath == "" && live.Branch == "", "a different project never inherits the parent worktree");
+        folders.Clear();
+        bool refused = false;
+        try { TerminalAgent.TaskTerminal(stand.Last, parent, folders, "edit"); } catch (ArgumentException) { refused = true; }
+        Require(refused, "a workspace removed before launch is refused");
+        args["files"] = "./readme.MD";
+        var second = tasks.Start("lead", "codex", args);
+        Require((string)second["state"] == "queued" && (string)second["dir"] == "论文", "same project waits");
+        args.Remove("dir");
+        var implicitShop = tasks.Start("lead", "codex", args);
+        Require((string)implicitShop["state"] == "queued" && !implicitShop.ContainsKey("dir"), "implicit project and explicit first project collide");
+        tasks.Turned((string)paper["terminal"], "done", "已改");
+        Require(stand.Opened.Count == 3 && stand.Last.Dir == "论文", "only the other paper task is released");
+        tasks.Turned((string)shop["terminal"], "done", "已改");
+        Require(stand.Opened.Count == 4 && stand.Last.Dir == "", "default project inherits the parent folder");
+        live = TerminalAgent.TaskTerminal(stand.Last, parent, folders, "edit");
+        Require(live.Dir == parent.Dir && live.Folder == parent.Folder && live.WorktreePath == parent.WorktreePath, "an implicit project keeps the parent worktree");
+    }
+
     /// What waits: for another task (whose result it is given), for files another one is changing.
     static void Ordering() {
         var stand = new Stand(); var tasks = new Delegations(stand.Hands()); stand.States["parent"] = "busy";
@@ -269,7 +311,7 @@ public static class DelegationsCheck {
 
     public static int Main() {
         try {
-            ModelSelection(); Progress(); Picking(); Ordering(); Continuing(); Watchdog(); RetriedAlerts();
+            ModelSelection(); Progress(); Picking(); Projects(); Ordering(); Continuing(); Watchdog(); RetriedAlerts();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
             stand.States["parent"] = "busy";

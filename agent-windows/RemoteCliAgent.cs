@@ -282,6 +282,7 @@ public sealed partial class TerminalAgent {
             Models = Models, Begin = BeginTask, StateOf = StateOf, Stop = StopMember, Close = CloseMember, SessionOf = SessionOf, Answer = AnswerIn,
             Say = (terminal, words) => { SayToMember(terminal, words); Teams.Told(terminal); },
             Card = (terminal, card) => { TrackTask(terminal, card); CardIn(terminal, card); Teams.Board(terminal, card); },
+            DirsOf = terminal => Teams.DirsOf(terminal) ?? Robots.DirsOf(terminal),
             CrewOf = terminal => Teams.CrewOf(terminal) ?? Robots.CrewOf(terminal), Available = AutomaticChatTools, Limits = Quotas.Of });
         Delegations.Changed += () => { soon = true; Wake(); };
         Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), Policy, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
@@ -294,11 +295,13 @@ public sealed partial class TerminalAgent {
         Schedules = new Schedules(Path.Combine(dataDir, "schedules.json"));
         Chains = new Chains(Path.Combine(dataDir, "chains.json"));
         Robots = new Robots(Path.Combine(dataDir, "robots.dat"), new Robots.Hands { Begin = BeginRobot, Holding = HoldingFor, Say = SayToMember, StateOf = StateOf, SessionOf = SessionOf,
+            Workspaces = () => ProjectFolders().Keys,
             Precheck = CheckRobot, PickFallback = RobotFallback, Adopt = Delegations.Adopt,
             Pending = terminal => Delegations.Pending(terminal), Stop = StopMember, Close = CloseMember });
         Robots.Changed += Wake;
         Worktrees = new Worktrees(Path.Combine(dataDir, "worktrees"));
         Teams = new Teams(Path.Combine(dataDir, "teams.dat"), new Teams.Hands(Policy) {
+            Workspaces = () => ProjectFolders().Keys,
             Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, Tasks = Delegations,
             Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, Available = () => Policy.Chats(false),
             MakeWorktree = MakeTeamWorktree, WorktreeDiff = Worktrees.Diff, WorktreeStat = Worktrees.Stat, ApplyWorktree = ApplyTeamWorktree, CleanWorktrees = CleanTeamWorktrees });
@@ -1023,11 +1026,27 @@ public sealed partial class TerminalAgent {
     /// of the phone's that this program begins.
     public readonly Delegations Delegations;
     // ---- the tasks a conversation gives out: conversations the phone runs, begun by this program
-    /// Begins a task's conversation beside the one that gives it out, or goes on with it: in the giver's folder (or
-    /// worktree), never working more widely than it, or in a worktree of the project where that is asked: a new one,
-    /// or the one the task has already.
+    /// A shared task inherits the parent's worktree only within the same project.
+    internal static LiveTerminal TaskTerminal(Delegations.Opening one, LiveTerminal parent, Dictionary<string, string> dirs, string mode) {
+        var live = new LiveTerminal { Id = one.Terminal, Tool = one.Tool, Dir = parent.Dir, Folder = parent.Folder, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = one.Title };
+        if (one.Dir.Length > 0) {
+            if (!dirs.TryGetValue(one.Dir, out live.Folder) || !Directory.Exists(live.Folder))
+                throw new ArgumentException("目标项目未获允许或不存在");
+            live.Dir = one.Dir;
+        }
+        if (!one.Worktree && live.Dir == parent.Dir) {
+            live.WorktreeId = parent.WorktreeId; live.WorktreePath = parent.WorktreePath; live.Branch = parent.Branch;
+        }
+        return live;
+    }
+
+    /// Recheck the grant at launch because a task may have waited in the queue or been reopened.
     Delegations.Began BeginTask(Delegations.Opening one) {
         var prefs = Preferences(); var dirs = AllDirs(prefs);
+        if (one.Dir.Length > 0) {
+            var allowed = Delegations.DirsOf(one.Parent);
+            if (allowed == null || !allowed.Contains(one.Dir)) throw new ArgumentException("只允许派往本次代理任务授权的项目");
+        }
         Tool kind = Tool.Of(one.Tool);
         if (kind == null || !kind.Chats) throw new ArgumentException("不能派给 " + one.Tool + "：它不在可派的 AI 里");
         string launcher = Policy.Require(one.Tool);
@@ -1037,15 +1056,18 @@ public sealed partial class TerminalAgent {
             RequireTerminalSlot();
             string mode = one.Read ? "read" : ClampMode(parent.Mode, Get(prefs, "RemoteMaxMode"));
             bool resume = one.Session.Length > 0;
-            var live = new LiveTerminal { Id = one.Terminal, Tool = one.Tool, Dir = parent.Dir, Folder = parent.Folder, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = one.Title };
+            var live = TaskTerminal(one, parent, dirs, mode);
             if (one.Worktree) {
-                if (parent.Dir.Length == 0 || !dirs.ContainsKey(parent.Dir)) throw new ArgumentException("这段对话不在项目里，不能用独立工作树");
-                if (one.WorktreePath.Length > 0 && Directory.Exists(one.WorktreePath)) { live.WorktreeId = one.WorktreeId; live.WorktreePath = one.WorktreePath; live.Branch = one.Branch; }
-                else {
-                    var made = Worktrees.CreateSessionWorktree(dirs[parent.Dir], live.Id.Substring(0, 12));
+                if (live.Dir.Length == 0 || !dirs.ContainsKey(live.Dir)) throw new ArgumentException("这段对话不在项目里，不能用独立工作树");
+                if (one.WorktreeId.Length > 0 && Directory.Exists(one.WorktreePath)) {
+                    live.WorktreeId = one.WorktreeId;
+                    live.WorktreePath = Worktrees.ResolveSessionWorktreePath(dirs[live.Dir], one.WorktreeId);
+                    live.Branch = one.Branch;
+                } else {
+                    var made = Worktrees.CreateSessionWorktree(dirs[live.Dir], live.Id.Substring(0, 12));
                     live.WorktreeId = made.Id; live.WorktreePath = made.Path; live.Branch = made.Branch;
                 }
-            } else { live.WorktreeId = parent.WorktreeId; live.WorktreePath = parent.WorktreePath; live.Branch = parent.Branch; }
+            }
             string place = Place(live, dirs);
             if (place == null || !Directory.Exists(place)) throw new InvalidOperationException("原对话的文件夹已不存在");
             RequireFreeFolder(place);
@@ -1588,7 +1610,6 @@ public sealed partial class TerminalAgent {
         if (action == "work_robot_set") {
             var item = (op.ContainsKey("item") ? op["item"] : null) as Dictionary<string, object>;
             if (item == null) throw new ArgumentException("自动任务无效");
-            if (!AllDirs(prefs).ContainsKey(Get(item, "dir"))) throw new ArgumentException("目录未获允许");
             return new Dictionary<string, object> { { "robot", Robots.Set(item) } };
         }
         if (action == "work_robot_remove") { Robots.Remove(Get(op, "robot")); return new Dictionary<string, object>(); }
@@ -3795,7 +3816,7 @@ public sealed partial class TerminalAgent {
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "robots", "robots-v2", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-autonomy", "teams-answer", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "robots", "robots-v2", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-autonomy", "teams-answer", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover" }
                     .Concat(Tool.All.Where(t => t.Chats && tools.Contains(t.Name)).Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Where(t => Policy.Mode(t) != "off").Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])

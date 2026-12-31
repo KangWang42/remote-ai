@@ -1,21 +1,20 @@
 import { useRobotStatus } from './Home';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AgentAttentionState } from '@remote-ai/contracts';
-import { formatExactTime, formatRelativeTime, getRecencyTier, isToday, startOfToday } from '../runtime/time';
+import { formatExactTime, formatRelativeTime, getRecencyTier, startOfToday } from '../runtime/time';
 import { SearchResults } from './SearchResults';
 import { PagedGrid } from './PagedGrid';
 import {
   canArchive,
   canEnd,
   canStop,
-  isOpenIdleThread,
   isRunningThread,
   runtimeLabel,
   type ProjectGroup,
   type Thread,
   type ThreadModel,
 } from '../runtime/threads';
-import { teamNeedsAttention, toolBadgeStyle, toolMeta, type DeviceInfo, type TeamCardEntry } from '../runtime/types';
+import { projectsOf, teamNeedsAttention, toolBadgeStyle, toolMeta, type DeviceInfo, type TeamCardEntry } from '../runtime/types';
 import { consoleWorkingGrace, useOrderHeldWhileEngaged } from '../runtime/uiPrimitives';
 
 function toAttentionState(t: Thread): AgentAttentionState {
@@ -27,7 +26,7 @@ function toAttentionState(t: Thread): AgentAttentionState {
   return 'idle';
 }
 
-export type SideFilter = 'all' | 'attention' | 'running' | 'open' | 'today';
+export type SideFilter = 'all' | 'attention' | 'running';
 export type SideGroupMode = 'project' | 'status';
 export type SideNavSection = 'overview' | 'board' | 'hub' | '';
 
@@ -102,21 +101,18 @@ export function Sidebar(p: Props) {
   const matchesFilter = (t: Thread) => {
     if (filter === 'attention') return !!t.needs;
     if (filter === 'running') return isRunningThread(t);
-    if (filter === 'open') return !t.needs && isOpenIdleThread(t);
-    if (filter === 'today') return t.at >= today;
     return true;
   };
 
   const runningTotal = p.model.running.length;
   const openTotal = p.model.open.length;
-  const todayTotal = useMemo(() => p.model.all.filter((t) => t.at >= today).length, [p.model.all, today]);
 
   const q = query.trim().toLowerCase();
   const found = useMemo(() => {
     if (!q) return null;
     const results = p.model.search(q);
     return filter === 'all' ? results : results.filter(matchesFilter);
-  }, [p.model, q, filter, today]);
+  }, [p.model, q, filter]);
 
   const isProjectFolded = (name: string) => (filter === 'all' ? !!folded[name] : !!filterFolded[name]);
 
@@ -151,7 +147,7 @@ export function Sidebar(p: Props) {
   const allEndable = useMemo(() => p.model.all.filter((t) => t.runtime !== 'idle' && canEnd(t).ok), [p.model.all]);
   const scopedThreads = useMemo(
     () => found ?? (filter === 'all' ? p.model.all : p.model.all.filter(matchesFilter)),
-    [found, p.model.all, filter, today],
+    [found, p.model.all, filter],
   );
   const scopedEndable = useMemo(() => {
     if (!allEndable.length) return allEndable;
@@ -169,7 +165,7 @@ export function Sidebar(p: Props) {
 
   const showLiveBar =
     !pickingActive &&
-    (allEndable.length >= 2 || ((filter === 'running' || filter === 'open') && scopedEndable.length >= 1));
+    (allEndable.length >= 2 || (filter === 'running' && scopedEndable.length >= 1));
 
   const { urgent, done: doneThreads, attention } = p.model;
   const urgentTotal = urgent.length + attentionTeams.length;
@@ -339,7 +335,8 @@ export function Sidebar(p: Props) {
         ? `已完成 (${tc.total}子线)`
         : `${tc.running}进行中/${tc.total}子线${tc.waiting ? ` · ${tc.waiting}待拍板` : ''}${tc.failed ? ` · ${tc.failed}失败` : ''}`
       : aiCount ? `${aiCount} 位 AI` : '';
-    const summary = [TEAM_MODE[card.mode] || '协作', progress, card.confirm && '待确认', card.state === 'paused' && '已暂停']
+    const projects = projectsOf(card).length;
+    const summary = [TEAM_MODE[card.mode], projects > 1 && `${projects} 个项目`, progress, card.confirm && '待确认', card.state === 'paused' && '已暂停']
       .filter(Boolean).join(' · ');
     const tier = getRecencyTier(card.updated, now);
     const todayHit = tier === 'recent' || tier === 'today';
@@ -352,10 +349,10 @@ export function Sidebar(p: Props) {
           title={card.goal}
         >
           <span class={`th-dot st-${state}`} aria-hidden="true" />
-          <span class="tool-mark team-mark">协</span>
+          <span class="tool-mark team-mark">代</span>
           <span class="th-main">
             <span class="th-top">
-              <span class="th-title">{card.goal || '协作任务'}</span>
+              <span class="th-title">{card.goal || '代理任务'}</span>
               <span class={`th-time is-${tier}`}>{card.updated ? formatRelativeTime(card.updated, now) : ''}</span>
             </span>
             <span class="th-sub">
@@ -386,9 +383,7 @@ export function Sidebar(p: Props) {
     const filteredTeams = g.teams.filter((card) => {
       if (filter === 'all' || members.get(card.id)?.length) return true;
       if (filter === 'attention') return teamNeedsAttention(card);
-      if (filter === 'today') return isToday(card.updated, now);
-      if (filter === 'running') return card.state === 'running';
-      return card.state === 'paused' || !!card.confirm;
+      return card.state === 'running';
     });
     if (filter !== 'all' && !live.length && !history.length && !filteredTeams.length) return null;
 
@@ -611,19 +606,13 @@ export function Sidebar(p: Props) {
     { key: 'all', name: '全部' },
     { key: 'attention', name: '待处理', count: attention.length + attentionTeams.length },
     { key: 'running', name: '运行中', count: runningTotal },
-    { key: 'open', name: '已打开', count: openTotal },
-    { key: 'today', name: '今日', count: todayTotal },
   ];
   const filterHeading =
     filter === 'attention' ? '待处理' : filter === 'running'
       ? '正在运行'
-      : filter === 'open'
-        ? '已打开'
-        : filter === 'today'
-          ? '今日活跃'
-          : p.groupMode === 'status'
-            ? '对话分类'
-            : '项目';
+      : p.groupMode === 'status'
+        ? '对话分类'
+        : '项目';
 
   return (
     <aside class="sidebar" data-focus-region="sidebar" data-console-idle={query || filter !== 'all' ? 'keep' : undefined}>
@@ -672,10 +661,10 @@ export function Sidebar(p: Props) {
           class={`nav-item nav-hub${p.activeNav === 'hub' ? ' on' : ''}`}
           aria-current={p.activeNav === 'hub' ? 'page' : undefined}
           onClick={p.onOpenHub}
-          title={`${attentionTeams.length} 个协作待拍板，${runningTeams} 个协作运行中，${robots.active} 个活跃自动任务`}
+          title={`${attentionTeams.length} 个待拍板，${runningTeams} 个进行中，${robots.active} 个自动任务已启用`}
         >
           <TeamIcon />
-          <span class="nav-label">托管中心</span>
+          <span class="nav-label">代理任务</span>
           {hubCount > 0 && <span class={`nav-badge ${needsDecision ? 'is-bad' : 'is-busy'}`}>{hubCount}</span>}
         </button>
       </nav>
@@ -699,9 +688,9 @@ export function Sidebar(p: Props) {
             <kbd class="btn-kbd">Ctrl+N</kbd>
           </button>
           <button type="button" class="side-sub-cta" onClick={p.onDispatch} aria-haspopup="dialog"
-            title="随手交代一件事，AI 自动分工或定时托管 (Ctrl+Shift+N)">
+            title="派任务 (Ctrl+Shift+N)">
             <TeamIcon />
-            <span>交代</span>
+            <span>派任务</span>
           </button>
         </div>
 
@@ -789,25 +778,14 @@ export function Sidebar(p: Props) {
               title={`当前共有 ${allEndable.length} 个可关闭的运行/已打开对话（空闲 ${allEndable.filter(isIdleEndable).length} 个）`}
             >
               <span class={`side-live-dot${scopedActiveEndable.length > 0 ? ' is-busy' : ''}`} aria-hidden="true" />
-              {filter === 'open'
-                ? `已打开 ${scopedEndable.length}`
-                : filter === 'running'
-                  ? `运行中 ${scopedEndable.length}`
-                  : q
-                    ? `可关闭 ${scopedEndable.length}`
-                    : `运行对话 ${allEndable.length}`}
+              {filter === 'running'
+                ? `运行中 ${scopedEndable.length}`
+                : q
+                  ? `可关闭 ${scopedEndable.length}`
+                  : `运行对话 ${allEndable.length}`}
             </span>
             <span class="side-live-acts">
-              {filter === 'open' && scopedEndable.length > 0 ? (
-                <button
-                  type="button"
-                  class="link-btn danger-link"
-                  onClick={() => p.onRequestBatchEnd(scopedEndable, '关闭已打开的对话')}
-                  title="关闭当前全部已打开的空闲对话（记录会保留）"
-                >
-                  全部关闭
-                </button>
-              ) : filter === 'running' && scopedEndable.length > 0 ? (
+              {filter === 'running' && scopedEndable.length > 0 ? (
                 <button
                   type="button"
                   class="link-btn danger-link"
@@ -994,22 +972,7 @@ export function Sidebar(p: Props) {
               {p.groupMode === 'status' ? (
                 statusBuckets.total === 0 ? (
                   <div class="side-empty">
-                    {filter === 'attention' ? '没有待处理的对话' : filter === 'running' ? (
-                      <>
-                        <span>当前没有正在运行的对话</span>
-                        {openTotal > 0 && (
-                          <button type="button" class="link-btn side-empty-act" onClick={() => changeFilter('open')}>
-                            查看已打开 ({openTotal})
-                          </button>
-                        )}
-                      </>
-                    ) : filter === 'open' ? (
-                      '当前没有已打开的空闲对话'
-                    ) : filter === 'today' ? (
-                      '今天还没有活跃的对话'
-                    ) : (
-                      '还没有对话记录'
-                    )}
+                    {filter === 'attention' ? '没有待处理的对话' : filter === 'running' ? '当前没有正在运行的对话' : '还没有对话记录'}
                   </div>
                 ) : (
                   <div class="status-shelves">
@@ -1050,20 +1013,7 @@ export function Sidebar(p: Props) {
                 </button>
               ) : renderedProjects.length === 0 && !filteredLoose.length ? (
                 <div class="side-empty">
-                  {filter === 'attention' ? '没有待处理的对话' : filter === 'running' ? (
-                    <>
-                      <span>当前没有正在运行的对话</span>
-                      {openTotal > 0 && (
-                        <button type="button" class="link-btn side-empty-act" onClick={() => changeFilter('open')}>
-                          查看已打开 ({openTotal})
-                        </button>
-                      )}
-                    </>
-                  ) : filter === 'open' ? (
-                    '当前没有已打开的空闲对话'
-                  ) : (
-                    '今天还没有活跃的对话'
-                  )}
+                  {filter === 'attention' ? '没有待处理的对话' : '当前没有正在运行的对话'}
                 </div>
               ) : (
                 renderedProjects

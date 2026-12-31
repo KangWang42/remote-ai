@@ -1,14 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as act from '../runtime/actions';
 import { fetchTeamModels, opId, workAction } from '../runtime/api';
 import { isChatTool, teamToolsFor } from '../runtime/threads';
-import { TOOL_CATALOG, autonomyLabels, toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type Autonomy, type DeviceInfo, type TeamCardEntry, type ToolModelOption } from '../runtime/types';
+import { MOST_PROJECTS, TOOL_CATALOG, autonomyLabels, projectFields, toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type Autonomy, type DeviceInfo, type TeamCardEntry, type ToolModelOption } from '../runtime/types';
 import { SelectPopover } from './SelectPopover';
 
 type Mode = 'full' | 'edit' | 'read';
 interface TeamAttempt { id: string; goal: string; payload: string }
 export interface NewThreadDraft {
   dir: string;
+  dirs?: string[];
   tool: string;
   text: string;
   model: string;
@@ -54,7 +55,7 @@ export function useTeamStart(text: string, saved?: TeamAttempt) {
     if (attempt.current?.goal !== text.trim()) attempt.current = undefined;
   }, [text]);
 
-  const startTeam = async (plan: Pick<TeamCardEntry, 'mode' | 'dir' | 'goal'> & { tools: string[] }) => {
+  const startTeam = async (plan: Pick<TeamCardEntry, 'mode' | 'dir' | 'dirs' | 'goal'> & { tools: string[] }) => {
     const payload = JSON.stringify(plan);
     if (attempt.current?.payload !== payload) attempt.current = { id: opId(), goal: plan.goal, payload };
     const item = { id: attempt.current.id, ...plan };
@@ -73,6 +74,139 @@ export function AutonomyPicker({ value, onChange }: { value: Autonomy; onChange:
           {autonomyLabels[id]}
         </button>
       ))}
+    </div>
+  );
+}
+
+/** The projects something works in, the first ones by name and the rest as a number. */
+export function ProjectTags({ dirs, max = 2 }: { dirs: string[]; max?: number }) {
+  if (!dirs.length) return null;
+  const more = dirs.length - max;
+  return (
+    <span class="proj-tags" title={dirs.join('、')}>
+      {dirs.slice(0, max).map((dir) => <span key={dir} class="proj-tag">{dir.split(/[\\/]/).pop()}</span>)}
+      {more > 0 && <span class="proj-tag is-more">+{more}</span>}
+    </span>
+  );
+}
+
+/**
+ * Which project the work is in, or which ones (`multi`). The list opens in the browser's top layer, so neither a
+ * dialog nor a scrolled page cuts it off. A chosen project that is gone stays listed until it is taken out.
+ */
+export function ProjectPicker({ value, projects, multi, disabled, onChange, onAdd }: {
+  value: string[];
+  projects: string[];
+  multi: boolean;
+  disabled?: boolean;
+  onChange: (dirs: string[]) => void;
+  onAdd?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState('');
+  const host = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const gone = value.filter((dir) => !projects.includes(dir));
+  const options = useMemo(() => [...gone, ...projects].filter((dir) => dir.toLowerCase().includes(filter.trim().toLowerCase())), [gone.join('|'), projects, filter]);
+  const names = value.map((dir) => dir.split(/[\\/]/).pop() + (projects.includes(dir) ? '' : '（不可用）'));
+  const label = !value.length ? '选择项目' : value.length === 1 ? names[0] : `${value.length} 个项目`;
+  const all = projects.slice(0, MOST_PROJECTS);
+
+  const close = (refocus: boolean) => {
+    setOpen(false);
+    setFilter('');
+    if (refocus) trigger.current?.focus();
+  };
+  const choose = (dir: string) => {
+    if (!multi) {
+      onChange([dir]);
+      return close(true);
+    }
+    onChange(value.includes(dir) ? value.filter((one) => one !== dir) : [...value, dir]);
+  };
+
+  useLayoutEffect(() => {
+    const pop = menu.current;
+    if (!open || !pop) return;
+    const place = () => {
+      const box = trigger.current!.getBoundingClientRect();
+      const below = innerHeight - box.bottom - 14, above = box.top - 14;
+      const up = below < 240 && above > below;
+      pop.style.maxHeight = `${Math.min(340, Math.max(120, up ? above : below))}px`;
+      pop.style.left = `${Math.max(10, Math.min(box.left, innerWidth - pop.offsetWidth - 10))}px`;
+      pop.style.top = `${up ? box.top - pop.offsetHeight - 6 : box.bottom + 6}px`;
+    };
+    const outside = (e: Event) => { if (!host.current?.contains(e.target as Node)) close(false); };
+    pop.showPopover?.();
+    place();
+    (pop.querySelector<HTMLElement>('input') || pop.querySelector<HTMLElement>('[aria-selected=true]') || pop.querySelector<HTMLElement>('[role=option]'))?.focus({ preventScroll: true });
+    addEventListener('resize', place);
+    addEventListener('scroll', place, true);
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      removeEventListener('resize', place);
+      removeEventListener('scroll', place, true);
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, [open]);
+
+  const onKey = (e: KeyboardEvent) => {
+    if (!open || e.isComposing) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = [...menu.current!.querySelectorAll<HTMLElement>('[role=option]:enabled')];
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      items[(at + (e.key === 'ArrowDown' ? 1 : at < 0 ? 0 : -1) + items.length) % items.length]?.focus();
+    }
+  };
+
+  return (
+    <div ref={host} class={`project-picker cselect${open ? ' is-open' : ''}`} onKeyDown={onKey}>
+      <button ref={trigger} type="button" class="tool-select project-trigger" disabled={disabled} aria-haspopup="listbox" aria-expanded={open}
+        aria-label={`项目：${names.join('、') || '未选择'}`} title={names.join('、')} onClick={() => (open ? close(false) : setOpen(true))}>
+        <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
+          <path d="M2.8 6.2c0-.9.7-1.6 1.6-1.6h3.2l1.7 1.9h6.3c.9 0 1.6.7 1.6 1.6v6c0 .9-.7 1.6-1.6 1.6H4.4c-.9 0-1.6-.7-1.6-1.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+        </svg>
+        <span class="project-label">{label}</span>
+      </button>
+      {open && (
+        <div ref={menu} class="project-menu" popover="manual">
+          {multi && (
+            <div class="project-menu-head">
+              <span role="status">已选 {value.length} 个</span>
+              <button type="button" class="link-btn" disabled={all.every((dir) => value.includes(dir))} onClick={() => onChange(all)}>
+                {projects.length > MOST_PROJECTS ? `选前 ${MOST_PROJECTS} 个` : '全选'}
+              </button>
+              <button type="button" class="link-btn" disabled={!value.length} onClick={() => onChange([])}>清空</button>
+            </div>
+          )}
+          {projects.length >= 7 && (
+            <input type="search" class="cselect-search" aria-label="筛选项目" placeholder="筛选项目…" autoComplete="off" spellcheck={false}
+              value={filter} onInput={(e) => setFilter(e.currentTarget.value)} />
+          )}
+          <div class="project-options" role="listbox" aria-label="项目" aria-multiselectable={multi}>
+            {options.map((dir) => {
+              const on = value.includes(dir), missing = !projects.includes(dir);
+              return (
+                <button key={dir} type="button" role="option" aria-selected={on} data-value={dir} class={`project-option${on ? ' on' : ''}`}
+                  disabled={missing ? !multi : !on && multi && value.length >= MOST_PROJECTS} onClick={() => choose(dir)}>
+                  <span class={multi ? 'project-check' : 'project-check is-one'} aria-hidden="true">{on ? '✓' : ''}</span>
+                  <span>{dir}{missing ? '（不可用）' : ''}</span>
+                </button>
+              );
+            })}
+            {!options.length && <span class="cselect-empty" role="status">没有匹配的项目</span>}
+          </div>
+          {onAdd && <button type="button" class="link-btn project-add" onClick={() => { close(true); onAdd(); }}>添加文件夹…</button>}
+        </div>
+      )}
     </div>
   );
 }
@@ -96,7 +230,7 @@ export function leadPlan(features: string[], tools: string[], automatic: boolean
 /**
  * Begins a conversation: what to do is the main thing on the page; where (project), with which AI and how widely
  * it may work sit on one line above it. An AI that has a chat mode is begun as a chat (it can be shown on its own
- * screen later); one that has none runs on its screen. "多个 AI 协作" begins a collaboration task instead.
+ * screen later); one that has none runs on its screen. "Agent 代理任务" gives the work to several AIs instead.
  */
 export function NewThread({ draft, onBack, device, dir: initialDir, initialTogether = false, onAddProject, onStarted, onTeamStarted }: Props) {
   const features = device?.features || [];
@@ -109,8 +243,10 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const teams = features.includes('teams') && teamTools.length >= (roster ? 1 : 2);
 
   const saved = draft.current;
-  const [dir, setDir] = useState(initialDir || saved?.dir || workspaces[0] || '');
-  const projectMissing = !!dir && !workspaces.includes(dir);
+  const [selectedDirs, setDirs] = useState<string[]>(() => {
+    const first = initialDir || saved?.dir || workspaces[0];
+    return saved?.dirs?.length && saved.dirs[0] === first ? saved.dirs : first ? [first] : [];
+  });
   const [selected, setTool] = useState(saved?.tool || '');
   const tool = tools.includes(selected) ? selected : tools.includes('claude') ? 'claude' : tools[0] || '';
   const [text, setText] = useState(saved?.text || '');
@@ -135,6 +271,10 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const needsMembers = !roster || !automatic.length;
   const expanded = advanced || needsMembers;
   const [teamMode, setTeamMode] = useState<TeamMode>(saved?.teamMode || 'lead');
+  const multi = together && teamMode === 'lead' && features.includes('teams-multi-dir');
+  const dirs = multi ? selectedDirs : selectedDirs.slice(0, 1);
+  const dir = dirs[0] || '';
+  const projectMissing = dirs.some((one) => !workspaces.includes(one));
   const [selectedLeader, setLeader] = useState(saved?.leader || '');
   const [autoRoster, setAutoRoster] = useState(saved?.autoRoster ?? true);
   const automaticRoster = roster && autoRoster;
@@ -163,7 +303,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const blocked = projectMissing ? PROJECT_UNAVAILABLE
-    : together && teamMode === 'panel' && !features.includes('teams-panel') ? '当前电脑不支持会审，请重新选择协作方式' : '';
+    : together && teamMode === 'panel' && !features.includes('teams-panel') ? '当前电脑不支持会审，请重新选择方式' : '';
   const resetPlan = () => {
     setTeamMode('lead');
     setLeader('');
@@ -190,13 +330,13 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   };
 
   useEffect(() => {
-    if (initialDir) setDir(initialDir);
+    if (initialDir && initialDir !== selectedDirs[0]) setDirs([initialDir]);
   }, [initialDir]);
   useEffect(() => {
     if (initialTogether) setTogether(true);
   }, [initialTogether]);
   useEffect(() => {
-    if (!dir && workspaces[0]) setDir(workspaces[0]);
+    if (!dir && workspaces[0]) setDirs([workspaces[0]]);
   }, [workspaces.join('|')]);
   useEffect(() => {
     box.current?.focus();
@@ -245,7 +385,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   // Keep drafts in this console window only. Opening the overview unmounts this component.
   useLayoutEffect(() => {
     draft.current = {
-      dir, tool, text, model, effort: depth, mode: device && params ? mode : requestedMode, worktree, branch,
+      dir, dirs: selectedDirs, tool, text, model, effort: depth, mode: device && params ? mode : requestedMode, worktree, branch,
       together: wantTeam, teamMode, advanced, teamAttempt: attempt.current, rounds, leader: selectedLeader, writer, reviewer, autoRoster, autonomy, rules,
       members: selectedMembers, reviewers: selectedReviewers, racers: selectedRacers,
     };
@@ -265,11 +405,11 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
         if (!goal) throw new Error('写下要几个 AI 一起完成什么');
         const chosen =
           teamMode === 'panel' ? [writer, ...reviewers] : teamMode === 'review' ? [writer, reviewer] : teamMode === 'lead' ? crew : racers;
-        if (chosen.some((t) => !t)) throw new Error('请选择协作工具');
+        if (chosen.some((t) => !t)) throw new Error('请选择 AI 工具');
         if (teamMode === 'compare' && chosen.length < 2) throw new Error('比稿至少选 2 个 AI');
         if (teamMode === 'panel' && reviewers.length < 2) throw new Error('请选择 2 至 3 个审查工具');
         const team = await startTeam({
-          mode: teamMode, dir, goal,
+          mode: teamMode, ...projectFields(dirs), goal,
           ...(teamMode === 'lead' ? leadPlan(features, chosen, automaticRoster, autonomy, rules) : { tools: chosen }),
           ...(flexibleRounds ? { rounds } : teamMode === 'review' ? { rounds: 3 } : {}),
         });
@@ -325,17 +465,20 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
             ← 返回总览
           </button>
         </div>
-        <h1 class="new-title">{together ? '发起多 AI 协作' : '新建对话'}</h1>
+        <h1 class="new-title">{together ? '新建 Agent 代理任务' : '新建对话'}</h1>
         <p class="new-sub">
           {together
-            ? expanded || summary ? '选择协作方式和成员，写下共同目标。' : '自动分工 · AI 拆派任务、选模型，额度耗尽自动换人。'
-            : '选好项目和 AI 工具即可开始；进行中可随时切换模型、切到终端或手机接管。'}
+            ? expanded || summary ? '选好方式和成员，写下目标。' : '写下目标，AI 自动分工、选模型，额度用尽时换人接着做。'
+            : '选好项目和 AI 工具即可开始。'}
         </p>
 
         <div class="new-line">
-          <label class="new-field">
+          <div class="new-field">
             <span>项目</span>
-            {workspaces.length ? (
+            {multi && workspaces.length ? (
+              <ProjectPicker multi value={dirs} projects={workspaces} onAdd={onAddProject}
+                onChange={(next) => { setDirs(next); setProblem(''); }} />
+            ) : workspaces.length ? (
               <SelectPopover
                 label="项目"
                 value={dir}
@@ -343,7 +486,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
                 options={projectOptions}
                 onChange={(v) => {
                   if (v === ADD) return onAddProject();
-                  setDir(v);
+                  setDirs([v]);
                   setProblem('');
                 }}
               />
@@ -352,7 +495,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
                 添加项目文件夹
               </button>
             )}
-          </label>
+          </div>
           {!together && tools.length > 0 && (
             <label class="new-field">
               <span>AI</span>
@@ -367,7 +510,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
                   一个 AI
                 </button>
                 <button type="button" class={together ? 'on' : ''} onClick={() => setTogether(true)}>
-                  多个 AI 协作
+                  Agent 代理任务
                 </button>
               </div>
             </div>
@@ -392,7 +535,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
               ref={box}
               value={text}
               maxLength={together ? 4000 : undefined}
-              aria-label={together ? '协作目标' : '对话内容'}
+              aria-label={together ? '任务目标' : '对话内容'}
               placeholder={together ? '写下一句话目标，也可以补充要求和验收标准' : `要 ${toolLabel(tool)} 做什么（可以先不写，直接开始）`}
               onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
               onKeyDown={(e) => {
@@ -480,7 +623,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
               取消
             </button>
             <button type="submit" class="btn primary" disabled={busy || !!blocked || !dir || (!together && !tool)}>
-              {busy ? '正在开始…' : '开始'}
+              {busy ? '正在开始…' : together ? '派给 Agent' : '开始'}
             </button>
           </div>
         </form>
@@ -488,7 +631,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
         {together && !needsMembers && (
           <div class="team-advanced-row">
             <button type="button" class="team-advanced" aria-expanded={expanded} onClick={() => setAdvanced(!advanced)}>
-              <span>{!expanded && summary ? `高级协作方式 · 已选：${summary}` : <>高级协作方式（写审 / {features.includes('teams-panel') && '会审 / '}比稿 / 手动指定成员）</>}</span>
+              <span>{!expanded && summary ? `高级方式 · 已选：${summary}` : <>高级方式（写审 / {features.includes('teams-panel') && '会审 / '}比稿 / 手动指定成员）</>}</span>
               <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
             </button>
             {!expanded && summary && (

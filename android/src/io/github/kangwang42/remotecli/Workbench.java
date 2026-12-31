@@ -340,7 +340,7 @@ final class Workbench {
                 topBar.addView(pillHolder, new LinearLayout.LayoutParams(0, -2, 1));
                 View searchBtn = kit.circleAction(R.drawable.ic_search, "搜索对话、终端和项目", false, this::toggleSearch);
                 topBar.addView(searchBtn);
-                topBar.addView(filterChip("交代", "", false, () -> activity.appPage("together")));
+                topBar.addView(kit.circleAction(R.drawable.ic_tab_together, "派给 Agent", false, () -> activity.appPage("together")));
                 View addBtn = kit.circleAction(R.drawable.ic_plus, "新建对话", true, this::newConversation);
                 LinearLayout.LayoutParams addLp = (LinearLayout.LayoutParams) addBtn.getLayoutParams();
                 addLp.leftMargin = kit.dp(2);
@@ -1415,7 +1415,7 @@ final class Workbench {
             actions.addView(viewBtn, vLp);
         } else {
             String primaryLabel = entry.team
-                ? ("confirm".equals(task.kind) ? "去确认 ›" : "team-choose".equals(task.kind) ? "去选方案 ›" : "查看协作 ›")
+                ? ("confirm".equals(task.kind) ? "去确认 ›" : "team-choose".equals(task.kind) ? "去选方案 ›" : "查看代理任务 ›")
                 : (confirm ? "去确认 ›" : "打开会话 ›");
             TextView openBtn = kit.semibold(primaryLabel, 14, kit.onSolidInk());
             openBtn.setGravity(Gravity.CENTER);
@@ -1574,7 +1574,7 @@ final class Workbench {
         boolean marks = snapshot != null && snapshot.marks && !entry.conversation().isEmpty();
         final List<String> labels = new ArrayList<>(), does = new ArrayList<>();
         labels.add("多选"); does.add("select");
-        if (entry.team) { labels.add("查看协作"); does.add("open"); }
+        if (entry.team) { labels.add("查看代理任务"); does.add("open"); }
         if (canOrganize(task)) {
             labels.add(entry.followUp ? "移出待跟进" : "加入待跟进");
             does.add("follow_up");

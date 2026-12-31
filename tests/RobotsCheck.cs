@@ -43,6 +43,37 @@ static class RobotsCheck {
     static Robots Made(string file, Stand stand) { clock = day; return new Robots(file, stand.Hands()) { Clock = () => clock }; }
     static void Step(Robots robots, DateTime at) { clock = at; robots.Step(); }
 
+    static void Projects(string folder) {
+        string file = Path.Combine(folder, "projects.dat"), id = new string('c', 32);
+        var stand = new Stand(); var hands = stand.Hands();
+        var dirs = new[] { "shop", "探针", "论文" };
+        hands.Workspaces = () => dirs;
+        var robots = new Robots(file, hands) { Clock = () => day };
+        foreach (var invalid in new object[] { null, "shop", new string[0], new[] { "shop", " " }, new[] { "shop", "shop" },
+                new object[] { "shop", 2 }, new[] { "shop", "other" }, new[] { "论文", "shop" }, Enumerable.Range(1, 9).Select(i => i.ToString()).ToArray() })
+            Require(Refused(() => robots.Set(Item(id, "dirs", invalid))).Contains("项目"), "invalid project selection");
+        var item = Item(id, "dirs", dirs, "crew", new[] { "claude" });
+        item.Remove("dir");
+        var saved = robots.Set(item);
+        Require((string)saved["dir"] == "shop" && ((string[])saved["dirs"]).SequenceEqual(dirs), "primary project derived from dirs");
+        robots = new Robots(file, hands) { Clock = () => day };
+        Require(((string[])Of(robots, id)["dirs"]).SequenceEqual(dirs), "all projects survive restart");
+        var edit = Item(id, "name", "夜检", "crew", new[] { "claude" });
+        Require(((string[])robots.Set(edit)["dirs"]).SequenceEqual(dirs), "legacy edits preserve other projects");
+        robots.RunNow(id);
+        var first = stand.Begun.Single();
+        Require(first.Dir == "shop" && first.Words.Contains("覆盖项目：shop、探针、论文") && first.Words.Contains("delegate_task") && first.Words.Contains("dir") && first.Words.Contains("按项目"), "separate project assignments and report");
+        Require(robots.DirsOf(first.Terminal).SequenceEqual(dirs) && robots.DirsOf("other") == null, "only the robot terminal has the grant");
+        edit["dir"] = "论文";
+        Require(((string[])robots.Set(edit)["dirs"]).SequenceEqual(new[] { "论文" }), "changing only dir selects one project");
+        Require(robots.DirsOf(first.Terminal).SequenceEqual(dirs), "editing a schedule does not retarget a running job");
+        robots.Turned(first.Terminal, "done", "检查完成");
+        Require(robots.DirsOf(first.Terminal) == null, "grant expires with the run");
+        edit["dir"] = "shop"; edit["dirs"] = dirs;
+        robots.Set(edit); edit["dirs"] = new[] { "shop" };
+        Require(((string[])robots.Set(edit)["dirs"]).SequenceEqual(new[] { "shop" }), "explicitly reduce the scope without changing dir");
+    }
+
     static void Prechecks(string folder) {
         var actual = TerminalAgent.RunPrecheck(folder, "echo %CD% & echo diagnostic 1>&2 & exit /b 7");
         Require(actual.ExitCode == 7 && actual.Output.Contains(folder) && actual.Output.Contains("diagnostic"), "cmd in the project with both output streams");
@@ -54,6 +85,7 @@ static class RobotsCheck {
         var old = Encoding.UTF8.GetBytes("[{\"id\":\"" + id + "\",\"name\":\"晨检\",\"tool\":\"codex\",\"dir\":\"shop\",\"text\":\"检查\",\"kind\":\"daily\",\"time\":\"09:00\"}]");
         File.WriteAllBytes(file, ProtectedData.Protect(old, null, DataProtectionScope.CurrentUser));
         var loaded = new Robots(file, hands).All().Single();
+        Require(((string[])loaded["dirs"]).SequenceEqual(new[] { "shop" }), "legacy robots use dir");
         Require(loaded["autonomy"].Equals("auto") && loaded["check"].Equals("") && loaded["failover"].Equals(true), "legacy robots default to auto and failover");
         clock = day;
         var robots = new Robots(file, hands) { Clock = () => clock };
@@ -236,7 +268,7 @@ static class RobotsCheck {
     }
 
     static int Main(string[] args) {
-        Prechecks(args[0]); Failover(); Cancellation(args[0]); Dependencies();
+        Projects(args[0]); Prechecks(args[0]); Failover(); Cancellation(args[0]); Dependencies();
         string file = Path.Combine(args[0], "robots.dat");
         string a = new string('a', 32), b = new string('b', 32);
 

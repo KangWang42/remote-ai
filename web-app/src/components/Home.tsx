@@ -3,13 +3,15 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import { opId, terminalOp, workAction } from '../runtime/api';
 import { Dialog } from './Dialog';
 import { pickHealthyPeerTool, remainingLabel, summarizeAllQuotas } from '../runtime/quota';
-import { formatExactTime, formatRelativeTime, getRecencyTier, startOfToday } from '../runtime/time';
+import { formatExactTime, formatRelativeTime, getRecencyTier } from '../runtime/time';
 import { formatNextDue, formatTimingRule, timingItem } from '../runtime/timing';
 import { useAutomations } from '../runtime/useAutomations';
 import { PagedGrid } from './PagedGrid';
 import { canArchive, canEnd, canStop, isChatTool, runtimeLabel, teamToolsFor, type Thread, type ThreadModel } from '../runtime/threads';
 import {
   autonomyLabels,
+  projectFields,
+  projectsOf,
   teamAnswerFields,
   teamNeedsAttention,
   toolPolicy,
@@ -24,10 +26,10 @@ import {
   type TeamCardEntry,
 } from '../runtime/types';
 import { ChainDialog, ScheduleDialog, automatableThreads } from './AutomationModals';
-import { RobotDialog, Robots, atWork } from './Robots';
-import { leadPlan, PROJECT_UNAVAILABLE, useTeamStart } from './NewThread';
+import { RobotDialog, Robots, atWork, manyProjects } from './Robots';
+import { leadPlan, PROJECT_UNAVAILABLE, ProjectPicker, ProjectTags, useTeamStart } from './NewThread';
 
-export type HomeView = 'all' | 'history' | 'attention' | 'running' | 'open' | 'today' | 'hub';
+export type HomeView = 'all' | 'history' | 'attention' | 'running' | 'hub';
 
 interface Props {
   device: DeviceInfo | null;
@@ -58,7 +60,7 @@ const NEED_STATUS: Record<string, { label: string; cls: string }> = {
   done: { label: '已完成', cls: 'st-good' },
 };
 
-const TEAM_MODE: Record<string, string> = { lead: '分工协作', review: '写审协作', panel: '会审', compare: '多方比稿', discuss: '讨论' };
+const TEAM_MODE: Record<string, string> = { lead: '分工', review: '写审', panel: '会审', compare: '多方比稿', discuss: '讨论' };
 const TEAM_STATE: Record<string, { label: string; cls: string; pulse?: boolean }> = {
   running: { label: '进行中', cls: 'st-busy', pulse: true },
   choose: { label: '待选方案', cls: 'st-bad' },
@@ -68,7 +70,6 @@ const TEAM_STATE: Record<string, { label: string; cls: string; pulse?: boolean }
   failed: { label: '出错', cls: 'st-bad' },
 };
 
-const teamRank = (team: TeamCardEntry) => team.state === 'running' ? 2 : teamNeedsAttention(team) ? 1 : 0;
 const robotRank = (robot: RobotEntry) => atWork(robot) ? 2 : robot.on ? 1 : 0;
 
 const robotActive = (r: RobotEntry) => r.on || atWork(r);
@@ -94,10 +95,10 @@ export function useRobotStatus() {
 }
 
 const templates = [
+  { name: '夜间多项目', mode: 'lead', autonomy: 'auto', prefix: '请在夜间并行推进所选项目，遇到阻塞先做其他部分，最后按项目汇报结果、证据、回滚点和未验证项。\n' },
   { name: '多线开发', mode: 'lead', autonomy: 'auto', prefix: '请并行开发以下功能，补齐测试并汇总改动、证据、回滚点和未验证项。\n' },
-  { name: '论文文档审查', mode: 'lead', autonomy: 'semi', prefix: '请分别审查内容、证据和表述，列出原文位置与修改建议，等我确认后再改。\n' },
-  { name: '好价状态巡检', mode: 'robot', autonomy: 'auto', prefix: '请定时巡检以下目标，发现好价或状态变化时附来源和时间提醒我。\n' },
-  { name: '夜间托管', mode: 'lead', autonomy: 'auto', prefix: '请在夜间持续推进以下任务，遇到阻塞先做其他部分，最后汇报结果、证据、回滚点和未验证项。\n' },
+  { name: '文档审查', mode: 'lead', autonomy: 'semi', prefix: '请分别审查内容、证据和表述，列出原文位置与修改建议，等我确认后再改。\n' },
+  { name: '好价巡检', mode: 'robot', autonomy: 'auto', prefix: '请定时巡检以下目标，发现好价或状态变化时附来源和时间提醒我。\n' },
 ] as const;
 type DispatchMode = 'lead' | 'single' | 'robot';
 
@@ -111,7 +112,8 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
   onSaved: (message: string) => void;
 }) {
   const { reload } = useContext(TaskContext)!;
-  const [project, setProject] = useState('');
+  // undefined until something is chosen or written: until then the project shown follows the open conversation
+  const [picked, setPicked] = useState<string[]>();
   const [selected, setSelected] = useState('');
   const [leader, setLeader] = useState('');
   const chatAttempt = useRef<{ payload: string; id: string }>();
@@ -123,19 +125,6 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
   const [problem, setProblem] = useState('');
   const [scheduling, setScheduling] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
-  const projects = device.workspaces || [];
-  const preferred = dialog?.project || '';
-  const dir = project || (projects.includes(preferred) ? preferred : projects[0] || '');
-  const projectMissing = !!dir && !projects.includes(dir);
-  // Pin the default once there is a draft. Opening an empty dialog in a new chat follows that chat.
-  useLayoutEffect(() => {
-    if (!project && dir && (!dialog || text)) setProject(dir);
-    if (projectMissing && scheduling) setScheduling(false);
-  }, [!!dialog, text, project, dir, projectMissing, scheduling]);
-  useLayoutEffect(() => {
-    if (dialog?.open && !scheduling) input.current?.focus();
-  }, [dialog?.open, scheduling]);
-  if (dialog && !dialog.open) return text ? <span hidden data-console-idle={busy ? 'busy' : 'keep'} /> : null;
 
   const features = device.features || [];
   const chats = (device.tools || []).filter((t) => isChatTool(t, features) && toolPolicy.visible(device, t));
@@ -150,16 +139,35 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
   const single = mode === 'single' || (mode === 'lead' && !canLead);
   const showAutonomy = !single && features.includes(mode === 'robot' ? 'robots-v2' : 'teams-autonomy');
   const tool = chats.includes(selected) ? selected : chats.find((t) => toolPolicy.automatic(device, t)) || '';
-  const blocked = !online ? '电脑离线，连接后可分配任务' : !dir ? '请先添加项目文件夹'
+
+  const projects = device.workspaces || [];
+  const preferred = dialog?.project || '';
+  const fallback = projects.includes(preferred) ? preferred : projects[0] || '';
+  const multi = !single && (mode === 'robot' ? manyProjects(features) : features.includes('teams-multi-dir'));
+  const chosen = picked ?? (fallback ? [fallback] : []);
+  const dirs = multi ? chosen : chosen.slice(0, 1);
+  const projectMissing = dirs.some((dir) => !projects.includes(dir));
+  const idle = !online || (!projects.length && !dirs.length);
+  const blocked = !online ? '电脑离线，连接后可派任务' : idle ? '请先添加项目文件夹' : !dirs.length ? '请选择项目'
     : single && !chats.length ? '没有可用的对话工具' : mode === 'robot' && !canSchedule ? '当前电脑不支持自动任务' : '';
   const disabled = busy || projectMissing || !!blocked || !text.trim() || (single && !tool);
   const error = projectMissing ? PROJECT_UNAVAILABLE : problem;
+
+  // Pin the default once there is a draft. Opening an empty dialog in a new chat follows that chat.
+  useLayoutEffect(() => {
+    if (!picked && fallback && (!dialog || text)) setPicked([fallback]);
+    if (projectMissing && scheduling) setScheduling(false);
+  }, [!!dialog, text, picked, fallback, projectMissing, scheduling]);
+  useLayoutEffect(() => {
+    if (dialog?.open && !scheduling) input.current?.focus();
+  }, [dialog?.open, scheduling]);
+  if (dialog && !dialog.open) return text ? <span hidden data-console-idle={busy ? 'busy' : 'keep'} /> : null;
 
   const finish = () => {
     setText('');
     chatAttempt.current = undefined;
     if (dialog) {
-      setProject('');
+      setPicked(undefined);
       setLeader('');
       setMode('lead');
       setAutonomy('auto');
@@ -174,95 +182,93 @@ export function QuickDispatch({ device, online, dialog, onOpenTeam, onStarted, o
     setBusy(true);
     try {
       if (single) {
-        const payload = JSON.stringify([dir, tool, goal]);
+        const payload = JSON.stringify([dirs[0], tool, goal]);
         if (chatAttempt.current?.payload !== payload) chatAttempt.current = { payload, id: opId() };
-        const { terminal } = await terminalOp({ id: chatAttempt.current.id, action: 'start', history: false, form: 'chat', dir, tool, text: goal });
+        const { terminal } = await terminalOp({ id: chatAttempt.current.id, action: 'start', history: false, form: 'chat', dir: dirs[0], tool, text: goal });
         finish();
         onStarted(terminal);
       } else {
-        const team = await startTeam({ mode: 'lead', goal, dir, ...leadPlan(features, teamTools.slice(0, 4), true, autonomy) });
+        const team = await startTeam({ mode: 'lead', goal, ...projectFields(dirs), ...leadPlan(features, teamTools.slice(0, 4), true, autonomy) });
         finish();
         onOpenTeam(team);
       }
     } catch (err: any) {
-      setProblem(err?.message || '分配失败，请重试');
+      setProblem(err?.message || '没有派出，请重试');
     } finally {
       setBusy(false);
     }
   };
+  const fill = (template: (typeof templates)[number]) => {
+    const old = templates.find((item) => text.startsWith(item.prefix));
+    const next = template.prefix + text.slice(old?.prefix.length || 0);
+    if (next.length > 4000) return setProblem('添加模板后超过 4000 字，请精简任务内容');
+    setProblem('');
+    setText(next);
+    setMode(template.mode);
+    setAutonomy(template.autonomy);
+    input.current?.focus();
+  };
 
   const scheduleDialog = scheduling && !projectMissing && (
-    <RobotDialog device={device} editing={null} initial={{ dir, text: text.trim(), ...(showAutonomy ? { autonomy } : {}) }}
+    <RobotDialog device={device} editing={null} initial={{ ...projectFields(dirs), text: text.trim(), ...(showAutonomy ? { autonomy } : {}) }}
       onClose={() => setScheduling(false)} onSaved={(message) => { setScheduling(false); finish(); void reload(); onSaved(message); }} />
   );
   const form = (
-    <section class="quick-dispatch" aria-label="交代一件事" data-console-idle={busy ? 'busy' : text ? 'keep' : undefined}
+    <section class="quick-dispatch" aria-label="派任务" data-console-idle={busy ? 'busy' : text ? 'keep' : undefined}
       onKeyDown={(e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
           e.preventDefault();
           void submit();
         }
       }}>
-      {!dialog && <div class="dispatch-heading"><strong>交代一件事</strong><span>Ctrl+Enter</span></div>}
-      <textarea ref={input} rows={dialog ? 4 : 2} maxLength={4000} aria-label="任务内容" disabled={busy || !online || !dir}
-        placeholder="写下目标，例如并行开发新功能并补测试，或定时巡检服务器价格…"
-        value={text} onInput={(e) => {
-          setText(e.currentTarget.value);
-          setProblem('');
-        }} />
-      <fieldset class="dispatch-options" disabled={busy || !online || !dir}>
-        <select aria-label="项目" value={dir} title={dir} onChange={(e) => { setProject(e.currentTarget.value); setProblem(''); }}>
-          {!dir && <option value="">选择项目</option>}
-          {projectMissing && <option disabled value={dir}>{dir}（不可用）</option>}
-          {projects.map((p) => <option key={p} value={p}>{p}</option>)}
-        </select>
-        <select aria-label="执行方式" value={mode} onChange={(e) => setMode(e.currentTarget.value as DispatchMode)}>
-          <option value="lead">自动分工</option>
-          <option value="single">单 AI</option>
-          <option value="robot" disabled={!canSchedule}>定时巡检</option>
-        </select>
-        {single && (
-          <select aria-label="AI 工具" value={tool} onChange={(e) => setSelected(e.currentTarget.value)}>
-            {!tool && <option value="">选择 AI</option>}
-            {chats.map((t) => <option value={t} key={t}>{toolLabel(t)}</option>)}
+      <div class="dispatch-card">
+        <textarea ref={input} rows={dialog ? 4 : 3} maxLength={4000} aria-label="任务内容" disabled={busy || idle}
+          placeholder="要 Agent 完成什么？" value={text} onInput={(e) => {
+            setText(e.currentTarget.value);
+            setProblem('');
+          }} />
+        <fieldset class="dispatch-options" disabled={busy || idle}>
+          <ProjectPicker multi={multi} value={dirs} projects={projects} disabled={busy || idle}
+            onChange={(next) => { setPicked(next); setProblem(''); }} />
+          <select class="tool-select" aria-label="执行方式" value={mode} onChange={(e) => setMode(e.currentTarget.value as DispatchMode)}>
+            <option value="lead">立即执行</option>
+            <option value="robot" disabled={!canSchedule}>定时巡检</option>
+            <option value="single">单 AI</option>
           </select>
-        )}
-        {mode === 'lead' && canLead && (
-          <select aria-label="指定领队" value={chosenLeader} onChange={(e) => setLeader(e.currentTarget.value)}>
-            <option value="">自动选领队</option>
-            {available.map((t) => <option value={t} key={t}>{toolLabel(t)}</option>)}
-          </select>
-        )}
-        {showAutonomy && (
-          <select aria-label="自治档位" value={autonomy} onChange={(e) => setAutonomy(e.currentTarget.value as Autonomy)}>
-            {Object.entries(autonomyLabels).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
-          </select>
-        )}
-        <div class="dispatch-templates">
-          {templates.map((t) => (
-            <button type="button" class="dispatch-template" key={t.name} disabled={t.mode === 'robot' && !canSchedule}
-              onClick={() => {
-                const old = templates.find((item) => text.startsWith(item.prefix));
-                const next = t.prefix + text.slice(old?.prefix.length || 0);
-                if (next.length > 4000) return setProblem('添加模板后超过 4000 字，请精简任务内容');
-                setProblem('');
-                setText(next);
-                setMode(t.mode);
-                setAutonomy(t.autonomy);
-                input.current?.focus();
-              }}>{t.name}</button>
-          ))}
-        </div>
-        <button type="button" class="btn primary" disabled={disabled} onClick={submit}>
-          {busy ? '正在分配…' : mode === 'robot' ? '设置巡检时间' : '交给 AI'}{dialog && <kbd>Ctrl+Enter</kbd>}
-        </button>
-      </fieldset>
-      {error ? <span class="auto-bad" role="alert">{error}</span> : blocked || (mode === 'lead' && single) ?
-        <span class="muted" role="status">{blocked || '当前无法自动组队，将新建单 AI 对话'}</span> : null}
+          {showAutonomy && (
+            <select class="tool-select" aria-label="自治档位" value={autonomy} onChange={(e) => setAutonomy(e.currentTarget.value as Autonomy)}>
+              {Object.entries(autonomyLabels).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+            </select>
+          )}
+          {single && (
+            <select class="tool-select" aria-label="AI 工具" value={tool} onChange={(e) => setSelected(e.currentTarget.value)}>
+              {!tool && <option value="">选择 AI</option>}
+              {chats.map((t) => <option value={t} key={t}>{toolLabel(t)}</option>)}
+            </select>
+          )}
+          {mode === 'lead' && canLead && (
+            <select class="tool-select" aria-label="指定领队" value={chosenLeader} onChange={(e) => setLeader(e.currentTarget.value)}>
+              <option value="">自动选领队</option>
+              {available.map((t) => <option value={t} key={t}>{toolLabel(t)}</option>)}
+            </select>
+          )}
+          <button type="button" class="btn primary" title="Ctrl+Enter" disabled={disabled} onClick={submit}>
+            {busy ? '正在派出…' : mode === 'robot' ? '设置时间' : '派给 Agent'}
+          </button>
+        </fieldset>
+      </div>
+      {error ? <span class="dispatch-note auto-bad" role="alert">{error}</span> : blocked || (mode === 'lead' && single) ?
+        <span class="dispatch-note" role="status">{blocked || '当前无法自动组队，将新建单 AI 对话'}</span> : null}
+      <div class="dispatch-templates" role="group" aria-label="常用模板">
+        {templates.filter((t) => t.name !== '夜间多项目' || features.includes('teams-multi-dir')).map((t) => (
+          <button type="button" class="dispatch-template" key={t.name} disabled={busy || idle || (t.mode === 'robot' && !canSchedule)}
+            onClick={() => fill(t)}>{t.name}</button>
+        ))}
+      </div>
     </section>
   );
   if (!dialog) return <>{form}{scheduleDialog}</>;
-  return scheduleDialog || <Dialog title="交代一件事" wide onClose={dialog.close}>{form}</Dialog>;
+  return scheduleDialog || <Dialog title="派任务" wide onClose={dialog.close}>{form}</Dialog>;
 }
 
 /** What a conversation is doing; nothing for one that only lies saved, whose time says the rest. */
@@ -275,7 +281,7 @@ function threadStatus(t: Thread): { label: string; cls: string; pulse?: boolean 
   return null;
 }
 
-/** Command-center overview: KPI filters, multi-select batch bar, conversations, collaborations, schedules and chains. */
+/** The overview (what to go on with, what waits, open conversations) and, as `hub`, the page of Agent tasks. */
 export function Home({
   device,
   connected,
@@ -321,6 +327,8 @@ export function Home({
   const canTeam = features.includes('teams') && teamToolsFor(device).length >= (features.includes('teams-roster') ? 1 : 2);
   const teamCards = device?.team_cards || [];
   const pendingTeams = teamCards.filter(teamNeedsAttention);
+  // the rest of them, those at work first: one waiting for an answer is in the queue above them
+  const settledTeams = teamCards.filter((t) => !teamNeedsAttention(t)).sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running'));
   const pendingRobots = robots.filter(robotPending);
   const extraCount = pendingTeams.length + pendingRobots.length;
   const working = robots.some(atWork);
@@ -364,21 +372,8 @@ export function Home({
   const attention = model.attention;
   const running = model.running;
   const openThreads = model.open;
-  const today = startOfToday(now);
-  const todayAll = useMemo(() => model.all.filter((t) => t.at >= today), [model.all, today]);
-  const { todayIdleCount, todayIdle, earlier } = useMemo(() => {
-    // Pinned history sorts before newer entries, so there is no single date boundary.
-    const todayIdle: Thread[] = [];
-    const earlier: Thread[] = [];
-    let todayIdleCount = 0;
-    for (const t of model.saved) {
-      if (t.at >= today) {
-        todayIdleCount++;
-        if (todayIdle.length < 6) todayIdle.push(t);
-      } else if (earlier.length < 8) earlier.push(t);
-    }
-    return { todayIdleCount, todayIdle, earlier };
-  }, [model.saved, today]);
+  const active = useMemo(() => [...running, ...doneThreads, ...openThreads], [running, doneThreads, openThreads]);
+  const recent = useMemo(() => model.saved.slice(0, 10), [model.saved]);
   const runningTeams = teamCards.filter((t) => t.state === 'running' && !teamNeedsAttention(t));
   const quotaSummaries = useMemo(() => summarizeAllQuotas(device, now), [device?.quotas, now]);
   const hotQuota = quotaSummaries.find((q) => q.level === 'exhausted' || q.level === 'critical') || null;
@@ -397,12 +392,10 @@ export function Home({
   const visibleThreadsForBatch = useMemo(() => {
     if (view === 'attention') return attention;
     if (view === 'running') return running;
-    if (view === 'open') return openThreads;
-    if (view === 'today') return todayAll;
     if (view === 'history') return model.all;
-    if (view === 'all') return [...urgent, ...running, ...doneThreads, ...openThreads, ...todayIdle, ...earlier];
+    if (view === 'all') return [...urgent, ...active, ...recent];
     return [];
-  }, [view, model.all, attention, urgent, running, doneThreads, openThreads, todayAll, todayIdle, earlier]);
+  }, [view, model.all, attention, urgent, running, active, recent]);
 
   const toggleView = (next: HomeView) => onView(view === next ? 'all' : next);
   const onPick = (t: Thread, range: boolean) => pickThread(t, range, range ? visibleThreadsForBatch.map((item) => item.key) : undefined);
@@ -607,7 +600,7 @@ export function Home({
     );
   };
 
-  const teamCard = (c: TeamCardEntry, showQuestion = true) => {
+  const teamCard = (c: TeamCardEntry) => {
     const question = c.waiting_question;
     const st = c.confirm || question || c.task_counts?.waiting
       ? { label: '等你确认', cls: 'st-bad', pulse: false }
@@ -629,9 +622,9 @@ export function Home({
         }}
       >
         <div class="hc-head">
-          <span class="tool-mark team-mark hc-mark">协</span>
+          <span class="tool-mark team-mark hc-mark">代</span>
           <span class="hc-title" title={c.goal}>
-            {c.goal || '协作任务'}
+            {c.goal || '代理任务'}
           </span>
           <span class={`hc-status ${st.cls}${st.pulse ? ' is-pulse' : ''}`}>
             <span class="hc-dot" aria-hidden="true" />
@@ -639,7 +632,7 @@ export function Home({
           </span>
         </div>
 
-        {showQuestion && question ? (
+        {question ? (
           <div class="decision-question">
             <span class="muted">{question.title} · {toolLabel(question.tool)}</span>
             <p>{question.question}</p>
@@ -653,16 +646,13 @@ export function Home({
             </div>
           </div>
         ) : (
-          <p class={`hc-body${c.note ? '' : ' is-empty'}`}>
-            {c.note || `${TEAM_MODE[c.mode] || '协作'}${c.rounds ? ` · 第 ${c.round || 1}/${c.rounds} 轮` : ''}`}
-          </p>
+          c.note && <p class="hc-body">{c.note}</p>
         )}
 
         <div class="hc-foot">
           <span class="hc-where">
-            <span class="hc-proj">{c.dir || '未指定项目'}</span>
-            <span class="hc-sep">·</span>
-            <span>{TEAM_MODE[c.mode] || c.mode}</span>
+            <ProjectTags dirs={projectsOf(c)} />
+            <span>{TEAM_MODE[c.mode] || c.mode}{c.rounds ? ` · 第 ${c.round || 1}/${c.rounds} 轮` : ''}</span>
             {toolsList.length > 0 && (
               <span class="team-tools-inline">
                 {toolsList.slice(0, 4).map((t, i) => (
@@ -682,7 +672,7 @@ export function Home({
                 onClick={(e) => {
                   e.stopPropagation();
                   const stop = c.state === 'running';
-                  void resolveItem(stop ? 'team_stop' : 'team_resume', { team: c.id }, stop ? '已停止协作任务' : '已继续协作任务');
+                  void resolveItem(stop ? 'team_stop' : 'team_resume', { team: c.id }, stop ? '已停止代理任务' : '已继续代理任务');
                 }}
               >
                 {c.state === 'running' ? '停止' : '继续'}
@@ -713,7 +703,7 @@ export function Home({
         </div>
         <p class="hc-body">{run?.note || r.text}</p>
         <div class="hc-foot">
-          <span class="hc-proj">自动任务 · {r.dir}</span>
+          <span class="hc-where"><ProjectTags dirs={projectsOf(r)} /><span>自动任务</span></span>
           <span class="auto-card-acts">
             {retry && <button type="button" class="link-btn" disabled={!online || !!acting}
               onClick={() => resolveItem('robot_run', { robot: r.id }, '已开始重试')}>立即重试</button>}
@@ -872,11 +862,9 @@ export function Home({
   const filters: { view: HomeView; label: string; count: number; tone: string }[] = [
     { view: 'attention', label: '待处理', count: attention.length + extraCount, tone: urgent.length || extraCount ? 'bad' : 'done' },
     { view: 'running', label: '运行中', count: running.length, tone: 'busy' },
-    { view: 'open', label: '已打开', count: openThreads.length, tone: 'open' },
-    { view: 'today', label: '今日活跃', count: todayAll.length, tone: 'accent' },
-    { view: 'all', label: '总览', count: model.all.length, tone: '' },
+    { view: 'history', label: '全部', count: model.all.length, tone: '' },
   ];
-  const nextThread = urgent[0] || doneThreads[0] || running[0] || openThreads[0] || todayIdle[0] || earlier[0];
+  const nextThread = urgent[0] || doneThreads[0] || running[0] || openThreads[0] || recent[0];
   const hasTeams = canTeam || teamCards.length > 0;
   const hasTasks = hasTeams || hasWork || hasChains || hasRobots;
   const status = (label: string, count: number) => !online ? '待同步' : errors.includes(label) ? '读取失败' : autoLoading && !count ? '读取中…' : count;
@@ -890,15 +878,7 @@ export function Home({
           <>
             <header class="home-head">
               <div class="home-head-text">
-                <h1>{hub ? '托管中心' : '工作台'}</h1>
-                {!hub && (
-                  <p class="home-sub">
-                    {model.projects.length} 个项目 ·{' '}
-                    <button type="button" class="browse-all" onClick={() => onView('history')}>
-                      全部对话 ({model.all.length}) <span aria-hidden="true">›</span>
-                    </button>
-                  </p>
-                )}
+                <h1>{hub ? 'Agent 代理任务' : '工作台'}</h1>
               </div>
               {!hub && (
                 <div class="home-head-acts">
@@ -909,7 +889,7 @@ export function Home({
                   >
                     {pickingActive ? '退出多选' : '多选'}
                   </button>
-                  <button type="button" class="btn quiet small" onClick={onAddProject}>添加项目</button>
+                  {hasTasks && <button type="button" class="btn quiet small" onClick={() => onView('hub')}>派任务</button>}
                   <button type="button" class="btn primary" onClick={() => onNew()}>新建对话</button>
                 </div>
               )}
@@ -933,17 +913,17 @@ export function Home({
 
           </>
         )}
-        {(hub || view === 'all') && (
+        {hub && (
           <QuickDispatch device={device} online={online}
             onOpenTeam={(team) => { onOpenTeam(team); onChanged?.(); }}
             onStarted={(terminal) => { setPendingTerminal(terminal); onChanged?.(); onToast?.('已新建对话'); }}
-            onSaved={(message) => { onToast?.(message); onView('hub'); }} />
+            onSaved={(message) => onToast?.(message)} />
         )}
         {empty ? (
           <div class="welcome">
             <img class="brand-mark big" src="../apple-touch-icon.png" alt="" />
             <h1>欢迎使用 Remote AI</h1>
-            <p>在一个工作台里集中管理电脑上的 AI 编程对话、多 AI 协作与自动任务，手机扫码也能随时查看和接管。</p>
+            <p>在一个工作台里集中管理电脑上的 AI 编程对话、Agent 代理任务与自动任务，手机扫码也能随时查看和接管。</p>
             <div class="welcome-steps">
               <div class="welcome-step">
                 <span class="step-num">1</span>
@@ -952,7 +932,7 @@ export function Home({
               </div>
               <div class="welcome-step">
                 <span class="step-num">2</span>
-                <strong>发起对话或协作</strong>
+                <strong>新建对话或派任务</strong>
                 <span>支持 Claude Code、Codex 等工具，可随时切换模型或让多个 AI 分工写审。</span>
               </div>
               <div class="welcome-step">
@@ -1132,14 +1112,13 @@ export function Home({
                   {hasTeams && (
                     <section class="home-sec hub-teams">
                       <div class="home-sec-head">
-                        <h2>协作任务</h2>
-                        <span class="sec-count">{teamCards.length}</span>
-                        {canTeam && <button type="button" class="btn quiet small sec-act" disabled={!online} onClick={() => onNewTeam()}>高级新建</button>}
+                        <h2>代理任务</h2>
+                        <span class="sec-count">{settledTeams.length}</span>
+                        {canTeam && <button type="button" class="link-btn sec-act" disabled={!online} onClick={() => onNewTeam()}>高级新建</button>}
                       </div>
-                      {teamCards.length ? (
-                        <PagedGrid className="auto-grid" items={[...teamCards].sort((a, b) => teamRank(b) - teamRank(a))}
-                          render={(team) => teamCard(team, false)} />
-                      ) : <div class="home-empty-card">还没有协作任务，在上方交代目标即可自动分工。</div>}
+                      {settledTeams.length ? (
+                        <PagedGrid className="auto-grid" items={settledTeams} render={(team) => teamCard(team)} />
+                      ) : <div class="home-empty-card">{teamCards.length ? '没有其他代理任务' : '还没有代理任务'}</div>}
                     </section>
                   )}
                   {hasRobots && (
@@ -1259,117 +1238,61 @@ export function Home({
                 ) : (
                   <div class="home-empty-card">
                     <span>当前没有正在执行的对话。</span>
-                    {openThreads.length > 0 ? (
-                      <button type="button" class="link-btn" onClick={() => onView('open')}>
-                        查看已打开的对话 ({openThreads.length})
-                      </button>
-                    ) : (
-                      <button type="button" class="link-btn" onClick={() => onNew()}>
-                        新建一段对话
-                      </button>
-                    )}
-                  </div>
-                )}
-              </section>
-            ) : view === 'open' ? (
-              <section class="home-sec">
-                <div class="home-sec-head">
-                  <h2>已打开（等待消息）</h2>
-                  <span class="sec-count">{openThreads.length}</span>
-                </div>
-                {openThreads.length ? (
-                  <PagedGrid key="openThreads" items={openThreads} render={card} />
-                ) : (
-                  <div class="home-empty-card">
-                    <span>当前没有已打开的空闲对话。</span>
                     <button type="button" class="link-btn" onClick={() => onNew()}>
                       新建一段对话
                     </button>
                   </div>
                 )}
               </section>
-            ) : view === 'today' || view === 'history' ? (
+            ) : view === 'history' ? (
               <section class="home-sec">
                 <div class="home-sec-head">
-                  <h2>{view === 'history' ? '全部对话' : '今日活跃'}</h2>
+                  <h2>全部对话</h2>
                   <span class="sec-count">{visibleThreadsForBatch.length}</span>
                   <button type="button" class="link-btn sec-act" onClick={() => onView('all')}>返回总览</button>
                 </div>
                 {visibleThreadsForBatch.length ? (
                   <PagedGrid key={view} items={visibleThreadsForBatch} render={card} />
                 ) : (
-                  <div class="home-empty-card">{view === 'history' ? '还没有保存的对话。' : '今天还没有更新过的对话。'}</div>
+                  <div class="home-empty-card">还没有保存的对话。</div>
                 )}
               </section>
             ) : (
               <>
                 {attentionSection()}
 
-                {running.length > 0 && (
-                  <section class="home-sec">
-                    <div class="home-sec-head">
-                      <h2>正在运行</h2>
-                      <span class="sec-count is-busy">{running.length}</span>
-                    </div>
-                    <PagedGrid key="running" items={running} render={card} />
-                  </section>
+                {hasTasks && (
+                  <button type="button" class="hub-summary" onClick={() => onView('hub')}>
+                    <strong>代理任务</strong>
+                    {hasTeams && <span>{runningTeams.length} 个进行中</span>}
+                    {hasRobots && <span>自动任务 {status('自动任务', robots.filter(robotActive).length)}</span>}
+                    {legacyCount > 0 && <span>旧版规则 {legacyCount}</span>}
+                    <span class="hub-go" aria-hidden="true">›</span>
+                  </button>
                 )}
 
-                {doneThreads.length > 0 && (
+                {active.length > 0 && (
                   <section class="home-sec">
                     <div class="home-sec-head">
-                      <h2>刚完成</h2>
-                      <span class="sec-count is-done">{doneThreads.length}</span>
-                      {onSeenAll && (
-                        <button type="button" class="link-btn sec-act" onClick={onSeenAll}>
-                          全部已读
-                        </button>
+                      <h2>活跃对话</h2>
+                      <span class="sec-count">{active.length}</span>
+                      {onSeenAll && doneThreads.length > 0 && (
+                        <button type="button" class="link-btn sec-act" onClick={onSeenAll}>全部已读</button>
                       )}
                     </div>
-                    <PagedGrid key="doneThreads" items={doneThreads} render={card} />
+                    <PagedGrid key="active" items={active} render={card} pageSize={8} />
                   </section>
                 )}
 
-                {openThreads.length > 0 && (
+                {recent.length > 0 && (
                   <section class="home-sec">
                     <div class="home-sec-head">
-                      <h2>已打开</h2>
-                      <span class="sec-count is-open">{openThreads.length}</span>
+                      <h2>最近对话</h2>
+                      {model.saved.length > recent.length && (
+                        <button type="button" class="link-btn sec-act" onClick={() => onView('history')}>全部对话</button>
+                      )}
                     </div>
-                    <PagedGrid key="openThreads" items={openThreads} render={card} />
-                  </section>
-                )}
-
-                {todayIdle.length > 0 && (
-                  <section class="home-sec">
-                    <div class="home-sec-head">
-                      <h2>今日对话</h2>
-                      <span class="sec-count">{todayIdleCount}</span>
-                      {todayIdleCount > todayIdle.length && <button type="button" class="link-btn sec-act" onClick={() => onView('today')}>查看今日全部</button>}
-                    </div>
-                    <div class="home-grid">{todayIdle.map(card)}</div>
-                  </section>
-                )}
-
-                {earlier.length > 0 && (
-                  <section class="home-sec">
-                    <div class="home-sec-head">
-                      <h2>最近记录</h2>
-                      <span class="sec-count">{earlier.length}</span>
-                    </div>
-                    <div class="home-list-card">{earlier.map(compactRow)}</div>
-                  </section>
-                )}
-                {hasTasks && (
-                  <section class="home-sec hub-summary">
-                    <div class="home-sec-head">
-                      <h2>托管中心</h2>
-                      {hasTeams && <span>协作 {runningTeams.length} 个运行中</span>}
-                      {hasRobots && <span>活跃自动任务 {status('自动任务', robots.filter(robotActive).length)}</span>}
-                      {(hasWork || hasChains) && <span>旧版规则 {legacyCount}</span>}
-                      <button type="button" class="link-btn sec-act" onClick={() => onView('hub')}>查看托管中心 ›</button>
-                    </div>
-                    {runningTeams.length > 0 && <div class="auto-grid">{runningTeams.slice(0, 2).map((team) => teamCard(team))}</div>}
+                    <div class="home-list-card">{recent.map(compactRow)}</div>
                   </section>
                 )}
               </>

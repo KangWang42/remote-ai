@@ -273,7 +273,7 @@ public sealed class Peers : IDisposable {
         }
         bool automatic;
         var candidates = DelegationTools(seat, out automatic);
-        if (candidates.Length > 0) defs.AddRange(TaskToolDefinitions(candidates));
+        if (candidates.Length > 0) defs.AddRange(TaskToolDefinitions(candidates, delegations.DirsOf(seat.TerminalId)));
         if (candidates.Length > 0 || peers.Length > 0) defs.Add(new {
             name = ModelsToolName, description = "查看可用模型、工具默认模型及各模型支持的思考深度。",
             inputSchema = new { type = "object", additionalProperties = false, properties = new {
@@ -304,7 +304,7 @@ public sealed class Peers : IDisposable {
 
     /// The task tools. Their descriptions are the rules the AI works by: hand work out where another tool's strength,
     /// parallel parts or a separate worktree help, do simple work itself, never wait on a task or poll it.
-    object[] TaskToolDefinitions(string[] tools) {
+    object[] TaskToolDefinitions(string[] tools, string[] dirs) {
         Func<Dictionary<string, object>, string[], Dictionary<string, object>> schema = (properties, required) => new Dictionary<string, object> {
             { "type", "object" }, { "properties", properties }, { "required", required }, { "additionalProperties", false } };
         Func<string, string, Dictionary<string, object>> text = (type, about) => new Dictionary<string, object> { { "type", type }, { "description", about } };
@@ -314,7 +314,8 @@ public sealed class Peers : IDisposable {
         string delegateAbout = "用户让另一位 AI 执行工作时优先使用此工具，避免在终端另开 AI 命令行。派一位 AI 在这台电脑上独立完成一项子任务。它是一段新的对话，看不到你的对话历史，task 里要写清背景、范围和要交回的验收证据。"
             + "调用会立即返回 task_id，子任务在后台进行，完成后结果会作为一条消息自动送回这段对话：不要查询或等待，继续做其它事，没有其它事就结束本轮回答。\n"
             + "选人：写 kind，由电脑端按专长和剩余额度选 AI，额度用尽时自动换人；用户点名或你确有理由时才写 tool。\n"
-            + "并行：互不依赖的工作同时派出，用 files 写明各自要改的文件，写了同样文件的会自动排队；要用到别的子任务结果的用 after 写它的 task_id，前者完成后自动开始并带上结果，不必等结果回来再派。\n"
+            + (dirs != null && dirs.Length > 1 ? "可派项目：" + String.Join("、", dirs) + "。用 dir 指定项目，省略时使用第一个项目。\n" : "")
+            + "并行：互不依赖的工作同时派出，用 files 写明各自要改的文件，同一项目内改同一文件的会自动排队；要用到别的子任务结果的用 after 写它的 task_id，前者完成后自动开始并带上结果，不必等结果回来再派。\n"
             + "续派：要补充、返工或接着做，用 task_send 交给原来的子任务，它记得之前的内容，不要另派新的。\n"
             + "适合：需要另一种工具的长处；几块互不依赖的工作要并行；需要独立的 Git 工作树（isolation=worktree，改动不进主目录）。\n"
             + "不适合：简单的活自己做，不为分工而拆分；同一工具、同一模型的小活用你自带的子代理或自己做；审查意见里的小问题自己改。"
@@ -327,6 +328,7 @@ public sealed class Peers : IDisposable {
                     { "tool", new Dictionary<string, object> { { "type", "string" }, { "enum", tools }, { "description", "选填，点名由谁做：" + String.Join(" / ", tools) + "；省略时按 kind 选" } } },
                     { "kind", new Dictionary<string, object> { { "type", "string" }, { "enum", Crew.Kinds }, { "description", "工作类型：" + Crew.KindsLine() + "。review 和 research 默认只读" } } },
                     { "task", text("string", "完整的任务说明：背景与已定约束、成品与范围、接口约定、已有线索、要交回的验收证据") },
+                    { "dir", text("string", "选填，仅限本次代理任务授权的项目名。普通对话请省略，默认沿用当前项目。") },
                     { "files", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" } } }, { "description", "选填：它要改的文件或文件夹（相对项目目录）" } } },
                     { "after", new Dictionary<string, object> { { "type", "array" }, { "items", new Dictionary<string, object> { { "type", "string" } } }, { "description", "选填：要等哪些子任务完成（task_id），它们的结果会一并交给它" } } },
                     { "read_only", new Dictionary<string, object> { { "type", "boolean" }, { "description", "选填：只检查、不改文件" } } },
