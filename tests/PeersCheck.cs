@@ -207,7 +207,8 @@ public static class PeersCheck {
                 Denied(b, "read_conversation", new { tool = "shell", session = archived });
                 Denied(b, "send_to_conversation", new { tool = "codex", session = archived, text = "关闭" });
                 Require(TerminalAgent.FindTool("codex") == Path.Combine(Path.GetDirectoryName(selfExe), "codex.cmd"), "isolated Codex stand-in");
-                saved.Add(new TerminalAgent.SessionInfo { Id = resumeId, Tool = "codex", Title = "已关闭的原对话", Dir = "demo" });
+                // Its file names the folder in the short form (peers_check.py). Scan replaces the list `saved` points at, so nothing is added there.
+                Require(agent.Scan(agent.ProjectFolders()).Any(s => s.Id == resumeId && s.Dir == "demo"), "saved session is listed under its project, its folder in the short form");
                 Call(b, "send_to_conversation", new { tool = "codex", session = resumeId, text = "恢复并跟进" });
                 var resumed = live.Values.Single(t => t.Session == resumeId);
                 Require(SpinWait.SpinUntil(() => resumed.Chat.Session == resumeId && resumed.Chat.Status != "starting", 5000), "saved session resumed without a fork");

@@ -773,7 +773,7 @@ public sealed partial class TerminalAgent {
     // Live: a program on this computer holds it. Now: it is in use (InUse); only then is it something that is going on.
     // Wakes: a message for it can be handed to it where it is even while it sits idle (ClaudeRelay, CodexQueue).
     public sealed class SessionInfo {
-        public bool Now, Wakes, MultipleOwners, Named, OnDemand;
+        public bool Now, Wakes, MultipleOwners, Named;
         internal bool DesktopQueue;
         public string Kind = "";
         public string Id, Tool, Dir, Folder = "", ControlFolder = "", Title, Status = "", Host = "", Origin = "";
@@ -1491,7 +1491,7 @@ public sealed partial class TerminalAgent {
     sealed class ConversationView {
         public string Tool, Session, Project, Title, State, Said, Team, Role, TaskId;
         public long Updated;
-        public bool Live, CanSend, OnDemand;
+        public bool Live, CanSend;
         public SessionInfo Saved;
         public LiveTerminal Terminal;
         public bool Active { get { return Live && (State == "running" || State == "confirm" || State == "waiting"); } }
@@ -1535,11 +1535,10 @@ public sealed partial class TerminalAgent {
         string taskId = link != null ? link.task_id : TaskOf(terminal, "id");
         return new ConversationView {
             Tool = tool, Session = id, Updated = updated, Terminal = live, Saved = saved,
-            OnDemand = saved != null && saved.OnDemand,
             Project = !String.IsNullOrEmpty(project) ? project : saved == null ? "" : saved.Dir ?? "",
             Title = ProcessText.TruncateSafe(!String.IsNullOrWhiteSpace(title) ? title : saved == null ? "" : saved.Title, 160),
             Team = team, Role = role, TaskId = taskId, State = state, Live = active,
-            CanSend = !confirm && !(saved != null && saved.OnDemand) && ConversationId(tool, id) && String.IsNullOrEmpty(taskId) &&
+            CanSend = !confirm && ConversationId(tool, id) && String.IsNullOrEmpty(taskId) &&
                 (team.Length == 0 || role == "leader") && (active ? chat != null || Taking(tool, id) != null :
                     saved != null && !String.IsNullOrEmpty(saved.Dir) && !AgyAppSession(saved)),
             Said = ProcessText.TruncateSafe((said ?? "").Trim(), 160)
@@ -1561,32 +1560,6 @@ public sealed partial class TerminalAgent {
             if (saved.Tool != "shell" && !seen.Contains(pair.Key) && !Marks.Is("hidden", saved.Tool, saved.Id))
                 yield return ConversationOf(null, saved);
         }
-    }
-    // Resolve an exact address without depending on the asynchronous saved-session scan. A live terminal is
-    // authoritative for its current session, while the persisted inventory remains the fallback for closed chats.
-    // Hidden conversations stay hidden and a stale terminal.Session is never allowed to override Chat.Session.
-    ConversationView FindConversation(string tool, string session, Dictionary<string, string> dirs) {
-        LiveTerminal live = terminals.Values.FirstOrDefault(t => !t.Pty.Closed && t.Tool == tool
-            && (String.Equals(CurrentSession(t), session, StringComparison.OrdinalIgnoreCase)
-                || String.IsNullOrEmpty(CurrentSession(t))
-                && String.Equals(t.Session, session, StringComparison.OrdinalIgnoreCase)));
-        if (live != null && !Marks.Is("hidden", tool, session)) {
-            SessionInfo saved = sessions.FirstOrDefault(s => s.Tool == tool && String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase));
-            return ConversationOf(live, saved);
-        }
-        SessionInfo archived = sessions.FirstOrDefault(s => s.Tool == tool && String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase));
-        if (archived == null && !Marks.Is("hidden", tool, session)) {
-            foreach (var place in dirs) {
-                string file = ConversationFile(tool, session, place.Value);
-                if (String.IsNullOrEmpty(file)) continue;
-                archived = new SessionInfo {
-                    Id = session, Tool = tool, Dir = place.Key, Folder = place.Value,
-                    Title = Path.GetFileName(file), Updated = File.GetLastWriteTimeUtc(file).Ticks, OnDemand = true
-                };
-                break;
-            }
-        }
-        return archived == null || Marks.Is("hidden", tool, session) ? null : ConversationOf(null, archived);
     }
     static int ConversationNumber(Dictionary<string, object> args, string key, int fallback, int max) {
         object value;
@@ -1679,8 +1652,8 @@ public sealed partial class TerminalAgent {
                 if (!ConversationId(tool, session)) throw new ArgumentException("工具或会话编号无效，请使用对话清单中的编号");
                 if (send && ClampMode(caller.Mode, Get(prefs, "RemoteMaxMode")) == "read") throw new InvalidOperationException("只读对话不能发送指令");
                 if (send && SameConversation(caller, tool, session)) throw new InvalidOperationException("不能向当前对话自身发送指令");
-                target = FindConversation(tool, session, AllDirs(prefs));
-                    if (target == null) throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派");
+                target = Conversations().FirstOrDefault(c => c.Tool == tool && String.Equals(c.Session, session, StringComparison.OrdinalIgnoreCase));
+                if (target == null) throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派");
                 if (send) {
                     string text = ConversationText(args, "text", 2000, true);
                     if (target.State == "confirm") throw new InvalidOperationException("目标正在等待用户确认，不能代为确认或发送指令");
@@ -2171,7 +2144,17 @@ public sealed partial class TerminalAgent {
         if (terminal.Dir.Length == 0) return terminal.Folder.Length > 0 ? terminal.Folder : null;
         return dirs.TryGetValue(terminal.Dir, out path) ? path : null;
     }
-    static bool SamePath(string a, string b) { return String.Equals((a ?? "").TrimEnd('\\', '/'), (b ?? "").TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase); }
+    static bool SamePath(string a, string b) {
+        a = (a ?? "").TrimEnd('\\', '/'); b = (b ?? "").TrimEnd('\\', '/');
+        if (String.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        // A tool notes the folder as it was given it, which can be in the short form (C:\Users\RUNNER~1\...); a project's is written out in full.
+        return (a.IndexOf('~') >= 0 || b.IndexOf('~') >= 0) && String.Equals(LongPath(a), LongPath(b), StringComparison.OrdinalIgnoreCase);
+    }
+    static string LongPath(string path) {
+        if (path.IndexOf('~') < 0 || !Path.IsPathRooted(path)) return path;
+        try { return Path.GetFullPath(path).TrimEnd('\\', '/'); }
+        catch (ArgumentException) { return path; } catch (NotSupportedException) { return path; } catch (IOException) { return path; } catch (System.Security.SecurityException) { return path; }
+    }
     static long Milliseconds(DateTime utc) { return (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds; }
     // Reading the conversation lists can take seconds. The reports start it beside themselves, with the terminals as
     // they were at that moment, so that no key and no line of output waits for it; one reading at a time.
@@ -3630,10 +3613,6 @@ public sealed partial class TerminalAgent {
                     var scanned = Scan(dirs);
                     bool found = scanned.Any(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool
                         && (s.Dir == dir || (dir.Length == 0 && SamePath(s.Folder, folder)) || (dir.Length > 0 && dirs.ContainsKey(dir) && SamePath(s.Folder, dirs[dir]))));
-                    if (!found && Get(op, "on_demand") == "True") {
-                        string root = dir.Length > 0 && dirs.ContainsKey(dir) ? dirs[dir] : folder;
-                        found = !String.IsNullOrEmpty(root) && ConversationFile(tool, session, root) != null;
-                    }
                     if (!found) throw new ArgumentException("电脑上没有找到这个对话");
                     RequireClaudeRelease(tool, session);
                     // a copy leaves the original where it is

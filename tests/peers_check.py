@@ -3,6 +3,7 @@ tests/chat_standin.py and the MCP bridge served over a real Windows named pipe.
 
     python tests/peers_check.py
 """
+import ctypes
 import json
 import subprocess
 import sys
@@ -11,6 +12,14 @@ from pathlib import Path
 
 from agent_build import ROOT, compile_check
 from made_up import Homes
+
+
+def short(path):
+    """The 8.3 form of a folder (C:\\Users\\RUNNER~1\\...), as a tool notes it where TEMP is given so; the same path
+    where the drive keeps no short names."""
+    given = ctypes.create_unicode_buffer(1024)
+    return given.value if ctypes.windll.kernel32.GetShortPathNameW(str(path), given, 1024) else str(path)
+
 
 with tempfile.TemporaryDirectory(prefix="remote-ai-peers-") as folder:
     root = Path(folder)
@@ -27,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-peers-") as folder:
     data.mkdir()
     homes = Homes(folder)
     saved = "0199dddd-eeee-7fff-8000-999999999999"
-    homes.codex_saved(work, saved, "已关闭的原对话", 1)
+    homes.codex_saved(short(work), saved, "已关闭的原对话", 1)
     log = root / "prompts.jsonl"
     subprocess.run([str(exe), str(data), launchers["claude"], launchers["codex"], launchers["agy"], str(work), saved],
                    env=homes.environment(STANDIN_PROMPT_LOG=str(log)), check=True, timeout=120)
