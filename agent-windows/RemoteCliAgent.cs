@@ -1566,7 +1566,9 @@ public sealed partial class TerminalAgent {
     // Hidden conversations stay hidden and a stale terminal.Session is never allowed to override Chat.Session.
     ConversationView FindConversation(string tool, string session) {
         LiveTerminal live = terminals.Values.FirstOrDefault(t => !t.Pty.Closed && t.Tool == tool
-            && String.Equals(CurrentSession(t), session, StringComparison.OrdinalIgnoreCase));
+            && (String.Equals(CurrentSession(t), session, StringComparison.OrdinalIgnoreCase)
+                || String.IsNullOrEmpty(CurrentSession(t))
+                && String.Equals(t.Session, session, StringComparison.OrdinalIgnoreCase)));
         if (live != null && !Marks.Is("hidden", tool, session)) {
             SessionInfo saved = sessions.FirstOrDefault(s => s.Tool == tool && String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase));
             return ConversationOf(live, saved);
