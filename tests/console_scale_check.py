@@ -129,6 +129,7 @@ window.fetch = async (input, init) => {
     mock.starts.push(item);
     if (mock.failStart) return Response.json({error:'连接中断'}, {status:503});
     // as the computer lists it: where it begins, and no project of the task until one is found
+    if (mock.openProject) return Response.json({error:mock.openProject}, {status:409});
     const team = {...item, ...(item.auto_dir ? {dir:(mock.projects ?? projects)[0],dirs:[]} : {}), state:'running'};
     mock.teams.push(team);
     return Response.json({team});
@@ -301,11 +302,11 @@ def exercise(browser, output):
             verify(f"mock.starts.length==={before} && mock.followUps.length===4 && !!$('.quick-dispatch textarea').value")
         run("mock.teams.splice(-2); mock.chat=null; enterText('.quick-dispatch textarea',''); settled()")
         verify("$$('.quick-dispatch .dispatch-template').map(b=>b.textContent).join()==='全局跟进,多项目并行,多线开发,文档审查,好价巡检' && !$('.quick-dispatch').innerText.includes('夜间')")
-        for words, label in (("整理一下发布说明", "自动选项目"), ("修好 PROJECT-12 的测试", "自动 · project-12"), ("project-12 和 Project-3 都要改", "自动 · 2 个项目")):
+        for words, label in (("整理一下发布说明", "需要选择项目"), ("修好 PROJECT-12 的测试", "自动 · project-12"), ("project-12 和 Project-3 都要改", "需要选择 · project-12、project-3")):
             run(f"enterText('.quick-dispatch textarea','{words}'); settled()")
             verify(f"{shown}==='{label}' && !$('.quick-dispatch .primary').disabled")
         run("$('.quick-dispatch .project-trigger').click(); settled()")
-        verify("$('.project-menu .project-option').classList.contains('project-auto') && $('.project-auto').ariaPressed==='true' && $('.project-auto').innerText.includes('按任务内容自动匹配 1 个或多个项目')")
+        verify("$('.project-menu .project-option').classList.contains('project-auto') && $('.project-auto').ariaPressed==='true' && $('.project-auto').innerText.includes('按任务写明的项目匹配，不明确时需选择')")
         verify("$('.project-menu-note').textContent==='可单选或多选（最多 8 个）' && $$('.project-options .project-option').length===20 && !$('.project-options .on')")
         for skin in ('paper', 'night'):
             run(f"RemoteCliPaint('{skin}'); settled()")
@@ -332,7 +333,7 @@ def exercise(browser, output):
         verify("mock.starts[2].dirs.join()==='project-5,project-6' && !('auto_dir' in mock.starts[2]) && mock.starts[2].id!==mock.starts[0].id")
         run("$('.quick-dispatch .project-trigger').click(); settled()")
         run("$('.project-auto').click(); settled()")
-        verify(f"!$('.project-menu') && {shown}==='自动 · 2 个项目' && document.activeElement===$('.quick-dispatch .project-trigger')")
+        verify(f"!$('.project-menu') && {shown}==='需要选择 · project-12、project-3' && document.activeElement===$('.quick-dispatch .project-trigger')")
 
         # one AI alone needs a project; going back leaves the choice to the computer again
         run("choose('.quick-dispatch [aria-label=执行方式]','single'); settled()")
@@ -340,22 +341,29 @@ def exercise(browser, output):
         run("$('.quick-dispatch .project-trigger').click(); settled()")
         verify("!$('.project-auto') && !$('.project-menu-note') && $('.project-options').ariaMultiSelectable==='false'")
         run("key('Escape'); choose('.quick-dispatch [aria-label=执行方式]','lead'); settled()")
-        verify(f"{shown}==='自动 · 2 个项目'")
-        run("mock.failStart=false; settled()")
+        verify(f"{shown}==='需要选择 · project-12、project-3'")
+        # a goal that leaves its project open: the computer's reason is shown, and the words stay to choose one
+        why = "可能属于多个项目：project-12（写到“project-12”）、project-3（写到“project-3”）。请选择项目后再派"
+        run(f"mock.failStart=false; mock.openProject='{why}'; settled()")
+        run(send)
+        wait(f"mock.starts.length===4 && $('.quick-dispatch [role=alert]')?.textContent==='{why}'", "the candidates and the reason")
+        verify("$('.quick-dispatch textarea').value.includes('project-12') && !$('.team-detail') && !$('.quick-dispatch .primary').disabled")
+        capture("auto-open-1360")
+        run("mock.starts.pop(); mock.openProject=''; settled()")
         run(send)
         wait("mock.starts.length===4 && !!$('.team-detail')", "automatic request delivered")
-        verify("mock.starts[3].auto_dir===true && $$('.head-meta .proj-tag').map(e=>e.textContent).join()==='自动选项目'")
+        verify("mock.starts[3].auto_dir===true && $$('.head-meta .proj-tag').map(e=>e.textContent).join()==='项目待定'")
         run("$('.nav-hub').click(); settled()")
-        verify(f"{shown}==='自动选项目' && $$('.hub-teams .proj-tag').some(e=>e.textContent==='自动选项目')")
+        verify(f"{shown}==='自动选项目' && $$('.hub-teams .proj-tag').some(e=>e.textContent==='项目待定')")
         capture("auto-task-1360")
         run("Object.assign(mock.teams.at(-1),{dir:'project-12',dirs:['project-12','project-3']}); RemoteAiConsoleRefresh()")
-        wait("$$('.hub-teams .proj-tags').some(e=>e.textContent==='project-12project-3') && !$$('.hub-teams .proj-tag').some(e=>e.textContent==='自动选项目')", "the projects it found")
+        wait("$$('.hub-teams .proj-tags').some(e=>e.textContent==='project-12project-3') && !$$('.hub-teams .proj-tag').some(e=>e.textContent==='项目待定')", "the projects it found")
 
         # standing work: automatic, then two projects, then automatic again; switching it off keeps it automatic
         run("mock.sets=[]; $$('.quick-dispatch .dispatch-template').at(-1).click(); settled()")
-        verify(f"{shown}==='自动选项目'")
+        verify(f"{shown}==='需要选择项目'")
         run("$('.quick-dispatch .primary').click(); settled()")
-        verify("projectShown('.dlg')==='自动选项目' && $('.robot-whole').textContent.includes('在 自动匹配的项目 里做')")
+        verify("projectShown('.dlg')==='需要选择项目' && $('.robot-whole').textContent.includes('在 自动匹配的项目 里做')")
         run("enterText('.auto-form textarea','巡检 project-7 的价格'); settled()")
         verify("projectShown('.dlg')==='自动 · project-7'")
         capture("auto-robot-1360")
@@ -366,7 +374,7 @@ def exercise(browser, output):
         verify("mock.sets.every(s=>s.auto_dir===true && !('dir' in s) && !('dirs' in s)) && mock.sets[0].id===mock.sets[1].id")
         card = "$$('.hub-robots .auto-card').find(e=>e.innerText.includes('巡检 project-7'))"
         press = lambda label: run(f"[...{card}.querySelectorAll('button')].find(b=>b.textContent==='{label}').click(); settled()")
-        wait(f"{card}?.querySelector('.proj-tag')?.textContent==='自动选项目'", "its card")
+        wait(f"{card}?.querySelector('.proj-tag')?.textContent==='项目待定'", "its card")
         run("Object.assign(mock.robots.at(-1),{dir:'project-7',dirs:['project-7']}); $('.hub-robots .sec-act').click(); settled()")
         wait(f"{card}?.querySelector('.proj-tag')?.textContent==='project-7'", "the project it found")
         press('停用')
@@ -467,7 +475,7 @@ def exercise(browser, output):
         wait("$('.decision-queue .sec-count').textContent==='4' && !$('.decision-queue').innerText.includes('成员的问题')", "told by its task")
         run("$('.dispatch-template').click(); settled()")
         verify("$('.dispatch-template').textContent==='全局跟进' && $('.quick-dispatch textarea').value==='查看本机所有正在进行的对话和任务进展，汇总卡点并帮我接着推进。重点：'")
-        verify("$('.quick-dispatch [aria-label=执行方式]').value==='lead' && $('.quick-dispatch [aria-label=自治档位]').value==='auto' && projectShown('.quick-dispatch')==='自动选项目'")
+        verify("$('.quick-dispatch [aria-label=执行方式]').value==='lead' && $('.quick-dispatch [aria-label=自治档位]').value==='auto' && projectShown('.quick-dispatch')==='需要选择项目'")
         run("$$('.hub-threads .home-card').find(e=>e.innerText.includes('重构登录页')).click(); settled()")
         wait("$('.thread .head-title')?.textContent.includes('重构登录页')", "one press opens it")
         run("$('.nav-hub').click(); settled()")

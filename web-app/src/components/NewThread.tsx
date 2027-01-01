@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import * as act from '../runtime/actions';
 import { fetchTeamModels, opId, workAction } from '../runtime/api';
 import { isChatTool, teamToolsFor } from '../runtime/threads';
-import { AUTO_PROJECT, MOST_PROJECTS, TOOL_CATALOG, autoProjectLabel, autoProjects, autonomyLabels, projectFields, projectName, toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type Autonomy, type DeviceInfo, type TeamCardEntry, type ToolModelOption } from '../runtime/types';
+import { AUTO_PROJECT, MOST_PROJECTS, OPEN_PROJECT, TOOL_CATALOG, autoProjectLabel, autoProjects, autonomyLabels, projectFields, projectName, toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type Autonomy, type DeviceInfo, type TeamCardEntry, type ToolModelOption } from '../runtime/types';
 import { SelectPopover } from './SelectPopover';
 
 type Mode = 'full' | 'edit' | 'read';
@@ -79,9 +79,10 @@ export function AutonomyPicker({ value, onChange }: { value: Autonomy; onChange:
   );
 }
 
-/** The projects something works in, the first ones by name and the rest as a number; `auto`: the computer is to choose them. */
-export function ProjectTags({ dirs, auto, max = 2 }: { dirs: string[]; auto?: boolean; max?: number }) {
-  if (!dirs.length) return auto ? <span class="proj-tags"><span class="proj-tag">{AUTO_PROJECT}</span></span> : null;
+/** The projects something works in, the first ones by name and the rest as a number; `auto`: they are found as it goes
+ *  (a text says what is known of them until then). */
+export function ProjectTags({ dirs, auto, max = 2 }: { dirs: string[]; auto?: boolean | string; max?: number }) {
+  if (!dirs.length) return auto ? <span class="proj-tags"><span class="proj-tag">{auto === true ? OPEN_PROJECT : auto}</span></span> : null;
   const more = dirs.length - max;
   return (
     <span class="proj-tags" title={dirs.join('、')}>
@@ -173,7 +174,7 @@ export function ProjectPicker({ value, projects, multi, auto, disabled, onChange
   return (
     <div ref={host} class={`project-picker cselect${open ? ' is-open' : ''}`} onKeyDown={onKey}>
       <button ref={trigger} type="button" class="tool-select project-trigger" disabled={disabled} aria-haspopup="listbox" aria-expanded={open}
-        aria-label={`项目：${names.join('、') || auto || '未选择'}`} title={names.join('、')} onClick={() => (open ? close(false) : setOpen(true))}>
+        aria-label={`项目：${names.join('、') || auto || '未选择'}`} title={names.join('、') || auto} onClick={() => (open ? close(false) : setOpen(true))}>
         <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
           <path d="M2.8 6.2c0-.9.7-1.6 1.6-1.6h3.2l1.7 1.9h6.3c.9 0 1.6.7 1.6 1.6v6c0 .9-.7 1.6-1.6 1.6H4.4c-.9 0-1.6-.7-1.6-1.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
         </svg>
@@ -184,7 +185,7 @@ export function ProjectPicker({ value, projects, multi, auto, disabled, onChange
           {auto && (
             <button type="button" class={`project-option project-auto${value.length ? '' : ' on'}`} aria-pressed={!value.length}
               onClick={() => { onChange([]); close(true); }}>
-              <span><strong>{AUTO_PROJECT}</strong><small>按任务内容自动匹配 1 个或多个项目</small></span>
+              <span><strong>{AUTO_PROJECT}</strong><small>按任务写明的项目匹配，不明确时需选择</small></span>
               <span class="project-check is-one" aria-hidden="true">{value.length ? '' : '✓'}</span>
             </button>
           )}

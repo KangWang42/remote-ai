@@ -83,31 +83,62 @@ export function projectsOf(item: InProjects): string[] {
 }
 
 export const AUTO_PROJECT = '自动选项目';
+/** A task, or standing work, whose projects are found as it goes and that has none yet. */
+export const OPEN_PROJECT = '项目待定';
 /** Whether the computer finds the projects of a task by itself, and of a robot. */
 export const autoProjects = (features: string[]) => features.includes('teams-auto-dir');
 export const autoRobotProjects = (features: string[]) => autoProjects(features) && features.includes('robots-v2');
 
 export const projectName = (dir: string) => dir.split(/[\\/]/).pop() || dir;
 
-/** The projects a goal names. The longest name takes its words, so `app` is not also found in `app-server`. */
-function matchProjects(text: string, projects: string[]): string[] {
-  let rest = text.toLowerCase();
-  const found: string[] = [];
-  projects
-    .flatMap((dir) => [dir, projectName(dir)].map((word) => ({ dir, word: word.toLowerCase() })))
-    .sort((a, b) => b.word.length - a.word.length)
-    .forEach(({ dir, word }) => {
-      if (found.includes(dir) || !rest.includes(word)) return;
-      found.push(dir);
-      rest = rest.split(word).join('\n');
-    });
-  return found;
-}
+/** The project a goal belongs to, as far as its words tell: the same rules as `TaskProjects` of the computer, which also
+ *  knows the folders inside the projects and has the last word. Several `dirs`: it stays open between them. */
+export function findProjects(text: string, projects: string[]): { dirs: string[]; creates: boolean } {
+  interface Mention { dir: string; word: string; sure: boolean; stated?: boolean }
+  const bare = (name: string) => name.replace(/^(?:\d+[\s\-_.、·]+)+/, '');
+  const sure: Mention[] = projects.flatMap((dir) => [dir, projectName(dir)].flatMap((name) => {
+    const plain = bare(name);
+    return plain === name || plain.length < 2 || COMMON_NAMES.test(plain) ? [name] : [name, plain];
+  }).map((word) => ({ dir, word: word.toLowerCase(), sure: true })));
+  // the Chinese part of a mixed name (GPT反代: 反代) may stand for every project that has it in its name
+  const parts = projects.map(bare).flatMap((name) => (name.match(/[\u4e00-\u9fff]{2,}/g) || []).filter((part) => part !== name && !COMMON_NAMES.test(part)));
+  const maybe: Mention[] = [...new Set(parts)].flatMap((word) => projects.filter((dir) => bare(dir).includes(word)).map((dir) => ({ dir, word, sure: false })));
 
-/** What the picker shows while the computer is to choose: only a hint, the choice stays with the computer. */
+  // the longest word takes its place in the text, so `app` is not also found in `app-server`
+  let rest = text.toLowerCase();
+  const found: Mention[] = [];
+  for (const list of [sure, maybe]) {
+    for (const word of [...new Set(list.map((m) => m.word))].sort((a, b) => b.length - a.length)) {
+      if (!word.trim()) continue;
+      const literal = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const whole = (/^[a-z\d]/.test(word) ? '(^|[^a-z\\d])' : '()') + literal + (/[a-z\d]$/.test(word) ? '(?![a-z\\d])' : '');
+      if (!new RegExp(whole).test(rest)) continue;
+      const stated = new RegExp(`${whole}[\\s」』”"'’]*(?:这个|那个)?(?:项目|仓库|工程)`).test(rest);
+      found.push(...list.filter((m) => m.word === word).map((m) => ({ ...m, stated })));
+      rest = rest.replace(new RegExp(whole, 'g'), '$1\n');
+    }
+  }
+  const named = [...new Set(found.filter((m) => m.sure || m.stated).map((m) => m.dir))];
+  if (named.length === 1 && found.some((m) => m.stated)) return { dirs: named, creates: false };
+  const dirs = [...new Set(found.map((m) => m.dir))];
+  if (dirs.length === 1 && !named.length && projects.length > 1 && OPERATIONS.test(text)) return { dirs: [], creates: false };
+  const creates = !dirs.length && NEW_PROJECT.test(text);
+  return { dirs: dirs.length || creates || projects.length !== 1 ? dirs : projects, creates };
+}
+const COMMON_NAMES = new RegExp('^(?:项目|代码|源码|文档|测试|数据|工具|脚本|资料|备份|网站|网页|android|api|apps?|assets|backend|backup|bin|build|clients?|common|config|core|css|dashboard|data|dist|docs?|examples'
+  + '|frontend|hooks|images|img|include|ios|js|libs?|logs?|main|node_modules|obj|out|output|packages|pages?|panel|plugins|public|relay|results|runtime|schema|scripts?|secrets|servers?|services?|shared|site|skills'
+  + '|src|static|styles|target|temp|templates|tests?|themes|tmp|tools?|utils|vendor|web)$', 'i');
+const OPERATIONS = /线上|上线|部署|域名|运维|服务器|隧道|DNS|Tunnel|Nginx|Emby/i;
+const NEW_PROJECT = /(?:新建|创建|新开)(?:一个|个)?[^\s，。,.；;、]{0,16}项目(?=$|[\s，。,.；;、：:]|用|来|叫|名|并|放)/;
+
+/** What the picker says while the computer is to choose: the project it finds, those it cannot tell apart, or that one
+ *  has to be chosen. The computer takes no task whose project stays open. */
 export function autoProjectLabel(text: string, projects: string[]): string {
-  const found = matchProjects(text, projects);
-  return !found.length ? AUTO_PROJECT : `自动 · ${found.length === 1 ? projectName(found[0]) : `${found.length} 个项目`}`;
+  if (!text.trim()) return AUTO_PROJECT;
+  const { dirs, creates } = findProjects(text, projects);
+  if (creates) return '自动 · 新建项目';
+  if (dirs.length === 1) return `自动 · ${projectName(dirs[0])}`;
+  return !dirs.length ? '需要选择项目' : `需要选择 · ${dirs.length > 2 ? `${dirs.length} 个可能的项目` : dirs.map(projectName).join('、')}`;
 }
 
 /** The project of one piece of work, told where the whole has others beside it. */

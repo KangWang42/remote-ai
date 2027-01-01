@@ -26,6 +26,7 @@ public static class LeadCheck {
         public readonly Dictionary<string, double> Used = new Dictionary<string, double>();
         public string[] Installed = { "claude", "codex", "agy" };
         public string[] Projects = { "web-shop", "探针", "论文" };
+        public Dictionary<string, string> Paths = new Dictionary<string, string> { { "探针", @"E:\work\Monitor" } };
         public Teams Teams; public Delegations Tasks;
         public Action<string> Discover;
         public bool RefuseDelivery;
@@ -47,7 +48,7 @@ public static class LeadCheck {
                 Workspaces = () => Projects, AutoDirOf = t => Teams.AutoDirOf(t),
                 Available = () => Installed, Limits = Limits });
             Teams = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
-                Workspaces = () => Projects, ProjectPaths = () => new Dictionary<string, string> { { "探针", @"E:\work\Monitor" } },
+                Workspaces = () => Projects, ProjectPaths = () => Paths,
                 Begin = one => {
                     string t = one.Leader ? one.Terminal : "lead" + (++made);
                     if (one.Leader) {
@@ -303,16 +304,17 @@ public static class LeadCheck {
         Require(TaskProjects.Match("APP-server 和 app 服务端与服务", apps).SequenceEqual(apps.OrderByDescending(s => s.Length)),
             "an independent occurrence still selects a shorter name");
         var matched = new Computer(null);
-        item["goal"] = "更新论文和monitor";
+        item["goal"] = "更新monitor";
         var team = matched.Teams.Start(item);
-        Require(team.Dir == "探针" && team.Dirs.SequenceEqual(new[] { "探针", "论文" }), "folder basename maps back to project name");
-        item["goal"] = "修好购物车"; item["dirs"] = new string[0]; item["dir"] = "";
+        Require(team.Dir == "探针" && team.Dirs.SequenceEqual(new[] { "探针" }) && team.Log.Any(s => s.Text.Contains("探针（写到“Monitor”）")),
+            "folder basename maps back to project name, and the record says why");
+        item["goal"] = "新建一个记账项目"; item["dirs"] = new string[0]; item["dir"] = "";
         team = pc.Teams.Start(item);
         string lead = team.Lead, words = pc.Last(lead);
         Require(new[] { "list_conversations", "read_conversation", "send_to_conversation" }.All(words.Contains), "leader knows the coordination tools");
         Require(team.AutoDir && team.Dir == "web-shop" && team.Dirs.Length == 0, "fallback is not a selection");
         Require(pc.Projects.All(words.Contains) && words.Contains(@"E:\work\Monitor") && words.Contains("create_project")
-            && words.Contains("delegate_task(dir=") && words.Contains("TEAM: WAIT"), "complete project list and controls");
+            && words.Contains("delegate_task(dir=") && words.Contains("TEAM: WAIT") && words.Contains("建好前不要改动当前目录"), "complete project list and controls");
         foreach (var shown in new[] { Teams.Shown(team), pc.Teams.Cards(null).Single() })
             Require(true.Equals(shown["auto_dir"]) && ((string[])shown["dirs"]).Length == 0, "empty labels and automatic flag");
         Require(new Computer(file).Team(id).Dirs.Length == 0, "no false fallback label on reload");
@@ -329,6 +331,68 @@ public static class LeadCheck {
         Require(restored.AutoDir && restored.Dir == "web-shop" && restored.Dirs.Length == 11 && restored.Dirs[0] == "论文", "working folder and more than eight touched labels survive reload");
         pc.Teams.Stop(id);
         Require(!pc.Tasks.IsAutoDir(next), "stopped team loses automatic scope");
+    }
+
+    /// A goal that leaves its project open is given back to its owner; the list's first project is never the answer.
+    static void ProjectChoice(string folder) {
+        string proxy = Path.Combine(folder, "07-GPT反代"), probe = Path.Combine(folder, "05-探针");
+        foreach (string inner in new[] { "welfare", "docs", "dashboard" }) Directory.CreateDirectory(Path.Combine(proxy, inner));
+        foreach (string inner in new[] { "panel", "docs", "pelican" }) Directory.CreateDirectory(Path.Combine(probe, inner));
+        string[] names = { "07-GPT反代", "05-探针", "03-反代网页" };     // the wrong one first, as it was
+        var paths = new Dictionary<string, string> { { names[0], proxy }, { names[1], probe }, { names[2], Path.Combine(folder, names[2]) } };
+        Func<string, TaskProjects.Choice> choose = goal => TaskProjects.Choose(goal, names, paths);
+        foreach (string goal in new[] { "探针线上观影", "在探针项目里继续在线观影的改进", "05-探针 的 Emby 域名", "更新探针", "探针项目的 welfare 镜像" })
+            Require(choose(goal).Dirs.SequenceEqual(new[] { "05-探针" }), "the probe: " + goal);
+        foreach (string goal in new[] { "welfare 播放器源码", "GPT反代 的本地测试", "修改 WELFARE 的播放器实现并跑本地测试", "07-GPT反代 线上部署" })
+            Require(choose(goal).Dirs.SequenceEqual(new[] { "07-GPT反代" }), "the source: " + goal);
+        foreach (string goal in new[] { "在线观影", "继续优化影院", "部署线上 Emby 并换域名", "播放器源码", "更新 docs 和 panel", "处理 welfares" })
+            Require(choose(goal).Dirs.Length == 0, "open: " + goal);
+        var both = choose("探针线上观影和 welfare 播放器源码");
+        Require(both.Dirs.Length == 0 && both.Why.Contains("05-探针（写到“探针”）") && both.Why.Contains("07-GPT反代（其中有文件夹“welfare”）"), "candidates and reasons: " + both.Why);
+        Require(choose("探针项目和 GPT反代项目").Dirs.Length == 0 && choose("GPT反代 参照探针项目").Dirs.Length == 0, "two named projects stay open");
+        var live = choose("把 welfare 部署到线上");
+        Require(live.Dirs.Length == 0 && live.Why.Contains("07-GPT反代") && live.Why.Contains("线上操作"), "a folder does not decide work on what is running");
+        var partial = choose("反代页面打不开");
+        Require(partial.Dirs.Length == 0 && partial.Why.Contains("07-GPT反代") && partial.Why.Contains("03-反代网页"), "a part shared by two names");
+        Require(TaskProjects.Choose("在线观影", new[] { "05-探针" }).Dirs.Single() == "05-探针", "the only project there is");
+        Require(TaskProjects.Choose("go shopping", new[] { "shop", "论文" }).Dirs.Length == 0, "not inside another word");
+        Require(choose("新建一个记账网站项目").Creates && !choose("新建项目管理页面").Creates && choose("在探针里新建一个项目").Dirs.Single() == "05-探针", "a project still to be made");
+
+        var pc = new Computer(null) { Projects = names, Paths = paths };
+        var item = Ask("cdef012345678901", "codex", "claude");
+        item.Remove("dir"); item["auto_dir"] = true;
+        foreach (string goal in new[] { "在线观影", "探针线上观影和 welfare 播放器源码" }) {
+            item["goal"] = goal;
+            string why = "";
+            try { pc.Teams.Start(item); } catch (ArgumentException refused) { why = refused.Message; }
+            Require(why.Contains("请选择项目") && why.Length < 300 && pc.Teams.All().Length == 0 && pc.Leaders.Count == 0, "nothing begins: " + goal);
+        }
+        item["goal"] = "探针线上观影";
+        var team = pc.Teams.Start(item);
+        Require(team.Dir == "05-探针" && team.Dirs.Single() == "05-探针" && team.Log.Any(s => s.Text == "项目：05-探针（写到“探针”）"), "begun where the goal says");
+
+        // chosen by hand, the words of the goal do not matter
+        item = Ask("cdef012345678902", "codex", "claude"); item["dir"] = "07-GPT反代"; item["goal"] = "探针线上观影";
+        team = pc.Teams.Start(item);
+        Require(!team.AutoDir && team.Dir == "07-GPT反代" && team.Dirs.Single() == "07-GPT反代", "an explicit dir");
+        item = Ask("cdef012345678903", "codex", "claude"); item["dir"] = names[1]; item["dirs"] = new[] { names[1], names[0] }; item["goal"] = "在线观影";
+        Require(pc.Teams.Start(item).Dirs.SequenceEqual(new[] { names[1], names[0] }), "explicit dirs");
+
+        // the conversation a task comes from is where its leader stays, not the answer
+        string words;
+        pc = new Computer(null) { Projects = names, Paths = paths };
+        item = Ask("cdef012345678904", "codex", "claude");
+        item.Remove("dir"); item["auto_dir"] = true; item["goal"] = "探针线上观影";
+        var from = new Teams.SourceChat { Terminal = "chat", Tool = "codex", Dir = "07-GPT反代", InTurn = true };
+        Refused(() => pc.Teams.Promote(item, from, out words), "a goal that names another project");
+        foreach (string goal in new[] { "在线观影", "探针线上观影和 welfare 播放器源码", "新建一个记账项目" }) {
+            item["goal"] = goal;
+            Refused(() => pc.Teams.Promote(item, from, out words), "the conversation's project is no answer: " + goal);
+        }
+        Require(pc.Teams.All().Length == 0 && pc.Told.Count == 0, "no leader, and nothing said to the conversation");
+        item["goal"] = "welfare 播放器源码";
+        team = pc.Teams.Promote(item, from, out words);
+        Require(team.Dir == "07-GPT反代" && team.Dirs.Single() == "07-GPT反代" && words.Contains("welfare 播放器源码"), "the goal names where the conversation is");
     }
 
     // An actual MCP bridge, isolated agent data, and a chat with no external process attached.
@@ -354,7 +418,7 @@ public static class LeadCheck {
             Refused(() => agent.CreateProject(terminal, args), "ordinary chat cannot create a project");
             string prompt;
             var item = Ask("abababababababab", "codex", "claude");
-            item.Remove("dir"); item["auto_dir"] = true;
+            item.Remove("dir"); item["auto_dir"] = true; item["goal"] = "整理 home，需要时另建项目";
             agent.Teams.Promote(item, new Teams.SourceChat { Terminal = terminal, Dir = "home", Tool = "codex", InTurn = true }, out prompt);
             var policy = new ToolPolicy(data, t => null);
             using (var server = new Peers(Peers.PipeName(folder), policy, agent.Quotas, Path.Combine(data, "test-mcp"),
@@ -396,7 +460,7 @@ public static class LeadCheck {
                 string path = Path.Combine(left, "新项目");
                 Require(created["ok"].Equals(true) && created["name"].Equals("新项目") && created["path"].Equals(path) && Directory.Exists(path), "created sibling");
                 Require(agent.ProjectFolders()["新项目"] == path && File.Exists(Path.Combine(data, "terminal-projects.json"))
-                    && agent.Delegations.DirsOf(terminal).Contains("新项目") && agent.Teams.All().Single().Dirs.SequenceEqual(new[] { "新项目" }), "registration, card and immediate grant");
+                    && agent.Delegations.DirsOf(terminal).Contains("新项目") && agent.Teams.All().Single().Dirs.SequenceEqual(new[] { "home", "新项目" }), "registration, card and immediate grant");
                 args.Remove("parent"); args["name"] = "second";
                 Require(json.Deserialize<Dictionary<string, object>>(create(false))["path"].Equals(Path.Combine(left, "second")), "unique most frequent parent");
                 var full = Enumerable.Range(1, 28).Select(i => "fixed" + i + "=" + Directory.CreateDirectory(Path.Combine(left, "fixed" + i)).FullName).ToArray();
@@ -902,7 +966,7 @@ public static class LeadCheck {
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-lead-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
-            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); KeepingModels(folder); Projects(folder); AutoProjects(folder); CreateProjects(folder); Promoting(); Decisions(folder); FirstDiscovery(); FailedDelivery(); LeaderWait(folder); UncertainSteer(); SendDecisions(); GoingOn(folder);
+            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); KeepingModels(folder); Projects(folder); AutoProjects(folder); ProjectChoice(folder); CreateProjects(folder); Promoting(); Decisions(folder); FirstDiscovery(); FailedDelivery(); LeaderWait(folder); UncertainSteer(); SendDecisions(); GoingOn(folder);
             Console.WriteLine("lead: " + checks + " checks passed (including autonomy, cards and answers)");
             return 0;
         } catch (Exception problem) { Console.Error.WriteLine("lead check failed: " + problem.Message + "\n" + problem.StackTrace); return 1; }

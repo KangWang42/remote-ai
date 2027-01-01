@@ -3323,6 +3323,17 @@ class TeamsQuiet(unittest.TestCase):
             stop=lambda terminal: None, changes=lambda dir_name: "",
             available=lambda: ["claude", "opencode"]))
 
+    def test_a_team_without_a_chosen_project_is_refused(self):
+        """Only Windows finds the project by itself: here nothing may begin in some project the owner did not choose."""
+        said, begun = [], []
+        store = self._store(said, begun)
+        item = {"id": "c" * 24, "mode": "review", "goal": "在线观影", "tools": ["claude", "opencode"]}
+        with self.assertRaisesRegex(agent.teams.OpError, "请选择项目"):
+            store.start(dict(item, auto_dir=True))
+        self.assertEqual((begun, store.items), ([], []))
+        store.start(dict(item, dir="demo", auto_dir=False))
+        self.assertEqual([one[1] for one in begun], ["demo"])
+
     def test_a_growing_then_quiet_record_ends_the_turn_with_its_last_answer(self):
         said, begun = [], []
         store = self._store(said, begun)

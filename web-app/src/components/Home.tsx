@@ -728,7 +728,7 @@ export function Home({
         </div>
         <p class="hc-body">{run?.note || r.text}</p>
         <div class="hc-foot">
-          <span class="hc-where"><ProjectTags dirs={projectsOf(r)} auto={r.auto_dir} /><span>自动任务</span></span>
+          <span class="hc-where"><ProjectTags dirs={projectsOf(r)} auto={r.auto_dir && autoProjectLabel(r.text, device?.workspaces || [])} /><span>自动任务</span></span>
           <span class="auto-card-acts">
             {retry && <button type="button" class="link-btn" disabled={!online || !!acting}
               onClick={() => resolveItem('robot_run', { robot: r.id }, '已开始重试')}>立即重试</button>}

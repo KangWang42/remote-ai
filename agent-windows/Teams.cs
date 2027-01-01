@@ -30,27 +30,104 @@ internal static class TaskProjects {
         return names.ToArray();
     }
 
+    /// The projects the words name outright, the longest word first: by the name, its folder, or either without the
+    /// number it is sorted by (`05-探针` is also 探针).
     internal static string[] Match(string text, IEnumerable<string> workspaces, IDictionary<string, string> paths = null) {
+        return Mentions(text, workspaces.ToArray(), paths, false).Where(m => m.Sure).Select(m => m.Name).Distinct().ToArray();
+    }
+
+    /// What a goal says about where it belongs. `Dirs` is empty while that is open, and `Why` then says what the owner
+    /// has to settle; the first project of the list never stands in for an answer.
+    internal sealed class Choice {
+        public string[] Dirs = new string[0];
+        public string Why = "";
+        public bool Creates;        // a project that does not exist yet
+    }
+    sealed class Mention { public string Name = "", Word = ""; public bool Sure, Stated, Folder; }
+
+    // Words that fit any project, as a name without its number or as a folder in it.
+    static readonly HashSet<string> Common = new HashSet<string>(("项目 代码 源码 文档 测试 数据 工具 脚本 资料 备份 网站 网页 "
+        + "android api app apps assets backend backup bin build client clients common config core css dashboard data dist doc docs examples frontend hooks images img include ios js lib libs "
+        + "log logs main node_modules obj out output packages page pages panel plugins public relay results runtime schema script scripts secrets server servers service services shared site skills src "
+        + "static styles target temp templates test tests themes tmp tool tools utils vendor web").Split(' '), StringComparer.OrdinalIgnoreCase);
+    const RegexOptions Loose = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    // Work on what is running. The folder a word is found in only says where the source lies.
+    static readonly Regex Operations = new Regex("线上|上线|部署|域名|运维|服务器|隧道|DNS|Tunnel|Nginx|Emby", Loose);
+    static readonly Regex NewProject = new Regex(@"(?:新建|创建|新开)(?:一个|个)?[^\s，。,.；;、]{0,16}项目(?=$|[\s，。,.；;、：:]|用|来|叫|名|并|放)", Loose);
+
+    internal static Choice Choose(string goal, string[] names, IDictionary<string, string> paths = null) {
+        var found = Mentions(goal, names, paths, true);
+        // "X 项目" settles it, unless another project is named as well
+        var named = found.Where(m => m.Sure || m.Stated).Select(m => m.Name).Distinct().ToArray();
+        if (named.Length == 1 && found.Any(m => m.Stated)) found = found.Where(m => m.Name == named[0]).ToList();
+        var groups = found.GroupBy(m => m.Name).ToArray();
+        string told = String.Join("、", groups.Take(3).Select(g => ProcessText.TruncateSafe(g.Key, 40, "…") + "（" + Reason(g.First()) + "）")) + (groups.Length > 3 ? " 等 " + groups.Length + " 个" : "");
+        if (groups.Length == 1) {
+            if (named.Length == 0 && names.Length > 1 && Operations.IsMatch(goal)) return new Choice { Why = "可能是 " + told + "，但任务涉及线上操作，不能据此确定项目" };
+            return new Choice { Dirs = new[] { groups[0].Key }, Why = told };
+        }
+        if (groups.Length > 1) return new Choice { Why = "可能属于多个项目：" + told };
+        if (NewProject.IsMatch(goal)) return new Choice { Creates = true, Why = "任务要求新建项目" };
+        if (names.Length == 1) return new Choice { Dirs = names.ToArray(), Why = names[0] + "（只有这一个项目）" };
+        return new Choice { Why = "任务没有写明属于哪个项目" };
+    }
+    static string Reason(Mention m) { return (m.Folder ? "其中有文件夹“" : "写到“") + ProcessText.TruncateSafe(m.Word, 30, "…") + "”"; }
+
+    static List<Mention> Mentions(string text, string[] names, IDictionary<string, string> paths, bool clues) {
+        var sure = new List<Mention>(); var maybe = new List<Mention>();
+        Func<string, string> bare = word => Regex.Replace(word, @"\A(?:\d+[\s\-_.、·]+)+", "");
+        Func<string, string> pathOf = name => { string path; return paths != null && paths.TryGetValue(name, out path) ? path : name; };
+        foreach (string name in names)
+            foreach (string word in new[] { name, pathOf(name).TrimEnd('\\', '/').Split('\\', '/').Last() }) {
+                sure.Add(new Mention { Name = name, Word = word, Sure = true });
+                string plain = bare(word);
+                if (plain == word || plain.Length < 2 || Common.Contains(plain)) continue;
+                sure.Add(new Mention { Name = name, Word = plain, Sure = true });
+            }
+        if (clues) {
+            // the Chinese part of a mixed name (GPT反代: 反代) may stand for every project that has it in its name
+            foreach (string part in names.Select(bare).SelectMany(word => Regex.Matches(word, @"[\u4e00-\u9fff]{2,}").Cast<Match>().Where(m => m.Length < word.Length).Select(m => m.Value)).Distinct())
+                if (!Common.Contains(part)) maybe.AddRange(names.Where(name => bare(name).Contains(part)).Select(name => new Mention { Name = name, Word = part }));
+            foreach (string name in names)
+                maybe.AddRange(Folders(pathOf(name)).Select(folder => new Mention { Name = name, Word = folder, Folder = true }));
+        }
+        // The longest word takes its place in the text, so `app` is not also found in `app-server`.
         var covered = new bool[text.Length];
-        var matches = new List<string>();
-        foreach (var name in workspaces.OrderByDescending(n => n.Length)) {
-            string path;
-            if (paths == null || !paths.TryGetValue(name, out path)) path = name;
-            bool found = false;
-            foreach (string key in new[] { name, path.TrimEnd('\\', '/').Split('\\', '/').Last() }.Distinct(StringComparer.OrdinalIgnoreCase)) {
-                if (String.IsNullOrWhiteSpace(key)) continue;
+        var found = new List<Mention>();
+        foreach (var list in new[] { sure, maybe })
+            foreach (var same in list.Where(m => !String.IsNullOrWhiteSpace(m.Word)).GroupBy(m => m.Word, StringComparer.OrdinalIgnoreCase).OrderByDescending(g => g.Key.Length)) {
+                bool seen = false, stated = false;
+                int length = same.Key.Length;
                 for (int start = 0; start < text.Length; ) {
-                    int at = text.IndexOf(key, start, StringComparison.OrdinalIgnoreCase);
+                    int at = text.IndexOf(same.Key, start, StringComparison.OrdinalIgnoreCase);
                     if (at < 0) break;
                     start = at + 1;
-                    if (Array.IndexOf(covered, true, at, key.Length) >= 0) continue;
-                    for (int i = at; i < at + key.Length; i++) covered[i] = true;
-                    found = true;
+                    if (Array.IndexOf(covered, true, at, length) >= 0 || at > 0 && Runs(text[at - 1], text[at])
+                        || at + length < text.Length && Runs(text[at + length - 1], text[at + length])) continue;
+                    for (int i = at; i < at + length; i++) covered[i] = true;
+                    seen = true;
+                    stated |= Regex.IsMatch(text.Substring(at + length), @"\A[\s」』”""'’]*(?:这个|那个)?(?:项目|仓库|工程)");
                 }
+                if (seen) found.AddRange(same.GroupBy(m => m.Name).Select(g => new Mention { Name = g.Key, Word = g.First().Word, Sure = g.First().Sure, Folder = g.First().Folder, Stated = stated && !g.First().Folder }));
             }
-            if (found) matches.Add(name);
-        }
-        return matches.ToArray();
+        return found;
+    }
+    /// Two characters inside one Latin word: `shop` is not found in `shopping`.
+    static bool Runs(char left, char right) { return left < 128 && right < 128 && Char.IsLetterOrDigit(left) && Char.IsLetterOrDigit(right); }
+    static IEnumerable<string> Folders(string path) {
+        try {
+            if (!Path.IsPathRooted(path) || !Directory.Exists(path)) return new string[0];
+            return Directory.EnumerateDirectories(path).Take(200).Select(Path.GetFileName).Where(name => name[0] != '.' && !Common.Contains(name)
+                && (name.Length >= 4 || Regex.IsMatch(name, @"\A[\u4e00-\u9fff]{2,}\z"))).ToArray();
+        } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { }
+        return new string[0];
+    }
+    /// What a leader is told while its task has no project: one still to be made, or a task kept from a version that
+    /// began without an answer.
+    internal static string OpenGuide(Choice choice) {
+        if (choice.Dirs.Length > 0) return "";
+        return choice.Creates ? "\n【新建项目】先确定新项目的位置并建好，再把工作派到新项目。建好前不要改动当前目录。\n"
+            : "\n【项目待定】" + choice.Why + "。动手或派工前首行只写 TEAM: WAIT，下一行列出候选项目和原因，请用户选择。当前目录不代表已选定。\n";
     }
 
     internal static string AutoGuide(string primary, IEnumerable<string> names, IDictionary<string, string> paths, bool delegateWork = true) {
@@ -121,6 +198,7 @@ public sealed partial class Teams {
         public string Id = "", Dir = "", Mode = "", Goal = "", Context = "", Rules = "", State = "running", Note = "", Phase = "", Picked = "";
         public string[] Dirs = new string[0];
         public bool AutoDir;
+        internal string Scope = "";     // how `auto_dir` came to its project, for the record as the task begins
         public bool Discuss;
         public string Guidance = "", QueuedGuidance = "";
         internal HashSet<string> Reviewing = new HashSet<string>();
@@ -694,7 +772,9 @@ public sealed partial class Teams {
         return members.ToArray();
     }
 
-    Team ParseTeam(Dictionary<string, object> given, out string projects) {
+    /// `home`: the project of the conversation that becomes the leader (Promote). The goal has to name it: where a
+    /// conversation happens to be is no answer to a goal that leaves its project open.
+    Team ParseTeam(Dictionary<string, object> given, out string projects, string home = null) {
         Func<string, string> word = name => { object value; return given.TryGetValue(name, out value) && value != null ? Convert.ToString(value) : ""; };
         object raw; given.TryGetValue("tools", out raw);
         var tools = (raw as IEnumerable ?? new object[0]).Cast<object>().Select(Convert.ToString).ToArray();
@@ -708,13 +788,19 @@ public sealed partial class Teams {
         bool autoDir = TaskProjects.Automatic(given);
         if (autoDir && mode != "lead") throw new ArgumentException("只有分工协作支持自动选项目");
         string[] dirs;
-        string primary;
+        string primary, scope = "";
         if (autoDir) {
             var available = TaskProjects.Available(hands.Workspaces);
             var paths = hands.ProjectPaths == null ? null : hands.ProjectPaths();
-            dirs = TaskProjects.Match(word("goal"), available, paths);
+            var choice = TaskProjects.Choose(word("goal"), available, paths);
+            dirs = choice.Dirs;
+            if (dirs.Length == 0 && !choice.Creates) throw new ArgumentException(choice.Why + "。请选择项目后再派");
+            if (home != null && dirs.FirstOrDefault() != home)
+                throw new ArgumentException((dirs.Length > 0 ? "任务写明的项目是「" + dirs[0] + "」" : choice.Why) + "，当前对话在「" + home + "」。请另外新建任务");
+            // a project still to be made has no folder: its leader begins in one that is there, and is told so
             primary = dirs.FirstOrDefault() ?? available[0];
-            projects = TaskProjects.AutoGuide(primary, available, paths);
+            projects = TaskProjects.AutoGuide(primary, available, paths) + TaskProjects.OpenGuide(choice);
+            scope = "项目：" + choice.Why;
         } else {
             dirs = TaskProjects.Parse(given);
             if (dirs.Length > 1 && mode != "lead") throw new ArgumentException("只有分工协作支持多个项目");
@@ -744,7 +830,7 @@ public sealed partial class Teams {
             Id = word("id"), AutoDir = autoDir, Dir = primary, Dirs = dirs, Mode = mode, Goal = word("goal").Trim(), Context = context, Rules = rules,
             Discuss = discuss, Tools = tools, Models = RemoteCli.Models.Chosen(models, tools), Efforts = RemoteCli.Models.ChosenEfforts(efforts, tools), Roster = roster, AutoRoster = auto,
             Rounds = mode == "lead" ? 0 : Math.Max(1, Math.Min(MostRounds, rounds == 0 ? (mode == "compare" ? 1 : 3) : rounds)),
-            Created = Now()
+            Created = Now(), Scope = scope
         };
         if (!Regex.IsMatch(team.Id, @"\A[a-f0-9]{16,32}\z") || Array.IndexOf(Modes, team.Mode) < 0) throw new ArgumentException("协作任务无效");
         if (team.Goal.Length == 0 || team.Goal.Length > 4000) throw new ArgumentException("目标需为 1 至 4000 字");
@@ -799,6 +885,7 @@ public sealed partial class Teams {
         }
 
         Log(team, "目标", team.Goal);
+        if (team.Scope.Length > 0) Log(team, "切换", team.Scope);
         if (team.Mode == "panel") {
             StartPanel(team);
             return Of(team.Id);
@@ -830,7 +917,7 @@ public sealed partial class Teams {
         if (source == null || String.IsNullOrEmpty(source.Terminal) || String.IsNullOrEmpty(source.Tool))
             throw new ArgumentException("来源对话无效");
         string projects;
-        var team = ParseTeam(given, out projects);
+        var team = ParseTeam(given, out projects, source.Dir);
         if (team.Mode == "compare") throw new ArgumentException("对话转为协作不支持比稿");
         if (team.Discuss)
             throw new ArgumentException("对话转为协作不支持先议后写");
@@ -885,6 +972,7 @@ public sealed partial class Teams {
             Save();
         }
         Log(team, "目标", team.Goal);
+        if (team.Scope.Length > 0) Log(team, "切换", team.Scope);
         Log(team, "切换", "由当前对话转为协作任务（" + Label(source.Tool) + " 担任" + (team.Mode == "panel" ? "主笔" : team.Mode == "review" ? "写手" : "领队") + "）");
         if (!source.InTurn) {
             if (team.Mode == "panel") StartPanel(team);
@@ -1466,7 +1554,12 @@ public sealed partial class Teams {
             board = BoardWords(team);
             recent = String.Join("\n\n", team.Log.Skip(Math.Max(0, team.Log.Count - 10)).Select(s => "[" + s.Who + "] " + Cut(s.Text, 800)));
         }
-        string projects = team.AutoDir ? TaskProjects.AutoGuide(team.Dir, hands.Workspaces(), hands.ProjectPaths == null ? null : hands.ProjectPaths()) : "";
+        string projects = "";
+        if (team.AutoDir) {
+            var paths = hands.ProjectPaths == null ? null : hands.ProjectPaths();
+            projects = TaskProjects.AutoGuide(team.Dir, hands.Workspaces(), paths);
+            if (team.Dirs.Length == 0) projects += TaskProjects.OpenGuide(TaskProjects.Choose(team.Goal, hands.Workspaces().ToArray(), paths));
+        }
         return LeaderFirst(team, "", hands.Policy, projects) + extra + board
             + (recent.Length > 0 ? "\n\n## 此前进展\n" + Cut(recent, 8000) : "")
             + (changes.Length > 0 ? "\n\n## 当前工作区改动\n" + Cut(changes, 16000) : "");

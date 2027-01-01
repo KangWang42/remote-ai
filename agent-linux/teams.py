@@ -495,6 +495,8 @@ class Teams:
         if len(context) > 6000:
             context = context[:6000]
         mode = word("mode")
+        if given.get("auto_dir"):
+            raise OpError("这台电脑不支持自动选项目，请选择项目后再派")
         discuss = mode in ("review", "lead") and _bool(given.get("discuss"))
         auto_roster = _bool(given.get("auto_roster"))
         roster_raw = given.get("roster")
