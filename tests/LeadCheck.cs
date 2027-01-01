@@ -30,6 +30,7 @@ public static class LeadCheck {
         public Teams Teams; public Delegations Tasks;
         public Action<string> Discover;
         public bool RefuseDelivery;
+        public Action<string> OnDelivery;
         /// Work is begun only beside a giver that is there, as the agent does it.
         public bool Strict;
         /// The numbers conversations have in their tools, where a check needs real ones; and those that do not close.
@@ -47,7 +48,9 @@ public static class LeadCheck {
                 CanRetryDelivery = t => Teams.CanReceiveTasks(t),
                 Say = (t, words) => {
                     if (RefuseDelivery) throw new InvalidOperationException("delivery unavailable");
-                    Say(t, words); Teams.Told(t);
+                    Say(t, words);
+                    if (OnDelivery != null) OnDelivery(t);
+                    Teams.Told(t);
                 },
                 Stop = t => Stopped.Add(t), Close = t => { Closed.Add(t); States[t] = ""; },
                 Card = (t, card) => Teams.Board(t, card), CrewOf = t => Teams.CrewOf(t), DirsOf = t => Teams.DirsOf(t),
@@ -744,7 +747,23 @@ public static class LeadCheck {
             pc.Teams.CrewOf(seen) == null && pc.Teams.DirsOf(seen) == null, "failed start leaves no discovery or authority");
     }
 
+    static void FastLeader() {
+        foreach (bool wait in new[] { false, true }) {
+            var pc = new Computer(null);
+            var team = pc.Teams.Start(Ask("123456789abcdef0", "codex", "claude"));
+            string leader = team.Members["leader"], id = pc.Give(leader, "task", "核对", "tool", "claude");
+            pc.End(leader, "等成员。");
+            pc.OnDelivery = t => pc.End(t, wait ? "TEAM: WAIT\n请确认" : "检查全部通过。");
+            pc.End(pc.Task(leader, id).Child, "核对完成。");
+            pc.Look();
+            var result = pc.Team(team.Id);
+            Require(!pc.Tasks.Pending(leader) && pc.Heard(leader) == 2, "fast reply receives one report");
+            Require(wait ? result.State == "paused" && result.Phase == "decision"
+                         : result.State == "done" && result.Note == "检查全部通过。", "fast reply settles after report delivery");
+        }
+    }
     static void FailedDelivery() {
+        FastLeader();
         var pc = new Computer(null);
         string id = "321abcdef0123456";
         string leader = pc.Teams.Start(Ask(id, "codex", "claude")).Lead;

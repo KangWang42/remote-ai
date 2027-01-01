@@ -1326,6 +1326,9 @@ gives each task as `## 子任务 <id>（<tool> · <title>）已完成，用时 N
 longer one is folded where it is alone, else pointed to `task_status`), says how many are still open, and asks to go on with
 the work. A question with choices from a task is told the same way, beginning `【子任务提问】`. The giver stopped
 (`turn` `stopped`) or ended stops its open tasks. A task whose conversation ends by itself fails and is told.
+On Windows, if the leader answers before the delivery call returns, its reply is processed after the receipt so the
+team can finish or wait for a decision without waiting again for a result it already received.
+
 **When the conversations close** (Windows and Linux). A task's conversation is closed by itself once the task completed and its
 result reached the giver (the message above was taken, or `task_status` gave it), while it is idle and its number in its
 tool is known. It stays open where the task failed or was stopped on the phone, where its result asks for a decision

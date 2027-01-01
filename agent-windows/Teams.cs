@@ -2037,6 +2037,8 @@ public sealed partial class Teams {
 
     /// A member's turn ended (Chat.Turned): what it said is passed on by the team's way of working.
     public void Turned(string terminal, string how, string said) {
+        if (how == "done" && hands.Tasks != null &&
+            hands.Tasks.DeferReply(terminal, () => Turned(terminal, how, said))) return;
         Team team; string role;
         // a tool that has run out says so as its answer (Antigravity CLI: "Individual quota reached …") and ends the
         // turn as if it were done: that turn failed

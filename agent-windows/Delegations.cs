@@ -140,6 +140,7 @@ public sealed class Delegations {
     }
     sealed class InFlight {
         public bool Cancelled, Adopted;
+        public Action AfterDelivery;
         public List<DeliveryItem> Done;
         public List<QuestionItem> Waiting;
         public List<Task> Stalled;
@@ -700,6 +701,17 @@ public sealed class Delegations {
         if (CanDeliver(to, true)) Deliver(to);
     }
 
+    // A fast leader can finish its reply inside Say, before Told and the delivery receipt.
+    // Keep Pending true for other observers and run the reply outside the task lock.
+    internal bool DeferReply(string parent, Action reply) {
+        lock (gate) {
+            InFlight flight;
+            if (String.IsNullOrEmpty(parent) || !delivering.TryGetValue(parent, out flight)
+                || flight.Cancelled || flight.Adopted) return false;
+            flight.AfterDelivery += reply;
+            return true;
+        }
+    }
     /// Whether a conversation has tasks that are not over, or results it was not told yet.
     public bool Pending(string parent) {
         lock (gate) {
@@ -1162,7 +1174,10 @@ public sealed class Delegations {
             }
             if (retryStalled != null) foreach (var task in retryStalled) RetryNudge(task, parent, 2);
         }
-        if (sent) Tidy();
+        if (sent) {
+            if (!flight.Cancelled && !flight.Adopted && flight.AfterDelivery != null) flight.AfterDelivery();
+            Tidy();
+        }
     }
     /// The message that brings results and questions back. It says whose they are, so that it is not taken for the
     /// user's own words.
