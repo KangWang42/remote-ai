@@ -1564,7 +1564,7 @@ public sealed partial class TerminalAgent {
     // Resolve an exact address without depending on the asynchronous saved-session scan. A live terminal is
     // authoritative for its current session, while the persisted inventory remains the fallback for closed chats.
     // Hidden conversations stay hidden and a stale terminal.Session is never allowed to override Chat.Session.
-    ConversationView FindConversation(string tool, string session) {
+    ConversationView FindConversation(string tool, string session, Dictionary<string, string> dirs) {
         LiveTerminal live = terminals.Values.FirstOrDefault(t => !t.Pty.Closed && t.Tool == tool
             && (String.Equals(CurrentSession(t), session, StringComparison.OrdinalIgnoreCase)
                 || String.IsNullOrEmpty(CurrentSession(t))
@@ -1574,6 +1574,17 @@ public sealed partial class TerminalAgent {
             return ConversationOf(live, saved);
         }
         SessionInfo archived = sessions.FirstOrDefault(s => s.Tool == tool && String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase));
+        if (archived == null && !Marks.Is("hidden", tool, session)) {
+            foreach (var place in dirs) {
+                string file = ConversationFile(tool, session, place.Value);
+                if (String.IsNullOrEmpty(file)) continue;
+                archived = new SessionInfo {
+                    Id = session, Tool = tool, Dir = place.Key, Folder = place.Value,
+                    Title = Path.GetFileName(file), Updated = File.GetLastWriteTimeUtc(file).Ticks
+                };
+                break;
+            }
+        }
         return archived == null || Marks.Is("hidden", tool, session) ? null : ConversationOf(null, archived);
     }
     static int ConversationNumber(Dictionary<string, object> args, string key, int fallback, int max) {
@@ -1667,11 +1678,8 @@ public sealed partial class TerminalAgent {
                 if (!ConversationId(tool, session)) throw new ArgumentException("工具或会话编号无效，请使用对话清单中的编号");
                 if (send && ClampMode(caller.Mode, Get(prefs, "RemoteMaxMode")) == "read") throw new InvalidOperationException("只读对话不能发送指令");
                 if (send && SameConversation(caller, tool, session)) throw new InvalidOperationException("不能向当前对话自身发送指令");
-                target = FindConversation(tool, session);
-                if (target == null) {
-                    string live = String.Join(";", terminals.Values.Select(t => t.Tool + ":" + t.Id + ":" + CurrentSession(t) + ":" + (t.Pty.Closed ? "closed" : "open")));
-                    throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派 [" + tool + ":" + session + " live=" + live + "]");
-                }
+                target = FindConversation(tool, session, AllDirs(prefs));
+                if (target == null) throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派");
                 if (send) {
                     string text = ConversationText(args, "text", 2000, true);
                     if (target.State == "confirm") throw new InvalidOperationException("目标正在等待用户确认，不能代为确认或发送指令");
