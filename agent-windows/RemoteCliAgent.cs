@@ -773,7 +773,7 @@ public sealed partial class TerminalAgent {
     // Live: a program on this computer holds it. Now: it is in use (InUse); only then is it something that is going on.
     // Wakes: a message for it can be handed to it where it is even while it sits idle (ClaudeRelay, CodexQueue).
     public sealed class SessionInfo {
-        public bool Now, Wakes, MultipleOwners, Named;
+        public bool Now, Wakes, MultipleOwners, Named, OnDemand;
         internal bool DesktopQueue;
         public string Kind = "";
         public string Id, Tool, Dir, Folder = "", ControlFolder = "", Title, Status = "", Host = "", Origin = "";
@@ -1491,7 +1491,7 @@ public sealed partial class TerminalAgent {
     sealed class ConversationView {
         public string Tool, Session, Project, Title, State, Said, Team, Role, TaskId;
         public long Updated;
-        public bool Live, CanSend;
+        public bool Live, CanSend, OnDemand;
         public SessionInfo Saved;
         public LiveTerminal Terminal;
         public bool Active { get { return Live && (State == "running" || State == "confirm" || State == "waiting"); } }
@@ -1535,6 +1535,7 @@ public sealed partial class TerminalAgent {
         string taskId = link != null ? link.task_id : TaskOf(terminal, "id");
         return new ConversationView {
             Tool = tool, Session = id, Updated = updated, Terminal = live, Saved = saved,
+            OnDemand = saved != null && saved.OnDemand,
             Project = !String.IsNullOrEmpty(project) ? project : saved == null ? "" : saved.Dir ?? "",
             Title = ProcessText.TruncateSafe(!String.IsNullOrWhiteSpace(title) ? title : saved == null ? "" : saved.Title, 160),
             Team = team, Role = role, TaskId = taskId, State = state, Live = active,
@@ -1580,7 +1581,7 @@ public sealed partial class TerminalAgent {
                 if (String.IsNullOrEmpty(file)) continue;
                 archived = new SessionInfo {
                     Id = session, Tool = tool, Dir = place.Key, Folder = place.Value,
-                    Title = Path.GetFileName(file), Updated = File.GetLastWriteTimeUtc(file).Ticks
+                    Title = Path.GetFileName(file), Updated = File.GetLastWriteTimeUtc(file).Ticks, OnDemand = true
                 };
                 break;
             }
@@ -1679,7 +1680,8 @@ public sealed partial class TerminalAgent {
                 if (send && ClampMode(caller.Mode, Get(prefs, "RemoteMaxMode")) == "read") throw new InvalidOperationException("只读对话不能发送指令");
                 if (send && SameConversation(caller, tool, session)) throw new InvalidOperationException("不能向当前对话自身发送指令");
                 target = FindConversation(tool, session, AllDirs(prefs));
-                if (target == null) throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派");
+                    if (target == null) throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派");
+                    if (target.OnDemand) throw new InvalidOperationException("原对话清单正在刷新，请稍后重试");
                 if (send) {
                     string text = ConversationText(args, "text", 2000, true);
                     if (target.State == "confirm") throw new InvalidOperationException("目标正在等待用户确认，不能代为确认或发送指令");
@@ -3629,7 +3631,7 @@ public sealed partial class TerminalAgent {
                     var scanned = Scan(dirs);
                     bool found = scanned.Any(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool
                         && (s.Dir == dir || (dir.Length == 0 && SamePath(s.Folder, folder)) || (dir.Length > 0 && dirs.ContainsKey(dir) && SamePath(s.Folder, dirs[dir]))));
-                    if (!found) {
+                    if (!found && Get(op, "on_demand") == "True") {
                         string root = dir.Length > 0 && dirs.ContainsKey(dir) ? dirs[dir] : folder;
                         found = !String.IsNullOrEmpty(root) && ConversationFile(tool, session, root) != null;
                     }
