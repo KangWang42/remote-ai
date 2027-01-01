@@ -286,7 +286,8 @@ public sealed partial class TerminalAgent {
             DirsOf = terminal => Teams.DirsOf(terminal) ?? Robots.DirsOf(terminal),
             AutoDirOf = terminal => Teams.AutoDirOf(terminal) ?? Robots.AutoDirOf(terminal),
             Workspaces = () => ProjectFolders().Keys,
-            CrewOf = terminal => Teams.CrewOf(terminal) ?? Robots.CrewOf(terminal), Available = AutomaticChatTools, Limits = Quotas.Of });
+            CrewOf = terminal => Teams.CrewOf(terminal) ?? Robots.CrewOf(terminal), Available = AutomaticChatTools, Limits = Quotas.Of,
+            LiveOf = terminal => Teams.LiveOf(terminal), LiveNoted = (terminal, text) => Teams.LiveNoted(terminal, text), ReadsOnly = ReadsOnly });
         Delegations.Changed += () => { soon = true; Wake(); };
         Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), Policy, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
             ConsultationCard = CardIn, CanPromote = CanPromoteTerminal,
@@ -1685,7 +1686,9 @@ public sealed partial class TerminalAgent {
                         return new Dictionary<string, object> { { "ok", false }, { "requires_confirmation", true },
                             { "error", leader ? "请先用 TEAM: WAIT 在「待我拍板」列明目标和发送内容。用户确认继续后，原样重试一次。"
                                 : "此自动任务不能直接发送。请在「待我拍板」列出目标和原文交由用户决定。领队任务可用 TEAM: WAIT 等待确认。" } };
-                    string note = FollowConversation(target, "【Agent 代理跟进】\n" + text, prefs);
+                    // (the owner read these very words and allowed them: what they say of going online is the owner's)
+                    string online = level == "personal" && approved && target.Role == "leader" && target.Terminal != null ? Teams.OwnerSaid(target.Terminal.Id, text, true) : "";
+                    string note = FollowConversation(target, "【Agent 代理跟进】\n" + text + online, prefs);
                     if (leader) Teams.Sent(terminal, tool + "「" + target.Title + "」(" + target.Session + ")", text);
                     return new Dictionary<string, object> { { "ok", true }, { "note", note } };
                 }
@@ -1720,6 +1723,11 @@ public sealed partial class TerminalAgent {
     }
 
     // The same checked start/resume operation as the console. No takeover, fork or fresh fallback.
+    /// Whether a conversation may only read, by its own mode or by what this computer allows at most.
+    bool ReadsOnly(string terminal) {
+        string most = Get(Preferences(), "RemoteMaxMode");
+        lock (work) { LiveTerminal live; return terminals.TryGetValue(terminal ?? "", out live) && ClampMode(live.Mode, most) == "read"; }
+    }
     string FollowConversation(ConversationView target, string text, Dictionary<string, object> prefs) {
         var live = target.Terminal;
         if (!target.Live) {
@@ -3818,6 +3826,7 @@ public sealed partial class TerminalAgent {
                         written = live.Chat.Submit(text, id, attachments);
                         live.AutomaticHop = false;
                         LimitRecovery.Clear(live.Id);
+                        Teams.OwnerSaid(live.Id, text);
                         Teams.OwnerSpoke(live.Id);
                         Delegations.OwnerSpoke(live.Id);
                         Robots.OwnerSpoke(live.Id);

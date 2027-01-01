@@ -63,6 +63,17 @@ public sealed class Delegations {
         public Func<string[]> Available;
         /// How much of a tool's limits is used, as its account says it (Quotas.cs).
         public Func<string, Quotas.Window[]> Limits;
+        /// What the owner allowed a conversation that leads a team to do online; null where it leads none.
+        public Func<string, Online> LiveOf;
+        /// Whether a conversation may only read.
+        public Func<string, bool> ReadsOnly;
+        /// Keeps a line about work online in the record of the team a conversation leads.
+        public Action<string, string> LiveNoted;
+    }
+    public sealed class Online {
+        public LiveGrant Grant;
+        /// The project work is given out in where none is named.
+        public string Home = "";
     }
     public sealed class Opening {
         public string Dir = "";
@@ -110,6 +121,10 @@ public sealed class Delegations {
         public bool Chosen;
         public readonly List<string> Tried = new List<string>();
         public string[] After = new string[0], Files = new string[0], References = new string[0];
+        /// What it is to do online and how its last check stood; null for none. Whether it may is the team's grant alone,
+        /// asked anew each time. `LiveTold`: which grant its conversation knows of (LiveGrant.At), 0 for none.
+        public LiveGrant.Work Live;
+        internal long LiveTold;
         /// What it asks while `waiting`: the request, its words and its choices.
         public string Ask = "", Question = "";
         public List<string> Choices = new List<string>();
@@ -231,6 +246,14 @@ public sealed class Delegations {
             task.Dir = dir;
             task.FileScope = String.Equals(dir, primary, StringComparison.OrdinalIgnoreCase) ? "" : dir;
         }
+        object rawLive;
+        if (args.TryGetValue("live", out rawLive) && rawLive != null) {
+            string wrong;
+            task.Live = LiveGrant.Asked(rawLive, out wrong);
+            if (task.Live == null) return Fail(wrong);
+            string barred = LiveBarred(task);
+            if (barred.Length > 0) return Fail(barred);
+        }
         lock (gate) {
             foreach (string id in task.After) {
                 Task before;
@@ -350,7 +373,7 @@ public sealed class Delegations {
             Activity(task);
         }
         if (how == "told") {
-            try { hands.Say(child, words); }
+            try { hands.Say(child, words + LiveNews(task)); }
             catch (InvalidOperationException ex) { return Fail(ex.Message); }
         }
         if (how == "reopened") {
@@ -789,7 +812,8 @@ public sealed class Delegations {
                 State = state, Started = b.Started, Ended = b.Started, Delivered = true, Title = title, Kind = Word(card, "kind"),
                 Dir = dir, FileScope = b.Project == team.Dir ? "" : b.Project, Model = b.Model, Effort = b.Effort,
                 DefaultModel = Word(card, "default_model"), ModelNote = Word(card, "model_note"), Read = b.Read.Value, Isolated = b.Isolated.Value, Worktree = b.Worktree,
-                WorktreeId = b.WorktreeId, Branch = b.Branch, Files = b.Files, References = b.References, After = b.After, Restore = b };
+                WorktreeId = b.WorktreeId, Branch = b.Branch, Files = b.Files, References = b.References, After = b.After, Restore = b,
+                Live = LiveGrant.Kept(card.ContainsKey("live") ? card["live"] : null) };
             // (a conversation that came back with this program is the task's still: it is not opened a second time)
             bool open = StateOf(b.Terminal).Length > 0 && hands.SessionOf != null && hands.SessionOf(b.Terminal) == b.Session;
             lock (gate) if (!tasks.ContainsKey(id)) {
@@ -838,17 +862,73 @@ public sealed class Delegations {
             Show(next);
         }
     }
+    // ---- work online (LiveGrant.cs)
+    Online LiveOf(string parent) { return hands.LiveOf == null || String.IsNullOrEmpty(parent) ? null : hands.LiveOf(parent); }
+    bool ReadsOnly(string terminal) { return hands.ReadsOnly != null && !String.IsNullOrEmpty(terminal) && hands.ReadsOnly(terminal); }
+    /// Whether a conversation leads a team or works for one: only these are offered `live_check`.
+    public bool MayCheck(string terminal) { var task = Of(terminal); return LiveOf(task == null ? terminal : task.Parent) != null; }
+    /// Why a task may not do online what it was given to; "" where it may.
+    string LiveBarred(Task task) {
+        var online = LiveOf(task.Parent);
+        if (online == null) return "缺少授权：只有协作任务可以派出线上工作。普通对话里由当前 AI 按用户的要求处理。";
+        return LiveGrant.Refusal(online.Grant, task.Dir.Length > 0 ? task.Dir : online.Home, task.Live.Service, task.Live.Actions, task.Read || ReadsOnly(task.Parent));
+    }
+    /// What a task of a team is told of work online: always with its first words, later where that changed since.
+    string LiveNews(Task task, bool first = false) {
+        var online = task.Read ? null : LiveOf(task.Parent);
+        if (online == null) return "";
+        string project = task.Dir.Length > 0 ? task.Dir : online.Home;
+        long now = online.Grant != null && online.Grant.Projects.Contains(project) ? online.Grant.At : 0;
+        lock (gate) { if (!first && task.LiveTold == now) return ""; task.LiveTold = now; return LiveGrant.Member(online.Grant, project, task.Live); }
+    }
+    /// The owner took the grant back: those at work hear it at once, the others when they begin or go on.
+    public void Withdrawn(string parent) {
+        Task[] told;
+        lock (gate) {
+            told = tasks.Values.Where(t => t.Parent == parent && Open(t) && t.Child.Length > 0 && t.LiveTold != 0).ToArray();
+            foreach (var task in told) task.LiveTold = 0;
+        }
+        foreach (var task in told) try { hands.Say(task.Child, LiveGrant.Withdrawn.Trim()); } catch (Exception) { }
+    }
+    /// `live_check`: the look before and after a change online, by the leader or by the member that makes it. What came
+    /// of it stands on the member's card and in the team's record.
+    public Dictionary<string, object> LiveCheck(string terminal, IDictionary<string, object> args) {
+        var task = Of(terminal);
+        var online = LiveOf(task == null ? terminal : task.Parent);
+        if (online == null) return Fail("缺少授权：只有协作任务可以使用 live_check");
+        string own = task != null && task.Dir.Length > 0 ? task.Dir : online.Home, project = Word(args, "project");
+        if (project.Length == 0) project = own;
+        var found = task != null && project != own
+            ? new LiveGrant.Verdict { Words = "缺少授权：这项子任务只负责「" + own + "」，不能操作「" + project + "」的线上服务。请由派工方另派。", State = "refused" }
+            : LiveGrant.Check(online.Grant, project, args, task != null && task.Read || ReadsOnly(terminal));
+        if (found.State.Length > 0) {
+            if (task != null) {
+                lock (gate) {
+                    var work = found.Work ?? task.Live;
+                    if (work != null) task.Live = new LiveGrant.Work { Service = work.Service, Actions = work.Actions, State = found.State, Reason = found.Allowed ? "" : found.Words };
+                }
+                Show(task);
+            }
+            if (hands.LiveNoted != null) hands.LiveNoted(task == null ? terminal : task.Parent, "线上检查" + (task == null ? "" : "（" + task.Title + "）") + "：" + found.Words);
+        }
+        return found.Allowed ? Ok(new Dictionary<string, object> { { "text", found.Words } }) : Fail(found.Words);
+    }
+
     /// Begins a task's conversation, or goes on with the one it had; null, or why it did not begin.
     string Launch(Task task) {
         Opening one; bool goesOn;
         lock (gate) goesOn = task.Next.Length > 0 && task.Session.Length > 0;
         string held = goesOn ? Freed(task) : null;
         if (held != null) return held;
+        // (one that waited its turn may begin after the owner took the grant back)
+        if (!goesOn && task.Live != null && (held = LiveBarred(task)).Length > 0) return held;
+        string online = LiveNews(task, !goesOn);
         lock (gate) {
             Activity(task);
             if (goesOn) task.CloseError = "";
             task.Closed = false; task.Closing = false; task.Undecided = false;
             string words = goesOn ? task.Next : Brief(task, task.Words, task.Isolated) + (task.Next.Length > 0 ? "\n\n" + task.Next : "");
+            words += online;
             task.Next = "";
             task.Child = Guid.NewGuid().ToString("N");
             one = new Opening { Terminal = task.Child, Parent = task.Parent, ParentTool = task.ParentTool, Tool = task.Tool, Model = task.Model, Effort = task.Effort, Title = task.Title,
@@ -1268,6 +1348,7 @@ public sealed class Delegations {
         if (task.References.Length > 0) shown["references"] = task.References;
         if (task.Turns > 0) shown["turns"] = task.Turns;
         if (task.Read) shown["read"] = true;
+        if (task.Live != null) shown["live"] = task.Live.Shown();
         if (task.Model.Length > 0) shown["model"] = task.Model;
         if (task.DefaultModel.Length > 0) shown["default_model"] = task.DefaultModel;
         if (task.ModelNote.Length > 0) shown["model_note"] = task.ModelNote;

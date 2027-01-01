@@ -37,11 +37,12 @@ public sealed class Peers : IDisposable {
     const string EffortHelp = "选填思考深度，如 low、medium、high、xhigh、max、ultra。支持的档位见 list_models。";
     public const string CollabToolName = "start_collaboration";
     public const string DelegateToolName = "delegate_task", StatusToolName = "task_status", CancelToolName = "task_cancel", AnswerToolName = "task_answer", SendToolName = "task_send";
+    public const string LiveToolName = "live_check";
     public const string CreateProjectToolName = "create_project";
     public const string ParentToolName = "read_parent_context", ConversationsToolName = "list_conversations",
         ReadConversationToolName = "read_conversation", SendConversationToolName = "send_to_conversation";
     /// Every tool this server offers.
-    public static readonly string[] ToolNames = { ToolName, ResultToolName, ModelsToolName, CollabToolName, DelegateToolName, SendToolName, StatusToolName, CancelToolName, AnswerToolName, CreateProjectToolName,
+    public static readonly string[] ToolNames = { ToolName, ResultToolName, ModelsToolName, CollabToolName, DelegateToolName, SendToolName, StatusToolName, CancelToolName, AnswerToolName, LiveToolName, CreateProjectToolName,
         ParentToolName, ConversationsToolName, ReadConversationToolName, SendConversationToolName };
     public const string Flag = "--mcp";
     public const int DefaultTimeoutSeconds = 240;
@@ -293,7 +294,8 @@ public sealed class Peers : IDisposable {
         }
         bool automatic;
         var candidates = DelegationTools(seat, out automatic);
-        if (candidates.Length > 0) defs.AddRange(TaskToolDefinitions(candidates, delegations.DirsOf(seat.TerminalId)));
+        if (candidates.Length > 0) defs.AddRange(TaskToolDefinitions(candidates, delegations.DirsOf(seat.TerminalId), CanCheckLive(seat)));
+        if (CanCheckLive(seat)) defs.Add(LiveToolDefinition(!seat.Child));
         if (seat.AnnounceCreate || CanCreateProject(seat)) defs.Add(new {
             name = CreateProjectToolName,
             description = "仅在用户明确要求新建，或需要独立项目且现有项目均不合适时创建并注册新项目。父目录有歧义时先用 TEAM: WAIT 请用户确认。成功后用返回的 name 派工。",
@@ -333,7 +335,7 @@ public sealed class Peers : IDisposable {
 
     /// The task tools. Their descriptions are the rules the AI works by: hand work out where another tool's strength,
     /// parallel parts or a separate worktree help, do simple work itself, never wait on a task or poll it.
-    object[] TaskToolDefinitions(string[] tools, string[] dirs) {
+    object[] TaskToolDefinitions(string[] tools, string[] dirs, bool live) {
         Func<Dictionary<string, object>, string[], Dictionary<string, object>> schema = (properties, required) => new Dictionary<string, object> {
             { "type", "object" }, { "properties", properties }, { "required", required }, { "additionalProperties", false } };
         Func<string, string, Dictionary<string, object>> text = (type, about) => new Dictionary<string, object> { { "type", type }, { "description", about } };
@@ -353,9 +355,7 @@ public sealed class Peers : IDisposable {
             + "用户明确要求“协作任务”时才用 start_collaboration。\n"
             + "子任务的权限不超过本对话；本对话被停止或结束时，子任务一并停止。\n"
             + "可派的 AI：\n" + String.Join("\n", ToolLines(tools));
-        return new object[] {
-            new Dictionary<string, object> { { "name", DelegateToolName }, { "description", delegateAbout },
-                { "inputSchema", schema(new Dictionary<string, object> {
+        var asks = new Dictionary<string, object> {
                     { "tool", new Dictionary<string, object> { { "type", "string" }, { "enum", tools }, { "description", "选填，点名由谁做：" + String.Join(" / ", tools) + "；省略时按 kind 选" } } },
                     { "kind", new Dictionary<string, object> { { "type", "string" }, { "enum", Crew.Kinds }, { "description", "工作类型：" + Crew.KindsLine() + "。review 和 research 默认只读" } } },
                     { "task", text("string", "完整的任务说明：背景与已定约束、成品与范围、接口约定、已有线索、要交回的验收证据") },
@@ -369,8 +369,13 @@ public sealed class Peers : IDisposable {
                     { "title", text("string", "卡片上显示的简短标题，不超过 20 字") },
                     { "model", text("string", ModelHelp) },
                     { "effort", text("string", EffortHelp) },
-                    { "isolation", new Dictionary<string, object> { { "type", "string" }, { "enum", Delegations.Isolations }, { "description", "shared（默认）：在本项目目录里工作；worktree：在新的独立 Git 工作树里工作，改动不进主目录" } } } },
-                    new[] { "task" }) },
+                    { "isolation", new Dictionary<string, object> { { "type", "string" }, { "enum", Delegations.Isolations }, { "description", "shared（默认）：在本项目目录里工作；worktree：在新的独立 Git 工作树里工作，改动不进主目录" } } } };
+        if (live) asks["live"] = new Dictionary<string, object> { { "type", "object" }, { "additionalProperties", false }, { "required", new[] { "service" } },
+            { "description", "派线上修改、发布或真实联调时填写。须在用户的【线上授权】内，否则不派出并说明缺少哪项授权" },
+            { "properties", new Dictionary<string, object> { { "service", text("string", "目标线上服务") }, { "actions", LiveActions("选填，默认除 release 外的全部操作") } } } };
+        return new object[] {
+            new Dictionary<string, object> { { "name", DelegateToolName }, { "description", delegateAbout },
+                { "inputSchema", schema(asks, new[] { "task" }) },
                 { "annotations", marks("派出子任务", false, false) } },
             new Dictionary<string, object> { { "name", SendToolName },
                 { "description", "对你派出的一个子任务说话。还在做的会马上看到；已经结束的在原来的对话里接着做，做完再送回结果。用于补充要求、纠正方向、按审查意见返工。" },
@@ -388,6 +393,34 @@ public sealed class Peers : IDisposable {
                 { "description", "回答子任务提出的问题（送回的消息会列出问题和选项）。答案能从任务和用户的要求推出时才代答，推不出时先问用户。" },
                 { "inputSchema", schema(new Dictionary<string, object> { { "task_id", taskId }, { "answer", text("string", "选项的序号（从 1 开始）或选项原文") } }, new[] { "task_id", "answer" }) },
                 { "annotations", marks("回答子任务的问题", false, false) } } };
+    }
+
+    // ---- changes online (LiveGrant.cs)
+    bool CanCheckLive(Seat seat) { return delegations != null && !seat.ReadOnly && seat.TerminalId.Length > 0 && delegations.MayCheck(seat.TerminalId); }
+    static Dictionary<string, object> LiveActions(string about) {
+        return new Dictionary<string, object> { { "type", "array" }, { "description", about + "：backup 备份，modify 修改线上文件，restart 重启受影响的服务，verify 真实验证，release 发布版本" },
+            { "items", new Dictionary<string, object> { { "type", "string" }, { "enum", LiveGrant.AllActions } } } };
+    }
+    static object LiveToolDefinition(bool leads) {
+        Func<string, Dictionary<string, object>> text = about => new Dictionary<string, object> { { "type", "string" }, { "description", about } };
+        Func<string, string[], Dictionary<string, object>> one = (about, of) => new Dictionary<string, object> { { "type", "string" }, { "enum", of }, { "description", about } };
+        var asks = new Dictionary<string, object> {
+            { "stage", one("before：改动前；after：改动后", new[] { "before", "after" }) },
+            { "service", text("目标线上服务") },
+            { "actions", LiveActions("这次要做的操作") },
+            { "preflight", one("before 必填：runbook 要求的核查是否通过", new[] { "passed", "failed" }) },
+            { "backup", text("修改文件时必填：备份的位置") },
+            { "rollback", text("修改文件时必填：回滚办法") },
+            { "files", new Dictionary<string, object> { { "type", "array" }, { "description", "修改文件时必填：要改的线上文件" }, { "items", new Dictionary<string, object> {
+                { "type", "object" }, { "additionalProperties", false }, { "required", new[] { "path", "expected_sha256", "actual_sha256" } }, { "properties", new Dictionary<string, object> {
+                    { "path", text("线上路径") }, { "expected_sha256", text("改前基线的 SHA-256，新文件填 absent") }, { "actual_sha256", text("刚从线上读到的 SHA-256，不存在填 absent") } } } } } } },
+            { "health", one("after 必填：健康检查和真实验证是否通过", new[] { "passed", "failed" }) },
+            { "note", text("未通过时写明哪一项，不写凭据") } };
+        if (leads) asks["project"] = text("选填：项目名，默认当前项目");
+        return new Dictionary<string, object> { { "name", LiveToolName },
+            { "description", "线上改动前后的检查：核对用户授权、预检、备份、回滚和文件哈希，通过后直接执行，不再请用户确认。未通过时返回具体原因。本工具不连接服务器，只按你填写的核对结果判断并记录。" },
+            { "inputSchema", new Dictionary<string, object> { { "type", "object" }, { "properties", asks }, { "required", new[] { "stage", "service" } }, { "additionalProperties", false } } },
+            { "annotations", new Dictionary<string, object> { { "title", "线上检查" }, { "readOnlyHint", false }, { "destructiveHint", false }, { "idempotentHint", true }, { "openWorldHint", false } } } };
     }
 
     bool CanCreateProject(Seat seat) {
@@ -466,6 +499,7 @@ public sealed class Peers : IDisposable {
               catch (UnauthorizedAccessException) { return Fail("没有权限新建项目"); }
               catch (IOException) { return Fail("新建或登记项目失败，请检查目录和写入权限"); }
         }
+        if (name == LiveToolName) return CanCheckLive(seat) ? delegations.LiveCheck(seat.TerminalId, args) : Fail("缺少授权：只有协作任务可以使用 live_check");
         if (delegations == null || seat.Child || String.IsNullOrEmpty(seat.TerminalId)) return Fail("这段对话不能派出子任务");
         string id = Text(args, "task_id");
         Dictionary<string, object> back =
@@ -1052,6 +1086,7 @@ public sealed class Peers : IDisposable {
             }
             case SendToolName: detail = Text(input, "message"); return "续派子任务 " + task;
             case StatusToolName: detail = ""; return "查看子任务 " + task;
+            case LiveToolName: detail = Text(input, "note"); return (Text(input, "stage") == "after" ? "核对上线结果：" : "上线前检查：") + Text(input, "service");
             case CancelToolName: detail = Text(input, "reason"); return "停止子任务 " + task;
             case AnswerToolName: detail = Convert.ToString(At(input, "answer") ?? ""); return "回答子任务 " + task + (detail.Length > 0 ? "：" + detail : "");
         }

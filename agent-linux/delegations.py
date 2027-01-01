@@ -20,6 +20,7 @@ import uuid
 
 import closer
 import crew
+import live_grant
 import tool_policy
 
 MOST_RUNNING, MOST_OPEN = 6, 16     # tasks of one conversation at work at once (more wait), and not over yet
@@ -31,6 +32,7 @@ ISOLATIONS = ("shared", "worktree")
 MODEL_TOOLS = ("claude", "codex")   # the tools whose conversations take a model (agent.py CHAT_TOOLS)
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")
 DELEGATE, SEND, STATUS, CANCEL, ANSWER = "delegate_task", "task_send", "task_status", "task_cancel", "task_answer"
+LIVE = "live_check"
 REFERENCE_GUIDE = "有参考截图、页面或说明时，先确认文件在成员的项目或工作树中可读，把项目相对路径写入 references。只传路径，不传凭证、聊天正文或文件内容。"
 STATES = {"queued": "排队中", "running": "进行中", "waiting": "在等回答", "completed": "已完成", "failed": "失败", "cancelled": "已停止"}
 # A giver that is not there for the moment (a team whose leader is being replaced): its tasks go on, and what is owed
@@ -79,12 +81,17 @@ class Hands:
     with; state_of(terminal) -> starting/busy/confirm/idle or "" where it ended; say(terminal, words); stop(terminal);
     close(terminal); answer(terminal, ask, decision) -> bool; card(terminal, card): shows a task's card in the
     conversation that gave it out; label(tool) -> its name; session_of(terminal) -> its number in its tool, "" where it
-    is not known; available(parent) -> the tools it may give work to; limits(tool) -> its quota windows."""
+    is not known; available(parent) -> the tools it may give work to; limits(tool) -> its quota windows.
+    live_of(terminal) -> (what the owner allowed a conversation that leads a team to do online, its project), None where it
+    leads none (live_grant.py); reads_only(terminal): whether a conversation may only read; live_noted(terminal, text): a
+    line about work online for the record of the team it leads."""
 
-    def __init__(self, begin, state_of, say, stop, close, answer, card, label=None, session_of=None, available=None, limits=None, *, policy):
+    def __init__(self, begin, state_of, say, stop, close, answer, card, label=None, session_of=None, available=None, limits=None, *, policy,
+                 live_of=None, reads_only=None, live_noted=None):
         self.begin, self.state_of, self.say, self.stop, self.close = begin, state_of, say, stop, close
         self.answer, self.card, self.label = answer, card, label or (lambda tool: tool)
         self.session_of, self.available, self.limits, self.policy = session_of or (lambda terminal: ""), available, limits, policy
+        self.live_of, self.reads_only, self.live_noted = live_of or (lambda terminal: None), reads_only or (lambda terminal: False), live_noted
 
 
 def _now():
@@ -233,7 +240,15 @@ class Delegations:
                 "chosen": False, "tried": [], "turns": 0, "nudged": 0,
                 # the model, whether it is the default rather than one that was asked for, and what is to be said of it
                 "model": "", "assumed": False, "model_note": "",
+                # what it is to do online and how its last check stood, None for none. Whether it may is the team's grant
+                # alone, asked anew each time; `live_told`: which grant its conversation knows of ("at"), 0 for none
+                "live": None, "live_told": 0,
                 "ask": "", "question": "", "choices": [], "delivered": False, **self._unclosed()}
+        if args.get("live") is not None:
+            task["live"], wrong = live_grant.asked_for(args["live"])
+            wrong = wrong or self._live_barred(task)
+            if wrong:
+                return _fail(wrong)
         with self.gate:
             for one in after:
                 before = self.tasks.get(one)
@@ -358,7 +373,7 @@ class Delegations:
                 how = "reopened" if task["state"] == "running" else "queued"
         if how == "told":
             try:
-                self.hands.say(child, words)
+                self.hands.say(child, words + self._live_news(task))
             except Exception as error:
                 return _fail(str(error) or "没有送到")
         if how == "reopened":
@@ -730,16 +745,84 @@ class Delegations:
                     self._owe(parent, following["id"], False)
             self._show(following)
 
+    # ---- work online (live_grant.py)
+    def may_check(self, terminal):
+        """Whether a conversation leads a team or works for one: only these are offered `live_check`."""
+        task = self.of(terminal)
+        return bool(terminal) and self.hands.live_of(task["parent"] if task else terminal) is not None
+
+    def _live_barred(self, task):
+        """Why a task may not do online what it was given to; "" where it may."""
+        online = self.hands.live_of(task["parent"])
+        if online is None:
+            return "缺少授权：只有协作任务可以派出线上工作。普通对话里由当前 AI 按用户的要求处理。"
+        return live_grant.refusal(online[0], online[1], task["live"]["service"], task["live"]["actions"], task["read"] or self.hands.reads_only(task["parent"]))
+
+    def _live_news(self, task, first=False):
+        """What a task of a team is told of work online: always with its first words, later where that changed since."""
+        online = None if task["read"] else self.hands.live_of(task["parent"])
+        if online is None:
+            return ""
+        grant, project = online
+        now = grant["at"] if grant and project in grant["projects"] else 0
+        with self.gate:
+            if not first and task["live_told"] == now:
+                return ""
+            task["live_told"] = now
+            return live_grant.member(grant, project, task["live"])
+
+    def withdrawn(self, parent):
+        """The owner took the grant back: those at work hear it at once, the others when they begin or go on."""
+        with self.gate:
+            told = [t for t in self.tasks.values() if t["parent"] == parent and _open(t) and t["child"] and t["live_told"]]
+            for task in told:
+                task["live_told"] = 0
+        for task in told:
+            try:
+                self.hands.say(task["child"], live_grant.WITHDRAWN.strip())
+            except Exception:
+                pass
+
+    def live_check(self, terminal, args):
+        """The look before and after a change online, by the leader or by the member that makes it. What came of it
+        stands on the member's card and in the team's record."""
+        args, given = args if isinstance(args, dict) else {}, self.of(terminal)
+        leader = given["parent"] if given else terminal
+        online = self.hands.live_of(leader)
+        if online is None:
+            return _fail("缺少授权：只有协作任务可以使用 live_check")
+        grant, own = online
+        project = str(args.get("project") or "").strip() or own
+        if given and project != own:
+            allowed, words, state = False, "缺少授权：这项子任务只负责「%s」，不能操作「%s」的线上服务。请由派工方另派。" % (own, project), "refused"
+        else:
+            allowed, words, state = live_grant.check(grant, project, args, bool(given and given["read"]) or self.hands.reads_only(terminal))
+        if state:
+            if given:
+                with self.gate:
+                    task = self.tasks.get(given["id"], given)
+                    work = live_grant.asked_for({key: args[key] for key in ("service", "actions") if args.get(key) is not None})[0] or task["live"]
+                    if work:
+                        task["live"] = {"service": work["service"], "actions": work["actions"], "state": state, **({} if allowed else {"reason": words})}
+                self._show(task)
+            if self.hands.live_noted:
+                self.hands.live_noted(leader, "线上检查" + ("（" + given["title"] + "）" if given else "") + "：" + words)
+        return _ok({"text": words}) if allowed else _fail(words)
+
     def _launch(self, task):
         """Begins a task's conversation, or goes on with the one it had; None, or why it did not begin."""
         with self.gate:
             goes_on = bool(task["next"] and task["session"])
         held = self._freed(task) if goes_on else None
+        # (one that waited its turn may begin after the owner took the grant back)
+        held = held or (self._live_barred(task) if task["live"] and not goes_on else "")
         if held:
             return held
+        online = self._live_news(task, not goes_on)
         with self.gate:
             task.update(closed=False, closing=False, undecided=False, close_error="" if goes_on else task["close_error"])
             words = task["next"] if goes_on else self._brief(task) + ("\n\n" + task["next"] if task["next"] else "")
+            words += online
             # (its number is chosen beforehand so that its first turn is known for the task's)
             task.update(next="", child=uuid.uuid4().hex)
             opening = {"terminal": task["child"], "parent": task["parent"], "parent_tool": task["parent_tool"], "tool": task["tool"], "title": task["title"],
@@ -806,6 +889,7 @@ class Delegations:
                         "read": bool(binding.get("read")), "references": list(binding.get("references") or []), "after": list(binding.get("after") or []),
                         "files": list(binding.get("files") or []), "chosen": False, "tried": [], "turns": 0, "nudged": 0,
                         "model": binding.get("model", ""), "assumed": False, "model_note": card.get("model_note", ""),
+                        "live": live_grant.kept(card.get("live")), "live_told": 0,
                         "ask": "", "question": "", "choices": [], "delivered": True, **self._unclosed(), "_binding": binding}
             # (a conversation that is still open is the task's: it is not opened a second time)
             still = self._state_of(binding["terminal"]) and self.hands.session_of(binding["terminal"]) == binding["session"]
@@ -987,6 +1071,8 @@ class Delegations:
             shown["close_error"] = task["close_error"]
         if task["read"]:
             shown["read"] = True
+        if task["live"]:
+            shown["live"] = dict(task["live"])
         if task["worktree"]:
             shown["worktree"], shown["branch"] = task["worktree"], task["branch"]
         if task["state"] == "waiting":

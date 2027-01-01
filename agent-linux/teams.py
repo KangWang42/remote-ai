@@ -22,6 +22,7 @@ import time
 import closer
 import crew
 import delegations as delegations_mod
+import live_grant
 import tool_policy
 from worktrees import changes_in  # noqa: F401 (re-exported for callers/tests)
 
@@ -175,6 +176,7 @@ class Team:
         self.summaries, self.stats, self.diffs = {}, {}, {}
         self.failed = {}            # tool -> brief reason
         self.pending = {}           # role -> the prompt last dispatched
+        self.live = None            # what the owner allowed to be done online (live_grant.py); replaced, never changed
 
     def copy(self):
         other = Team()
@@ -210,7 +212,7 @@ class Team:
                 "awaited": self.awaited, "answers": self.answers,
                 "worktrees": self.worktrees, "base_commits": self.base_commits,
                 "summaries": self.summaries, "stats": self.stats, "diffs": self.diffs,
-                "failed": self.failed, "pending": self.pending,
+                "failed": self.failed, "pending": self.pending, "live": self.live,
                 "log": [{"at": s["at"], "who": s["who"], "text": s["text"]} for s in self.log]}
 
     @staticmethod
@@ -257,6 +259,7 @@ class Team:
         team.diffs = {str(k): str(v) for k, v in (kept.get("diffs") or {}).items()}
         team.failed = {str(k): str(v) for k, v in (kept.get("failed") or {}).items()}
         team.pending = {str(k): str(v) for k, v in (kept.get("pending") or {}).items()}
+        team.live = live_grant.read(kept.get("live"))
         team.rounds = _int(kept.get("rounds"), 3)
         team.round = _int(kept.get("round"), 1)
         team.created = _int(kept.get("created"), 0)
@@ -359,6 +362,8 @@ class Teams:
                  "member_sessions": {role: dict(seat) for role, seat in team.sessions.items()},
                  "awaited": list(team.awaited), "failed": dict(team.failed),
                  "log": [{"at": s["at"], "who": s["who"], "text": s["text"]} for s in team.log[-80:]]}
+        if team.live:
+            shown["live"] = dict(team.live)
         if team.mode == "lead":
             shown["tasks"] = [{key: value for key, value in task.items() if key != "cut"} for task in team.tasks]
         if team.mode == "compare":
@@ -571,6 +576,8 @@ class Teams:
             raise OpError("并行比稿需要 2 至 3 个不同的 AI")
         if team.mode == "compare" and self.hands.make_worktree is None:
             raise OpError("当前环境不支持独立工作区比稿")
+        if mode != "compare":
+            team.live = self.live_heard(team, team.goal + "\n" + rules)
 
         with self.gate:
             same = next((one for one in self.items if one.id == team.id), None)
@@ -611,6 +618,8 @@ class Teams:
             return self.of(team.id)
 
         self.log(team, "目标", team.goal)
+        if team.live:
+            self.log(team, "切换", live_grant.record(team.live))
         if team.discuss and team.mode == "review":
             discussants = list(dict.fromkeys(team.tools))
             with self.gate:
@@ -671,7 +680,7 @@ class Teams:
             team.touch()
             self.save()
         for role, terminal in again:
-            self.deliver_or_reopen(team, role, terminal, GO_ON)
+            self.deliver_or_reopen(team, role, terminal, GO_ON + self.live_stands(team, role))
         self.tell_changed()
 
     def cut_off(self, team, delivered=False):
@@ -783,6 +792,7 @@ class Teams:
                 team.touch()
                 self.save()
 
+        online = self.hear_live(team, text)
         shown_text = _with_references(text, attachments)
         self.log(team, "user", ("@" + self.label(self.tool_of(team, self.resolve_role(team, target) or target)) + " "
                                 if target else "") + shown_text)
@@ -791,7 +801,7 @@ class Teams:
             prefix = "【用户插话】\n" if state == "running" else "【用户补充】\n"
             for role in targets:
                 terminal = team.members.get(role)
-                self.deliver_or_reopen(team, role, terminal, prefix + text if text else prefix.rstrip(), attachments)
+                self.deliver_or_reopen(team, role, terminal, (prefix + text if text else prefix.rstrip()) + (online if role == "writer" else ""), attachments)
         elif mode == "compare":
             prompt = "【用户补充要求 · 第 " + str(team.round) + " 轮】\n" + text + \
                 "\n\n请在你当前独立工作区中继续完善方案，完成后简要说明改了什么。"
@@ -801,7 +811,7 @@ class Teams:
             self.ask(team, "writer", team.tools[0],
                      "【用户新一轮要求 · 第 " + str(team.round) + " 轮】\n" + text +
                      "\n\n请按新要求继续修改，完成后简明说明改了什么。之后 " + self.label(team.tools[1]) +
-                     " 会再次只读审查。", False, None, attachments)
+                     " 会再次只读审查。" + online, False, None, attachments)
         return self.of(id)
 
     def say_to_lead(self, team, text, target, attachments):
@@ -815,17 +825,67 @@ class Teams:
                 task = next((one for one in team.tasks if one["task_id"] == target), None)
             if task is None:
                 raise OpError("没有找到这个成员")
+            self.hear_live(team, text)          # (the member is told with the words: Delegations.send)
             self.done_or_refused(team, target, lambda tasks: tasks.send(team.lead, target, said, True), "这个成员的对话已经结束，请把要求发给领队")
             self.running(team, False)
             self.log(team, "user", "@" + task["title"] + " " + said)
             return self.of(team.id)
+        online = self.hear_live(team, text)
         with self.gate:
             terminal, paused = team.members.get("leader", ""), team.state == "paused"
             team.failed.clear()
         self.running(team, True)
         self.log(team, "user", said)
-        self.deliver_or_reopen(team, "leader", terminal, (GO_ON + "\n\n" if paused else "") + "【用户补充】\n" + text, attachments)
+        self.deliver_or_reopen(team, "leader", terminal, (GO_ON + "\n\n" if paused else "") + "【用户补充】\n" + text + online, attachments)
         return self.of(team.id)
+
+    # ---- what the owner allows to be done online (live_grant.py)
+    @staticmethod
+    def live_heard(team, text, asked=""):
+        """The grant after the owner's words. A task here is at work in one project, and the grant holds there alone."""
+        return live_grant.update(team.live, text, [team.dir], named=lambda words: [team.dir] if team.dir and team.dir.lower() in words.lower() else [], asked=asked)
+
+    def hear_live(self, team, text):
+        """The owner said something to a task at hand: it may allow work online, or take that back. Kept with the task
+        and in its record; returns what the AI that heard it is told besides, "" where nothing changed."""
+        if team.mode == "compare":
+            return ""
+        with self.gate:
+            had = team.live
+            # (what a leader that handed in last asked: a short yes may be the answer to it)
+            last = next((one for one in reversed(team.log) if one["who"] == "leader"), None) if team.state == "done" else None
+            now = self.live_heard(team, text, last["text"] if last else "")
+            if now is had:
+                return ""
+            team.live = now
+        self.log(team, "切换", live_grant.record(now) if now else "线上授权已收回")
+        if now is None and team.mode == "lead" and self.hands.tasks is not None:
+            self.hands.tasks.withdrawn(team.lead)
+        return live_grant.guide(now, team.mode == "lead") if now else live_grant.WITHDRAWN
+
+    def owner_said(self, terminal, text):
+        """What the owner wrote into a member's own conversation."""
+        with self.gate:
+            team = next((one for one in self.items if terminal and one.state != "failed" and (
+                terminal in (one.members.get("leader"), one.members.get("writer")) or any(task.get("terminal") == terminal for task in one.tasks))), None)
+        return self.hear_live(team, text) if team else ""
+
+    def live_of(self, terminal):
+        """What a conversation that leads a task may do online, and its project; None where it leads none."""
+        with self.gate:
+            team = self.led_by(terminal)
+            return (team.live, team.dir) if team else None
+
+    def live_noted(self, terminal, text):
+        with self.gate:
+            team = self.led_by(terminal)
+        if team:
+            self.log(team, "切换", short_text(text, 400))
+
+    @staticmethod
+    def live_stands(team, role):
+        """The grant goes with the words a task is gone on with: after a restart nothing is asked again."""
+        return "\n\n【线上授权】仍然有效，不需要再次确认。" + live_grant.record(team.live) if team.live and role in ("leader", "writer") else ""
 
     def done_or_refused(self, team, task_id, act, gone):
         """What the owner asks of one of the leader's tasks: done by delegations.py, or refused in its words."""
@@ -1118,7 +1178,7 @@ class Teams:
         with self.gate:
             self.opening += 1
             seat = team.sessions.get(role, {})
-            if not resume or words != GO_ON:
+            if not resume or words not in (GO_ON, GO_ON + self.live_stands(team, role)):
                 team.pending[role] = cut(words, 6000)
         try:
             begin_in = self.hands.begin_in or self.hands.begin
@@ -1614,7 +1674,7 @@ class Teams:
                                       if self.hands.policy.allows(tool)) + "。只派给他们。"
         return "【协作任务 · 领队】目标：" + team.goal + ("\n\n## 前期已确认背景\n" + cut(team.context, 4000) if team.context else "") + self.extra_rules(team) + \
             "\n\n你带几位 AI 完成这件事，用 delegate_task 派工。" + members + LEADER_GUIDE + \
-            ("\n\n用户希望先讨论再动手：先用只读子任务请成员各自给出方案要点，由你定下做法后再派实现。" if team.discuss else "")
+            ("\n\n用户希望先讨论再动手：先用只读子任务请成员各自给出方案要点，由你定下做法后再派实现。" if team.discuss else "") + live_grant.guide(team.live)
 
     def reviewer_ask(self, team, words, changes):
         return "【协作任务 · 审查 · 第 " + str(team.round) + " 轮】另一个 AI（" + self.label(team.tools[0]) + "）正在完成这项任务：\n" + \
@@ -1639,8 +1699,10 @@ class Teams:
         if role.startswith("discuss:"):
             return self.discuss_first(team, self.tool_of(team, role)) + extra
         if team.mode == "review" and role == "writer":
-            return self.writer_first(team) + \
-                ("" if not pending or pending == self.writer_first(team) else "\n\n## 当前待完成的任务/意见\n" + cut(pending, 6000)) + \
+            # (what was pending may say of working online what has changed since: the first words say how it stands now)
+            first, before = self.writer_first(team), (pending or "").split("\n\n【线上授权】", 1)[0]
+            return first + \
+                ("" if not before or first.startswith(before) else "\n\n## 当前待完成的任务/意见\n" + cut(before, 6000)) + \
                 ("\n\n## 当前工作区已有改动\n" + cut(changes, 20000) if changes else "") + extra + \
                 "\n\n请基于当前工作区已有改动继续完成，不要推倒重做已经正确的部分。"
         if team.mode == "review" and role == "reviewer":
@@ -1704,4 +1766,4 @@ class Teams:
         return "【协作任务 · 写】" + team.goal + self.extra_rules(team) + \
             ("" if not discussion else "\n\n## 前期方案讨论汇总\n" + cut(discussion, 12000)) + \
             "\n\n请直接干脆地完成任务，完成后简明说明做了什么、改了哪些文件。之后 " + self.label(team.tools[1] if len(team.tools) > 1 else team.tools[0]) + \
-            " 会只读审查你的改动，有问题再交回修改。"
+            " 会只读审查你的改动，有问题再交回修改。" + live_grant.guide(team.live, False)

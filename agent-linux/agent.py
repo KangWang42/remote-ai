@@ -4919,7 +4919,9 @@ class Agent:
         self.delegations = delegations_mod.Delegations(delegations_mod.Hands(
             begin=self.begin_task, state_of=self.state_of, say=self.say_to_giver, stop=self.stop_member, close=self.close_member,
             answer=self.answer_in, card=self.card_in, label=peers_mod.peers_label, session_of=self.session_of,
-            available=self.crew_of, limits=self.quotas.of, policy=self.policy), changed=lambda: self.wake())
+            available=self.crew_of, limits=self.quotas.of, policy=self.policy, reads_only=self.reads_only,
+            live_of=lambda terminal: self.teams.live_of(terminal), live_noted=lambda terminal, text: self.teams.live_noted(terminal, text)),
+            changed=lambda: self.wake())
         self.peers = peers_mod.Peers(peers_mod.socket_path(data), self.policy, quota_of=self.quotas.of,
                                      config_dir=data, chat_tools=CHAT_TOOLS,
                                      open_read_only=self.open_peer_chat,
@@ -5319,6 +5321,7 @@ class Agent:
                         live.say(text, op_id, attachments)
                         live.auto_hop = False
                         self.limits.clear(live)
+                        self.teams.owner_said(live.id, text)
                         for kept in (self.teams, self.delegations, self.robots):
                             kept.owner_spoke(live.id)
                     elif action == "stop":
@@ -5795,6 +5798,12 @@ class Agent:
             live = self.terminals.get(terminal)
             return live.session or "" if live is not None else ""
 
+    def reads_only(self, terminal):
+        """Whether a conversation may only read, by its own mode or by what this computer allows at most."""
+        with self.work:
+            live = self.terminals.get(terminal)
+            return live is not None and "read" in (getattr(live, "mode", ""), str(read_config(self.data).get("RemoteMaxMode") or ""))
+
     def crew_of(self, terminal):
         """The tools a conversation may give work to: its team's where it leads one, else those run as conversations."""
         crew = self.teams.crew_of(terminal)
@@ -5983,7 +5992,7 @@ class Agent:
             terminal = uuid.uuid4().hex
             mode = "read" if read else str(cfg.get("RemoteMaxMode") or "")
             self.open_member(terminal, dir_name, cwd, tool, launcher, session, bool(session), mode,
-                             None if read or tool not in CHAT_TOOLS else self.peers.offer(tool, cwd, terminal, child=not leads), words, model=model)
+                             None if read or tool not in CHAT_TOOLS else self.peers.offer(tool, cwd, terminal, child=not leads, leads=leads), words, model=model)
             return terminal
 
     # ---- the runs of a robot: conversations this program begins (robots.py Hands)

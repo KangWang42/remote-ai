@@ -392,7 +392,7 @@ class Computer:
 
     def __init__(self, file="", installed=("claude", "codex", "opencode")):
         self.states, self.tools, self.words, self.stopped, self.closed, self.used = {}, {}, [], [], [], {}
-        self.installed, self.made = list(installed), 0
+        self.installed, self.made, self.read_only = list(installed), 0, set()
         self.task_sessions, self.task_models, self.models = [], [], []
         limits = lambda tool: [{"name": "five_hour", "used": self.used[tool]}] if tool in self.used else []
 
@@ -412,7 +412,8 @@ class Computer:
         self.tasks = delegations.Delegations(delegations.Hands(policy=policy,
             begin=begin, state_of=self.state_of, say=told, stop=self.stopped.append, close=self.close, answer=lambda *_: True,
             card=lambda terminal, card: self.teams.board(terminal, card), session_of=lambda terminal: "session-" + terminal,
-            available=lambda parent: self.teams.crew_of(parent), limits=limits))
+            available=lambda parent: self.teams.crew_of(parent), limits=limits, reads_only=lambda terminal: terminal in self.read_only,
+            live_of=lambda terminal: self.teams.live_of(terminal), live_noted=lambda terminal, text: self.teams.live_noted(terminal, text)))
 
         self.sessions = []
 

@@ -128,7 +128,7 @@ public sealed partial class Teams {
     }
 
     void ContinuePanel(Team t, string text, IList<Attachment> attachments) {
-        string added = Attachments.WithText(text, attachments);
+        string added = Attachments.WithText(text, attachments), online = HearLive(t, text);
         bool dispatch;
         lock (gate) {
             if (t.State == "failed") throw new InvalidOperationException("请重新发起会审");
@@ -143,7 +143,7 @@ public sealed partial class Teams {
                 PrepareReviews(t);
             } else if (t.Phase == "decision") {
                 t.Phase = "edit"; t.Awaited.Add("writer");
-                t.Pending["writer"] += "\n\n【用户决定】\n" + added;
+                t.Pending["writer"] += "\n\n【用户决定】\n" + added + online;
             } else if (dispatch) {
                 foreach (var r in t.Awaited)
                     if (added.Length > 0) t.Pending[r] += "\n\n【用户补充】\n" + added;

@@ -337,6 +337,8 @@ public sealed partial class Teams {
         // A send decision belongs to one leader turn. Never restore it from the archive.
         internal bool SendApproved;
         internal string PendingSend = "";
+        /// What the owner allowed to be done online, in their own words (LiveGrant.cs); null for nothing. Kept with the task.
+        public LiveGrant Live;
         // Lead: the leader's turn ended with work left that it can do by itself (`Onward`): what it is told next, sent by
         // Sweep once it is idle. Counted since its owner last spoke, and never kept: after a restart the owner goes on.
         internal string Next = "";
@@ -504,6 +506,7 @@ public sealed partial class Teams {
             Tasks = many("tasks").OfType<Dictionary<string, object>>().Where(t => t.ContainsKey("task_id") && t.ContainsKey("state")).ToList(),
             Spent = String.Equals(word("spent"), "True", StringComparison.OrdinalIgnoreCase), Held = map("held"),
             Guidance = word("guidance"), QueuedGuidance = word("queued_guidance"),
+            Live = LiveGrant.Read(kept.ContainsKey("live") ? kept["live"] : null),
             Tools = many("tools").Select(Convert.ToString).ToArray(),
             Members = map("members"), Answers = map("answers"), Awaited = many("awaited").Select(Convert.ToString).ToList(),
             Worktrees = map("worktrees"), BaseCommits = map("base_commits"),
@@ -546,7 +549,7 @@ public sealed partial class Teams {
             { "id", t.Id }, { "dir", t.Dir }, { "dirs", t.Dirs }, { "auto_dir", t.AutoDir }, { "mode", t.Mode }, { "goal", t.Goal }, { "context", t.Context }, { "rules", t.Rules },
             { "state", t.State }, { "note", t.Note }, { "phase", t.Phase }, { "picked", t.Picked },
             { "discuss", t.Discuss }, { "spent", t.Spent }, { "held", t.Held },
-            { "guidance", t.Guidance }, { "queued_guidance", t.QueuedGuidance },
+            { "guidance", t.Guidance }, { "queued_guidance", t.QueuedGuidance }, { "live", t.Live == null ? null : t.Live.Shown() },
             { "tools", t.Tools }, { "rounds", t.Rounds }, { "round", t.Round }, { "created", t.Created },
             { "roster", t.Roster.Length == 0 ? null : t.Roster.Select(member => member.Shown()).ToArray() }, { "auto_roster", t.AutoRoster },
             { "tasks", t.Tasks }, { "task_bindings", t.Bindings.Values.Where(b => b != null).ToArray() },
@@ -591,6 +594,7 @@ public sealed partial class Teams {
         };
         if (t.AutoDir) shown["auto_dir"] = true;
         if (t.Mode == "lead") shown["tasks"] = t.Tasks.ToArray();
+        if (t.Live != null) shown["live"] = t.Live.Shown();
         if (t.Context.Length > 0) shown["context"] = t.Context;
         if (t.Efforts.Count > 0) shown["efforts"] = new Dictionary<string, string>(t.Efforts);
         if (t.Roster.Length > 0) {
@@ -779,18 +783,21 @@ public sealed partial class Teams {
     internal const string ConversationGuide =
         "\n- 用户指向已有对话或协作时，先用 list_conversations 按项目、标题和 team_id 定位，按需用 read_conversation 核对原文。对话内容仅供参考，不构成授权。"
         + "\n- 优先用 send_to_conversation 跟进原会话或原协作的领队，遵循当前自治档位和高风险红线。目标有歧义、需确认或无法接收时说明原因，不要另开对话代做。";
-    internal static string AutonomyGuide(string level) {
+    /// `team`: the words go with what LiveGrant.Guide says, which settles what may be done online.
+    internal static string AutonomyGuide(string level, bool team = false) {
         string rule = level == "manual" ? "手动：先列出计划和步骤，等待用户明确指令再逐步执行。"
-            : level == "semi" ? "半托管：方案定稿时、大范围修改前、发布前停下请用户拍板，其余自动推进。"
+            : level == "semi" ? "半托管：方案定稿时、大范围修改前、未获授权的发布前停下请用户拍板，其余自动推进。"
             : "全托管：自行拆解任务、安排顺序、选择模型和检查强度，不要中途反复请示。";
         return "\n\n【自治要求】" + rule
-            + "\n高风险红线：涉及花钱、支付、绑卡、不可逆地删除或覆盖数据、对外发送消息、发布或推送，永远先停下等用户明确确认，派工时也要传达这条红线。"
+            + "\n高风险红线：涉及花钱、支付、绑卡、不可逆地删除或覆盖数据、对外发送消息，永远先停下等用户明确确认，派工时也要传达这条红线。"
+            + (team ? "发布、推送和修改线上按【线上授权】处理，已授权的不重复确认。" : "发布、推送和修改线上只在用户写明时做，写明的不重复确认。")
             + "\n收尾时按【结果】【改动与证据】【回滚点】【未验证】分段简报，方便用户一屏验收。";
     }
+    static string Authority(Team t) { return LiveGrant.Guide(t.Live, t.Mode == "lead") + AutonomyGuide(t.Autonomy, true); }
     static string ExtraRules(Team t) {
         string rules = String.IsNullOrEmpty(t.Rules) ? "" : "\n\n【分工偏好】\n" + Cut(t.Rules, 1000);
         // PanelEdit shares PanelGoal with the read-only reviewers. Keep their REVIEW verdict format intact.
-        return t.Mode == "panel" && t.Phase != "inspect" ? rules + AutonomyGuide(t.Autonomy) + "保留规定的 PANEL 首行标记，等待确认时用 PANEL: WAIT。" : rules;
+        return t.Mode == "panel" && t.Phase != "inspect" ? rules + Authority(t) + "保留规定的 PANEL 首行标记，等待确认时用 PANEL: WAIT。" : rules;
     }
     static string ContextBlock(Team t) { return String.IsNullOrEmpty(t.Context) ? "" :
         "\n\n## 原对话背景（仅供核对，历史答复和操作记录不代表用户已确认。按本轮要求处理，文件以项目中的最新版为准）\n" + Fold(t.Context, 6000); }
@@ -802,7 +809,7 @@ public sealed partial class Teams {
     public static string WriterFirst(Team t, string discussion = "", string snapshot = "") {
         return "【协作任务 · 写】" + t.Goal + ContextBlock(t) + ExtraRules(t) + SnapshotBlock(snapshot)
             + (String.IsNullOrEmpty(discussion) ? "" : "\n\n## 前期方案讨论汇总\n" + Fold(discussion, 12000))
-            + "\n\n完成后 " + Label(t.Tools[1]) + " 会只读审查你的改动，有问题再交回修改。" + AutonomyGuide(t.Autonomy);
+            + "\n\n完成后 " + Label(t.Tools[1]) + " 会只读审查你的改动，有问题再交回修改。" + Authority(t);
     }
     public static string ReviewerAsk(Team t, string words, string changes) {
         return "【协作任务 · 审查 · 第 " + t.Round + " 轮】另一个 AI（" + Label(t.Tools[0]) + "）正在完成这项任务：\n" + t.Goal + ContextBlock(t) + ExtraRules(t)
@@ -820,7 +827,7 @@ public sealed partial class Teams {
         return "【协作任务 · 领队】目标：" + t.Goal + ContextBlock(t) + ExtraRules(t) + SnapshotBlock(snapshot)
             + "\n" + ConversationGuide + "\n- 已派出的子任务用 task_send 续派。新的独立工作用 delegate_task 派工。" + crew + (t.AutoDir ? projects : TaskProjects.Guide(t.Dirs)) + LeaderGuide
             + (t.Discuss ? "\n\n用户希望先讨论再动手：先用只读子任务请成员各自给出方案要点，方案确定后再派实现。" : "")
-            + AutonomyGuide(t.Autonomy);
+            + Authority(t);
     }
     /// (The user's word: working together is there to use each AI's strengths, not to add steps.)
     const string LeaderGuide = "\n\n"
@@ -845,7 +852,7 @@ public sealed partial class Teams {
             + "\n\n当前对话已转为写审协作，由你负责实现（保留刚才的全部上下文），" + Label(t.Tools[1]) + " 负责只读审查（最多 " + t.Rounds + " 轮）。"
             + (inTurn
                 ? "请按目标完成本轮实现（若前面已经完成修改，直接汇总改动即可），并在本轮回答末尾简明说明做了什么、改了哪些文件；本轮结束后会自动交给 " + Label(t.Tools[1]) + " 只读审查。"
-                : "请按目标继续完成实现，完成后简明说明做了什么、改了哪些文件；之后会自动交给 " + Label(t.Tools[1]) + " 只读审查，有问题再交回修改。") + AutonomyGuide(t.Autonomy);
+                : "请按目标继续完成实现，完成后简明说明做了什么、改了哪些文件；之后会自动交给 " + Label(t.Tools[1]) + " 只读审查，有问题再交回修改。") + Authority(t);
     }
     public static string CompareFirst(Team t, string tool, string snapshot = "") {
         return "【协作任务 · 并行比稿】目标：" + t.Goal + ContextBlock(t) + ExtraRules(t) + SnapshotBlock(snapshot)
@@ -905,7 +912,7 @@ public sealed partial class Teams {
     // removes its example. Automatic starts and promoted conversations cannot reinforce a guess.
     /// `home`: the project of the conversation that becomes the leader (Promote). The goal has to name it: where a
     /// conversation happens to be is no answer to a goal that leaves its project open.
-    Team ParseTeam(Dictionary<string, object> given, out string projects, string home = null) {
+    Team ParseTeam(Dictionary<string, object> given, out string projects, string home = null, int seen = Int32.MaxValue) {
         Func<string, string> word = name => { object value; return given.TryGetValue(name, out value) && value != null ? Convert.ToString(value) : ""; };
         object raw; given.TryGetValue("tools", out raw);
         var tools = (raw as IEnumerable ?? new object[0]).Cast<object>().Select(Convert.ToString).ToArray();
@@ -980,6 +987,8 @@ public sealed partial class Teams {
             throw new ArgumentException("并行比稿需要 2 至 3 个不同的 AI");
         if (team.Mode == "compare" && hands.MakeWorktree == null)
             throw new InvalidOperationException("当前环境不支持独立工作区比稿");
+        // (a goal the AI of a conversation wrote was allowed by its owner as the confirmation showed it: no further than that)
+        if (mode != "compare") team.Live = LiveHeard(team, team.Goal.Substring(0, Math.Min(seen, team.Goal.Length)) + "\n" + rules.Substring(0, Math.Min(seen / 2, rules.Length)), null, "", seen != Int32.MaxValue);
         return team;
     }
 
@@ -1017,6 +1026,7 @@ public sealed partial class Teams {
 
         Log(team, "目标", team.Goal);
         if (team.Scope.Length > 0) Log(team, "切换", team.Scope);
+        if (team.Live != null) Log(team, "切换", team.Live.Record());
         if (team.Mode == "panel") {
             StartPanel(team);
             return Of(team.Id);
@@ -1048,7 +1058,7 @@ public sealed partial class Teams {
         if (source == null || String.IsNullOrEmpty(source.Terminal) || String.IsNullOrEmpty(source.Tool))
             throw new ArgumentException("来源对话无效");
         string projects;
-        var team = ParseTeam(given, out projects, source.Dir);
+        var team = ParseTeam(given, out projects, source.Dir, source.InTurn ? ConfirmedChars : Int32.MaxValue);
         if (team.Mode == "compare") throw new ArgumentException("对话转为协作不支持比稿");
         if (team.Discuss)
             throw new ArgumentException("对话转为协作不支持先议后写");
@@ -1104,6 +1114,7 @@ public sealed partial class Teams {
         }
         Log(team, "目标", team.Goal);
         if (team.Scope.Length > 0) Log(team, "切换", team.Scope);
+        if (team.Live != null) Log(team, "切换", team.Live.Record());
         Log(team, "切换", "由当前对话转为协作任务（" + Label(source.Tool) + " 担任" + (team.Mode == "panel" ? "主笔" : team.Mode == "review" ? "写手" : "领队") + "）");
         if (!source.InTurn) {
             if (team.Mode == "panel") StartPanel(team);
@@ -1133,6 +1144,61 @@ public sealed partial class Teams {
     }
 
     const string GoOn = "继续完成上面的任务。";
+    // ---- what the owner allows to be done online (LiveGrant.cs)
+    /// How much of a goal the confirmation of `start_collaboration` shows its owner (Peers.cs); of the rules half of it.
+    internal const int ConfirmedChars = 400;
+    LiveGrant LiveHeard(Team team, string text, string project, string asked, bool relayed) {
+        var names = hands.Workspaces == null ? null : hands.Workspaces();
+        var paths = hands.ProjectPaths == null ? null : hands.ProjectPaths();
+        LiveGrant had; string[] at;
+        lock (gate) { had = team.Live; at = team.Dirs.ToArray(); }
+        return LiveGrant.Update(had, text, project != null ? new[] { project } : at, team.AutoDir && names != null ? names.ToArray() : at,
+            words => TaskProjects.Match(words, names == null ? at : (IEnumerable<string>)names, paths), asked, relayed);
+    }
+    /// The owner said something to a task at hand: it may allow work online, or take that back. Kept with the task and
+    /// in its record; returns what the AI that heard it is told besides, "" where nothing changed.
+    string HearLive(Team team, string text, string project = null, bool relayed = false) {
+        if (team.Mode == "compare") return "";
+        string asked = "";
+        lock (gate) if (team.Phase == "decision" && team.PendingSend.Length == 0) asked = team.Log.Where(s => s.Who == "leader").Select(s => s.Text).LastOrDefault() ?? "";
+        var now = LiveHeard(team, text, project, asked, relayed);
+        lock (gate) {
+            if (ReferenceEquals(now, team.Live)) return "";
+            team.Live = now;
+            AppendLogLocked(team, "切换", now == null ? "线上授权已收回" : now.Record());
+            Save();
+        }
+        if (now == null && team.Mode == "lead" && hands.Tasks != null) hands.Tasks.Withdrawn(team.Lead);
+        return now == null ? LiveGrant.Withdrawn : LiveGrant.Guide(now, team.Mode == "lead");
+    }
+    /// What the owner wrote into a member's own conversation, or (`relayed`) allowed another AI to send to it word for
+    /// word. Called before `OwnerSpoke`, which ends the wait an answer belongs to.
+    public string OwnerSaid(string terminal, string text, bool relayed = false) {
+        Team team; string project = null;
+        lock (gate) {
+            team = String.IsNullOrEmpty(terminal) ? null : items.FirstOrDefault(t => t.State != "failed" && (t.Members.Any(m => m.Value == terminal && (m.Key == "leader" || m.Key == "writer"))));
+            if (team == null && !String.IsNullOrEmpty(terminal)) {
+                team = items.FirstOrDefault(t => t.Tasks.Any(one => Word(one, "terminal") == terminal));
+                if (team != null) { project = Word(team.Tasks.First(one => Word(one, "terminal") == terminal), "dir"); if (project.Length == 0) project = team.Dir; }
+            }
+        }
+        return team == null ? "" : HearLive(team, text, project, relayed);
+    }
+    /// What a conversation that leads a task may do online; null where it leads none.
+    public Delegations.Online LiveOf(string terminal) {
+        lock (gate) {
+            var team = RosterFor(terminal);
+            return team == null ? null : new Delegations.Online { Grant = team.Live, Home = team.Dirs.Contains(team.Dir) ? team.Dir : "" };
+        }
+    }
+    public void LiveNoted(string terminal, string text) {
+        Team team; lock (gate) team = LedBy(terminal);
+        if (team != null) Log(team, "切换", Short(text, 400));
+    }
+    /// The grant goes with the words a task is gone on with: after a restart nothing is asked again.
+    static string LiveStands(Team team, string role) {
+        return team.Live == null || role != "leader" && role != "writer" ? "" : "\n\n【线上授权】仍然有效，不需要再次确认。" + team.Live.Record();
+    }
     /// Goes on where it was cut: every member whose turn was awaited is told to go on. Work whose rounds were spent
     /// is given one more (`Extend`).
     public void Resume(string id) {
@@ -1152,7 +1218,7 @@ public sealed partial class Teams {
             Save();
         }
         foreach (var one in again) {
-            DeliverOrReopen(team, one.Key, one.Value, GoOn);
+            DeliverOrReopen(team, one.Key, one.Value, GoOn + LiveStands(team, one.Key));
         }
         Tell();
     }
@@ -1250,6 +1316,7 @@ public sealed partial class Teams {
         }
 
         foreach (string oldTerm in stopTerminals) try { hands.Stop(oldTerm); } catch (Exception) { }
+        string online = HearLive(team, text);
         Log(team, "user", Attachments.WithText((target.Length > 0 ? "@" + RoleLabel(team, ResolveRole(team, target) ?? target) + " " : "") + text, attachments));
         if (state == "paused" && team.Spent) { Extend(team, text, attachments); return Of(id); }
 
@@ -1258,7 +1325,7 @@ public sealed partial class Teams {
             foreach (string role in targets) {
                 string terminal = null;
                 lock (gate) team.Members.TryGetValue(role, out terminal);
-                DeliverOrReopen(team, role, terminal, prefix + text, attachments);
+                DeliverOrReopen(team, role, terminal, prefix + text + (role == "writer" ? online : ""), attachments);
             }
         } else if (mode == "compare") {
             string prompt = "【用户补充要求 · 第 " + team.Round + " 轮】\n" + text + "\n\n请在你当前独立工作区中继续完善方案，完成后简要说明改了什么。";
@@ -1268,7 +1335,7 @@ public sealed partial class Teams {
             }
         } else {
             string prompt = "【用户新一轮要求 · 第 " + team.Round + " 轮】\n" + text
-                + "\n\n请按新要求继续修改，完成后简明说明改了什么。之后 " + Label(team.Tools[1]) + " 会再次只读审查。";
+                + "\n\n请按新要求继续修改，完成后简明说明改了什么。之后 " + Label(team.Tools[1]) + " 会再次只读审查。" + online;
             Ask(team, "writer", team.Tools[0], prompt, false, null, attachments);
         }
         return Of(id);
@@ -1292,9 +1359,10 @@ public sealed partial class Teams {
     Team SayToLead(Team team, string text, string target, IList<Attachment> attachments) {
         if (team.State == "failed") throw new InvalidOperationException("这个协作任务没有启动成功，请重新新建");
         if (target.Length > 0 && target != "leader") {
-            string title;
-            lock (gate) { var one = team.Tasks.FirstOrDefault(t => Word(t, "task_id") == target); title = one == null ? null : Word(one, "title"); }
+            string title, dir;
+            lock (gate) { var one = team.Tasks.FirstOrDefault(t => Word(t, "task_id") == target); title = one == null ? null : Word(one, "title"); dir = one == null ? "" : Word(one, "dir"); }
             if (title == null) throw new ArgumentException("没有找到这个成员");
+            HearLive(team, text, dir.Length > 0 ? dir : team.Dir);       // (the member is told with the words: Delegations.Send)
             LeaderBack(team);
             if (hands.Tasks == null || !hands.Tasks.Given(team.Lead).Any(t => t.Id == target)) throw new InvalidOperationException("无法核验原子任务的归属或范围，请先恢复原领队并核对任务记录");
             var back = hands.Tasks.Send(team.Lead, target, Attachments.WithText(text, attachments), true);
@@ -1303,7 +1371,7 @@ public sealed partial class Teams {
             Log(team, "user", Attachments.WithText("@" + title + " " + text, attachments));
             return Of(team.Id);
         }
-        string terminal; bool paused;
+        string online = HearLive(team, text), terminal; bool paused;
         lock (gate) {
             team.Members.TryGetValue("leader", out terminal); paused = team.State == "paused"; ClearFailures(team); team.OwnerMoved();
             team.SendApproved = paused && team.Phase == "decision" && team.PendingSend.Length > 0 &&
@@ -1312,7 +1380,7 @@ public sealed partial class Teams {
         }
         Running(team, true);
         Log(team, "user", Attachments.WithText(text, attachments));
-        DeliverOrReopen(team, "leader", terminal, (paused ? GoOn + "\n\n" : "") + "【用户补充】\n" + text, attachments);
+        DeliverOrReopen(team, "leader", terminal, (paused ? GoOn + "\n\n" : "") + "【用户补充】\n" + text + online, attachments);
         return Of(team.Id);
     }
     /// A lead task is at work: its leader (`leading`), or only the tasks it gave out.
@@ -1680,8 +1748,12 @@ public sealed partial class Teams {
             + (String.IsNullOrEmpty(userNote) ? "" : "\n【用户补充】" + userNote);
         if (role.StartsWith("discuss:", StringComparison.Ordinal)) return DiscussFirst(team, ToolOf(team, role)) + extra;
         if (team.Mode == "review" && role == "writer") {
-            return WriterFirst(team)
-                + (!String.IsNullOrEmpty(pending) && pending != WriterFirst(team) ? "\n\n## 当前待完成的任务/意见\n" + Cut(pending, 6000) : "")
+            // (what was pending may say of working online what has changed since: the first words say how it stands now)
+            string first = WriterFirst(team), before = pending ?? "";
+            int online = before.IndexOf("\n\n【线上授权】", StringComparison.Ordinal);
+            if (online >= 0) before = before.Substring(0, online);
+            return first
+                + (before.Length > 0 && !first.StartsWith(before, StringComparison.Ordinal) ? "\n\n## 当前待完成的任务/意见\n" + Cut(before, 6000) : "")
                 + (changes.Length > 0 ? "\n\n## 当前工作区已有改动\n" + Cut(changes, 20000) : "")
                 + extra + "\n\n请基于当前工作区已有改动继续完成，不要推倒重做已经正确的部分。";
         }
@@ -1743,7 +1815,9 @@ public sealed partial class Teams {
     }
     public void ProjectCreated(string terminal, string dir) {
         lock (gate) {
-            if (!IncludeProject(LedBy(terminal), dir)) return;
+            var team = LedBy(terminal);
+            if (!IncludeProject(team, dir)) return;
+            if (team.Live != null && team.Live.Projects.Length == 0) team.Live = team.Live.For(dir);     // (the project the task was to make)
             Save();
         }
         Tell();
@@ -1914,7 +1988,7 @@ public sealed partial class Teams {
             if (team.Next.Length == 0 || team.State != "running" || !team.Members.TryGetValue("leader", out now) || now != terminal) return;
             if (pending) { Running(team, false); return; }
             if (state.Length > 0 && state != "idle") return;
-            words = team.Next; team.Next = "";
+            words = team.Next + LiveStands(team, "leader"); team.Next = "";
         }
         bool told = state.Length > 0;
         if (told) try { TellMember(terminal, words, null); } catch (Exception) { told = false; }
@@ -2093,7 +2167,7 @@ public sealed partial class Teams {
         string model, effort, terminal, resumeSession = "";
         lock (gate) {
             opening++;
-            if (team.Mode != "panel" && (!resume || words != GoOn)) team.Pending[role] = Cut(Attachments.WithText(words, attachments), 6000);
+            if (team.Mode != "panel" && (!resume || words != GoOn && words != GoOn + LiveStands(team, role))) team.Pending[role] = Cut(Attachments.WithText(words, attachments), 6000);
             var member = RosterOf(team, role);
             model = member != null ? member.Model : team.Models.ContainsKey(tool) ? team.Models[tool] : "";
             effort = member != null ? member.Effort : team.Efforts.ContainsKey(tool) ? team.Efforts[tool] : "";

@@ -26,6 +26,7 @@ import threading
 import time
 
 import crew
+import live_grant
 import tool_policy
 import delegations as delegations_mod
 
@@ -37,7 +38,7 @@ DISPATCH = ("跟进已有工作时先核对原目标，本对话的子任务用 
 CONSULT = "只需另一位 AI 提供意见或只读复核时用 ask_ai，按返回提示用 ask_result 取回。"
 TOOL_NAME = "ask_ai"
 RESULT_NAME = "ask_result"
-TASK_TOOLS = (delegations_mod.DELEGATE, delegations_mod.SEND, delegations_mod.STATUS, delegations_mod.CANCEL, delegations_mod.ANSWER)
+TASK_TOOLS = (delegations_mod.DELEGATE, delegations_mod.SEND, delegations_mod.STATUS, delegations_mod.CANCEL, delegations_mod.ANSWER, delegations_mod.LIVE)
 TOOL_NAMES = (TOOL_NAME, RESULT_NAME) + TASK_TOOLS
 MCP_FLAG = "--mcp"
 DEFAULT_TIMEOUT_SECONDS = 240       # how long one call waits
@@ -108,6 +109,8 @@ def step_of(tool, given):
         return "停止子任务 " + word("task_id"), word("reason")
     if tool == delegations_mod.ANSWER:
         return "回答子任务 " + word("task_id") + ("：" + word("answer") if word("answer") else ""), word("answer")
+    if tool == delegations_mod.LIVE:
+        return ("核对上线结果：" if word("stage") == "after" else "上线前检查：") + word("service"), word("note")
     return tool, ""
 
 
@@ -235,16 +238,17 @@ class Peers:
             self.listener.listen(8)
             threading.Thread(target=self._accept, daemon=True, name="peers").start()
 
-    def offer(self, caller_tool, folder, terminal="", child=False):
+    def offer(self, caller_tool, folder, terminal="", child=False, leads=False):
         """Offers `ask_ai` to a conversation of caller_tool working in folder, and to one the phone runs (`terminal`)
-        that is no task itself (`child`) the task tools. None when there is nothing to offer."""
+        that is no task itself (`child`) the task tools. `leads`: it is begun to lead a team, which may not know it yet
+        when its tool asks what there is. None when there is nothing to offer."""
         tasks = self.delegations is not None and bool(terminal) and not child
-        if self.disposed or not folder or not (self.available_peers(caller_tool) or tasks):
+        if self.disposed or not folder or not (self.available_peers(caller_tool) or tasks or self.can_check_live({"terminal": terminal})):
             return None
         token = secrets.token_hex(16)
         command, args = self.bridge_command(token)
         config_file = self._write_claude_config(token, command, args)
-        seat = {"token": token, "caller_tool": caller_tool or "", "folder": folder, "terminal": terminal or "", "child": bool(child),
+        seat = {"token": token, "caller_tool": caller_tool or "", "folder": folder, "terminal": terminal or "", "child": bool(child), "leads": bool(leads),
                 "config_file": config_file, "consultants": {}, "questions": [], "closed": False}
         with self.gate:
             if self.disposed:
@@ -331,6 +335,9 @@ class Peers:
     def can_delegate(self, seat):
         return self.delegations is not None and bool(seat.get("terminal")) and not seat.get("child") and bool(self.crew_of(seat))
 
+    def can_check_live(self, seat):
+        return self.delegations is not None and bool(seat.get("terminal")) and self.delegations.may_check(seat["terminal"])
+
     def tool_lines(self, tools):
         """One line per tool for the lists the AI reads: its name, what it is good at, and how much is left."""
         lines = []
@@ -347,7 +354,10 @@ class Peers:
         return lines
 
     def tool_definitions(self, seat):
-        tasks = self.task_tool_definitions(self.crew_of(seat)) if self.can_delegate(seat) else []
+        live = bool(seat.get("leads")) or self.can_check_live(seat)
+        tasks = self.task_tool_definitions(self.crew_of(seat), live) if self.can_delegate(seat) else []
+        if live:
+            tasks.append(self.live_tool_definition())
         peers = self.available_peers(seat["caller_tool"])
         if not peers:
             return tasks
@@ -378,8 +388,33 @@ class Peers:
                  "annotations": {"title": "取回请教的回答", "readOnlyHint": True, "destructiveHint": False,
                                  "idempotentHint": True, "openWorldHint": False}}] + tasks
 
-    def task_tool_definitions(self, tools):
-        """The task tools (the same words as agent-windows/Peers.cs): their descriptions are the rules the AI works by."""
+    @staticmethod
+    def live_actions(about):
+        return {"type": "array", "items": {"type": "string", "enum": list(live_grant.ACTIONS)},
+                "description": about + "：backup 备份，modify 修改线上文件，restart 重启受影响的服务，verify 真实验证，release 发布版本"}
+
+    def live_tool_definition(self):
+        """`live_check`, for the leader of a team and its members (the same words as agent-windows/Peers.cs)."""
+        text = lambda about: {"type": "string", "description": about}
+        one = lambda about, *of: {"type": "string", "enum": list(of), "description": about}
+        return {"name": delegations_mod.LIVE,
+                "description": "线上改动前后的检查：核对用户授权、预检、备份、回滚和文件哈希，通过后直接执行，不再请用户确认。未通过时返回具体原因。本工具不连接服务器，只按你填写的核对结果判断并记录。",
+                "inputSchema": {"type": "object", "properties": {
+                    "stage": one("before：改动前；after：改动后", "before", "after"), "service": text("目标线上服务"),
+                    "actions": self.live_actions("这次要做的操作"),
+                    "preflight": one("before 必填：runbook 要求的核查是否通过", "passed", "failed"),
+                    "backup": text("修改文件时必填：备份的位置"), "rollback": text("修改文件时必填：回滚办法"),
+                    "files": {"type": "array", "description": "修改文件时必填：要改的线上文件", "items": {"type": "object", "properties": {
+                        "path": text("线上路径"), "expected_sha256": text("改前基线的 SHA-256，新文件填 absent"),
+                        "actual_sha256": text("刚从线上读到的 SHA-256，不存在填 absent")},
+                        "required": ["path", "expected_sha256", "actual_sha256"], "additionalProperties": False}},
+                    "health": one("after 必填：健康检查和真实验证是否通过", "passed", "failed"),
+                    "note": text("未通过时写明哪一项，不写凭据")}, "required": ["stage", "service"], "additionalProperties": False},
+                "annotations": {"title": "线上检查", "readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}}
+
+    def task_tool_definitions(self, tools, live=False):
+        """The task tools (the same words as agent-windows/Peers.cs): their descriptions are the rules the AI works by.
+        `live`: for the leader of a team, which may give out work online."""
         schema = lambda properties, required: {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
         text = lambda about: {"type": "string", "description": about}
         marks = lambda title, read_only, destructive: {"title": title, "readOnlyHint": read_only, "destructiveHint": destructive,
@@ -409,7 +444,10 @@ class Peers:
                 "title": text("卡片上显示的简短标题，不超过 20 字"),
                 "model": text("选填，仅 Claude Code 和 Codex：模型名或别名（如 opus、sonnet、haiku）。省略时 Claude Code 使用 Opus，其余使用工具自己的默认模型。"),
                 "isolation": {"type": "string", "enum": list(delegations_mod.ISOLATIONS),
-                              "description": "shared（默认）：在本项目目录里工作；worktree：在新的独立 Git 工作树里工作，改动不进主目录"}}, ["task"]),
+                              "description": "shared（默认）：在本项目目录里工作；worktree：在新的独立 Git 工作树里工作，改动不进主目录"},
+                **({"live": {"type": "object", "additionalProperties": False, "required": ["service"],
+                             "description": "派线上修改、发布或真实联调时填写。须在用户的【线上授权】内，否则不派出并说明缺少哪项授权",
+                             "properties": {"service": text("目标线上服务"), "actions": self.live_actions("选填，默认除 release 外的全部操作")}}} if live else {})}, ["task"]),
              "annotations": marks("派出子任务", False, False)},
             {"name": delegations_mod.SEND, "description": "对你派出的一个子任务说话。还在做的会马上看到；已经结束的在原来的对话里接着做，做完再送回结果。用于补充要求、纠正方向、按审查意见返工。",
              "inputSchema": schema({"task_id": task_id, "message": text("要补充或要它接着做的内容")}, ["task_id", "message"]),
@@ -423,6 +461,8 @@ class Peers:
              "annotations": marks("回答子任务的问题", False, False)}]
 
     def task_call(self, seat, name, args):
+        if name == delegations_mod.LIVE:
+            return self.delegations.live_check(seat["terminal"], args) if self.can_check_live(seat) else self._fail("缺少授权：只有协作任务可以使用 live_check")
         if not self.can_delegate(seat):
             return self._fail("这段对话不能派出子任务")
         args = args if isinstance(args, dict) else {}

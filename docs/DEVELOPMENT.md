@@ -32,7 +32,7 @@ Windows 的 `ToolPolicy.cs` 和 Linux 的 `tool_policy.py` 分别由每个电脑
 自动候选必须可用且允许自动使用。按有效主额度窗口中的最高已用比例判断，达到 99.5% 就从自动候选中排除。未取得有效读数的工具排在已知有余量的工具之后。用户指定的协作名单可包含仅手动工具，恢复旧任务时保留原指派。更新后接回已打开的对话和删除历史记录直接查找原启动文件。
 
 - `python tests/tool_policy_check.py` 用假启动器统计三段 MCP 对话、目录刷新、自动派工、替补和手动读取的启动次数，并检查重启恢复和损坏的设置。
-- 在 `agent-linux` 和 `relay` 目录分别运行 `python -m unittest test_tool_policy test_delegations test_peers test_teams` 和 `python -m unittest test_relay`。
+- 在 `agent-linux` 和 `relay` 目录分别运行 `python -m unittest test_tool_policy test_delegations test_peers test_teams test_live_grant` 和 `python -m unittest test_relay`。
 - 构建总控台后运行 `python tests/policy_ui_check.py <chrome.exe> <输出目录>`。两端使用 `web/ui/tool-policy.js` 统一显示状态，检查选中工具、刷新、保存失败和跨设备更新。
 
 ## 内嵌页面与终端

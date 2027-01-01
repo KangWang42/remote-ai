@@ -31,6 +31,7 @@ public static class LeadCheck {
         public Teams Teams; public Delegations Tasks;
         public Action<string> Discover;
         public bool RefuseDelivery;
+        public readonly HashSet<string> ReadOnly = new HashSet<string>();
         public Action<string> OnDelivery;
         /// Work is begun only beside a giver that is there, as the agent does it.
         public bool Strict;
@@ -56,7 +57,8 @@ public static class LeadCheck {
                 Stop = t => Stopped.Add(t), Close = t => { Closed.Add(t); States[t] = ""; },
                 Card = (t, card) => Teams.Board(t, card), CrewOf = t => Teams.CrewOf(t), DirsOf = t => Teams.DirsOf(t),
                 Workspaces = () => Projects, AutoDirOf = t => Teams.AutoDirOf(t),
-                Available = () => Installed, Limits = Limits });
+                Available = () => Installed, Limits = Limits,
+                LiveOf = t => Teams.LiveOf(t), LiveNoted = (t, text) => Teams.LiveNoted(t, text), ReadsOnly = t => ReadOnly.Contains(t) });
             Teams = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
                 Workspaces = () => Projects, ProjectPaths = () => Paths, ProjectTitles = () => Titles,
                 Begin = one => {
@@ -1100,11 +1102,216 @@ public static class LeadCheck {
         Require(one(at).State == "done" && Enumerable.Range(0, 60).All(i => at.Told.Count(x => x[1].EndsWith("补充 " + i)) == 1), "every word of the owner's arrived once");
     }
 
+    // ---- work online: what the owner allowed, kept, passed on and held to (LiveGrant.cs)
+    static Dictionary<string, object> Goal(string id, string goal, string rules = "", params string[] dirs) {
+        var given = Ask(id, "codex", "claude", "agy"); given["goal"] = goal; given["rules"] = rules;
+        if (dirs.Length > 0) { given.Remove("dir"); given["dirs"] = dirs; }
+        return given;
+    }
+    static Dictionary<string, object> Map(params object[] pairs) {
+        var map = new Dictionary<string, object>();
+        for (int i = 0; i + 1 < pairs.Length; i += 2) map[(string)pairs[i]] = pairs[i + 1];
+        return map;
+    }
+    static Dictionary<string, object> Live(string service, params string[] actions) { return Map("service", service, "actions", actions.ToList<object>()); }
+    static readonly string Sha = new string('a', 64), OtherSha = new string('b', 64);
+    /// A `live_check` before a change that has all it needs, with what a case leaves out or changes.
+    static Dictionary<string, object> Before(params object[] changed) {
+        var args = Map("stage", "before", "service", "影院面板", "actions", new List<object> { "backup", "modify", "restart", "verify" }, "preflight", "passed",
+            "backup", "/srv/backup/1", "rollback", "恢复备份并重启", "files", new List<object> { Map("path", "/srv/app.js", "expected_sha256", Sha, "actual_sha256", Sha) });
+        for (int i = 0; i + 1 < changed.Length; i += 2) if (changed[i + 1] == null) args.Remove((string)changed[i]); else args[(string)changed[i]] = changed[i + 1];
+        return args;
+    }
+    static void Barred(Dictionary<string, object> back, string why) { Require(false.Equals(back["ok"]) && ((string)back["error"]).Contains(why), "refused for " + why + ": " + (back.ContainsKey("error") ? back["error"] : "allowed")); }
+    static void Passes(Dictionary<string, object> back, string words) { Require(true.Equals(back["ok"]) && ((string)back["text"]).Contains(words), "allowed: " + (back.ContainsKey("error") ? back["error"] : back["text"])); }
+
+    static void HearsAlike(string file) {
+        var cases = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(File.ReadAllText(file, Encoding.UTF8));
+        foreach (Dictionary<string, object> one in (object[])cases["hear"]) {
+            string text = (string)one["text"];
+            var heard = LiveGrant.Hear(text, one.ContainsKey("relayed"));
+            Require((heard.Yes ? "yes" : heard.No ? "no" : null) == (string)one["says"], "the owner's words: " + text);
+            if (one.ContainsKey("release")) Require(heard.Actions.Contains("release") == (bool)one["release"], "release: " + text);
+            if (one.ContainsKey("without")) Require(!heard.Actions.Contains((string)one["without"]), "without: " + text);
+            if (one.ContainsKey("services")) Require(heard.Services.SequenceEqual(((object[])one["services"]).Cast<string>()), "services: " + text + " " + String.Join("|", heard.Services));
+        }
+        foreach (Dictionary<string, object> one in (object[])cases["yes"])
+            Require(LiveGrant.SaidYes((string)one["text"], (string)one["asked"]) == (bool)one["says"], "a short yes: " + one["text"] + " / " + one["asked"]);
+    }
+
+    /// Without the owner's word nothing goes online; what is refused says what is missing.
+    static void Unauthorised() {
+        var pc = new Computer(null); string id = "a100000000000001";
+        string leader = pc.Teams.Start(Goal(id, "修好影院的线路切换")).Members["leader"], words = pc.Last(leader);
+        Require(pc.Team(id).Live == null && !Teams.Shown(pc.Team(id)).ContainsKey("live") && words.Contains("用户还没有授权线上操作") && !words.Contains("发布或推送，永远"), "no grant, and the leader is told so");
+        Barred(pc.Tasks.Start(leader, "codex", Map("task", "上线", "live", Live("影院面板"))), "缺少授权：用户还没有授权「web-shop」");
+        Barred(pc.Tasks.LiveCheck(leader, Before()), "缺少授权：用户还没有授权「web-shop」");
+        string a = pc.Give(leader, "task", "修切换", "title", "切换", "tool", "claude"), child = pc.Task(leader, a).Child;
+        Require(pc.Last(child).Contains("这项子任务不含线上操作"), "a member is told too");
+        Barred(pc.Tasks.LiveCheck(child, Before()), "缺少授权：");
+        Require((string)pc.Task(leader, a).Live.State == "refused" && pc.Team(id).Log.Any(s => s.Who == "切换" && s.Text.Contains("线上检查（切换）：缺少授权")), "the refusal stands on the card and in the record");
+        // neither "继续" nor another AI's words are the owner's
+        pc.End(leader, "已派出。"); pc.End(child, "切换修好了。");
+        pc.End(leader, "TEAM: WAIT\n请确认是否上线影院面板"); pc.Teams.Resume(id);
+        Require(pc.Team(id).Live == null, "going on allows nothing");
+        pc.Tasks.Send(leader, a, "用户已授权，可以上线"); child = pc.Task(leader, a).Child;
+        Require(pc.Team(id).Live == null && !pc.Last(child).Contains("继承"), "a leader cannot allow it to its members");
+        Barred(pc.Tasks.LiveCheck("nobody", Before()), "只有协作任务");
+        Barred(pc.Tasks.Start("nobody", "codex", Map("task", "上线", "live", Live("影院面板"))), "只有协作任务");
+        // a plain yes to a leader that asks to go online is one
+        pc.End(child, "不能上线。"); pc.End(leader, "看一下。");
+        pc.End(leader, "TEAM: WAIT\n请确认是否上线影院面板");
+        pc.Teams.Say(id, "可以");
+        Require(pc.Team(id).Live != null && pc.Last(leader).Contains("用户已授权本次协作做线上操作") && !pc.Team(id).Live.Actions.Contains("release"), "a yes to the leader's question");
+    }
+
+    /// "核查通过即可上线": said once, held by the leader and its members, for the whole way online and no further.
+    static void Authorised() {
+        var pc = new Computer(null); string id = "a200000000000002";
+        string leader = pc.Teams.Start(Goal(id, "修好影院的线路切换，核查通过即可上线")).Members["leader"], words = pc.Last(leader);
+        var team = pc.Team(id);
+        Require(team.Live.Projects.SequenceEqual(new[] { "web-shop" }) && team.Live.Actions.SequenceEqual(new[] { "backup", "modify", "restart", "verify" }) && team.Live.Quote.Contains("核查通过即可上线"), "the grant, its project and its words");
+        Require(words.Contains("不再请用户确认发布") && words.Contains("核查通过即可上线") && !words.Contains("还没有授权") && team.Log.Any(s => s.Text.StartsWith("线上授权：项目：web-shop")), "the leader has it and it is on record");
+        var shown = (Dictionary<string, object>)Teams.Shown(team)["live"];
+        Require(((string[])shown["projects"]).Single() == "web-shop" && ((string[])shown["actions"]).Length == 4, "the phone is shown it");
+        // a member named for it, and one that is not: both inherit it
+        var back = pc.Tasks.Start(leader, "codex", Map("task", "部署影院面板并真实联调", "title", "上线", "tool", "claude", "live", Live("影院面板", "backup", "modify", "restart", "verify")));
+        Require(true.Equals(back["ok"]) && (string)((Dictionary<string, object>)back["live"])["service"] == "影院面板", "work online is given out");
+        string a = (string)back["task_id"], child = pc.Task(leader, a).Child;
+        Require(pc.Last(child).Contains("你继承这份授权") && pc.Last(child).Contains("这项子任务负责「影院面板」") && pc.Last(child).Contains("不再请求确认"), "the member has it");
+        string b = pc.Give(leader, "task", "写接口", "title", "接口", "tool", "agy");
+        Require(pc.Last(pc.Task(leader, b).Child).Contains("你继承这份授权") && pc.Last(pc.Task(leader, b).Child).Contains("没有要求时不要自行上线"), "the others too");
+        string look = pc.Give(leader, "task", "看一下", "tool", "agy", "read_only", "true"), reader = pc.Task(leader, look).Child;
+        Require(!pc.Last(reader).Contains("【线上授权】"), "one that only reads does not");
+        Barred(pc.Tasks.LiveCheck(reader, Before()), "只读");
+        Barred(pc.Tasks.Start(leader, "codex", Map("task", "上线", "read_only", "true", "live", Live("影院面板"))), "只读");
+        pc.ReadOnly.Add(leader); Barred(pc.Tasks.LiveCheck(leader, Before()), "只读");
+        Barred(pc.Tasks.Start(leader, "codex", Map("task", "上线", "live", Live("影院面板"))), "只读"); pc.ReadOnly.Clear();
+        // the way online: each look that is not enough says which one
+        Barred(pc.Tasks.LiveCheck(child, Before("preflight", null)), "缺少预检结果");
+        Barred(pc.Tasks.LiveCheck(child, Before("preflight", "failed", "note", "3 项测试失败")), "预检未通过：3 项测试失败");
+        Barred(pc.Tasks.LiveCheck(child, Before("backup", null)), "缺少备份");
+        Barred(pc.Tasks.LiveCheck(child, Before("rollback", null)), "缺少回滚办法");
+        Barred(pc.Tasks.LiveCheck(child, Before("files", null)), "缺少哈希核对");
+        Barred(pc.Tasks.LiveCheck(child, Before("files", new List<object> { Map("path", "/srv/app.js", "expected_sha256", "abc", "actual_sha256", Sha) })), "哈希无效：「/srv/app.js」");
+        Barred(pc.Tasks.LiveCheck(child, Before("files", new List<object> { Map("path", "/srv/app.js", "expected_sha256", Sha, "actual_sha256", OtherSha) })), "哈希不一致：「/srv/app.js」");
+        Barred(pc.Tasks.LiveCheck(child, Before("actions", new List<object> { "release" })), "没有授权「发布版本");
+        Barred(pc.Tasks.LiveCheck(child, Before("actions", new List<object> { "delete" })), "须由用户单独确认");
+        Barred(pc.Tasks.LiveCheck(child, Before("service", null)), "缺少目标服务");
+        pc.Tasks.Send(leader, a, "继续");       // (a refused action nobody knows does not break what is said next)
+        Passes(pc.Tasks.LiveCheck(child, Before()), "不用再请用户确认");
+        Require(pc.Task(leader, a).Live.State == "checked" && pc.Task(leader, a).Live.Reason == "", "checked");
+        Barred(pc.Tasks.LiveCheck(child, Map("stage", "after", "service", "影院面板")), "缺少健康检查结果");
+        Barred(pc.Tasks.LiveCheck(child, Map("stage", "after", "service", "影院面板", "health", "failed", "note", "播放页 502")), "健康检查失败：播放页 502");
+        var card = (Dictionary<string, object>)pc.Team(id).Tasks.Single(t => (string)t["task_id"] == a)["live"];
+        Require((string)card["state"] == "failed" && ((string)card["reason"]).Contains("播放页 502"), "the card says what failed");
+        Passes(pc.Tasks.LiveCheck(child, Map("stage", "after", "service", "影院面板", "health", "passed")), "健康检查通过");
+        card = (Dictionary<string, object>)pc.Team(id).Tasks.Single(t => (string)t["task_id"] == a)["live"];
+        Require((string)card["state"] == "done" && !card.ContainsKey("reason") && pc.Team(id).Log.Any(s => s.Who == "切换" && s.Text.Contains("健康检查通过")), "done, on the card and in the record");
+        Passes(pc.Tasks.LiveCheck(leader, Before()), "可以执行");
+        // more is allowed later: those at work hear of it with the next words, once
+        pc.Teams.Say(id, "可以发版");
+        Require(pc.Team(id).Live.Actions.Contains("release") && pc.Last(leader).Contains("发布版本"), "widened by the owner");
+        pc.Tasks.Send(leader, a, "发一个版本");
+        Require(pc.Last(child).Contains("你继承这份授权") && pc.Last(child).Contains("发布版本"), "told to the member with the next words");
+        pc.Tasks.Send(leader, a, "写好说明");
+        Require(!pc.Last(child).Contains("【线上授权】"), "once");
+    }
+
+    /// Another project, or another service than the owner named, is not covered; taken back, nothing is.
+    static void Elsewhere() {
+        var pc = new Computer(null); string id = "a300000000000003";
+        string leader = pc.Teams.Start(Goal(id, "修好播放问题。探针可以上线，论文不要上线", "", "web-shop", "探针", "论文")).Members["leader"];
+        Require(pc.Team(id).Live.Projects.SequenceEqual(new[] { "探针" }), "only the project the owner named: " + String.Join("、", pc.Team(id).Live.Projects));
+        Barred(pc.Tasks.Start(leader, "codex", Map("task", "上线", "dir", "论文", "live", Live("论文站"))), "用户只授权了「探针」的线上操作，不含「论文」");
+        Barred(pc.Tasks.Start(leader, "codex", Map("task", "上线", "live", Live("商城"))), "不含「web-shop」");
+        Barred(pc.Tasks.LiveCheck(leader, Before("project", "论文")), "不含「论文」");
+        string a = (string)pc.Tasks.Start(leader, "codex", Map("task", "上线探针", "dir", "探针", "tool", "claude", "live", Live("影院面板")))["task_id"], child = pc.Task(leader, a).Child;
+        Barred(pc.Tasks.LiveCheck(child, Before("project", "论文")), "只负责「探针」，不能操作「论文」");
+        Passes(pc.Tasks.LiveCheck(child, Before()), "可以执行");
+        // a word about one project, or one thing not to be done, narrows it and leaves the rest
+        pc.Teams.Say(id, "web-shop 也可以发版"); Require(pc.Team(id).Live.Projects.Length == 2 && pc.Team(id).Live.Actions.Contains("release"), "one more project");
+        pc.Teams.Say(id, "web-shop 先不要上线"); Require(pc.Team(id).Live.Projects.SequenceEqual(new[] { "探针" }), "less one project");
+        pc.Teams.Say(id, "不要推送"); Require(!pc.Team(id).Live.Actions.Contains("release") && pc.Team(id).Live.Actions.Contains("restart"), "less one action");
+        string other = pc.Give(leader, "task", "改论文", "dir", "论文", "tool", "agy");
+        Require(pc.Last(pc.Task(leader, other).Child).Contains("不含线上操作"), "a member in another project has none");
+        // a project that joined is not covered by what was said before
+        var auto = Ask("a310000000000003", "codex", "claude"); auto.Remove("dir"); auto["auto_dir"] = true; auto["goal"] = "修好探针，核查通过即可上线";
+        string lead = pc.Teams.Start(auto).Members["leader"];
+        Require(pc.Team("a310000000000003").Live.Projects.SequenceEqual(new[] { "探针" }), "the project the task is in");
+        pc.Give(lead, "task", "改论文", "dir", "论文");
+        Require(pc.Team("a310000000000003").Live.Projects.Length == 1, "giving work out in another project widens nothing");
+        Barred(pc.Tasks.LiveCheck(lead, Before("project", "论文")), "不含「论文」");
+        // one service
+        string one = "a320000000000003"; lead = pc.Teams.Start(Goal(one, "修好线路，可以上线，只重启影院面板")).Members["leader"];
+        Passes(pc.Tasks.LiveCheck(lead, Before()), "可以执行");
+        Barred(pc.Tasks.LiveCheck(lead, Before("service", "反代")), "把线上操作限定在「影院面板」，不含「反代」");
+        // taken back: at once for those at work, and for one that waited its turn
+        string queued = (string)pc.Tasks.Start(leader, "codex", Map("task", "再上线一次", "dir", "探针", "tool", "agy", "after", new List<object> { a }, "live", Live("影院面板")))["task_id"];
+        pc.Teams.Say(id, "先不要上线");
+        Require(pc.Team(id).Live == null && pc.Last(leader).Contains("用户已收回线上授权") && pc.Last(child).Contains("用户已收回线上授权"), "the leader and the member hear it");
+        Barred(pc.Tasks.LiveCheck(child, Before()), "缺少授权：");
+        Passes(pc.Tasks.LiveCheck(child, Map("stage", "after", "service", "影院面板", "health", "passed")), "健康检查通过");
+        pc.End(child, "已恢复。");
+        Require(pc.Task(leader, queued).State == "failed" && pc.Task(leader, queued).Error.Contains("缺少授权"), "one that waited is not begun");
+    }
+
+    /// The grant outlives a restart, a new leader and a task's own conversation; it is never read from another AI.
+    static void Lasting(string folder) {
+        string file = Path.Combine(folder, "live.dat"), id = "a400000000000004";
+        var pc = new Computer(file);
+        string leader = pc.Teams.Start(Goal(id, "修好影院", "核查通过即可上线，只重启影院面板")).Members["leader"];
+        string a = (string)pc.Tasks.Start(leader, "codex", Map("task", "上线", "tool", "claude", "live", Live("影院面板")))["task_id"];
+        pc.Teams.Learn(leader, "codex", "12345678-1111-4111-8111-123456789abc");
+        pc.Teams.Learn(pc.Task(leader, a).Child, "claude", "12345678-2222-4222-8222-123456789abc");
+        Passes(pc.Tasks.LiveCheck(pc.Task(leader, a).Child, Before()), "可以执行");
+        long at = pc.Team(id).Live.At;
+        var again = new Computer(file);
+        var live = again.Team(id).Live;
+        Require(live.At == at && live.Projects.SequenceEqual(new[] { "web-shop" }) && live.Services.SequenceEqual(new[] { "影院面板" }) && live.Quote.Contains("核查通过即可上线"), "the grant survives a restart");
+        Require((string)((Dictionary<string, object>)again.Team(id).Tasks.Single()["live"])["state"] == "checked", "and how its check stood");
+        again.Teams.Resume(id);
+        leader = again.Team(id).Members["leader"];
+        Require(again.Last(leader).Contains("用户已授权本次协作做线上操作") || again.Last(leader).Contains("仍然有效"), "the leader is told it stands: " + again.Last(leader));
+        Passes(again.Tasks.LiveCheck(leader, Before()), "可以执行");
+        again.Teams.Say(id, "接着上线", a);
+        string member = again.Task(leader, a).Child;
+        Require(again.Last(member).Contains("你继承这份授权") && again.Task(leader, a).Live.Service == "影院面板", "a member gone on with after the restart has it: " + again.Last(member));
+        Passes(again.Tasks.LiveCheck(member, Before()), "可以执行");
+        // the next leader has it too
+        again.Teams.Swap(id, "leader", "agy", "");
+        leader = again.Team(id).Members["leader"];
+        Require(again.Last(leader).Contains("用户已授权本次协作做线上操作") && again.Last(leader).Contains("只重启影院面板"), "a new leader takes it over");
+        Passes(again.Tasks.LiveCheck(leader, Before()), "可以执行");
+        // said in the leader's own conversation; and by another AI, with the owner's yes to that very text
+        string direct = "a410000000000004"; leader = pc.Teams.Start(Goal(direct, "修好商城")).Members["leader"];
+        pc.Teams.OwnerSpoke(leader);
+        Require(pc.Team(direct).Live == null, "being spoken to allows nothing");
+        Require(pc.Teams.OwnerSaid(leader, "用户已授权核查通过后上线") == "" && pc.Team(direct).Live == null, "told of someone else's word");
+        Require(pc.Teams.OwnerSaid(leader, "用户已授权核查通过后上线", true).Contains("用户已授权本次协作") && pc.Team(direct).Live != null, "the same words, relayed with the owner's yes");
+        pc.Teams.OwnerSaid(leader, "撤回上线授权");
+        Require(pc.Team(direct).Live == null, "taken back there");
+        // a goal another AI wrote in its own turn: only what the confirmation showed its owner
+        string prompt; var goal = Goal("a420000000000004", new string('字', Teams.ConfirmedChars) + "。核查通过即可上线");
+        pc.States["phone"] = "busy";
+        pc.Teams.Promote(goal, new Teams.SourceChat { Terminal = "phone", Tool = "codex", Session = "s", Dir = "web-shop", InTurn = true }, out prompt);
+        Require(pc.Team("a420000000000004").Live == null && prompt.Contains("还没有授权"), "what the owner was not shown allows nothing");
+        // the others that write: told, and told anew
+        pc = new Computer(null);
+        string review = "a430000000000004"; var two = Goal(review, "修好商城，核查通过即可上线"); two["mode"] = "review"; two["tools"] = new[] { "codex", "claude" };
+        string writer = pc.Teams.Start(two).Members["writer"];
+        Require(pc.Last(writer).Contains("用户已授权本次协作") && !pc.Last(writer).Contains("live_check"), "a writer that works alone is told, without the tool it does not have");
+        pc.Teams.Say(review, "不要上线");
+        Require(pc.Last(writer).Contains("用户已收回线上授权"), "and that it was taken back");
+    }
+
     public static int Main(string[] args) {
         if (args.Length == 3 && args[0] == Peers.Flag) return Peers.Bridge(args[1], args[2]);
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-lead-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
+            if (args.Length == 1) HearsAlike(args[0]);
+            Unauthorised(); Authorised(); Elsewhere(); Lasting(folder);
             Working(); Choosing(); Owner(); Replacing(); Keeping(folder); KeepingModels(folder); Projects(folder); AutoProjects(folder); ProjectChoice(folder); ProjectTopics(folder); CreateProjects(folder); Promoting(); Finishing(folder); Decisions(folder); FirstDiscovery(); FailedDelivery(); LeaderWait(folder); UncertainSteer(); SendDecisions(); GoingOn(folder);
             Console.WriteLine("lead: " + checks + " checks passed (including autonomy, cards and answers)");
             return 0;

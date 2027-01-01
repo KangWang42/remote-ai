@@ -1250,13 +1250,53 @@ tool. Each entry includes `id`, `label`, `is_default`, `efforts` and `default_ef
 the tool has no known entries. For Antigravity callers a long catalogue is paginated within 8,600 UTF-8 bytes.
 Pass `next_offset` as `offset` with the same tool filter to read the next page.
 
+#### Work online in a collaboration (`live_check`)
+
+A team keeps what its owner allowed to be done online (`agent-windows/LiveGrant.cs`, `agent-linux/live_grant.py`). Without
+it the leader and the members stay with local changes, tests and read-only checks, and stop before changing files online,
+restarting a service or publishing. With it nobody asks again for what it covers.
+
+- `team.live` (absent where nothing is allowed): `{"projects": [...], "services": [...], "actions": [...], "quote", "at"}`.
+  `services` is empty for the services the task is about. `actions` are of `backup`, `modify`, `restart`, `verify` and
+  `release`. `quote` is the sentence it rests on, `at` Unix milliseconds. It is saved with the team, so a restart, 继续
+  or a new leader keeps it. Each change is a line of `team.log` under `切换` (`线上授权：项目…；服务…；可执行…（依据：…）`).
+- It is read from the owner's words only: `goal` and `rules` of `team_start`, `team_say`, and what the owner writes into the
+  leader's or a member's own conversation. “核查通过即可上线”, “修好后直接部署” and “可以上线” allow the four standard
+  actions. `release` (publishing a version with the push that belongs to it) needs 发布, 发版 or 推送 in those words. A plain
+  “可以” counts where the leader's last words asked to go online. Questions, quoted text, “用户已授权…” as another AI
+  writes it, `context`, attachments and `team_resume` allow nothing. Words an ordinary conversation sends with
+  `send_to_conversation` count once the owner confirmed that very text. Of a goal an AI writes for `start_collaboration`
+  only what the confirmation shows counts (400 characters, 200 of `rules`).
+- It holds in the projects those words name, else in the projects the task is in at that time. A project that joins
+  later is not covered. “只重启影院面板” limits `services`. “论文先不要上线” removes that project, “不要推送” the action, and
+  “先不要上线” or “上线前先让我确认” takes all of it back: members at work are told at once.
+- `delegate_task` takes `live: {"service", "actions"?}` (without `actions`: all but `release`) from the leader of a team. It
+  is refused where the grant does not cover the task's project, the service or an action, or the task reads only. A
+  queued task is checked again when it begins. Members that may change files are told the grant with their first words,
+  and again when it changed. The task card (`team.tasks`, the `task` event, `task_status`) carries `live: {"service",
+  "actions", "state"?, "reason"?}`, where `state` is `checked`, `done`, `refused` or `failed` after the last `live_check`.
+- `live_check(stage, service, actions?, preflight?, backup?, rollback?, files?, health?, note?, project?)` is offered to the
+  leader of a team and its members (`project` to the leader). `stage: "before"` passes with the grant,
+  `preflight: "passed"` and, for `modify`, `backup`, `rollback` and `files: [{"path", "expected_sha256",
+  "actual_sha256"}]` whose two hashes agree (`absent` for a file that is not there yet). `stage: "after"` records
+  `health: "passed"` or `"failed"`. The tool connects to no server: it judges what the AI found and keeps the outcome on
+  the card and in the log.
+- A refusal begins with its reason: `缺少授权`, `缺少目标服务`, `缺少预检结果`, `预检未通过`, `缺少备份`, `缺少回滚办法`,
+  `缺少哈希核对`, `哈希无效`, `哈希不一致`, `缺少健康检查结果` or `健康检查失败`, followed by the project, file or finding.
+- The grant changes no permission of a conversation on this computer: read mode, folders, `RemoteMaxMode` and the tools' own
+  approvals stay as they are. Other projects, deleting or overwriting data and spending money need the owner each time, and
+  credentials are read only through the project's own tools. Ordinary conversations and robots have no `live_check`.
+
+`tests/live_grant_cases.json` holds the sentences both programs read alike (`tests/lead_check.py`,
+`agent-linux/test_live_grant.py`).
+
 #### Tasks a conversation gives out (`delegate_task`)
 
 A conversation the phone runs (a chat with a terminal id, not one in read mode) is also offered five task tools by the
 same `remote_ai` server (`agent-windows/Delegations.cs`, `agent-linux/delegations.py`; capability `tasks`). A
 conversation that is itself such a task can consult peers (`ask_ai`, plus `list_models` on Windows), so work is given out one level deep.
 
-- `delegate_task(task, task_id?, session?, kind?, tool?, files?, references?, after?, read_only?, title?, model?, effort?, isolation?)`
+- `delegate_task(task, task_id?, session?, kind?, tool?, files?, references?, after?, read_only?, title?, model?, effort?, isolation?, live?)`
   with `task_id` or `session` resolves exactly one task owned by the caller and passes `task` to `task_send`.
   An optional `tool` must match. Only `title` is also accepted. Unknown or ambiguous targets and conflicting options
   fail without dispatching. An ended task needs a recoverable session to continue. Without a target this starts a new
@@ -1930,6 +1970,8 @@ Two things differ from the Windows program, and both are about how a member's tu
 
 - A member whose tool runs in the structured chat mode (Claude Code, Codex) reports the end of its turn itself, with the turn's whole text, the way the Windows program's chats do.
 - Any other member runs in a plain terminal. Its turn is over when its conversation record has gone quiet after growing — quiet for the same span a chain waits (`CHAIN_QUIET`, 45 seconds) — and what it said is the last answer in that record. A member of a `lead` task is such a conversation or terminal begun by `delegate_task` (`agent-linux/delegations.py`).
+
+Work online is allowed and checked as on Windows (`team.live`, `live_check`, above). A team here has one project, and the grant holds there alone.
 
 Members are conversations the agent begins in an allowed folder, shown on the phone like any other. `compare` needs Git worktrees and is refused where they cannot be made.
 
