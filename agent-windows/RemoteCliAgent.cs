@@ -1539,7 +1539,7 @@ public sealed partial class TerminalAgent {
             Project = !String.IsNullOrEmpty(project) ? project : saved == null ? "" : saved.Dir ?? "",
             Title = ProcessText.TruncateSafe(!String.IsNullOrWhiteSpace(title) ? title : saved == null ? "" : saved.Title, 160),
             Team = team, Role = role, TaskId = taskId, State = state, Live = active,
-            CanSend = !confirm && ConversationId(tool, id) && String.IsNullOrEmpty(taskId) &&
+            CanSend = !confirm && !OnDemand && ConversationId(tool, id) && String.IsNullOrEmpty(taskId) &&
                 (team.Length == 0 || role == "leader") && (active ? chat != null || Taking(tool, id) != null :
                     saved != null && !String.IsNullOrEmpty(saved.Dir) && !AgyAppSession(saved)),
             Said = ProcessText.TruncateSafe((said ?? "").Trim(), 160)
@@ -1681,7 +1681,6 @@ public sealed partial class TerminalAgent {
                 if (send && SameConversation(caller, tool, session)) throw new InvalidOperationException("不能向当前对话自身发送指令");
                 target = FindConversation(tool, session, AllDirs(prefs));
                     if (target == null) throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派");
-                    if (target.OnDemand) throw new InvalidOperationException("原对话清单正在刷新，请稍后重试");
                 if (send) {
                     string text = ConversationText(args, "text", 2000, true);
                     if (target.State == "confirm") throw new InvalidOperationException("目标正在等待用户确认，不能代为确认或发送指令");
