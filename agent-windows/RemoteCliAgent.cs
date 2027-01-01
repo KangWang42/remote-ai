@@ -1539,7 +1539,7 @@ public sealed partial class TerminalAgent {
             Project = !String.IsNullOrEmpty(project) ? project : saved == null ? "" : saved.Dir ?? "",
             Title = ProcessText.TruncateSafe(!String.IsNullOrWhiteSpace(title) ? title : saved == null ? "" : saved.Title, 160),
             Team = team, Role = role, TaskId = taskId, State = state, Live = active,
-            CanSend = !confirm && !OnDemand && ConversationId(tool, id) && String.IsNullOrEmpty(taskId) &&
+            CanSend = !confirm && !(saved != null && saved.OnDemand) && ConversationId(tool, id) && String.IsNullOrEmpty(taskId) &&
                 (team.Length == 0 || role == "leader") && (active ? chat != null || Taking(tool, id) != null :
                     saved != null && !String.IsNullOrEmpty(saved.Dir) && !AgyAppSession(saved)),
             Said = ProcessText.TruncateSafe((said ?? "").Trim(), 160)
