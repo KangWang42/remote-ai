@@ -3968,6 +3968,7 @@ class ClaudeChat(Chat):
 class CodexChat(Chat):
     """Codex through `codex app-server`: JSON-RPC on its standard input and output. What is said starts a turn or
     joins the one at work; a stop interrupts it; the steps and file changes it wants are asked of this program."""
+    starting = False            # a turn was asked for and Codex has not answered yet
 
     def start(self, launcher, session, resume, mode):
         if resume and not session_id_ok("codex", session):
@@ -4052,6 +4053,7 @@ class CodexChat(Chat):
         shown = attachment_text(text, attachments or [])
 
         def started(answer):
+            self.starting = False
             if answer.get("error") is not None:
                 msg = "Codex 没有收下这句话：" + str(answer["error"].get("message") or "")
                 self.note(msg)
@@ -4066,7 +4068,12 @@ class CodexChat(Chat):
             params["model"] = self.model
         if self.effort:
             params["effort"] = self.effort
-        self.call("turn/start", params, started)
+        self.starting = True
+        try:
+            self.call("turn/start", params, started)
+        except OpError:
+            self.starting = False
+            raise
 
     def stop_turn(self):
         with self.gate:
@@ -4084,17 +4091,23 @@ class CodexChat(Chat):
             return
         if "id" in m:
             return self.requested(m["id"], method, p)
+        # Codex sends what its built-in subagents do on the same connection, each in a thread of its own: their turns,
+        # words, steps and errors are not this conversation's (their requests are asked as its own, above). Messages
+        # that name no thread (older versions) are this one's.
+        if (method.startswith(("turn/", "item/")) or method == "error") and p.get("threadId") and p["threadId"] != self.session:
+            return
         if method == "turn/started":
             self.turn = (p.get("turn") or {}).get("id") or ""
             self.state("confirm" if self.asks else "busy")
         elif method == "turn/completed":
             done = p.get("turn") or {}
-            if done.get("id") == self.turn or not self.turn:
-                self.turn = ""
+            if self.turn and done.get("id") != self.turn:
+                return                  # not the turn at work
+            self.turn = ""
             status = done.get("status")
             self.turn_ended("done" if status == "completed" else "stopped" if status == "interrupted" else "failed",
                             str((done.get("error") or {}).get("message") or "") if status == "failed" else "")
-            self.state("confirm" if self.asks else "busy" if self.turn else "idle")
+            self.state("confirm" if self.asks else "idle")
         elif method == "item/started":
             self.started(p.get("item") or {})
         elif method == "item/completed":
@@ -4232,6 +4245,10 @@ class CodexChat(Chat):
         else:
             result = {"decision": "decline" if decision == "deny" else "acceptForSession" if decision == "always" else "accept"}
         self.send({"id": request["id"], "result": result})
+        # a subagent's request may outlast the turn: nothing is at work here once it is answered
+        with self.gate:
+            if self.status == "busy" and not (self.asks or self.turn or self.starting or self.early):
+                self.state("idle")
 
 
 def open_chat(terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, policy, mcp=None, model="", effort=""):

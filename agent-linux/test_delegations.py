@@ -378,6 +378,7 @@ class TaskToolsTest(unittest.TestCase):
         self.assertIn("references", about)
         self.assertIn("不要查询或等待", about)
         self.assertIn("简单的活自己做", about)
+        self.assertIn("子代理不算派工", about)
         names = [t["name"] for t in self.peers.handle_request({"op": "list", "token": self.seat_token(child)})["tools"]]
         self.assertEqual(names, ["ask_ai", "ask_result"])
         said = self.peers.handle_request({"op": "task", "token": self.seat_token(giver), "name": "delegate_task", "args": {"tool": "codex", "task": "实现导出", "title": "实现导出"}})

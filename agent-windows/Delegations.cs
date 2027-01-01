@@ -37,6 +37,9 @@ public sealed class Delegations {
         public Func<Opening, Began> Begin;
         /// How a conversation the phone runs stands: starting, busy, confirm, idle; "" where it has ended or is gone.
         public Func<string, string> StateOf;
+        /// Whether an idle conversation may be woken to receive queued results or questions (false when stopped or
+        /// waiting for user confirmation); null allows any idle conversation.
+        public Func<string, bool> CanRetryDelivery;
         public Action<string, string> Say;
         public Action<string> Stop;
         public Action<string> Close;
@@ -109,8 +112,29 @@ public sealed class Delegations {
         public List<string> Choices = new List<string>();
         /// How often it was given more to do after a result, and sent back because it handed in a note of progress.
         public int Turns; internal int Nudged;
+        /// Incremented whenever the task ends, is reopened, or is restarted so an in-flight delivery only settles its own turn.
+        internal int Generation;
         /// Its result was told to the conversation that gave it out, or read by it.
         public bool Delivered;
+    }
+
+    sealed class DeliveryItem {
+        public Task Task;
+        public int Generation;
+    }
+    sealed class QuestionItem {
+        public Task Task;
+        public string Ask;
+    }
+    sealed class InFlight {
+        public bool Cancelled, Adopted;
+        public List<DeliveryItem> Done;
+        public List<QuestionItem> Waiting;
+        public List<Task> Stalled;
+    }
+    sealed class RetryState {
+        public int Failures;
+        public long NextAt;
     }
 
     readonly Hands hands;
@@ -119,10 +143,16 @@ public sealed class Delegations {
     /// Per conversation that gave work out: what is to be told to it once its turn ends (task ids, in order).
     readonly Dictionary<string, List<string>> owed = new Dictionary<string, List<string>>();
     readonly Dictionary<string, List<string>> asked = new Dictionary<string, List<string>>();
+    readonly Dictionary<string, InFlight> delivering = new Dictionary<string, InFlight>();
+    readonly Dictionary<string, RetryState> retries = new Dictionary<string, RetryState>();
     /// Tools whose account said it has run out, and until when they are passed over (their limits may not say it yet).
     readonly Dictionary<string, long> spent = new Dictionary<string, long>();
     const long SpentFor = 20 * 60 * 1000;
     public long StallAfterMs = 10 * 60 * 1000;
+    public long DeliveryRetryMs = 2000;
+    public long DeliveryRetryMaxMs = 30000;
+    public int MaxDeliveryRetries = 6;
+    internal Func<long> Clock = Now;
     public event Action Changed;
 
     readonly Models models;
@@ -250,6 +280,8 @@ public sealed class Delegations {
             if (task.State == "completed" || task.State == "failed") {
                 if (task.Result.Length > 0) back["result"] = ProcessText.FoldHeadTail(task.Result, StatusChars);
                 task.Delivered = true;
+                RemoveFrom(owed, parent, task.Id);
+                if (!HasDeliverableLocked(parent)) retries.Remove(parent);
             }
             if (Open(task) && task.State != "waiting") back["next"] = "子任务还没有结束，完成后结果会自动送回，不必再查询。";
             return Ok(back);
@@ -290,7 +322,7 @@ public sealed class Delegations {
                 if (task.Session.Length == 0) return Fail("原子任务没有可核验的会话编号，不能安全续接；请先核对原任务，不要另派");
                 if (tasks.Values.Count(t => t.Parent == parent && Open(t)) >= MostOpen) return Fail("未结束的子任务太多，请等其中一些完成后再续派");
                 task.Next = words + "\n\n请在原来的范围内继续，做完后写清这次的结果、改动的文件和验证证据。";
-                task.Turns++; task.Nudged = 0; task.Delivered = false; task.Error = ""; task.Ended = 0; task.Started = Now();
+                task.Generation++; task.Turns++; task.Nudged = 0; task.Delivered = false; task.Error = ""; task.Ended = 0; task.Started = Now();
                 // (one that never began still wants the results it was to be given; those that were lost are not waited for)
                 task.After = task.Child.Length > 0 ? new string[0] : task.After.Where(b => tasks.ContainsKey(b) && (Open(tasks[b]) || tasks[b].State == "completed")).ToArray();
                 Forget(task);
@@ -449,17 +481,17 @@ public sealed class Delegations {
             string refused = Launch(ended);
             if (refused != null) { lock (gate) { End(ended, "failed", refused, false); Owe(ended.Parent, ended.Id, false); } }
             Show(ended);
-            if (refused != null && Idle(ended.Parent)) Deliver(ended.Parent);
+            if (refused != null && CanDeliver(ended.Parent, true)) Deliver(ended.Parent);
         } else if (ended != null) {
             Show(ended);
             // its conversation is closed once it has given its result: it can be opened, and gone on with, again
             try { hands.Close(ended.Child); } catch (Exception) { }
             Advance(ended.Parent);
-            if (Idle(ended.Parent)) Deliver(ended.Parent);
+            if (CanDeliver(ended.Parent, true)) Deliver(ended.Parent);
         }
         if (!parent) return;
-        if (how == "stopped") StopAll(terminal, "原对话被停止");
-        Deliver(terminal);
+        if (how == "stopped") { StopAll(terminal, "原对话被停止"); return; }
+        if (CanDeliver(terminal, false)) Deliver(terminal, how == "done");
     }
 
     /// A conversation asks something. A task's question with choices is told to the one that gave it out.
@@ -474,7 +506,7 @@ public sealed class Delegations {
             Owe(task.Parent, task.Id, true);
         }
         Show(task);
-        if (Idle(task.Parent)) Deliver(task.Parent);
+        if (CanDeliver(task.Parent, true)) Deliver(task.Parent);
     }
 
     static void Activity(Task task) {
@@ -490,15 +522,20 @@ public sealed class Delegations {
     }
 
     /// Now and then: a task whose conversation ended by itself failed; the tasks of a conversation that ended stop;
-    /// a question answered on the phone is no longer waited for.
+    /// a question answered on the phone is no longer waited for; queued results or questions retry once their giver is idle.
     public void Sweep() {
         var gone = new List<Task>(); var parents = new HashSet<string>(); var moved = new List<Task>();
         var follow = new Dictionary<string, Task>(); var alerts = new HashSet<string>();
+        var retryParents = new List<string>();
         // how the conversations stand is asked outside the gate: the agent answers it under its own lock
-        Task[] all;
-        lock (gate) all = tasks.Values.ToArray();
+        string[] terminals;
+        lock (gate) {
+            terminals = tasks.Values.SelectMany(t => new[] { t.Parent, t.Child })
+                .Concat(owed.Keys).Concat(asked.Keys)
+                .Where(t => t.Length > 0).Distinct().ToArray();
+        }
         var states = new Dictionary<string, string>();
-        foreach (string terminal in all.SelectMany(t => new[] { t.Parent, t.Child }).Where(t => t.Length > 0).Distinct()) states[terminal] = StateOf(terminal);
+        foreach (string terminal in terminals) states[terminal] = StateOf(terminal);
         Func<string, string> stateOf = terminal => { string s; return states.TryGetValue(terminal, out s) ? s : ""; };
         lock (gate) {
             foreach (var task in tasks.Values.Where(t => Open(t) && states.ContainsKey(t.Parent)).ToArray()) {
@@ -525,6 +562,20 @@ public sealed class Delegations {
             }
             // what is owed to a conversation that ended is dropped with its tasks once they are over
             foreach (var done in tasks.Values.Where(t => !Open(t) && states.ContainsKey(t.Parent) && stateOf(t.Parent).Length == 0).Select(t => t.Id).ToArray()) Drop(tasks[done]);
+            long now = NowMs();
+            foreach (string parent in owed.Keys.Concat(asked.Keys).Distinct().ToArray()) {
+                if (states.ContainsKey(parent) && stateOf(parent).Length == 0) {
+                    owed.Remove(parent); asked.Remove(parent); retries.Remove(parent);
+                    continue;
+                }
+                if (!PruneAndHasDeliverableLocked(parent)) {
+                    retries.Remove(parent);
+                    continue;
+                }
+                if (delivering.ContainsKey(parent) || alerts.Contains(parent) || parents.Contains(parent)
+                    || parent.StartsWith(Absent, StringComparison.Ordinal)) continue;
+                if (RetryDueLocked(parent, now)) retryParents.Add(parent);
+            }
         }
         foreach (string parent in parents) StopAll(parent, "原对话已结束");
         foreach (var task in gone.Concat(moved)) Show(task);
@@ -532,8 +583,10 @@ public sealed class Delegations {
             try { hands.Say(pair.Key, "【自动跟进】你已静默一段时间，请汇报当前进展、卡点或直接交回已完成部分；若受阻请明确写明阻塞原因。"); }
             catch (Exception) { RetryNudge(pair.Value, pair.Key, 1); }
         }
-        foreach (string parent in alerts) if (Idle(parent)) Deliver(parent);
-        foreach (string parent in gone.Select(t => t.Parent).Distinct()) { Advance(parent); if (Idle(parent)) Deliver(parent); }
+        var tried = new HashSet<string>();
+        foreach (string parent in alerts) if (tried.Add(parent) && CanDeliver(parent, true)) Deliver(parent);
+        foreach (string parent in gone.Select(t => t.Parent).Distinct()) { Advance(parent); if (tried.Add(parent) && CanDeliver(parent, true)) Deliver(parent); }
+        foreach (string parent in retryParents) if (tried.Add(parent) && CanDeliver(parent, true)) Deliver(parent);
     }
 
     /// The tasks of one conversation go over to another that takes its place, with what is owed (a team whose leader is
@@ -543,22 +596,54 @@ public sealed class Delegations {
         if (String.IsNullOrEmpty(from) || String.IsNullOrEmpty(to) || from == to) return;
         lock (gate) {
             foreach (var task in tasks.Values.Where(t => t.Parent == from)) { task.Parent = to; if (!String.IsNullOrEmpty(tool)) task.ParentTool = tool; }
+            InFlight flight;
+            if (delivering.TryGetValue(from, out flight)) {
+                flight.Adopted = true;
+                foreach (var item in flight.Done) {
+                    if (SameEnded(item, to) && !item.Task.Delivered) Owe(to, item.Task.Id, false);
+                }
+                foreach (var item in flight.Waiting) {
+                    if (tasks.ContainsKey(item.Task.Id) && item.Task.Parent == to && item.Task.State == "waiting" && item.Task.Ask == item.Ask)
+                        Owe(to, item.Task.Id, true);
+                }
+                foreach (var task in flight.Stalled) {
+                    if (tasks.ContainsKey(task.Id) && task.Parent == to && task.State == "running" && task.StallNudges >= 2 && !task.Delivered)
+                        Owe(to, task.Id, false);
+                }
+            }
             foreach (var into in new[] { owed, asked }) {
                 List<string> list;
                 if (!into.TryGetValue(from, out list)) continue;
                 into.Remove(from);
                 foreach (string id in list) Owe(to, id, into == asked);
             }
+            retries.Remove(from);
+            retries.Remove(to);
         }
         Advance(to);
-        if (Idle(to)) Deliver(to);
+        if (CanDeliver(to, true)) Deliver(to);
     }
 
     /// Whether a conversation has tasks that are not over, or results it was not told yet.
     public bool Pending(string parent) {
         lock (gate) {
             List<string> list;
-            return tasks.Values.Any(t => t.Parent == parent && Open(t)) || owed.TryGetValue(parent, out list) && list.Any(id => tasks.ContainsKey(id) && !tasks[id].Delivered);
+            InFlight flight;
+            return tasks.Values.Any(t => t.Parent == parent && Open(t))
+                || (owed.TryGetValue(parent, out list) && list.Any(id => tasks.ContainsKey(id) && tasks[id].Parent == parent && !tasks[id].Delivered))
+                || (delivering.TryGetValue(parent, out flight) && !flight.Cancelled && !flight.Adopted
+                    && flight.Done.Any(item => SameEnded(item, parent) && !item.Task.Delivered));
+        }
+    }
+
+    /// Whether queued results or questions for `parent` hit the automatic retry cap and are not currently in flight.
+    internal bool DeliveryBlocked(string parent) {
+        if (String.IsNullOrEmpty(parent)) return false;
+        lock (gate) {
+            RetryState state;
+            return MaxDeliveryRetries > 0 && !delivering.ContainsKey(parent)
+                && retries.TryGetValue(parent, out state) && state.Failures >= MaxDeliveryRetries
+                && HasDeliverableLocked(parent);
         }
     }
 
@@ -695,6 +780,7 @@ public sealed class Delegations {
     /// A task is begun from the start by another conversation. (Inside the gate.)
     void Again(Task task, string why, string note) {
         Activity(task);
+        task.Generation++;
         task.Session = ""; task.Result = ""; task.Error = ""; task.Ended = 0; task.Started = Now(); task.Delivered = false; task.Nudged = 0;
         task.Next = (why.Length > 0 ? "【接手】" + why + "。前一位可能已经改了一部分，先看 git diff 和相关文件，在已有改动上接着做，正确的部分不要重做。" : "")
             + (String.IsNullOrEmpty(note) ? "" : "\n【用户补充】" + note);
@@ -765,13 +851,20 @@ public sealed class Delegations {
             return true;
         }
     }
-    static void Unask(Task task) { Activity(task); task.State = "running"; task.Ask = ""; task.Question = ""; task.Choices.Clear(); }
+    void Unask(Task task) {
+        Activity(task);
+        task.State = "running"; task.Ask = ""; task.Question = ""; task.Choices.Clear();
+        RemoveFrom(asked, task.Parent, task.Id);
+        if (!HasDeliverableLocked(task.Parent)) retries.Remove(task.Parent);
+    }
     /// A task is over. (Inside the gate.)
     void End(Task task, string state, string error, bool told) {
         Activity(task);
+        task.Generation++;
         task.State = state; task.Error = error ?? ""; task.Note = ""; task.Next = ""; task.Ended = Now(); task.Delivered = told;
         task.Ask = ""; task.Question = ""; task.Choices.Clear();
         if (told) Forget(task);
+        else RemoveFrom(asked, task.Parent, task.Id);
         // the oldest that are over and told are forgotten, so that a long conversation does not gather them for ever
         var over = tasks.Values.Where(t => t.Parent == task.Parent && t != task && !Open(t) && t.Delivered).OrderBy(t => t.Ended).ToArray();
         for (int i = 0; i < over.Length - MostKept; i++) Drop(over[i]);
@@ -780,23 +873,100 @@ public sealed class Delegations {
     string StateOf(string terminal) {
         return String.IsNullOrEmpty(terminal) ? "" : terminal.StartsWith(Absent, StringComparison.Ordinal) ? "busy" : hands.StateOf(terminal) ?? "";
     }
-    bool Idle(string terminal) { return StateOf(terminal) == "idle"; }
+    /// Whether `parent` may be woken right now; always called outside `gate` because callbacks may take agent/team locks.
+    bool CanDeliver(string parent, bool requireIdle) {
+        if (String.IsNullOrEmpty(parent) || parent.StartsWith(Absent, StringComparison.Ordinal)) return false;
+        string state = StateOf(parent);
+        if (requireIdle ? state != "idle" : state.Length == 0 || state == "confirm") return false;
+        return hands.CanRetryDelivery == null || hands.CanRetryDelivery(parent);
+    }
     void Owe(string parent, string id, bool question) {
         var into = question ? asked : owed;
         List<string> list;
         if (!into.TryGetValue(parent, out list)) into[parent] = list = new List<string>();
-        if (!list.Contains(id)) list.Add(id);
+        if (!list.Contains(id)) {
+            list.Add(id);
+            retries.Remove(parent);
+        }
+    }
+    void PrependOwed(string parent, List<string> ids, bool question) {
+        var into = question ? asked : owed;
+        List<string> existing;
+        if (!into.TryGetValue(parent, out existing)) {
+            into[parent] = new List<string>(ids);
+            return;
+        }
+        var merged = new List<string>(ids.Count + existing.Count);
+        foreach (string id in ids) if (!merged.Contains(id)) merged.Add(id);
+        foreach (string id in existing) if (!merged.Contains(id)) merged.Add(id);
+        into[parent] = merged;
+    }
+    static void RemoveFrom(Dictionary<string, List<string>> map, string parent, string id) {
+        List<string> list;
+        if (!map.TryGetValue(parent, out list)) return;
+        list.Remove(id);
+        if (list.Count == 0) map.Remove(parent);
     }
     void Forget(Task task) {
+        RemoveFrom(owed, task.Parent, task.Id);
+        RemoveFrom(asked, task.Parent, task.Id);
+        if (!HasDeliverableLocked(task.Parent)) retries.Remove(task.Parent);
+    }
+    bool SameEnded(DeliveryItem item, string expectedParent) {
+        Task current;
+        return tasks.TryGetValue(item.Task.Id, out current) && ReferenceEquals(current, item.Task)
+            && current.Parent == expectedParent && !Open(current) && current.Generation == item.Generation;
+    }
+    bool OwedReady(string parent, string id) {
+        Task t;
+        return tasks.TryGetValue(id, out t) && t.Parent == parent && !t.Delivered && (!Open(t) || (t.State == "running" && t.StallNudges >= 2));
+    }
+    bool AskedReady(string parent, string id) {
+        Task t;
+        return tasks.TryGetValue(id, out t) && t.Parent == parent && t.State == "waiting";
+    }
+    bool HasDeliverableLocked(string parent) {
         List<string> list;
-        if (owed.TryGetValue(task.Parent, out list)) list.Remove(task.Id);
-        if (asked.TryGetValue(task.Parent, out list)) list.Remove(task.Id);
+        return (owed.TryGetValue(parent, out list) && list.Any(id => OwedReady(parent, id)))
+            || (asked.TryGetValue(parent, out list) && list.Any(id => AskedReady(parent, id)));
+    }
+    bool PruneAndHasDeliverableLocked(string parent) {
+        List<string> list;
+        if (owed.TryGetValue(parent, out list)) { list.RemoveAll(id => !OwedReady(parent, id)); if (list.Count == 0) owed.Remove(parent); }
+        if (asked.TryGetValue(parent, out list)) { list.RemoveAll(id => !AskedReady(parent, id)); if (list.Count == 0) asked.Remove(parent); }
+        return owed.ContainsKey(parent) || asked.ContainsKey(parent);
+    }
+    bool RetryDueLocked(string parent, long now) {
+        RetryState state;
+        if (!retries.TryGetValue(parent, out state)) return true;
+        if (MaxDeliveryRetries > 0 && state.Failures >= MaxDeliveryRetries) return false;
+        return now >= state.NextAt;
+    }
+    void RecordDeliveryFailure(string parent) {
+        RetryState state;
+        if (!retries.TryGetValue(parent, out state)) retries[parent] = state = new RetryState();
+        state.Failures++;
+        long baseMs = DeliveryRetryMs > 0 ? DeliveryRetryMs : 0;
+        long maxMs = DeliveryRetryMaxMs > 0 ? Math.Max(baseMs, DeliveryRetryMaxMs) : baseMs;
+        long delay = baseMs;
+        if (delay > 0) {
+            int shift = Math.Min(state.Failures - 1, 20);
+            long factor = 1L << shift;
+            delay = delay > maxMs / factor ? maxMs : delay * factor;
+        }
+        state.NextAt = NowMs() + delay;
     }
     public void StopAll(string parent, string why) {
         Task[] stopping;
         lock (gate) {
+            InFlight flight;
+            if (delivering.TryGetValue(parent, out flight)) flight.Cancelled = true;
+            owed.Remove(parent);
+            asked.Remove(parent);
+            retries.Remove(parent);
             stopping = tasks.Values.Where(t => t.Parent == parent && Open(t)).ToArray();
             foreach (var task in stopping) End(task, "cancelled", why, true);
+            foreach (var ended in tasks.Values.Where(t => t.Parent == parent && !Open(t) && !t.Delivered)) ended.Delivered = true;
         }
         foreach (var task in stopping) { Halt(task); Show(task); }
     }
@@ -819,34 +989,79 @@ public sealed class Delegations {
         Show(task);
     }
     /// Tells a conversation what is owed to it: the results of its tasks that ended and the questions they ask.
-    void Deliver(string parent) {
+    void Deliver(string parent, bool resetCap = false) {
         string words;
-        List<Task> done, stalled, waiting;
+        InFlight flight;
         lock (gate) {
+            if (delivering.ContainsKey(parent)) return;
             List<string> results, questions;
             owed.TryGetValue(parent, out results); asked.TryGetValue(parent, out questions);
-            var pending = (results ?? new List<string>()).Where(tasks.ContainsKey).Select(id => tasks[id]).Where(t => !t.Delivered).ToList();
-            done = pending.Where(t => !Open(t)).ToList();
-            stalled = pending.Where(t => t.State == "running" && t.StallNudges >= 2).ToList();
-            waiting = (questions ?? new List<string>()).Where(tasks.ContainsKey).Select(id => tasks[id]).Where(t => t.State == "waiting").ToList();
+            var pending = (results ?? new List<string>()).Where(tasks.ContainsKey).Select(id => tasks[id]).Where(t => t.Parent == parent && !t.Delivered).ToList();
+            var done = pending.Where(t => !Open(t)).Select(t => new DeliveryItem { Task = t, Generation = t.Generation }).ToList();
+            var stalled = pending.Where(t => t.State == "running" && t.StallNudges >= 2).ToList();
+            var waiting = (questions ?? new List<string>()).Where(tasks.ContainsKey).Select(id => tasks[id]).Where(t => t.Parent == parent && t.State == "waiting").Select(t => new QuestionItem { Task = t, Ask = t.Ask }).ToList();
             owed.Remove(parent); asked.Remove(parent);
-            if (done.Count == 0 && waiting.Count == 0 && stalled.Count == 0) return;
-            foreach (var task in done) task.Delivered = true;
+            if (done.Count == 0 && waiting.Count == 0 && stalled.Count == 0) {
+                retries.Remove(parent);
+                return;
+            }
+            RetryState retry;
+            if (resetCap && MaxDeliveryRetries > 0 && retries.TryGetValue(parent, out retry) && retry.Failures >= MaxDeliveryRetries)
+                retries.Remove(parent);
             int still = tasks.Values.Count(t => t.Parent == parent && (t.State == "running" || t.State == "queued"));
-            words = done.Count + waiting.Count > 0 ? Told(done, waiting, still) : "";
+            var doneTasks = done.Select(d => d.Task).ToList();
+            var waitingTasks = waiting.Select(w => w.Task).ToList();
+            words = doneTasks.Count + waitingTasks.Count > 0 ? Told(doneTasks, waitingTasks, still) : "";
             foreach (var task in stalled)
                 words += (words.Length > 0 ? "\n\n" : "") + "【自动跟进】子任务 " + task.Id + "（" + Who(task) + "）跟进后仍无进展，请决定纠偏、取消或换人。";
+            flight = new InFlight { Done = done, Waiting = waiting, Stalled = stalled };
+            delivering[parent] = flight;
         }
-        try { hands.Say(parent, words); }
-        catch (Exception) {
+        bool sent = false;
+        try {
+            hands.Say(parent, words);
+            sent = true;
+        } catch (Exception) {
+            sent = false;
+        } finally {
+            List<Task> retryStalled = null;
             lock (gate) {
-                foreach (var task in done.Where(t => !Open(t) && tasks.ContainsKey(t.Id))) {
-                    task.Delivered = false;
-                    Owe(task.Parent, task.Id, false);
+                InFlight active;
+                if (delivering.TryGetValue(parent, out active) && ReferenceEquals(active, flight)) delivering.Remove(parent);
+                if (sent) {
+                    if (!flight.Cancelled && !flight.Adopted) {
+                        foreach (var item in flight.Done) {
+                            if (SameEnded(item, parent)) item.Task.Delivered = true;
+                        }
+                        retries.Remove(parent);
+                    }
+                } else {
+                    if (!flight.Cancelled && !flight.Adopted) {
+                        bool requeued = false;
+                        var restoreDone = new List<string>();
+                        foreach (var item in flight.Done) {
+                            if (SameEnded(item, parent) && !item.Task.Delivered) restoreDone.Add(item.Task.Id);
+                        }
+                        if (restoreDone.Count > 0) {
+                            PrependOwed(parent, restoreDone, false);
+                            requeued = true;
+                        }
+                        var restoreWaiting = new List<string>();
+                        foreach (var item in flight.Waiting) {
+                            if (tasks.ContainsKey(item.Task.Id) && item.Task.Parent == parent && item.Task.State == "waiting" && item.Task.Ask == item.Ask)
+                                restoreWaiting.Add(item.Task.Id);
+                        }
+                        if (restoreWaiting.Count > 0) {
+                            PrependOwed(parent, restoreWaiting, true);
+                            requeued = true;
+                        }
+                        if (requeued) RecordDeliveryFailure(parent);
+                        else if (!HasDeliverableLocked(parent)) retries.Remove(parent);
+                    }
+                    if (!flight.Cancelled && !flight.Adopted && flight.Stalled.Count > 0) retryStalled = flight.Stalled;
                 }
-                foreach (var task in waiting.Where(t => t.State == "waiting")) Owe(task.Parent, task.Id, true);
             }
-            foreach (var task in stalled) RetryNudge(task, parent, 2);
+            if (retryStalled != null) foreach (var task in retryStalled) RetryNudge(task, parent, 2);
         }
     }
     /// The message that brings results and questions back. It says whose they are, so that it is not taken for the
@@ -1017,6 +1232,7 @@ public sealed class Delegations {
     }
     static string NewId() { return Guid.NewGuid().ToString("N").Substring(0, 8); }
     static long Now() { return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds; }
+    long NowMs() { return (Clock ?? Now)(); }
     static Dictionary<string, object> Ok(Dictionary<string, object> back) { back["ok"] = true; return back; }
     static Dictionary<string, object> Fail(string error) { return new Dictionary<string, object> { { "ok", false }, { "error", error } }; }
 }

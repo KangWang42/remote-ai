@@ -8,6 +8,7 @@ command to the background, ends the turn, and goes on by itself when the command
     python chat_standin.py claude -p --input-format stream-json ... --session-id <id>
     python chat_standin.py codex app-server
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -333,15 +334,120 @@ def claude(args):
 
 # ---- Codex
 def codex(args):
-    state = {"thread": "", "turn": "", "next": 0, "peer_turns": 0, "sandbox": "", "cwd": os.getcwd(), "mode": "", "transcript": None}
+    state = {"thread": "", "turn": "", "next": 0, "peer_turns": 0, "sandbox": "", "cwd": os.getcwd(), "mode": "", "transcript": None,
+             "steered": threading.Event(), "steer": "", "replies": {}, "closing": False, "refused": None}
     waiting, stop = {}, threading.Event()
 
     def note(method, **params):
         put({"method": method, "params": params})
 
+    def child_events(child, child_turn, *events):
+        """What a subagent's thread sends on the same connection as its parent's: every message names that thread."""
+        for event in events:
+            if event in ("completed", "failed"):
+                note("turn/completed", threadId=child, turn={"id": child_turn, "status": event, "items": [], "error": {"message": "子线程出错"} if event == "failed" else None})
+            elif event == "started":
+                note("turn/started", threadId=child, turn={"id": child_turn, "status": "inProgress", "items": []})
+            else:
+                said = "child-" + uuid.uuid4().hex[:8]
+                note("item/started", threadId=child, turnId=child_turn, item={"type": "agentMessage", "id": said, "text": ""})
+                note("item/agentMessage/delta", threadId=child, turnId=child_turn, itemId=said, delta=event)
+                note("item/completed", threadId=child, turnId=child_turn, item={"type": "agentMessage", "id": said, "text": event})
+
+    def child_asks(child, child_turn):
+        """A step a subagent wants to run: the answer, or "none" where nobody gave one."""
+        state["next"] += 1
+        number, heard = state["next"], threading.Event()
+        waiting[number] = [heard, None]
+        put({"id": number, "method": "item/commandExecution/requestApproval", "params": {"threadId": child, "turnId": child_turn, "itemId": "child-run", "command": "echo child"}})
+        answered = heard.wait(8)
+        return (waiting.pop(number)[1] or {}).get("decision") if answered else "none"
+
+    def subagent_turn(turn_id, text):
+        """A turn that starts a built-in subagent (shapes of `codex app-server generate-ts`, 0.180.0)."""
+        child, child_turn = str(uuid.uuid4()), "child-turn-" + uuid.uuid4().hex[:8]
+        main = dict(threadId=state["thread"], turnId=turn_id)
+        early = None
+        if os.environ.get("STANDIN_FOREIGN_THREAD") and "启动" in text:     # it asks before its parent's thread names it
+            early = ThreadPoolExecutor(1).submit(child_asks, child, child_turn)
+            time.sleep(0.2)
+        note("item/completed", item={"type": "subAgentActivity", "id": "spawn-" + child[:8], "kind": "started", "agentThreadId": child, "agentPath": "/root/child"}, **main)
+        if os.environ.get("STANDIN_INDEPENDENT_THREAD"):    # told something by this one, but open on its own
+            note("item/completed", item={"type": "collabAgentToolCall", "id": "send-" + child[:8], "tool": "sendInput", "status": "completed", "senderThreadId": state["thread"],
+                                         "receiverThreadIds": ["independent-thread"]}, **main)
+            child_events("independent-thread", "independent-turn", "started")
+        child_events(child, child_turn, "started", "子线程输出")
+        status = "completed"
+        if "停止" in text:
+            note("item/started", item={"type": "agentMessage", "id": "ready-" + turn_id, "text": "可以停止了"}, **main)
+            status = "interrupted" if stop.wait(8) else "failed"
+            stop.clear()
+        elif "失败" in text:
+            child_events(child, child_turn, "completed")
+            status = "failed"
+        else:
+            decision = early.result() if early else child_asks(child, child_turn)
+            note("error", threadId=child, turnId=child_turn, willRetry=False, error={"message": "子线程出错"})
+            child_events(child, child_turn, "completed")
+            note("item/started", item={"type": "agentMessage", "id": "ready-" + turn_id, "text": "等待跟进"}, **main)
+            followed = state["steered"].wait(8)
+            said = "子审批 %s，跟进 %s" % (decision, state["steer"] if followed else "没有收到")
+            note("item/completed", item={"type": "agentMessage", "id": "end-" + turn_id, "text": said}, **main)
+        state["turn"] = ""
+        note("turn/completed", threadId=state["thread"], turn={"id": turn_id, "status": status, "items": [], "error": {"message": "主轮出错"} if status == "failed" else None})
+        if status == "completed":       # the subagent goes on after its parent's turn
+            child_events(child, child_turn + "b", "started")
+            child_asks(child, child_turn + "b")
+            child_events(child, child_turn + "b", "failed")
+
+    def closing_turn(turn_id, text):
+        """A turn that refuses what is said into it, as one that is just closing does; the refusal is read before its
+        end, or ("晚到") after it. The words refused start the next turn."""
+        main = dict(threadId=state["thread"], turnId=turn_id)
+        state["steered"].clear()
+        state["closing"] = True
+        note("item/completed", item={"type": "agentMessage", "id": "first-" + turn_id, "text": "额度已用完" if "额度" in text else "前文结论"}, **main)
+        state["steered"].wait(8)
+        state["closing"] = False
+        number, late = state["refused"], "晚到" in text
+        if "不答复" in text or "退出" in text:
+            state["turn"] = ""
+            note("turn/completed", threadId=state["thread"], turn={"id": turn_id, "status": "completed", "items": [], "error": None})
+            if "迟到拒绝" in text:
+                time.sleep(1.5)
+                put({"id": state["refused"], "error": {"code": -32600, "message": "no active turn to steer"}})
+            if "退出" in text:
+                time.sleep(0.5)
+                os._exit(3)
+            return
+        if "先停止" in text:        # refused only after the stop, before the turn's own end
+            stop.wait(8)
+        refusal = {"id": number, "error": {"code": -32600, "message": "no active turn to steer"}}
+        if "已收下" in text:
+            refusal = {"id": number, "result": {"turnId": turn_id}}
+        if not late:
+            put(refusal)
+        state["turn"] = ""
+        status = "failed" if "失败" in text else "interrupted" if "停止" in text else "completed"
+        note("turn/completed", threadId=state["thread"], turn={"id": turn_id, "status": status, "items": [], "error": {"message": "主轮出错"} if status == "failed" else None})
+        if late:
+            time.sleep(0.5)
+            put(refusal)
+        stop.clear()
+
     def turn(text, client):
         turn_id = state["turn"]
         note("turn/started", threadId=state["thread"], turn={"id": turn_id, "status": "inProgress", "items": []})
+        if "内置子代理" in text:
+            return subagent_turn(turn_id, text)
+        if "正要结束" in text:
+            return closing_turn(turn_id, text)
+        if text.startswith("跟进"):
+            if "久" in text:
+                time.sleep(2)
+            note("item/started", threadId=state["thread"], turnId=turn_id, item={"type": "userMessage", "id": "u-" + turn_id, "clientId": client, "content": [{"type": "text", "text": text}]})
+            note("item/completed", threadId=state["thread"], turnId=turn_id, item={"type": "agentMessage", "id": "next-" + turn_id, "text": "已处理：" + text})
+            return ended("completed", None)
         gate = os.environ.get("STANDIN_COMPACT_GATE")
         if gate and not Path(gate).exists():
             compact = {"type": "contextCompaction", "id": "compact-" + turn_id}
@@ -498,6 +604,9 @@ def codex(args):
 
     for message in lines():
         method, params, number = message.get("method"), message.get("params") or {}, message.get("id")
+        if method is None and isinstance(number, str):
+            state["replies"].setdefault(number, []).append("error" if "error" in message else "result")
+            continue
         if method is None and number in waiting:
             waiting[number][1] = message.get("result") or {}
             waiting[number][0].set()
@@ -547,6 +656,11 @@ def codex(args):
             if state["transcript"] and not state["transcript"].exists():
                 append_transcript(state["transcript"], {"type": "session_meta", "payload": {"id": state["thread"], "cwd": state["cwd"]}})
             cfg = params.get("config") if isinstance(params.get("config"), dict) else {}
+            if os.environ.get("STANDIN_FOREIGN_THREAD"):
+                # another conversation's subagent, heard on a shared server while this one still opens
+                child_events("foreign-thread", "foreign-turn", "started", "外来线程输出")
+                put({"id": "foreign", "method": "item/commandExecution/requestApproval", "params": {"threadId": "foreign-thread", "turnId": "foreign-turn", "itemId": "x", "command": "echo foreign"}})
+                child_events("foreign-thread", "foreign-turn", "completed")
             record_standin("STANDIN_CODEX_LOG", {"event": method, "model": params.get("model") or "", "config_effort": cfg.get("model_reasoning_effort") or ""})
             put({"id": number, "result": {"thread": {"id": state["thread"], "cwd": params.get("cwd")}, "model": params.get("model") or "gpt-6.2-sol", "reasoningEffort": cfg.get("model_reasoning_effort") or "medium"}})
             note("thread/started", thread={"id": state["thread"]})
@@ -560,13 +674,32 @@ def codex(args):
             put({"id": number, "result": {"turn": {"id": state["turn"], "status": "inProgress", "items": []}}})
             threading.Thread(target=turn, args=(words, params.get("clientUserMessageId")), daemon=True).start()
         elif method == "turn/steer":
-            if params.get("expectedTurnId") != state["turn"] or not state["turn"]:
+            if state["closing"]:
+                state["refused"] = number
+                state["steered"].set()
+            elif params.get("expectedTurnId") != state["turn"] or not state["turn"]:
                 put({"id": number, "error": {"code": -32600, "message": "expected active turn id"}})
             else:
                 put({"id": number, "result": {"turnId": state["turn"]}})
+                state["steer"] = params["input"][0]["text"]
+                state["steered"].set()
                 note("item/started", threadId=state["thread"], turnId=state["turn"], item={"type": "userMessage", "id": "u-" + uuid.uuid4().hex[:8], "clientId": params.get("clientUserMessageId"),
                                                                                        "content": [{"type": "text", "text": params["input"][0]["text"]}]})
+        elif method == "standin/request":
+            put({"id": params["id"], "method": "item/commandExecution/requestApproval", "params": {params["key"]: params["thread"], "command": "echo " + params["id"]}})
+            put({"id": number, "result": {}})
+        elif method == "standin/resolved":
+            note("serverRequest/resolved", threadId=params["thread"], requestId=params["id"])
+            put({"id": number, "result": {}})
+        elif method == "standin/replies":
+            put({"id": number, "result": {"replies": ",".join(state["replies"].get(params["id"], []))}})
+        elif method == "standin/independent":
+            child_events("independent-thread", "independent-turn", "completed")
+            put({"id": number, "result": {}})
         elif method == "turn/interrupt":
+            if params.get("threadId") != state["thread"] or params.get("turnId") != state["turn"]:
+                put({"id": number, "error": {"code": -32600, "message": "expected active turn id"}})
+                continue
             put({"id": number, "result": {}})
             stop.set()
         elif number is not None:

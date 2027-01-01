@@ -2302,6 +2302,83 @@ class ChatEventChecks(unittest.TestCase):
         self.assertEqual((turn["end"], turn["failure_kind"]), ("failed", "model_unavailable"))
         self.assertEqual(chat.outcome, "failed")
 
+    def codex_working(self):
+        """A conversation whose turn `turn-1` is at work, and what a thread sends it."""
+        chat = self.codex()
+        chat.known("main")
+        chat.begin_turn("开始", "s1")
+        def tell(thread, method, **params):
+            chat.received({"method": method, "params": dict(params, **({"threadId": thread} if thread else {}))})
+        chat.received({"id": chat.sent[-1]["id"], "result": {"turn": {"id": "turn-1"}}})
+        tell("main", "turn/started", turn={"id": "turn-1"})
+        return chat, tell
+
+    def test_codex_subagent_threads_leave_the_turn_alone(self):
+        chat, tell = self.codex_working()
+        tell("child", "turn/started", turn={"id": "child-1"})
+        self.assertEqual(chat.turn, "turn-1")
+        tell("child", "item/started", item={"type": "agentMessage", "id": "c1", "text": ""})
+        tell("child", "item/agentMessage/delta", itemId="c1", delta="子线程输出")
+        tell("child", "item/reasoning/summaryTextDelta", itemId="c2", delta="子线程思考")
+        tell("child", "item/commandExecution/outputDelta", itemId="c3", delta="子线程命令")
+        tell("child", "item/completed", item={"type": "agentMessage", "id": "c1", "text": "子线程输出"})
+        tell("child", "error", error={"message": "子线程出错"})
+        tell("child", "turn/completed", turn={"id": "child-1", "status": "completed"})
+        self.assertEqual((chat.turn, chat.status), ("turn-1", "busy"))
+        chat.send_turn("补充", "s2", None)
+        steer = chat.sent[-1]
+        self.assertEqual((steer["method"], steer["params"]["threadId"], steer["params"]["expectedTurnId"]), ("turn/steer", "main", "turn-1"))
+        chat.stop_turn()
+        self.assertEqual(chat.sent[-1]["params"], {"threadId": "main", "turnId": "turn-1"})
+        tell("main", "item/completed", item={"type": "agentMessage", "id": "m1", "text": "主轮输出"})
+        tell("main", "turn/completed", turn={"id": "turn-1", "status": "failed", "error": {"message": "主轮出错"}})
+        events = self.events(chat)
+        self.assertEqual([one["end"] for one in events if one["t"] == "turn"], ["failed"])
+        self.assertNotIn("子线程", json.dumps(events, ensure_ascii=False))
+        self.assertEqual((chat.turn, chat.status), ("", "idle"))
+
+    def test_codex_subagent_requests_are_asked_and_answered(self):
+        chat, tell = self.codex_working()
+        request = {"method": "item/commandExecution/requestApproval", "params": {"threadId": "child", "command": "ls"}}
+        chat.received(dict(request, id=71))
+        chat.answer(next(iter(chat.asks)), "allow")
+        self.assertEqual(chat.sent[-1], {"id": 71, "result": {"decision": "accept"}})
+        self.assertEqual(chat.status, "busy")
+        # settled elsewhere: withdrawn, whichever thread it was of
+        chat.received(dict(request, id=72))
+        tell("child", "serverRequest/resolved", requestId=72)
+        self.assertEqual((chat.asks, chat.status), ({}, "busy"))
+        # still waiting when the main turn ends: answered later, the conversation waits for the user again
+        chat.received(dict(request, id=73))
+        tell("main", "turn/completed", turn={"id": "turn-1", "status": "completed"})
+        self.assertEqual(chat.status, "confirm")
+        chat.answer(next(iter(chat.asks)), "deny")
+        self.assertEqual((chat.sent[-1], chat.status), ({"id": 73, "result": {"decision": "decline"}}, "idle"))
+        # but not while the next turn is on its way
+        chat.received(dict(request, id=74))
+        chat.begin_turn("下一句", "s3")
+        chat.answer(next(iter(chat.asks)), "deny")
+        self.assertEqual(chat.status, "busy")
+
+    def test_codex_events_without_a_thread_and_before_the_thread_is_known(self):
+        chat, tell = self.codex_working()
+        # older events name no thread: they are the conversation's, except the end of a turn that is not its own
+        tell("", "turn/completed", turn={"id": "child-1", "status": "completed"})
+        self.assertEqual((chat.turn, chat.status), ("turn-1", "busy"))
+        tell("", "item/completed", item={"type": "agentMessage", "id": "m1", "text": "旧事件"})
+        self.assertEqual(self.last(chat, "set")["text"], "旧事件")
+        tell("", "turn/completed", turn={"id": "turn-1", "status": "completed"})
+        self.assertEqual((self.last(chat, "turn")["end"], chat.status), ("done", "idle"))
+        # a saved conversation is known by the id it is gone on with before Codex answers; a new one has no turn yet
+        chat = self.codex()
+        chat.received({"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "child-1"}}})
+        self.assertEqual(chat.turn, "")
+        chat.session = "main"
+        chat.received({"method": "turn/started", "params": {"threadId": "child", "turn": {"id": "child-1"}}})
+        self.assertEqual(chat.turn, "")
+        chat.received({"method": "turn/started", "params": {"threadId": "main", "turn": {"id": "turn-1"}}})
+        self.assertEqual(chat.turn, "turn-1")
+
     def test_the_report_carries_outcome_and_working_mode_for_a_conversation_only(self):
         chat = self.claude()
         self.assertEqual(agent.chat_fields(chat),

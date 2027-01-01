@@ -440,7 +440,8 @@ class LeadTest(unittest.TestCase):
         pc = self.pc
         leader = pc.start("codex", "claude", "opencode", rules="界面交给 Claude", rounds=4)
         first = pc.last(leader)
-        for part in ("修好购物车", "delegate_task", "references", "项目相对路径", "界面交给 Claude", "Claude Code、OpenCode"):
+        for part in ("修好购物车", "delegate_task", "references", "项目相对路径", "界面交给 Claude", "Claude Code、OpenCode",
+                     "子代理不算成员", "逐项核对"):
             self.assertIn(part, first)
         self.assertNotIn("ASSIGN", first)
         self.assertEqual((pc.team.rounds, pc.team.awaited), (0, ["leader"]))

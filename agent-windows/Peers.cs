@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
@@ -47,6 +48,9 @@ public sealed class Peers : IDisposable {
     /// Antigravity CLI hard-aborts MCP tool calls at 180s and spills outputs over ~10 KB UTF-8 to disk.
     public const int AgyTimeoutSeconds = 168;
     public const int AgyMaxAnswerBytes = 8600;
+    /// How long the bridge may take over what a tool asks while it starts, retries included. Both together stay under
+    /// the shortest start limit given to a tool (Codex, 20 s).
+    const int InstructionsBudgetMs = 4000, ListBudgetMs = 8000, InquireAttempts = 4;
     const int MaxFrameBytes = 16 * 1024 * 1024;
     const int MaxQuestionChars = 16000;
     const int MaxAnswerBytes = 72000;
@@ -344,7 +348,8 @@ public sealed class Peers : IDisposable {
             + "并行：互不依赖的工作同时派出，用 files 写明各自要改的文件，同一项目内改同一文件的会自动排队；要用到别的子任务结果的用 after 写它的 task_id，前者完成后自动开始并带上结果，不必等结果回来再派。\n"
             + "续派：要补充、返工或接着做，用 task_send 交给原来的子任务，它记得之前的内容，不要另派新的。\n"
             + "适合：需要另一种工具的长处；几块互不依赖的工作要并行；需要独立的 Git 工作树（isolation=worktree，改动不进主目录）。\n"
-            + "不适合：简单的活自己做，不为分工而拆分；同一工具、同一模型的小活用你自带的子代理或自己做；审查意见里的小问题自己改。"
+            + "不适合：简单的活自己做，不为分工而拆分；审查意见里的小问题自己改。"
+            + "你自带的子代理不算派工，用户看不到它们的进度，只用来辅助你自己那部分的查找；要分给别人做的用本工具。"
             + "用户明确要求“协作任务”时才用 start_collaboration。\n"
             + "子任务的权限不超过本对话；本对话被停止或结束时，子任务一并停止。\n"
             + "可派的 AI：\n" + String.Join("\n", ToolLines(tools));
@@ -722,9 +727,8 @@ public sealed class Peers : IDisposable {
                 lock (gate) seats.TryGetValue(token, out seat);
                 Dictionary<string, object> reply;
                 if (seat == null || seat.Closed) {
-                    reply = op == "list"
-                        ? new Dictionary<string, object> { { "ok", true }, { "tools", new object[0] } }
-                        : Fail("当前对话已结束，无法请教其他 AI");
+                    // Also for `list`: an empty list would read as a conversation that has no tools.
+                    reply = Fail(op == "list" ? "当前对话已结束" : "当前对话已结束，无法请教其他 AI");
                 } else if (op == "list") {
                     reply = new Dictionary<string, object> { { "ok", true }, { "tools", ToolDefinitions(seat) } };
                 } else if (op == "instructions") {
@@ -801,6 +805,7 @@ public sealed class Peers : IDisposable {
                 return ser.Deserialize<Dictionary<string, object>>(utf8.GetString(back));
             } catch (TimeoutException) { return null; }
             catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
             catch (ObjectDisposedException) { return null; } catch (OperationCanceledException) { return null; }
             catch (ArgumentException) { return null; }
             catch (InvalidOperationException) { return null; }
@@ -840,7 +845,8 @@ public sealed class Peers : IDisposable {
                     if (method == "initialize") {
                         string version = Text(p, "protocolVersion");
                         if (version.Length == 0) version = "2025-03-26";
-                        var hints = pipeCall(null, new Dictionary<string, object> { { "op", "instructions" }, { "token", token } }, 1500);
+                        string unheard; // the handshake goes on without them; tools/list, asked next, says what is wrong
+                        var hints = Inquire(pipeName, "instructions", token, InstructionsBudgetMs, out unheard);
                         reply(id, new Dictionary<string, object> {
                             { "protocolVersion", version },
                             { "instructions", hints == null ? "" : Text(hints, "instructions") },
@@ -853,9 +859,14 @@ public sealed class Peers : IDisposable {
                     } else if (method == "prompts/list") {
                         reply(id, new Dictionary<string, object> { { "prompts", new object[0] } }, framed);
                     } else if (method == "tools/list") {
-                        var back = pipeCall(null, new Dictionary<string, object> { { "op", "list" }, { "token", token } }, 3000);
-                        object tools = back != null ? At(back, "tools") : null;
-                        reply(id, new Dictionary<string, object> { { "tools", tools ?? new object[0] } }, framed);
+                        string why;
+                        var back = Inquire(pipeName, "list", token, ListBudgetMs, out why);
+                        object tools = At(back, "tools");
+                        if (tools != null) reply(id, new Dictionary<string, object> { { "tools", tools } }, framed);
+                        else {
+                            if (back != null) why = Text(back, "error").Length > 0 ? Text(back, "error") : "电脑端回复无效";
+                            fail(id, -32603, "Remote AI 工具清单读取失败：" + why + "。这不表示没有可用工具，请确认电脑端正在运行后重新连接 " + ServerName + "。", framed);
+                        }
                     } else if (method == "tools/call") {
                         string name = Text(p, "name");
                         var args = At(p, "arguments");
@@ -893,6 +904,48 @@ public sealed class Peers : IDisposable {
             lock (writeLock) { try { stdout.Flush(); } catch { } }
         }
         return 0;
+    }
+
+    /// Asks the computer something that changes nothing (`list`, `instructions`), so a connection that fails is tried
+    /// again, a few times and within `budgetMs` in all. null: it could not be asked, and `why` says so without naming
+    /// the pipe or the seat. Calls of tools never come here: one that was taken must not be sent twice.
+    static Dictionary<string, object> Inquire(string pipeName, string op, string token, int budgetMs, out string why) {
+        var ser = new JavaScriptSerializer { MaxJsonLength = MaxFrameBytes };
+        byte[] request = Encoding.UTF8.GetBytes(ser.Serialize(new Dictionary<string, object> { { "op", op }, { "token", token } }));
+        var clock = Stopwatch.StartNew();
+        Func<int> left = () => Math.Max(1, budgetMs - (int)clock.ElapsedMilliseconds);
+        for (int attempt = 1; ; attempt++) {
+            bool connected = false;
+            try {
+                using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous)) {
+                    client.Connect(left());
+                    connected = true;
+                    // Reading has no limit of its own; closing the overlapped pipe ends it.
+                    using (new Timer(_ => client.Dispose(), null, left(), Timeout.Infinite)) {
+                        WriteFrame(client, request);
+                        byte[] back = ReadFrame(client);
+                        why = "与电脑端的连接中断";
+                        if (back != null) {
+                            var said = ser.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(back));
+                            if (said != null) return said;
+                            why = "电脑端回复无效";
+                        }
+                    }
+                }
+            } catch (TimeoutException) { why = "未能连接电脑端"; }
+            catch (UnauthorizedAccessException) { why = "没有权限连接电脑端"; }
+            catch (ArgumentException) { why = "电脑端回复无效"; }
+            catch (IOException) { why = connected ? "与电脑端的连接中断" : "未能连接电脑端"; }
+            catch (OperationCanceledException) { why = "与电脑端的连接中断"; }
+            catch (InvalidOperationException) { why = "与电脑端的连接中断"; } // closed by the timer, among others
+            int pause = 150 << (attempt - 1);
+            if (clock.ElapsedMilliseconds + pause >= budgetMs) {
+                if (connected) why = "电脑端响应超时";
+                return null;
+            }
+            if (attempt == InquireAttempts) return null;
+            Thread.Sleep(pause);
+        }
     }
 
     /// Reads one MCP JSON-RPC message from stdio supporting both NDJSON and LSP-style Content-Length framing.

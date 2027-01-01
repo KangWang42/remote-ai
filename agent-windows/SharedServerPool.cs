@@ -18,11 +18,13 @@ public sealed class SharedRpcServer : IDisposable {
     readonly Stream input;
     readonly bool useJsonRpcVersion;
     int nextId;
+    internal int RequestHoldMs = 5000;      // how long a request waits for the conversation of its thread to register
     int activeLeases;
     bool disposed;
     bool draining;
     readonly Dictionary<int, Action<Dictionary<string, object>>> waiting = new Dictionary<int, Action<Dictionary<string, object>>>();
     readonly Dictionary<string, Action<Dictionary<string, object>>> routes = new Dictionary<string, Action<Dictionary<string, object>>>(StringComparer.Ordinal);
+    readonly List<KeyValuePair<string, Dictionary<string, object>>> held = new List<KeyValuePair<string, Dictionary<string, object>>>();   // requests by session, until it is registered
     readonly List<Action<Dictionary<string, object>>> fallbackRoutes = new List<Action<Dictionary<string, object>>>();
 
     public string Key { get; private set; }
@@ -64,10 +66,44 @@ public sealed class SharedRpcServer : IDisposable {
     public void RegisterSession(string sessionId, Action<Dictionary<string, object>> handler) {
         if (String.IsNullOrEmpty(sessionId) || handler == null) return;
         lock (gate) routes[sessionId] = handler;
+        DeliverHeld(sessionId, handler);
     }
-    public void UnregisterSession(string sessionId) {
+    /// Takes a session's messages only where nobody has them yet: for one that may be open on its own (a subagent's).
+    public bool TryRegisterSession(string sessionId, Action<Dictionary<string, object>> handler) {
+        if (String.IsNullOrEmpty(sessionId) || handler == null) return false;
+        lock (gate) {
+            Action<Dictionary<string, object>> owner;
+            if (routes.TryGetValue(sessionId, out owner)) return owner == handler;
+            routes[sessionId] = handler;
+        }
+        DeliverHeld(sessionId, handler);
+        return true;
+    }
+    /// Gives a session up, where it is still this handler's: another may have taken it over since.
+    public void UnregisterSession(string sessionId, Action<Dictionary<string, object>> handler) {
         if (String.IsNullOrEmpty(sessionId)) return;
-        lock (gate) routes.Remove(sessionId);
+        lock (gate) {
+            Action<Dictionary<string, object>> owner;
+            if (routes.TryGetValue(sessionId, out owner) && owner == handler) routes.Remove(sessionId);
+        }
+    }
+    /// A request for a session nobody has registered yet (a subagent may ask before its parent's thread names it): kept
+    /// for a while and given to its owner alone, else refused, so that the tool does not wait for ever. Under the gate.
+    void Hold(string sessionId, Dictionary<string, object> request) {
+        var entry = new KeyValuePair<string, Dictionary<string, object>>(sessionId, request);
+        held.Add(entry);
+        Task.Delay(RequestHoldMs).ContinueWith(_ => {
+            lock (gate) if (held.RemoveAll(one => one.Value == request) == 0) return;
+            try { RespondError(request["id"], "没有对话处理这个请求"); } catch (IOException) { } catch (ObjectDisposedException) { }
+        });
+    }
+    void DeliverHeld(string sessionId, Action<Dictionary<string, object>> handler) {
+        List<Dictionary<string, object>> mine;
+        lock (gate) {
+            mine = held.Where(one => one.Key == sessionId).Select(one => one.Value).ToList();
+            held.RemoveAll(one => one.Key == sessionId);
+        }
+        foreach (var request in mine) try { handler(request); } catch { }
     }
     public void AddFallbackListener(Action<Dictionary<string, object>> handler) {
         if (handler == null) return;
@@ -99,6 +135,12 @@ public sealed class SharedRpcServer : IDisposable {
 
     public void RespondResult(object id, object result) {
         var msg = new Dictionary<string, object> { { "id", id }, { "result", result } };
+        if (useJsonRpcVersion) msg["jsonrpc"] = "2.0";
+        SendRaw(msg);
+    }
+
+    void RespondError(object id, string why) {
+        var msg = new Dictionary<string, object> { { "id", id }, { "error", new Dictionary<string, object> { { "code", -32601 }, { "message", why } } } };
         if (useJsonRpcVersion) msg["jsonrpc"] = "2.0";
         SendRaw(msg);
     }
@@ -156,6 +198,13 @@ public sealed class SharedRpcServer : IDisposable {
         Action<Dictionary<string, object>>[] fallbacks = null;
         lock (gate) {
             if (targetSession.Length > 0) routes.TryGetValue(targetSession, out target);
+            // a request that names its session is for that session alone; conversations still opening only hear the rest
+            if (target == null && hasId && targetSession.Length > 0) { Hold(targetSession, msg); return; }
+            if (target == null && targetSession.Length > 0 && method == "serverRequest/resolved") {
+                var p = msg["params"] as Dictionary<string, object>;
+                object settled;
+                if (p != null && p.TryGetValue("requestId", out settled)) held.RemoveAll(one => one.Key == targetSession && Convert.ToString(one.Value["id"]) == Convert.ToString(settled));
+            }
             if (target == null && fallbackRoutes.Count > 0) fallbacks = fallbackRoutes.ToArray();
         }
         if (target != null) { try { target(msg); } catch { } return; }
@@ -169,6 +218,7 @@ public sealed class SharedRpcServer : IDisposable {
         object v;
         if (p.TryGetValue("sessionId", out v) && v is string && ((string)v).Length > 0) return (string)v;
         if (p.TryGetValue("threadId", out v) && v is string && ((string)v).Length > 0) return (string)v;
+        if (p.TryGetValue("conversationId", out v) && v is string && ((string)v).Length > 0) return (string)v;     // (Codex's older approvals)
         return "";
     }
 

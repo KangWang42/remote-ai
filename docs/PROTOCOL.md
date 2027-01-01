@@ -979,6 +979,36 @@ a task); tasks kept from before this learn their members' conversations from the
 Once a task is removed nothing carries its id any more and its conversations are listed by themselves; a viewer shows a
 `team` that is not among `team_cards` (an older terminal the relay still keeps) as no task.
 
+**Leader turns on Windows.** The first MCP tool list uses the selected roster and workspace scope even while
+the leader's driver is starting. A failed bridge lookup is retried within a fixed time budget. A failed
+`tools/list` returns a protocol error. The bridge never retries a tool invocation. Only `delegate_task`
+creates a member card. Codex notifications for another thread cannot end the parent turn or supply its answer.
+On a shared server, a request naming a thread goes only to its registered owner. A request arriving before
+registration waits up to five seconds. If still unclaimed, it receives an error. An independently opened
+thread retains its own route when the parent closes.
+If a closing turn refuses an interjection, the queued follow-up carries the conversation forward.
+When Codex reports a completed turn with interjections still unacknowledged, the Windows driver allows
+30 seconds for the replies. This limit starts after completion and does not limit execution time. If
+delivery remains uncertain, the team pauses for the owner to check the conversation. The agent does
+not replay the uncertain input or switch leaders. Separately queued input can still start a turn.
+Member reports remain attached to the live leader so an owner reply in the original chat can resume delivery.
+
+With no outstanding member work, a leader may put `TEAM: CONTINUE` alone on the first line and describe
+the remaining work below. In `auto`, the computer sends a continuation to the same idle leader. An empty
+answer or a short progress report without a result may prompt up to two consecutive follow-ups. A repeated
+marked report or a total of ten automatic follow-ups pauses the task. An owner reply or explicit resume
+resets these limits. `semi` and `manual` pause for the owner instead. Automatic messages grant no approval.
+An owner decision requested by `TEAM: WAIT` remains pending even if a late turn ends. In-flight member work
+retains precedence over either marker. These markers are part of the leader conversation and require no new
+relay operation or client capability.
+
+Member reports stay queued until the leader has handed control to the members, even if the chat is
+already idle. If a result or question cannot reach its parent conversation, the Windows agent keeps it pending
+and retries while the parent is idle. After the first failure it waits 2, 4, 8, 16 and 30 seconds between
+attempts. Busy conversations and pending owner decisions consume no attempts. After six failed attempts
+a team waiting for member reports pauses with a delivery notice. Resuming the leader allows delivery
+to run again when its turn ends. Stopping the parent cancels automatic delivery.
+
 **Older relays and computers.** A relay from before these filters `info.features` to what it knows and rebuilds each
 question field by field: it drops `organize`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort` and `teams-flex-rounds` from `device.features`, gives no `team_cards` and
 no `team` fields, refuses `team_models` as unsupported, and passes `team_start` and `team_swap` without `models`, `model`, `efforts` or `effort`. A viewer therefore offers models, grouping, roster and reasoning effort only where `device.features` has those words (degrading unsupported reasoning effort to tool default with an upgrade note), which only a

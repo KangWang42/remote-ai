@@ -27,12 +27,21 @@ public static class LeadCheck {
         public string[] Installed = { "claude", "codex", "agy" };
         public string[] Projects = { "web-shop", "探针", "论文" };
         public Teams Teams; public Delegations Tasks;
+        public Action<string> Discover;
+        public bool RefuseDelivery;
         static int made;
+        /// The agent's own lock: held while a conversation is told something and while Sweep looks (RemoteCliAgent.cs).
+        public readonly object Work = new object();
+        public void Sweep() { lock (Work) Teams.Sweep(StateOf); }
         public Computer(string file) {
             Tasks = new Delegations(new Delegations.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
                 Begin = one => { Open(one.Terminal, one.Tool, one.Read, one.Model, one.Effort, one.Words); if (one.Session.Length > 0) Tools[one.Terminal] += "=" + one.Session; string project = one.Dir.Length > 0 ? one.Dir : "web-shop"; string root = "ROOT:" + project; return new Delegations.Began { Terminal = one.Terminal, Worktree = one.Worktree ? root + "/wt" : "", WorktreeId = one.Worktree ? "wt-" + one.Terminal : "", Branch = one.Worktree ? "remote/" + one.Terminal : "", Project = project, Root = root, Folder = one.Worktree ? root + "/wt" : root, Mode = one.Read ? "read" : "full" }; },
                 StateOf = StateOf, SessionOf = t => "session-" + t, Answer = (t, ask, decision) => { States[t] = "busy"; return true; },
-                Say = (t, words) => { Say(t, words); Teams.Told(t); },
+                CanRetryDelivery = t => Teams.CanReceiveTasks(t),
+                Say = (t, words) => {
+                    if (RefuseDelivery) throw new InvalidOperationException("delivery unavailable");
+                    Say(t, words); Teams.Told(t);
+                },
                 Stop = t => Stopped.Add(t), Close = t => { Closed.Add(t); States[t] = ""; },
                 Card = (t, card) => Teams.Board(t, card), CrewOf = t => Teams.CrewOf(t), DirsOf = t => Teams.DirsOf(t),
                 Workspaces = () => Projects, AutoDirOf = t => Teams.AutoDirOf(t),
@@ -40,7 +49,11 @@ public static class LeadCheck {
             Teams = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
                 Workspaces = () => Projects, ProjectPaths = () => new Dictionary<string, string> { { "探针", @"E:\work\Monitor" } },
                 Begin = one => {
-                    string t = "lead" + (++made); if (one.Leader) Leaders.Add(t);
+                    string t = one.Leader ? one.Terminal : "lead" + (++made);
+                    if (one.Leader) {
+                        if (Discover != null) Discover(t);
+                        Leaders.Add(t);
+                    }
                     Open(t, one.Tool, one.Read, one.Model, one.Effort, one.Words);
                     if (one.Session.Length > 0) Tools[t] += "=" + one.Session;
                     return t; },
@@ -52,11 +65,12 @@ public static class LeadCheck {
             States[t] = "busy"; Tools[t] = tool + (read ? ":read" : "") + (model.Length > 0 ? "#" + model : "") + (effort.Length > 0 ? "~" + effort : "");
             Told.Add(new[] { t, words ?? "" });
         }
-        public string StateOf(string t) { string s; return States.TryGetValue(t, out s) ? s : ""; }
+        public string StateOf(string t) { string s; lock (Work) return States.TryGetValue(t, out s) ? s : ""; }
         Quotas.Window[] Limits(string tool) { return Used.ContainsKey(tool) ? new[] { new Quotas.Window { Name = "five_hour", Used = Used[tool] } } : null; }
-        void Say(string t, string words) { if (StateOf(t).Length == 0) throw new InvalidOperationException("这个对话已经结束"); States[t] = "busy"; Told.Add(new[] { t, words }); }
+        void Say(string t, string words) { lock (Work) Tell(t, words); }
+        void Tell(string t, string words) { if (StateOf(t).Length == 0) throw new InvalidOperationException("这个对话已经结束"); States[t] = "busy"; Told.Add(new[] { t, words }); }
         /// A turn ends, heard in the order the agent hears it.
-        public void End(string t, string said, string how = "done") { States[t] = "idle"; Teams.Turned(t, how, said); Tasks.Turned(t, how, said); }
+        public void End(string t, string said, string how = "done") { lock (Work) States[t] = "idle"; Teams.Turned(t, how, said); Tasks.Turned(t, how, said); }
         public string Give(string leader, params string[] pairs) {
             var args = new Dictionary<string, object>();
             for (int i = 0; i + 1 < pairs.Length; i += 2) args[pairs[i]] = pairs[i + 1];
@@ -583,6 +597,75 @@ public static class LeadCheck {
         Require(words.Contains("手动") && words.Contains("PANEL: WAIT") && words.Contains("【未验证】"), "panel editor preserves protocol and autonomy");
     }
 
+    static void FirstDiscovery() {
+        var pc = new Computer(null);
+        string seen = "";
+        bool fail = false;
+        pc.Discover = terminal => {
+            bool automatic;
+            seen = terminal;
+            Require(!String.IsNullOrEmpty(terminal) && pc.Teams.Leads(terminal), "reserved before driver startup");
+            Require(pc.Tasks.Candidates(terminal, out automatic).SequenceEqual(new[] { "agy" }) && !automatic, "first tools/list sees only the designated member");
+            Require(pc.Teams.DirsOf(terminal).SequenceEqual(new[] { "web-shop", "探针" }), "first tools/list sees both selected projects");
+            Require(pc.Teams.LeaderAutonomy(terminal) == null && pc.Teams.AutoDirOf(terminal) == null, "discovery grants no authority");
+            if (fail) throw new InvalidOperationException("driver startup failed");
+        };
+        var given = Ask("12345678abcdef01", "codex", "agy");
+        given["dirs"] = new[] { "web-shop", "探针" };
+        var team = pc.Teams.Start(given);
+        Require(seen.Length > 0 && team.Lead == seen && pc.Teams.LeaderAutonomy(seen) == "auto", "bound after startup");
+        pc.Teams.Learn(seen, "codex", "leader-session");
+        pc.States[seen] = "";
+        var fresh = pc.Teams.Restart(team.Id, "leader");
+        Require(fresh.Lead != team.Lead && fresh.Lead == seen, "restart discovers before binding as well");
+        bool autoDir;
+        Require(!pc.Teams.PrepareRejoin("other", "agy", "leader-session", out autoDir) && !pc.Teams.Leads("other"), "other tools do not inherit the roster");
+        Require(pc.Teams.PrepareRejoin("phone", "codex", "leader-session", out autoDir) && !autoDir, "recognizes the returning leader");
+        pc.Discover("phone");
+        pc.Teams.EndDiscovery("phone");
+        Require(!pc.Teams.Leads("phone"), "aborted history reopen releases provisional membership");
+        fail = true;
+        given["id"] = "12345678abcdef02";
+        var failed = pc.Teams.Start(given);
+        Require(failed.State == "failed" && failed.Members.Count == 0 && !pc.Teams.Leads(seen) &&
+            pc.Teams.CrewOf(seen) == null && pc.Teams.DirsOf(seen) == null, "failed start leaves no discovery or authority");
+    }
+
+    static void FailedDelivery() {
+        var pc = new Computer(null);
+        string id = "321abcdef0123456";
+        string leader = pc.Teams.Start(Ask(id, "codex", "claude")).Lead;
+        long now = 0;
+        pc.Tasks.Clock = () => now;
+        pc.RefuseDelivery = true;
+        var task = pc.Give(leader, "task", "检查接口");
+        pc.End(leader, "已派出");
+        pc.End(pc.Task(leader, task).Child, "接口检查报告");
+        for (int i = 1; i < pc.Tasks.MaxDeliveryRetries; i++) {
+            Require(pc.Team(id).State == "running" && pc.Tasks.Pending(leader), "preserved while retrying");
+            now += 60000;
+            pc.Tasks.Sweep(); pc.Sweep();
+        }
+        Require(pc.Team(id).State == "paused" && pc.Team(id).Note.Contains("回传失败") &&
+            pc.Team(id).Awaited.SequenceEqual(new[] { "leader" }), "persistent failure is visible and resumable");
+        pc.Tasks.Sweep(); pc.Sweep();
+        Require(pc.Heard(leader) == 1 && !pc.Teams.CanReceiveTasks(leader), "nothing wakes a paused leader");
+        pc.Teams.Resume(id);
+        pc.End(leader, "等候回传");
+        pc.Tasks.Sweep(); pc.Sweep();
+        Require(pc.Team(id).State == "running" && pc.Tasks.Pending(leader) && !pc.Tasks.DeliveryBlocked(leader),
+            "one more transient failure after resume restarts the retry budget");
+        pc.RefuseDelivery = false;
+        now += pc.Tasks.DeliveryRetryMs - 1;
+        pc.Tasks.Sweep(); pc.Sweep();
+        Require(pc.Heard(leader) == 2 && pc.Tasks.Pending(leader), "resume respects the initial retry interval");
+        now++;
+        pc.Tasks.Sweep(); pc.Sweep();
+        Require(pc.Last(leader).Contains("接口检查报告") && !pc.Tasks.Pending(leader), "original result survives resume");
+        pc.End(leader, "复核完成");
+        pc.Tasks.Sweep(); pc.Sweep();
+        Require(pc.Team(id).State == "done" && pc.Told.Count(x => x[1].Contains("接口检查报告")) == 1, "delivered once and finished");
+    }
     static void LeaderWait(string folder) {
         foreach (string level in new[] { "auto", "semi", "manual" }) {
             string file = Path.Combine(folder, level + ".dat"), id = "abcdefabcdef1234";
@@ -594,7 +677,14 @@ public static class LeadCheck {
             var waiting = pc.Team(id);
             Require(waiting.State == "paused" && waiting.Phase == "decision" && waiting.Note == "请确认领队的方案或问题后继续", "waiting for a decision");
             Require(new Computer(file).Team(id).Phase == "decision", "decision survives reload");
+            Require(!pc.Teams.CanReceiveTasks(leader) && pc.Teams.CanReceiveTasks("standalone"), "wait blocks delivery only for this leader");
+            pc.End(leader, "TEAM: CONTINUE\n还有工作");
+            pc.End(leader, "已完成");
+            pc.Sweep();
+            Require(pc.Team(id).State == "paused" && pc.Team(id).Phase == "decision" && pc.Heard(leader) == 1,
+                "neither a late continuation nor a late completion can clear a pending decision");
             var resumed = pc.Teams.Say(id, "按第一项继续");
+            Require(!pc.Teams.CanReceiveTasks(leader), "owner reply takes the turn before any member report");
             Require(resumed.State == "running" && resumed.Phase == "" && resumed.Note == "" && pc.Last(leader).Contains("按第一项继续"), "reply resumes leader");
             pc.End(leader, "**TEAM: WAIT**\n请确认发布");
             pc.Teams.Resume(id);
@@ -602,6 +692,37 @@ public static class LeadCheck {
             pc.End(leader, "已完成\nTEAM: WAIT");
             Require(pc.Team(id).State == "done", "only the first line controls the wait");
         }
+    }
+
+    static void UncertainSteer() {
+        var pc = new Computer(null);
+        string id = "aa112233445566bb";
+        string leader = pc.Teams.Start(Ask(id, "codex", "claude")).Lead;
+        pc.Teams.Learn(leader, "codex", "timed-out");
+        pc.End(leader, "上轮回复\n" + CodexChat.SteerTimeoutError, "failed");
+        pc.Sweep();
+        Require(pc.Team(id).State == "paused" && pc.Team(id).Phase == "decision" &&
+            pc.Team(id).Note == CodexChat.SteerTimeoutError && pc.Leaders.Count == 1, "an uncertain interjection does not trigger automatic failover");
+        pc.States["again"] = "idle";
+        pc.Teams.Rejoin("again", "codex", "timed-out", false);
+        pc.Sweep();
+        Require(pc.Team(id).State == "paused" && pc.Heard("again") == 0, "opening history is not permission to retry");
+        pc.Teams.Say(id, "核对后继续");
+        Require(pc.Team(id).State == "running" && pc.Last("again").Contains("核对后继续"), "owner can proceed on the same leader");
+
+        pc = new Computer(null);
+        leader = pc.Teams.Start(Ask(id, "codex", "claude")).Lead;
+        string task = pc.Give(leader, "task", "核对输入");
+        string child = pc.Task(leader, task).Child;
+        pc.End(leader, CodexChat.SteerTimeoutError, "failed");
+        pc.End(child, "输入核对报告");
+        pc.Tasks.Sweep(); pc.Sweep();
+        Require(pc.Team(id).State == "paused" && pc.Heard(leader) == 1, "timeout holds reports for the owner's decision");
+        pc.States[leader] = "busy";
+        pc.Teams.OwnerSpoke(leader);
+        pc.End(leader, "等候回传");
+        Require(pc.Team(id).Lead == leader && pc.Last(leader).Contains("输入核对报告"),
+            "a direct reply after a timeout resumes delivery to the same live leader");
     }
 
     static void SendDecisions() {
@@ -630,12 +751,158 @@ public static class LeadCheck {
         }
     }
 
+    /// A leader's turn that ends with work left and nothing given out: it goes on by itself, within limits.
+    static void GoingOn(string folder) {
+        const string onward = "【自动续接】";
+        int number = 0;
+        Func<string, Computer, string> lead = (level, pc) => {
+            var given = Ask("fedcba98765432" + (10 + number++), "codex", "claude", "agy"); given["autonomy"] = level;
+            return pc.Teams.Start(given).Lead;
+        };
+        Func<Computer, Teams.Team> one = pc => pc.Teams.All().Single();
+        var at = new Computer(null); string leader = lead("auto", at);
+        string first = at.Last(leader);
+        Require(first.Contains("TEAM: CONTINUE") && first.Contains("优先立即用 delegate_task") && first.Contains("自带的子代理不算成员") && first.Contains("直接做完") && first.Contains("对照原目标"), "the leader is told how to give out work and to finish: " + first);
+        // marked: told once, when it is idle, in the same conversation
+        int heard = at.Heard(leader);
+        at.End(leader, "**TEAM：CONTINUE**\r\n还剩支付页和说明");
+        Require(one(at).State == "running" && one(at).Awaited.SequenceEqual(new[] { "leader" }) && at.Heard(leader) == heard, "not done, and told by the sweep only");
+        at.Sweep(); at.Sweep();
+        Require(at.Heard(leader) == heard + 1 && at.Last(leader).StartsWith(onward) && at.Last(leader).Contains("不代表用户确认或授权") && at.Last(leader).Contains("TEAM: WAIT") && at.Leaders.Count == 1, "told once, in the same conversation, as no word of the owner's");
+        // it gives work out then: the members' way, and the result comes back to it
+        string a = at.Give(leader, "task", "支付页", "title", "支付页", "tool", "claude");
+        at.End(leader, "TEAM: CONTINUE\n等支付页");
+        heard = at.Heard(leader); at.Sweep();
+        Require(one(at).Phase == "members" && at.Heard(leader) == heard, "work is out: its result is waited for");
+        at.End(at.Task(leader, a).Child, "支付页做好了");
+        Require(at.Last(leader).Contains("支付页做好了") && at.Heard(leader) == heard + 1, "the result reaches it");
+        at.Sweep();
+        Require(at.Heard(leader) == heard + 1, "nothing on top of the result");
+        // a result that is owed when its turn ends comes instead of the word to go on
+        a = at.Give(leader, "task", "说明", "title", "说明", "tool", "agy");
+        at.End(at.Task(leader, a).Child, "说明写好了");
+        at.End(leader, "TEAM: CONTINUE\n继续整合"); at.Sweep();
+        Require(at.Last(leader).Contains("说明写好了") && !at.Last(leader).StartsWith(onward), "the owed result is not lost");
+        at.End(leader, "【结果】全部完成，12 项测试通过。\n【未验证】线上构建仍在运行，没有等它结束。"); at.Sweep();
+        Require(one(at).State == "done", "a result that names what is unverified ends the work");
+
+        // ordinary answers end the work at once
+        foreach (string said in new[] { "只改了一行，已完成。", "按钮已修好，测试通过。真机未验证。", "已修复。CI 仍在运行。", "这个函数返回购物车总价。", "要用 REST 还是 GraphQL？", "已完成\nTEAM: CONTINUE" }) {
+            at = new Computer(null); leader = lead("auto", at); heard = at.Heard(leader);
+            at.End(leader, said); at.Sweep();
+            if (one(at).State == "running") at.States[leader] = "idle";
+            Require(one(at).State == "done" && at.Heard(leader) == heard, "ends at once: " + said);
+        }
+        // nothing said, or only progress: asked again twice at most, then it waits for the owner
+        foreach (string said in new[] { "", "  \n", "内置代理正在检查三个页面，稍后汇报。", "I'm still running the checks and will report." }) {
+            at = new Computer(null); leader = lead("auto", at); heard = at.Heard(leader);
+            for (int i = 0; i < Teams.MostUnmarked; i++) {
+                at.End(leader, said); at.Sweep();
+                Require(one(at).State == "running" && at.Last(leader).Contains("已经全部完成就直接给出收尾简报"), "not taken for the end: " + said);
+            }
+            at.End(leader, said); at.Sweep();
+            Require(one(at).State == "paused" && one(at).Phase == "" && one(at).Note.Contains("继续") && at.Heard(leader) == heard + Teams.MostUnmarked, "then it waits");
+            at.Teams.Resume(one(at).Id);
+            at.End(leader, said); at.Sweep();
+            Require(one(at).State == "running" && at.Last(leader).StartsWith(onward), "the owner's word begins the count again");
+            at.End(leader, "已完成。");
+            Require(one(at).State == "done", "and it can end");
+        }
+        // the same report again, and the most it goes on by itself
+        at = new Computer(null); leader = lead("auto", at);
+        at.End(leader, "TEAM: CONTINUE\n还剩 A"); at.Sweep();
+        at.End(leader, "TEAM: CONTINUE\n- 还剩  A"); at.Sweep();
+        Require(one(at).State == "paused" && one(at).Note.Contains("没有新进展"), "no progress: " + one(at).Note);
+        at = new Computer(null); leader = lead("auto", at); heard = at.Heard(leader);
+        for (int i = 0; i <= Teams.MostOnward; i++) { Require(one(at).State == "running", "within the limit"); at.End(leader, "TEAM: CONTINUE\n第 " + i + " 项做完"); at.Sweep(); }
+        Require(one(at).State == "paused" && one(at).Note.Contains("已自动续接 10 次") && at.Heard(leader) == heard + Teams.MostOnward, "the limit holds: " + one(at).Note);
+
+        // less autonomy: it waits for the owner instead
+        foreach (string level in new[] { "semi", "manual" }) foreach (string said in new[] { "TEAM: CONTINUE\n还剩 A", "" }) {
+            at = new Computer(null); leader = lead(level, at); heard = at.Heard(leader);
+            Require(!at.Teams.PermitSend(leader, "codex", "target", "检查"), "asks first");
+            at.End(leader, said); at.Sweep();
+            Require(one(at).State == "paused" && one(at).Phase == "" && at.Heard(leader) == heard, "waits on " + level);
+            at.Teams.Resume(one(at).Id);
+            Require(!at.Teams.PermitSend(leader, "codex", "target", "检查"), "going on approves no send");
+        }
+        // what comes between: the owner's word, a stop, a closed conversation, a failure, TEAM: WAIT
+        Action<Action, string> between = (act, state) => {
+            at = new Computer(null); leader = lead("auto", at);
+            at.Teams.Learn(leader, "codex", "leader-session");
+            at.End(leader, "TEAM: CONTINUE\n还剩 A");
+            act(); at.Sweep(); at.Sweep();
+            Require(one(at).State == state && !at.Told.Any(x => x[1].StartsWith(onward)), "nothing said on top: " + state);
+        };
+        between(() => at.Teams.Say(one(at).Id, "先做 B"), "running");
+        between(() => { at.States[leader] = "busy"; at.Teams.OwnerSpoke(leader); }, "running");
+        between(() => at.Teams.Stop(one(at).Id), "stopped");
+        between(() => { at.States[leader] = ""; at.Teams.Closed(leader); }, "paused");
+        between(() => at.States[leader] = "", "paused");
+        between(() => at.End(leader, "", "stopped"), "paused");
+        between(() => at.End(leader, "TEAM: WAIT\n请确认发布"), "paused");
+        between(() => at.End(leader, "rate limit reached", "failed"), "running");
+        Require(one(at).Members["leader"] != leader, "another AI leads after the failure");
+        // the owner's words were taken up before the end of the last turn was heard
+        between(() => { at.States[leader] = "busy"; at.Teams.OwnerSpoke(leader); at.Sweep(); at.Sweep(); at.States[leader] = "idle"; at.Sweep(); at.End(leader, "已完成。"); }, "done");
+        // busy only because its state was not written yet: not lost
+        at = new Computer(null); leader = lead("auto", at);
+        at.End(leader, "TEAM: CONTINUE\n还剩 A"); at.States[leader] = "busy"; at.Sweep(); at.States[leader] = "idle"; at.Sweep(); at.Sweep();
+        Require(at.Last(leader).StartsWith(onward), "told a moment later");
+        // A result reaches the queue while the old turn's callback is delayed. Only after the
+        // old turn relinquishes control may the queue wake the leader, even across multiple sweeps.
+        foreach (string old in new[] { "等成员。", "已完成。", "", "TEAM: CONTINUE\n还剩 A" }) foreach (bool looked in new[] { true, false }) {
+            at = new Computer(null); leader = lead("auto", at); string late = at.Give(leader, "task", "写接口", "title", "接口", "tool", "claude");
+            at.States[leader] = "idle";
+            at.End(at.Task(leader, late).Child, "接口好了"); heard = at.Heard(leader);
+            at.Tasks.Sweep(); at.Sweep();
+            Require(at.Tasks.Pending(leader) && at.Heard(leader) == heard && at.StateOf(leader) == "idle", "no delivery before the old turn has settled");
+            at.Teams.Turned(leader, "done", old); at.Tasks.Turned(leader, "done", old);
+            Require(at.Last(leader).Contains("接口好了") && at.StateOf(leader) == "busy" && at.Heard(leader) == heard + 1, "the result begins a turn");
+            heard++;
+            if (looked) { at.Sweep(); at.Sweep(); }
+            Require(one(at).State == "running" && one(at).Awaited.Contains("leader") && at.Heard(leader) == heard, "the old end neither closes the work nor says anything: " + old);
+            at.End(leader, "全部完成，结果二。"); at.Sweep(); at.Sweep();
+            Require(one(at).State == "done" && one(at).Note.Contains("结果二") && at.Heard(leader) == heard, "the end of the new turn does");
+        }
+        // A result explicitly read by the leader is no longer owed. A stop discards queued reports.
+        foreach (string said in new[] { "已完成。", "TEAM: WAIT\n请确认", "stop" }) {
+            at = new Computer(null); leader = lead("auto", at); string late = at.Give(leader, "task", "写接口", "title", "接口", "tool", "claude");
+            at.States[leader] = "idle"; at.End(at.Task(leader, late).Child, "接口好了");
+            if (said != "stop") at.Tasks.Status(leader, late);
+            if (said == "stop") at.Teams.Stop(one(at).Id);
+            at.End(leader, said);
+            if (said.StartsWith("TEAM")) Require(one(at).State == "paused" && one(at).Phase == "decision", "waits at once");
+            heard = at.Heard(leader); at.Sweep(); at.Sweep(); at.Teams.Told(leader); at.Sweep();
+            Require(one(at).State == (said == "stop" ? "stopped" : said.StartsWith("TEAM") ? "paused" : "done") && at.Heard(leader) == heard, "settled: " + said + " " + one(at).State);
+        }
+        // the program starts again: it waits for its owner, as any work that was cut
+        string file = Path.Combine(folder, "onward.dat");
+        at = new Computer(file); leader = lead("auto", at); at.Teams.Learn(leader, "codex", "leader-session");
+        at.End(leader, "TEAM: CONTINUE\n还剩 A");
+        at = new Computer(file); at.Sweep();
+        Require(one(at).State == "paused" && at.Told.Count == 0, "nothing by itself after a restart");
+
+        // turns end on threads of their own while the agent looks and the owner speaks, under the agent's lock
+        at = new Computer(null); leader = lead("auto", at); string team = one(at).Id;
+        bool over = false; int ended = 0;
+        var looking = System.Threading.Tasks.Task.Run(() => { while (!over) at.Sweep(); });
+        var owner = System.Threading.Tasks.Task.Run(() => { for (int i = 0; i < 60; i++) { lock (at.Work) at.Teams.Say(team, "补充 " + i); System.Threading.Thread.Sleep(2); } });
+        var turns = System.Threading.Tasks.Task.Run(() => {
+            while (!owner.IsCompleted || ended < 60) { if (at.StateOf(leader) != "busy") { System.Threading.Thread.Sleep(1); continue; } at.End(leader, "TEAM: CONTINUE\n第 " + (++ended) + " 项"); if (ended > 5000) break; if (owner.IsCompleted && one(at).State == "paused") break; }
+        });
+        bool finished = System.Threading.Tasks.Task.WaitAll(new[] { owner, turns }, 20000); over = true;
+        Require(finished && looking.Wait(5000), "no lock is waited for in a ring");
+        lock (at.Work) at.Teams.Say(team, "收尾"); at.End(leader, "全部完成。");
+        Require(one(at).State == "done" && Enumerable.Range(0, 60).All(i => at.Told.Count(x => x[1].EndsWith("补充 " + i)) == 1), "every word of the owner's arrived once");
+    }
+
     public static int Main(string[] args) {
         if (args.Length == 3 && args[0] == Peers.Flag) return Peers.Bridge(args[1], args[2]);
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-lead-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
-            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); KeepingModels(folder); Projects(folder); AutoProjects(folder); CreateProjects(folder); Promoting(); Decisions(folder); LeaderWait(folder); SendDecisions();
+            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); KeepingModels(folder); Projects(folder); AutoProjects(folder); CreateProjects(folder); Promoting(); Decisions(folder); FirstDiscovery(); FailedDelivery(); LeaderWait(folder); UncertainSteer(); SendDecisions(); GoingOn(folder);
             Console.WriteLine("lead: " + checks + " checks passed (including autonomy, cards and answers)");
             return 0;
         } catch (Exception problem) { Console.Error.WriteLine("lead check failed: " + problem.Message + "\n" + problem.StackTrace); return 1; }

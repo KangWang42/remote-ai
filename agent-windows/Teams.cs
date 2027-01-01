@@ -137,6 +137,13 @@ public sealed partial class Teams {
         // A send decision belongs to one leader turn. Never restore it from the archive.
         internal bool SendApproved;
         internal string PendingSend = "";
+        // Lead: the leader's turn ended with work left that it can do by itself (`Onward`): what it is told next, sent by
+        // Sweep once it is idle. Counted since its owner last spoke, and never kept: after a restart the owner goes on.
+        internal string Next = "";
+        internal int Onwards, Unmarked;
+        internal List<string> Reports = new List<string>();
+        internal void Forget() { Next = ""; }
+        internal void OwnerMoved() { Forget(); Onwards = 0; Unmarked = 0; Reports.Clear(); }
         /// The rounds set and the one under way (`review`, `compare`; a lead task has 0: none).
         public int Rounds = 3, Round = 1;
         public long Created;
@@ -174,6 +181,7 @@ public sealed partial class Teams {
             copy.Dirs = Dirs.ToArray();
             copy.Reviewing = new HashSet<string>(Reviewing);
             copy.Restoring = new HashSet<string>(Restoring);
+            copy.Reports = Reports.ToList();
             copy.Log = Log.ToList(); copy.Members = new Dictionary<string, string>(Members); copy.Awaited = Awaited.ToList();
             copy.Tasks = Tasks.Select(t => new Dictionary<string, object>(t)).ToList();
             copy.Bindings = new Dictionary<string, Delegations.Binding>(Bindings);
@@ -213,7 +221,7 @@ public sealed partial class Teams {
     /// A member's conversation to begin: its tool, the project, the first words, read only or not, the folder where it
     /// is not the project's own (a worktree, `compare`), the model and reasoning effort ("" for the tool's default),
     /// and the conversation of its tool to go on with ("" for a new one).
-    public sealed class Opening { public string Tool = "", Project = "", Words = "", Folder = "", Model = "", Effort = "", Session = ""; public bool Read, Leader, AutoDir; public IList<Attachment> Attachments; }
+    public sealed class Opening { public string Terminal = "", Tool = "", Project = "", Words = "", Folder = "", Model = "", Effort = "", Session = ""; public bool Read, Leader, AutoDir; public IList<Attachment> Attachments; }
     /// What the program does for a team: begin a member's conversation, tell it something, stop or close one, read project
     /// changes, read quota limits, list available chat tools, and manage Git worktrees for `compare`.
     public sealed class Hands {
@@ -249,6 +257,7 @@ public sealed partial class Teams {
     readonly Hands hands;
     readonly object gate = new object();
     int opening;
+    readonly Dictionary<string, Team> startingLeaders = new Dictionary<string, Team>();
     readonly List<Team> items = new List<Team>();
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
     public event Action Changed;
@@ -610,13 +619,16 @@ public sealed partial class Teams {
     const string LeaderGuide = "\n\n"
         + "- 先弄清用户要拿到什么、用什么证明做好了。只调查到能分工为止，细节留给做的人。\n"
         + "- " + Delegations.ReferenceGuide + "\n"
-        + "- 你一个人就能很快做完的，直接做完，不用派。值得派的是：别的 AI 更擅长的，和可以同时进行的几块。\n"
+        + "- 你一个人就能很快做完的，直接做完，不用派。目标里有几块可以同时进行，或别的 AI 更擅长时，弄清分工后优先立即用 delegate_task 派出，不要留着自己逐项做。\n"
+        + "- 协作成员只指用 delegate_task 派出的子任务，用户能看到它们的进度。你自带的子代理不算成员，只用来辅助你自己那部分的查找，不能代替派工。\n"
         + "- 能同时做的一次全部派出，并写明各自要改的文件；有先后的用 after 接上。派完就结束本轮，每位成员一做完，结果会马上送来。\n"
         + "- 收到一份就处理一份：能推进的接着派或自己整合，不用等其他人。返工和补充用 task_send 交给原来那位。\n"
         + "- 改动影响面大、有风险或你没把握时，派一位没有参与的 AI 只读审查；小改动你自己看过就行。\n"
         + "- 全部交回后，由你把各部分合起来，亲自跑一遍相关检查，小问题直接改好。\n\n"
         + "需要等用户确认计划、关键方案或高风险操作时，首行只写 TEAM: WAIT，下一行起列出待确认事项，暂停执行。"
-        + "没有子任务在进行且未标记等待时，结束本轮即表示任务完成。";
+        + "\n结束本轮前对照原目标逐项核对，每一项都有结果和证据才算完成，不要只报进度就结束。"
+        + "没有子任务在进行，但还有不需要用户决定、你能继续推进的工作时，接着做或派出。确实要留到下一轮的，首行只写 TEAM: CONTINUE，下一行起写明剩余事项和下一步。全托管时电脑端会让你接着做，其他档位等用户点继续。"
+        + "\n没有子任务在进行，也没有标记 WAIT 或 CONTINUE 时，结束本轮即表示任务完成。";
     public static string PromotedLeaderFirst(Team t, bool inTurn, ToolPolicy policy, string projects = "") {
         return "【对话已转为协作任务 · 你担任领队】\n你保留刚才对话的全部内容，成员可按需核对父对话。派工时要把已经定下的方案、约束和关键文件写清楚。"
             + (inTurn ? "现在就在本轮开始。" : "") + "\n\n" + LeaderFirst(t, "", policy, projects);
@@ -887,7 +899,7 @@ public sealed partial class Teams {
             team = items.FirstOrDefault(t => t.Id == id);
             if (team == null) throw new ArgumentException("没有找到这个协作任务");
             busy = team.Awaited.Select(role => team.Members.ContainsKey(role) ? team.Members[role] : "").Where(x => x.Length > 0).ToArray();
-            team.SendApproved = false; team.PendingSend = "";
+            team.SendApproved = false; team.PendingSend = ""; team.OwnerMoved();
             team.State = "stopped"; team.Note = "已停止"; team.Awaited.Clear(); team.Spent = false; team.Held.Clear();
             team.Reviewing.Clear();
             Save();
@@ -914,7 +926,7 @@ public sealed partial class Teams {
         if (team.Mode == "panel") { ContinuePanel(team, "", null); return; }
         if (team.Spent) { Extend(team, ""); return; }
         lock (gate) {
-            team.State = "running"; team.Note = "";
+            team.State = "running"; team.Note = ""; team.OwnerMoved();
             if (team.Mode == "lead" && team.Phase == "decision") { team.SendApproved = team.PendingSend.Length > 0; team.Phase = ""; }
             ClearFailures(team);
             again = team.Awaited.Select(role => new KeyValuePair<string, string>(role, team.Members.ContainsKey(role) ? team.Members[role] : null)).ToList();
@@ -1073,7 +1085,7 @@ public sealed partial class Teams {
         }
         string terminal; bool paused;
         lock (gate) {
-            team.Members.TryGetValue("leader", out terminal); paused = team.State == "paused"; ClearFailures(team);
+            team.Members.TryGetValue("leader", out terminal); paused = team.State == "paused"; ClearFailures(team); team.OwnerMoved();
             team.SendApproved = paused && team.Phase == "decision" && team.PendingSend.Length > 0 &&
                 Regex.IsMatch(text, @"\A(?:同意|确认|批准|可以|继续|允许|好|好的|按计划|按原计划|yes|ok)(?:发送|发出|执行|继续|跟进)?[。！!.\s]*\z", RegexOptions.IgnoreCase);
             if (!team.SendApproved) team.PendingSend = "";
@@ -1087,7 +1099,7 @@ public sealed partial class Teams {
     void Running(Team team, bool leading) {
         lock (gate) {
             if (!leading) { team.SendApproved = false; team.PendingSend = ""; }
-            team.State = "running"; team.Note = ""; team.Phase = leading ? "" : "members";
+            team.State = "running"; team.Note = ""; team.Phase = leading ? "" : "members"; team.Forget();
             team.Awaited.Clear(); if (leading) team.Awaited.Add("leader");
             Save();
         }
@@ -1179,6 +1191,7 @@ public sealed partial class Teams {
             team.Members.TryGetValue(resolved, out oldTerminal);
             team.Pending.TryGetValue(resolved, out pending);
             ClearFailure(team, resolved, newTool);
+            if (resolved == "leader") team.OwnerMoved();
             if (rosterMember == null) {
                 if (!String.IsNullOrEmpty(model)) team.Models[newTool] = model;
                 if (effort != null) {
@@ -1287,7 +1300,7 @@ public sealed partial class Teams {
             if (resolved == null) throw new ArgumentException("没有找到这个成员");
             if (team.Phase == "discuss" && !resolved.StartsWith("discuss:", StringComparison.Ordinal) && team.Members.ContainsKey("discuss:" + resolved)) resolved = "discuss:" + resolved;
             role = resolved;
-            if (role == "leader") { team.SendApproved = false; team.PendingSend = ""; }
+            if (role == "leader") { team.SendApproved = false; team.PendingSend = ""; team.OwnerMoved(); }
             tool = ToolOf(team, role);
             var member = RosterOf(team, role);
             if (member != null) {
@@ -1317,9 +1330,7 @@ public sealed partial class Teams {
                 lock (gate) team.Restoring.Add(terminal);
             } else if (seat != null && seat.Tool == tool && !String.IsNullOrWhiteSpace(seat.Id)) {
                 // its terminal is gone: the conversation is gone on with in a new one
-                string fresh = hands.Begin(new Opening { Leader = role == "leader", AutoDir = team.AutoDir, Tool = tool, Project = team.Dir, Session = seat.Id, Read = read, Folder = folder ?? "", Model = useModel, Effort = useEffort });
-                if (String.IsNullOrWhiteSpace(fresh)) throw new InvalidOperationException("没有返回成员终端");
-                lock (gate) { team.Members[role] = fresh; team.Restoring.Add(fresh); if (!team.Opened.Contains(fresh)) team.Opened.Add(fresh); Save(); }
+                string fresh = BeginFor(team, role, new Opening { Tool = tool, Project = team.Dir, Session = seat.Id, Read = read, Folder = folder ?? "", Model = useModel, Effort = useEffort }, true);
                 if (role == "leader") Take(team, fresh, tool);
                 terminal = fresh;
             } else throw new InvalidOperationException("没有可恢复的原会话编号");
@@ -1336,6 +1347,24 @@ public sealed partial class Teams {
         if (go) DeliverOrReopen(team, role, terminal, GoOn);
         return Of(id);
     }
+    Team SavedMember(string tool, string session) {
+        return items.FirstOrDefault(t => t.State != "failed" && t.Sessions.Any(p => p.Value.Tool == tool && String.Equals(p.Value.Id, session, StringComparison.OrdinalIgnoreCase)));
+    }
+    // A history reopen, like a fresh start, needs the roster before the driver requests its tool list.
+    internal bool PrepareRejoin(string terminal, string tool, string session, out bool autoDir) {
+        autoDir = false;
+        if (String.IsNullOrEmpty(session)) return false;
+        lock (gate) {
+            var team = SavedMember(tool, session);
+            Seat seat;
+            if (team == null || team.Mode != "lead" || !team.Sessions.TryGetValue("leader", out seat) ||
+                    seat.Tool != tool || !String.Equals(seat.Id, session, StringComparison.OrdinalIgnoreCase)) return false;
+            startingLeaders.Add(terminal, team);
+            autoDir = team.AutoDir;
+            return true;
+        }
+    }
+    internal void EndDiscovery(string terminal) { lock (gate) startingLeaders.Remove(terminal); }
     /// A conversation that was a member is open on the phone again in a terminal of its own (the phone ended it and
     /// went on with it): that terminal is the member now, and where the task waited for it, it goes on with its task.
     /// `told` where the phone already said something to it.
@@ -1343,7 +1372,7 @@ public sealed partial class Teams {
         if (String.IsNullOrEmpty(session)) return;
         Team team; string role; bool go;
         lock (gate) {
-            team = items.FirstOrDefault(t => t.State != "failed" && t.Sessions.Any(p => p.Value.Tool == tool && String.Equals(p.Value.Id, session, StringComparison.OrdinalIgnoreCase)));
+            team = SavedMember(tool, session);
             if (team == null) return;
             role = team.Sessions.First(p => p.Value.Tool == tool && String.Equals(p.Value.Id, session, StringComparison.OrdinalIgnoreCase)).Key;
             string had;
@@ -1351,7 +1380,7 @@ public sealed partial class Teams {
             team.Members[role] = terminal;
             if (!team.Opened.Contains(terminal)) team.Opened.Add(terminal);
             ClearFailure(team, role, tool);
-            bool resume = team.Mode != "panel" && team.Awaited.Contains(role) && (team.State == "running" || team.State == "paused" && !team.Spent);
+            bool resume = team.Mode != "panel" && team.Awaited.Contains(role) && (team.State == "running" || team.State == "paused" && !team.Spent && team.Phase != "decision");
             if (resume) { team.State = "running"; team.Note = ""; }
             go = !told && resume;
             Save();
@@ -1374,7 +1403,7 @@ public sealed partial class Teams {
             if (!team.Awaited.Contains(role)) return;
             team.Reviewing.Remove(role);
             team.Restoring.Remove(terminal);
-            team.State = "paused";
+            team.State = "paused"; team.Forget();
             team.Note = Label(ToolOf(team, role)) + " 的对话已中断：点“继续”重新打开接着做";
             Save();
         }
@@ -1391,7 +1420,7 @@ public sealed partial class Teams {
             if (team == null) return;
             string role = team.Members.First(p => p.Value == terminal).Key;
             if (team.Mode == "lead") {
-                team.SendApproved = false; team.PendingSend = "";
+                team.SendApproved = false; team.PendingSend = ""; team.OwnerMoved();
                 team.State = "running"; team.Note = ""; team.Phase = ""; ClearFailures(team);
                 if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
                 Save(); changed = true;
@@ -1461,8 +1490,14 @@ public sealed partial class Teams {
         return t.Roster.Length > 0 ? t.Roster.Skip(1).Select(m => new Crew.Seat { Tool = m.Tool, Model = m.Model, Effort = m.Effort }).ToArray()
             : t.Tools.Skip(1).Select(tool => new Crew.Seat { Tool = tool, Model = t.Models.ContainsKey(tool) ? t.Models[tool] : "", Effort = t.Efforts.ContainsKey(tool) ? t.Efforts[tool] : "" }).ToArray();
     }
-    public Crew.Seat[] CrewOf(string terminal) { lock (gate) { var team = LedBy(terminal); return team == null ? null : CrewOf(team); } }
-    public string[] DirsOf(string terminal) { lock (gate) { var team = LedBy(terminal); return team == null || team.AutoDir ? null : team.Dirs.ToArray(); } }
+    // MCP may ask for tools during Begin. Only expose the roster and scope here.
+    // Take still owns the handoff, including the right to send and create projects.
+    Team RosterFor(string terminal) {
+        Team starting;
+        return terminal != null && startingLeaders.TryGetValue(terminal, out starting) ? starting : LedBy(terminal);
+    }
+    public Crew.Seat[] CrewOf(string terminal) { lock (gate) { var team = RosterFor(terminal); return team == null ? null : CrewOf(team); } }
+    public string[] DirsOf(string terminal) { lock (gate) { var team = RosterFor(terminal); return team == null || team.AutoDir ? null : team.Dirs.ToArray(); } }
     public string AutoDirOf(string terminal) {
         lock (gate) {
             var team = LedBy(terminal);
@@ -1482,7 +1517,15 @@ public sealed partial class Teams {
         Tell();
     }
     Team LedBy(string terminal) { return String.IsNullOrEmpty(terminal) ? null : items.FirstOrDefault(t => t.Mode == "lead" && (t.Lead == terminal || t.Members.Any(m => m.Key == "leader" && m.Value == terminal))); }
-    public bool Leads(string terminal) { lock (gate) return LedBy(terminal) != null; }
+    public bool Leads(string terminal) { lock (gate) return RosterFor(terminal) != null; }
+    // Chat can already be idle while Turned is still queued. Keep the result pending until
+    // Led has handed the turn to the members. Then the ordinary delivery path starts the next turn.
+    internal bool CanReceiveTasks(string terminal) {
+        lock (gate) {
+            var team = RosterFor(terminal);
+            return team == null || team.Lead == terminal && team.State == "running" && team.Phase == "members";
+        }
+    }
     internal string LeaderAutonomy(string terminal) {
         lock (gate) {
             var team = LedBy(terminal);
@@ -1549,16 +1592,29 @@ public sealed partial class Teams {
     /// The leader was told something (a result, a question): it is its turn.
     public void Told(string terminal) {
         Team team;
-        lock (gate) { team = LedBy(terminal); if (team == null || team.State != "running" || team.Phase.Length == 0) return; }
-        Running(team, true);
+        lock (gate) {
+            team = LedBy(terminal);
+            if (team == null || team.State != "running" || team.Phase != "members") return;
+            team.Unmarked = 0; team.Reports.Clear();
+            Running(team, true);
+        }
         Tell();
     }
     /// The leader's turn ended: the task is done where nothing it gave out is pending, else its members are at work.
     void Led(Team team, string terminal, string said) {
-        if (hands.Tasks != null && hands.Tasks.Pending(terminal)) { Running(team, false); Log(team, "leader", Cut(said, 4000)); return; }
-        Log(team, "leader", Cut(said, 4000));
-        bool wait = Regex.IsMatch(said.Trim().Split('\n')[0], @"^[\s*_`#>]*TEAM\s*[:：]\s*WAIT[\s*_`]*$", RegexOptions.IgnoreCase);
+        bool pending = hands.Tasks != null && hands.Tasks.Pending(terminal);
         lock (gate) {
+            if (team.State != "running") return;        // (stopped or paused as its turn ended: that stays)
+            if (pending) Running(team, false);
+        }
+        if (pending) { Log(team, "leader", Cut(said, 4000)); return; }
+        Log(team, "leader", Cut(said, 4000));
+        string mark = Mark(said);
+        bool wait = mark == "WAIT";
+        if (!wait && (mark == "CONTINUE" || OnlyProgress(said))) { Onward(team, said, mark == "CONTINUE"); return; }
+        lock (gate) {
+            if (team.State != "running") return;
+            team.OwnerMoved();
             team.State = wait ? "paused" : "done";
             if (!wait) team.PendingSend = "";
             team.Phase = wait ? "decision" : "";
@@ -1573,14 +1629,108 @@ public sealed partial class Teams {
         }
         Tell();
     }
-    /// Now and then (`stateOf`: how a terminal stands): a leader spoken to in its own chat, or that took up words queued
-    /// while its turn ended, is at work, so its task is.
+    /// What the first line of the leader's answer says of its turn: "WAIT", "CONTINUE", or "" for neither.
+    static string Mark(string said) {
+        var found = Regex.Match((said ?? "").Trim().Split('\n')[0], @"^[\s*_`#>]*TEAM\s*[:：]\s*(WAIT|CONTINUE)[\s*_`]*$", RegexOptions.IgnoreCase);
+        return found.Success ? found.Groups[1].Value.ToUpperInvariant() : "";
+    }
+    static readonly Regex Delivered = new Regex(@"【(?:结果|改动与证据|回滚点|未验证)】|未验证|已(?:经)?(?:全部|均|都)?(?:完成|修好|修复|改好|改为|做完|做好|更新|添加|加好)|(?:测试|检查|验证|核对|全部|均|都|已).{0,4}通过|[?？][\s*_`]*$|\b(?:done|fixed|completed|passed|finished)\b", RegexOptions.IgnoreCase);
+    /// Whether an answer without a mark says nothing, or only that something is still under way. Anything that hands in
+    /// a result, names what is unverified or ends with a question is taken as the end of the work, as before.
+    static bool OnlyProgress(string said) {
+        return String.IsNullOrWhiteSpace(said) || said.Length <= 800 && !Delivered.IsMatch(said) && Delegations.Progress(said);
+    }
+    /// How often a leader goes on by itself before its owner is asked, and how often after an answer without a mark.
+    public const int MostOnward = 10, MostUnmarked = 2;
+    /// The leader's turn ended with nothing given out and the work not over. With full autonomy it is told to go on in
+    /// the same conversation (by Sweep); past the limits, when it says the same again, or with less autonomy, it waits.
+    void Onward(Team team, string said, bool marked) {
+        string report = Regex.Replace(said, @"[\s*_`#>-]", "");
+        lock (gate) {
+            if (team.State != "running") return;
+            bool again = marked && team.Reports.Contains(report);
+            string why = team.Autonomy != "auto" ? (marked ? "领队还有未完成的工作" : "领队还没有给出完成结果")
+                : again ? "领队重复了之前的进度，没有新进展"
+                : team.Onwards >= MostOnward ? "已自动续接 " + MostOnward + " 次，工作还没有完成"
+                : !marked && team.Unmarked >= MostUnmarked ? "领队多次没有给出完成结果" : "";
+            team.PendingSend = ""; team.Phase = "";
+            team.Awaited.Clear(); team.Awaited.Add("leader");
+            if (why.Length > 0) {
+                team.Next = ""; team.State = "paused"; team.Note = why + "：点“继续”接着做";
+                AppendLogLocked(team, "结果", team.Note);
+            } else {
+                team.Onwards++; team.Unmarked = marked ? 0 : team.Unmarked + 1;
+                if (marked) team.Reports.Add(report);
+                team.Next = marked ? GoOnMarked : GoOnUnmarked;
+            }
+            Save();
+        }
+        Tell();
+    }
+    const string OnwardLimits = "\n这条消息由 Remote AI 自动发出，不是用户的回复，也不代表用户确认或授权了任何事。需要用户决定或涉及高风险红线时，首行只写 TEAM: WAIT 并列出待确认事项。";
+    const string GoOnMarked = "【自动续接】请按你列出的剩余事项接着做，可以同时进行的用 delegate_task 派出，已派过的用 task_send 续派，不要重复派工或重做已完成的部分。" + OnwardLimits;
+    const string GoOnUnmarked = "【自动续接】你上一轮没有给出完成结果。请对照原目标核对：已经全部完成就直接给出收尾简报，不要重做；还有能推进的就接着做或派出。" + OnwardLimits;
+    /// Tells an idle leader to go on. Sweep is called under the agent's lock, as the owner's messages are, so that none
+    /// comes between seeing it idle and telling it. Nothing is said with this object's lock held.
+    void SendNext(Team team, Func<string, string> stateOf) {
+        string terminal, words;
+        lock (gate) { if (!team.Members.TryGetValue("leader", out terminal)) return; }
+        string state = stateOf(terminal);
+        bool pending = hands.Tasks != null && hands.Tasks.Pending(terminal);
+        lock (gate) {
+            string now;
+            if (team.Next.Length == 0 || team.State != "running" || !team.Members.TryGetValue("leader", out now) || now != terminal) return;
+            if (pending) { Running(team, false); return; }
+            if (state.Length > 0 && state != "idle") return;
+            words = team.Next; team.Next = "";
+        }
+        bool told = state.Length > 0;
+        if (told) try { TellMember(terminal, words, null); } catch (Exception) { told = false; }
+        bool stopped;
+        lock (gate) {
+            stopped = team.State != "running";
+            if (!told && !stopped) { team.State = "paused"; team.Note = "领队没有收到自动续接：点“继续”接着做"; Save(); }
+            else if (told && !stopped) { AppendLogLocked(team, "继续", "自动续接第 " + team.Onwards + " 次"); Save(); }
+        }
+        if (told && stopped) try { hands.Stop(terminal); } catch (Exception) { }      // (stopped by its owner as it was told)
+        Tell();
+    }
+    // A persistent delivery failure otherwise looks like an indefinitely running member.
+    // Query the task queue and the terminal outside the team lock.
+    void CheckDelivery(string terminal, Func<string, string> stateOf) {
+        if (!hands.Tasks.DeliveryBlocked(terminal) || stateOf(terminal) != "idle") return;
+        lock (gate) {
+            var team = LedBy(terminal);
+            if (team == null || team.Lead != terminal || team.State != "running" || team.Phase != "members") return;
+            team.State = "paused";
+            team.Phase = "";
+            team.Note = "成员消息多次回传失败，已保留待送内容。点“继续”后重试。";
+            team.Awaited.Clear();
+            team.Awaited.Add("leader");
+            team.Forget();
+            AppendLogLocked(team, "暂停", team.Note);
+            Save();
+        }
+        Tell();
+    }
+    /// Now and then (`stateOf`: how a terminal stands): a leader with work left is told to go on; a
+    /// leader spoken to in its own chat, or that took up words queued while its turn ended, is at work, so its task is.
     public void Sweep(Func<string, string> stateOf) {
-        Team[] done;
+        Team[] done, next;
+        lock (gate) next = items.Where(t => t.Next.Length > 0).ToArray();
+        foreach (var team in next) SendNext(team, stateOf);
+        if (hands.Tasks != null) {
+            string[] waiting;
+            lock (gate) waiting = items.Where(t => t.Mode == "lead" && t.State == "running" && t.Phase == "members" && t.Lead.Length > 0)
+                .Select(t => t.Lead).ToArray();
+            foreach (var terminal in waiting) CheckDelivery(terminal, stateOf);
+        }
         lock (gate) done = items.Where(t => t.Mode == "lead" && t.State == "done" && t.Members.ContainsKey("leader")).ToArray();
         foreach (var team in done) {
             string state = stateOf(team.Members["leader"]);
-            if (state == "busy" || state == "confirm") { Running(team, true); Tell(); }
+            if (state != "busy" && state != "confirm") continue;
+            lock (gate) { if (team.State != "done") continue; Running(team, true); }
+            Tell();
         }
     }
 
@@ -1641,6 +1791,32 @@ public sealed partial class Teams {
     }
 
     // ---- the members' turns
+    string BeginFor(Team team, string role, Opening one, bool restarting = false) {
+        one.Leader = team.Mode == "lead" && role == "leader";
+        one.AutoDir = team.AutoDir;
+        if (one.Leader) {
+            one.Terminal = Guid.NewGuid().ToString("N");
+            lock (gate) startingLeaders.Add(one.Terminal, team);
+        }
+        try {
+            string terminal = hands.Begin(one);
+            if (String.IsNullOrWhiteSpace(terminal)) throw new InvalidOperationException("没有返回成员终端");
+            lock (gate) {
+                team.Members[role] = terminal;
+                if (one.Session.Length > 0) team.Restoring.Add(terminal);
+                if (!team.Opened.Contains(terminal)) team.Opened.Add(terminal);
+                if (!restarting) {
+                    if (one.Session.Length == 0) team.Sessions.Remove(role);
+                    ClearFailure(team, role, one.Tool);
+                    if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
+                }
+                Save();
+            }
+            return terminal;
+        } finally {
+            if (one.Leader) EndDiscovery(one.Terminal);
+        }
+    }
     bool Open(Team team, string role, string tool, string words, bool read, string folderOverride, IList<Attachment> attachments = null, bool resume = false) {
         string model, effort, terminal, resumeSession = "";
         lock (gate) {
@@ -1661,8 +1837,7 @@ public sealed partial class Teams {
         }
         try {
             if (resume && resumeSession.Length == 0) throw new InvalidOperationException("没有可恢复的原会话编号");
-            terminal = hands.Begin(new Opening { Leader = team.Mode == "lead" && role == "leader", AutoDir = team.AutoDir, Tool = tool, Project = team.Dir, Words = words, Read = read, Folder = folderOverride ?? "", Model = model ?? "", Effort = effort ?? "", Session = resumeSession, Attachments = attachments });
-            if (String.IsNullOrWhiteSpace(terminal)) throw new InvalidOperationException("没有返回成员终端");
+            terminal = BeginFor(team, role, new Opening { Tool = tool, Project = team.Dir, Words = words, Read = read, Folder = folderOverride ?? "", Model = model ?? "", Effort = effort ?? "", Session = resumeSession, Attachments = attachments });
         } catch (Exception problem) {
             lock (gate) {
                 team.Reviewing.Remove(role);
@@ -1675,15 +1850,7 @@ public sealed partial class Teams {
             Tell();
             return false;
         }
-        lock (gate) {
-            team.Members[role] = terminal;
-            if (resume) team.Restoring.Add(terminal);
-            if (!team.Opened.Contains(terminal)) team.Opened.Add(terminal);
-            if (!resume) team.Sessions.Remove(role);
-            ClearFailure(team, role, tool);
-            if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
-            opening--; Save(); Monitor.PulseAll(gate);
-        }
+        lock (gate) { opening--; Monitor.PulseAll(gate); }
         if (team.Mode == "lead" && role == "leader") Take(team, terminal, tool);
         Log(team, role, "开始：" + Cut(words, 240));
         return true;
@@ -1730,10 +1897,11 @@ public sealed partial class Teams {
         // turn as if it were done: that turn failed
         bool driverFailed = how == "failed";
         if (how == "done" && QuotaStop(said)) how = "failed";
-        bool stayPaused = false;
+        bool stayPaused = false, restoreFailed = false;
         lock (gate) {
             team = items.FirstOrDefault(t => t.State == "running" && t.Members.ContainsValue(terminal));
             if (team != null && team.Lead == terminal) {
+                team.Forget();
                 if (team.SendApproved || how != "done") team.PendingSend = "";
                 team.SendApproved = false;
             }
@@ -1747,6 +1915,8 @@ public sealed partial class Teams {
             } else if (team == null) {
                 team = items.FirstOrDefault(t => t.State != "failed" && t.Members.ContainsValue(terminal));
                 if (team == null) return;
+                // A late result from a turn already in flight cannot answer a decision for the owner.
+                if (team.Mode == "lead" && team.State == "paused" && team.Phase == "decision") return;
                 role = team.Members.First(p => p.Value == terminal).Key;
                 if (how != "done") return;
                 bool cleared = ClearFailure(team, role, ToolOf(team, role));
@@ -1765,7 +1935,16 @@ public sealed partial class Teams {
                     if (how == "done" && ClearFailure(team, role, ToolOf(team, role))) Save();
                     return;
                 }
-                if (team.Restoring.Remove(terminal) && driverFailed) {
+                bool restoring = team.Restoring.Remove(terminal);
+                if (driverFailed && role == "leader" && ToolOf(team, role) == "codex"
+                        && (said ?? "").EndsWith(CodexChat.SteerTimeoutError, StringComparison.Ordinal)) {
+                    // Delivery is ambiguous. Another leader replaying this turn could duplicate work.
+                    team.State = "paused"; team.Phase = "decision";
+                    team.Note = CodexChat.SteerTimeoutError;
+                    if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
+                    stayPaused = true;
+                } else if (restoring && driverFailed) {
+                    restoreFailed = true;
                     team.State = "paused";
                     team.Note = Label(ToolOf(team, role)) + " 未能在原对话中继续：" + FailureReason(said);
                     if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
@@ -1775,7 +1954,9 @@ public sealed partial class Teams {
             }
         }
         if (team.Mode == "panel") { PanelTurn(team, role, how, said ?? ""); return; }
-        if (stayPaused && driverFailed && role == "leader") Park(team);
+        // A steer timeout leaves the conversation alive. Keep its tasks attached so a direct
+        // reply in the chat can resume delivery without having to reopen the leader first.
+        if (restoreFailed && role == "leader") Park(team);
         if (team.Mode == "lead" && how == "done") {
             lock (gate) if (ClearFailure(team, role, ToolOf(team, role))) Save();
             Led(team, terminal, said ?? "");

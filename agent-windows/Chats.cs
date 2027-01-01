@@ -604,6 +604,17 @@ public abstract class Chat : IRunning {
         Event(turn);
         stopping = false;
     }
+    /// A turn is over and what the user said meanwhile starts the next one at once: shown and kept like any other end,
+    /// but not told as the outcome, which is the next turn's. False, and nothing done, where the turn really failed for
+    /// want of allowance: that is told.
+    protected bool TurnPassedOn(string how) {
+        if (how == "done" && OutOfAllowance) return false;
+        Remember("assistant", words.ToString());
+        TurnEndedQuiet(how, "");
+        return true;
+    }
+    /// What was said last in the turn is that the allowance is used up.
+    protected bool OutOfAllowance { get { return LimitRecovery.Exhausted("done", words.ToString()); } }
     protected void TurnEnded(string how, string error) {
         if (how == "done") Progress(words.ToString(), true);
         Remember("assistant", words.ToString());
@@ -1050,6 +1061,7 @@ public abstract class JsonRpcChat : Chat {
     SharedServerPool sharedPool;
     SharedServerPool.Lease sharedLease;
     string boundSharedSession = "";
+    readonly HashSet<string> relatedSessions = new HashSet<string>();    // those its own session started (subagents)
     Action<Dictionary<string, object>> sharedListener;
 
     protected JsonRpcChat(string tool, string folder, Action<string> emit) : base(tool, folder, emit) { }
@@ -1073,10 +1085,16 @@ public abstract class JsonRpcChat : Chat {
 
     protected void BindSharedSession(string sessionId) {
         if (sharedLease == null || String.IsNullOrEmpty(sessionId)) return;
-        if (boundSharedSession.Length > 0 && boundSharedSession != sessionId) sharedLease.Server.UnregisterSession(boundSharedSession);
+        if (boundSharedSession.Length > 0 && boundSharedSession != sessionId) sharedLease.Server.UnregisterSession(boundSharedSession, sharedListener);
         boundSharedSession = sessionId;
         sharedLease.Server.RegisterSession(sessionId, sharedListener);
         sharedLease.Server.RemoveFallbackListener(sharedListener);
+    }
+    /// A session that this one started or told something: on a shared server its requests come here too, as nobody else
+    /// would answer them. One that is open on its own keeps its messages.
+    protected void BindRelatedSession(string sessionId) {
+        if (sharedLease == null || String.IsNullOrEmpty(sessionId) || sessionId == boundSharedSession) return;
+        if (sharedLease.Server.TryRegisterSession(sessionId, sharedListener)) relatedSessions.Add(sessionId);
     }
 
     Dictionary<string, object> Envelope() {
@@ -1114,12 +1132,14 @@ public abstract class JsonRpcChat : Chat {
         waiting.Clear();
         if (sharedLease != null) {
             try {
-                if (boundSharedSession.Length > 0) sharedLease.Server.UnregisterSession(boundSharedSession);
+                if (boundSharedSession.Length > 0) sharedLease.Server.UnregisterSession(boundSharedSession, sharedListener);
+                foreach (string one in relatedSessions) sharedLease.Server.UnregisterSession(one, sharedListener);
                 if (sharedListener != null) sharedLease.Server.RemoveFallbackListener(sharedListener);
                 sharedLease.Dispose();
             } catch { }
             sharedLease = null;
             boundSharedSession = "";
+            relatedSessions.Clear();
         }
     }
     protected override void Received(Dictionary<string, object> m) {
@@ -1153,6 +1173,13 @@ public sealed class CodexChat : JsonRpcChat {
     readonly List<Early> afterStop = new List<Early>(); // input for the next turn
     readonly Dictionary<string, string[]> batches = new Dictionary<string, string[]>();
     string starting = "";
+    internal const string SteerTimeoutError = "插话是否送达未知，请核对对话后再决定是否重发";
+    internal int SteerWait = 30000;      // ms
+    readonly HashSet<object> steering = new HashSet<object>();      // words sent into the turn at work, until Codex takes or refuses them
+    // The turn is done, but such words are still unanswered: refused within SteerWait, they start the next one. An
+    // object of its own for each wait, null where there is none.
+    object completed;
+    string opening = "";        // the saved thread being gone on with, until Codex has opened it
 
     static string TomlString(string value) {
         value = value ?? "";
@@ -1173,6 +1200,7 @@ public sealed class CodexChat : JsonRpcChat {
         this.mode = mode;
         if (!resume) session = "";
         if (session.Length > 0 && !SessionLocks.IsUuid(session)) throw new ArgumentException("对话编号无效");
+        opening = session;
         string codexArgs = Arguments(mcp);
         string codexStamp = CodexModels.ConfigFingerprint(CodexSessions.Home);
         // Reuse a shared `codex app-server` when no per-conversation MCP override is attached.
@@ -1197,9 +1225,9 @@ public sealed class CodexChat : JsonRpcChat {
                 string thread = Text(At(At(answer, "result"), "thread"), "id");
                 if (thread.Length == 0) { Unopened("Codex 没有打开这段对话：" + Text(At(answer, "error"), "message"), early.Count > 0); early.Clear(); return; }
                 Known(thread);
-                BindSharedSession(thread);
                 State(Status == "busy" ? "busy" : "idle");
                 Opened(true);
+                BindSharedSession(thread);      // (may at once bring a request kept for it)
                 if (early.Count > 0) {
                     var batch = early.ToArray();
                     early.Clear();
@@ -1289,17 +1317,26 @@ public sealed class CodexChat : JsonRpcChat {
     protected override void SayCore(string text, string id, IList<Attachment> attachments) {
         lock (gate) {
             if (Closed || Status == "ended") throw new InvalidOperationException("对话已结束");
-            if (stopping) { afterStop.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments }); State("busy"); return; }
+            if (stopping || completed != null) { afterStop.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments }); State("busy"); return; }
             if (Session.Length == 0 || starting.Length > 0) { early.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments }); State("busy"); return; }
             if (turn.Length > 0) {
                 // it is at work: the words join the turn, as its own window's box does
                 string expected = turn;
-                Call("turn/steer", new Dictionary<string, object> { { "threadId", Session }, { "expectedTurnId", turn }, { "input", Words(text, attachments) }, { "clientUserMessageId", Client(id) } }, answer => {
-                    if (At(answer, "error") == null) return;
-                    // A closing turn can refuse steering before its completion event is read.
-                    if (turn == expected) afterStop.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments });
-                    else SayCore(text, id, attachments);
-                });
+                var sent = new object();
+                steering.Add(sent);
+                try { Call("turn/steer", new Dictionary<string, object> { { "threadId", Session }, { "expectedTurnId", turn }, { "input", Words(text, attachments) }, { "clientUserMessageId", Client(id) } }, answer => {
+                    if (!steering.Remove(sent)) {       // given up by a stop, the turn's end or the time limit: not said again by itself
+                        if (At(answer, "error") != null) Note("插话没有送达，需要时请重新发送：" + Cut(text, 80));
+                        return;
+                    }
+                    // A closing turn can refuse steering before its completion event is read, or after.
+                    if (At(answer, "error") != null) {
+                        if (turn == expected || completed != null) afterStop.Add(new Early { Text = text, Id = id ?? "", Attachments = attachments });
+                        else SayCore(text, id, attachments);
+                    }
+                    if (completed != null && steering.Count == 0) Finished("done", "");
+                }); }
+                catch { steering.Remove(sent); throw; }
                 return;
             }
             Start(text, id, attachments);
@@ -1357,14 +1394,58 @@ public sealed class CodexChat : JsonRpcChat {
     }
     public override void Stop() {
         lock (gate) {
-            if (stopping) return;
-            if (turn.Length > 0) InterruptTurn(turn);
-            else if (starting.Length == 0 && early.Count == 0) throw new InvalidOperationException("它现在没有在执行");
-            stopping = true;
+            if (stopping && completed == null) return;
+            if (completed != null) Finished("stopped", "");     // (nothing to interrupt: only the wait for an answer)
+            else {
+                if (turn.Length > 0) InterruptTurn(turn);
+                else if (starting.Length == 0 && early.Count == 0) throw new InvalidOperationException("它现在没有在执行");
+                stopping = true;
+                steering.Clear();
+            }
         }
         CancelConfirmations();
     }
+    /// The turn is done and the answer to what was said into it is on its way. Without one in time nobody knows whether
+    /// Codex took the words: told as a failure, and not said again.
+    void AwaitSteering() {
+        object wait = completed = new object();
+        Task.Delay(SteerWait).ContinueWith(_ => { lock (gate) if (completed == wait && !Closed && Status != "ended") Finished("failed", SteerTimeoutError); });
+    }
+    /// The turn is over: what was said for the next one starts it, else the conversation waits for the user. A failure
+    /// is told either way; "done" and "stopped" only where nothing follows, as whoever listens takes them as the outcome.
+    void Finished(string how, string error) {
+        completed = null;
+        steering.Clear();       // (an answer that comes late, or never, must not touch the next turn)
+        var next = afterStop.ToArray();
+        afterStop.Clear();
+        bool passedOn = next.Length > 0 && how != "failed" && TurnPassedOn(how);
+        if (!passedOn) TurnEnded(how, error);
+        if (next.Length > 0) {
+            try { StartBatch(next); }
+            catch (Exception gone) {        // no next turn will tell the outcome (the program has ended)
+                if (passedOn) TurnEnded("failed", "后续消息没有送达：" + gone.Message);
+                else Note("后续消息没有送达：" + gone.Message);
+                State(asks.Count > 0 ? "confirm" : "idle");
+            }
+        }
+        else State(asks.Count > 0 ? "confirm" : "idle");
+    }
+    /// Whether a message names a thread that is not this conversation's. Codex sends what its built-in subagents do on
+    /// the same connection, each in a thread of its own. Messages that name none (older versions) are this one's.
+    bool OfOtherThread(object p) {
+        string thread = Text(p, "threadId");
+        return thread.Length > 0 && thread != (Session.Length > 0 ? Session : opening);
+    }
+    void BindSubagents(object item) {
+        string type = Text(item, "type");
+        if (type == "subAgentActivity") BindRelatedSession(Text(item, "agentThreadId"));
+        else if (type == "collabAgentToolCall") foreach (object one in Many(item, "receiverThreadIds")) BindRelatedSession(one as string);
+    }
     protected override void Notified(string method, object p) {
+        bool item = method.StartsWith("item/", StringComparison.Ordinal);
+        if (item && Session.Length > 0) BindSubagents(At(p, "item"));       // (a subagent may start others)
+        // a subagent's turn, words, steps and errors are not this conversation's; its requests are, see Requested
+        if ((item || method.StartsWith("turn/", StringComparison.Ordinal) || method == "error") && OfOtherThread(p)) return;
         switch (method) {
             case "turn/started": StartedTurn(Text(At(p, "turn"), "id")); break;
             case "turn/completed": {
@@ -1372,16 +1453,8 @@ public sealed class CodexChat : JsonRpcChat {
                 if (turn.Length == 0 || Text(done, "id") != turn) break;
                 turn = "";
                 batches.Clear();
-                var queuedNext = afterStop.Count > 0 ? afterStop.ToArray() : null;
-                afterStop.Clear();
-                if (queuedNext != null && status == "interrupted") {
-                    TurnEndedQuiet("stopped", "");
-                    StartBatch(queuedNext);
-                    break;
-                }
-                TurnEnded(status == "completed" ? "done" : status == "interrupted" ? "stopped" : "failed", status == "failed" ? Text(At(done, "error"), "message") : "");
-                if (queuedNext != null) StartBatch(queuedNext);
-                else State(asks.Count > 0 ? "confirm" : "idle");
+                if (status == "completed" && steering.Count > 0 && !OutOfAllowance) { AwaitSteering(); break; }
+                Finished(status == "completed" ? "done" : status == "interrupted" ? "stopped" : "failed", status == "failed" ? Text(At(done, "error"), "message") : "");
                 break;
             }
             case "item/started": Started(At(p, "item")); break;
@@ -1476,6 +1549,7 @@ public sealed class CodexChat : JsonRpcChat {
             if (summary.Length > 0) { thoughts.Add(id); Item(id, "thought", summary); }
         }
     }
+    /// What Codex asks. A subagent's request is asked of the user like the conversation's own, since it waits for an answer.
     protected override void Requested(object id, string method, object p) {
         var request = new Dictionary<string, object> { { "id", id }, { "method", method }, { "params", p } };
         if (method == "item/commandExecution/requestApproval" || method == "execCommandApproval") {
@@ -1516,6 +1590,8 @@ public sealed class CodexChat : JsonRpcChat {
         else if (method == "execCommandApproval" || method == "applyPatchApproval") result = new Dictionary<string, object> { { "decision", decision == "deny" ? "denied" : decision == "always" ? "approved_for_session" : "approved" } };
         else result = new Dictionary<string, object> { { "decision", decision == "deny" ? "decline" : decision == "always" ? "acceptForSession" : "accept" } };
         RespondResult(At(request, "id"), result);
+        // a subagent's request may outlast the turn: nothing is at work here once it is answered
+        lock (gate) if (Status == "busy" && asks.Count == 0 && turn.Length == 0 && starting.Length == 0 && early.Count == 0 && completed == null) State("idle");
     }
 }
 }

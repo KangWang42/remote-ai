@@ -3,10 +3,12 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using RemoteCli;
 
@@ -18,6 +20,8 @@ using RemoteCli;
 ///    up consultant chats + temp MCP config file when the seat is disposed.
 /// 3. Chat drivers (`ClaudeChat`, `CodexChat`, `AgyChat`) inject MCP config, auto-allow `ask_ai` without bothering the
 ///    phone with an approval card, and format `ask_ai` steps and results cleanly.
+/// 4. A pipe that fails for a moment or for good: the list of tools recovers or is an error, never a successful empty
+///    list, and a call that may have been taken is not sent twice. `check.exe --pipes` runs this part alone.
 public static class PeersCheck {
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
     static void Require(bool yes, string why) { if (!yes) throw new Exception(why); }
@@ -276,10 +280,138 @@ public static class PeersCheck {
         }
     }
 
+    /// The computer's end of the pipe, played one connection at a time: `answer` is given the request and the number of
+    /// the connection; null closes the connection without a reply.
+    sealed class FakePipe : IDisposable {
+        public readonly string Name = "RemoteCli.peers.check-" + Guid.NewGuid().ToString("N");
+        public int Taken;
+        volatile bool closed;
+        readonly Func<Dictionary<string, object>, int, byte[]> answer;
+        public FakePipe(Func<Dictionary<string, object>, int, byte[]> answer) { this.answer = answer; }
+        public FakePipe Open() { new Thread(Run) { IsBackground = true }.Start(); return this; }
+        void Run() {
+            while (!closed) {
+                try {
+                    using (var end = new NamedPipeServerStream(Name, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances)) {
+                        end.WaitForConnection();
+                        if (closed) return;
+                        var reader = new BinaryReader(end);
+                        var request = Json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(reader.ReadBytes(reader.ReadInt32())));
+                        byte[] body = answer(request, Interlocked.Increment(ref Taken));
+                        if (body == null) continue;
+                        end.Write(BitConverter.GetBytes(body.Length), 0, 4); end.Write(body, 0, body.Length); end.Flush();
+                        end.WaitForPipeDrain();
+                    }
+                } catch (IOException) { }
+            }
+        }
+        public void Dispose() {
+            closed = true;
+            try { using (var poke = new NamedPipeClientStream(".", Name, PipeDirection.InOut)) poke.Connect(100); } catch (Exception) { }
+        }
+    }
+    const string SecretToken = "0123456789abcdef0123456789abcdef";
+    static byte[] Reply(object value) { return Encoding.UTF8.GetBytes(Json.Serialize(value)); }
+    static byte[] OneTool() { return Reply(new { ok = true, tools = new[] { new { name = Peers.DelegateToolName } } }); }
+    static Dictionary<string, object> Ask(Process bridge, string method) { return Rpc(bridge, new { jsonrpc = "2.0", id = 70, method }); }
+    static void ListedOne(Dictionary<string, object> back, string why) {
+        Require(At(back, "error") == null && Rows(At(back, "result"), "tools").Length == 1, why + ": " + Json.Serialize(back));
+    }
+    /// An error that says what is wrong and nothing that lets anyone in.
+    static void ListFails(Dictionary<string, object> back, string pipe, string reason, string why) {
+        string all = Json.Serialize(back), message = Text(At(back, "error"), "message");
+        Require(At(back, "result") == null && message.Contains(reason), why + ": " + all);
+        Require(!message.Contains(SecretToken) && !message.Contains(pipe) && !message.Contains("RemoteCli.peers"), why + " keeps the seat private: " + all);
+    }
+    static void WithBridge(string pipe, string token, Action<Process> body) {
+        string self = Assembly.GetEntryAssembly().Location;
+        using (var bridge = OpenBridge(new Chat.McpServer(Peers.ServerName, self, new[] { Peers.Flag, pipe, token }, "", () => { }))) {
+            try { body(bridge); }
+            finally {
+                try { bridge.StandardInput.Close(); } catch (IOException) { }
+                if (!bridge.WaitForExit(3000)) try { bridge.Kill(); } catch (InvalidOperationException) { }
+            }
+        }
+    }
+    static void PipeFailures() {
+        var cases = new Dictionary<string, Action> {
+            { "dropped once", () => {
+                using (var pipe = new FakePipe((r, n) => n % 2 == 1 ? null : Text(r, "op") == "list" ? OneTool() : Reply(new { instructions = "派工说明" })).Open())
+                    WithBridge(pipe.Name, SecretToken, b => {
+                        Require(Text(At(Ask(b, "initialize"), "result"), "instructions") == "派工说明", "instructions survive one dropped connection");
+                        ListedOne(Ask(b, "tools/list"), "the list survives one dropped connection");
+                        Require(pipe.Taken == 4, "one retry each: " + pipe.Taken);
+                    });
+            } },
+            { "garbled once", () => {
+                using (var pipe = new FakePipe((r, n) => n == 1 ? Encoding.UTF8.GetBytes("{broken") : OneTool()).Open())
+                    WithBridge(pipe.Name, SecretToken, b => ListedOne(Ask(b, "tools/list"), "the list survives a garbled reply"));
+            } },
+            { "late service", () => {
+                using (var pipe = new FakePipe((r, n) => OneTool()))
+                    WithBridge(pipe.Name, SecretToken, b => {
+                        var opening = Task.Run(() => { Thread.Sleep(4000); pipe.Open(); });
+                        ListedOne(Ask(b, "tools/list"), "the list waits for a service that is a few seconds late");
+                        opening.Wait();
+                    });
+            } },
+            { "always dropped", () => {
+                bool up = false;
+                using (var pipe = new FakePipe((r, n) => up ? OneTool() : null).Open())
+                    WithBridge(pipe.Name, SecretToken, b => {
+                        ListFails(Ask(b, "tools/list"), pipe.Name, "连接中断", "a pipe that keeps failing is an error, not an empty list");
+                        Require(pipe.Taken > 1 && pipe.Taken <= 4, "retries are bounded: " + pipe.Taken);
+                        Require(At(Ask(b, "initialize"), "result") != null, "the handshake itself does not depend on the pipe");
+                        up = true;
+                        ListedOne(Ask(b, "tools/list"), "the same bridge lists again once the pipe is back");
+                    });
+            } },
+            { "never answers", () => {
+                using (var release = new ManualResetEventSlim(false))
+                using (var pipe = new FakePipe((r, n) => { release.Wait(20000); return null; }).Open())
+                    WithBridge(pipe.Name, SecretToken, b => {
+                        var clock = Stopwatch.StartNew();
+                        var asking = Task.Run(() => Ask(b, "tools/list"));
+                        bool back = asking.Wait(15000);
+                        release.Set();
+                        Require(back, "a service that never answers cannot hold the list for ever");
+                        ListFails(asking.Result, pipe.Name, "超时", "a service that never answers is an error");
+                        Require(clock.ElapsedMilliseconds < 12000, "within the tools' own start limits: " + clock.ElapsedMilliseconds);
+                    });
+            } },
+            { "no service", () => {
+                string gone = "RemoteCli.peers.check-" + Guid.NewGuid().ToString("N");
+                WithBridge(gone, SecretToken, b => ListFails(Ask(b, "tools/list"), gone, "未能连接", "no service is an error"));
+            } },
+            { "call sent once", () => {
+                using (var pipe = new FakePipe((r, n) => null).Open())
+                    WithBridge(pipe.Name, SecretToken, b => {
+                        Denied(b, Peers.DelegateToolName, new { task = "只派一次" });
+                        Require(pipe.Taken == 1, "a call that may have been taken is not repeated: " + pipe.Taken);
+                    });
+            } },
+            { "ended seat", () => {
+                string name = "RemoteCli.peers.check-" + Guid.NewGuid().ToString("N");
+                string folder = AppDomain.CurrentDomain.BaseDirectory;
+                using (new Peers(name, new ToolPolicy(folder, t => null), null, "", Assembly.GetEntryAssembly().Location))
+                    WithBridge(name, SecretToken, b => ListFails(Ask(b, "tools/list"), name, "对话已结束", "an ended or unknown seat is an error"));
+            } }
+        };
+        var failed = new List<string>();
+        Task.WaitAll(cases.Select(one => Task.Factory.StartNew(() => {
+            try { one.Value(); } catch (Exception e) { lock (failed) failed.Add(one.Key + " -> " + e.Message); }
+        }, TaskCreationOptions.LongRunning)).ToArray());
+        Require(failed.Count == 0, "pipe failures:\n" + String.Join("\n", failed));
+        Console.WriteLine("peers: " + cases.Count + " pipe failures recover or are told ok");
+    }
+
     public static int Main(string[] args) {
         // When launched by tests or drivers as the MCP stdio bridge:
         if (args.Length == 3 && args[0] == Peers.Flag) return Peers.Bridge(args[1], args[2]);
-        try { return RunTests(args); }
+        try {
+            if (args.Length == 1 && args[0] == "--pipes") { PipeFailures(); return 0; }
+            return RunTests(args);
+        }
         catch (Exception ex) { Console.WriteLine("FAIL: " + ex.Message + "\n" + ex.StackTrace); return 1; }
     }
 
@@ -287,6 +419,7 @@ public static class PeersCheck {
 
         string root = args[0], claudeCmd = args[1], codexCmd = args[2], agyCmd = args[3], workDir = args[4];
         string selfExe = System.Reflection.Assembly.GetEntryAssembly().Location;
+        PipeFailures();
         Conversations(root, workDir, selfExe, args[5]);
         var launchers = new Dictionary<string, string> { { "claude", claudeCmd }, { "codex", codexCmd }, { "agy", agyCmd } };
         var quotas = new Quotas(root, new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake"));
@@ -546,7 +679,7 @@ public static class PeersCheck {
                     Require(guidance.Contains("references") && about.Contains("references")
                         && Text(At(At(At(listed, "inputSchema"), "properties"), "references"), "type") == "array", "delegate exposes reference paths");
                     Require(about.Contains("默认模型 gpt-6.1-sol") && about.Contains("gpt-6.2-astra") && about.Contains("list_models"), "delegate model summary");
-                    Require(about.Contains("不要查询或等待") && about.Contains("简单的活自己做") && about.Contains("- claude（Claude Code") && about.Contains("已用 92%"), "delegate_task says its rules and the tools: " + about);
+                    Require(about.Contains("不要查询或等待") && about.Contains("简单的活自己做") && about.Contains("自带的子代理不算派工") && !about.Contains("小活用你自带的子代理") && about.Contains("- claude（Claude Code") && about.Contains("已用 92%"), "delegate_task says its rules and the tools: " + about);
                     bool isErr;
                     string said = Call(b1, Peers.DelegateToolName, new { tool = "codex", task = "实现导出\n细节", title = "实现导出", references = new[] { "refs/export.png" } });
                     Require(said.Contains("已派出子任务") && said.Contains("Codex · 实现导出") && begun.Count == 1 && begun[0].Parent == "term-9" && begun[0].Tool == "codex", "delegate_task over the pipe: " + said);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using RemoteCli;
 
 /// Verifies the tasks a conversation gives out (Delegations.cs) with stand-in conversations: the task's first words,
@@ -466,6 +467,411 @@ public static class DelegationsCheck {
         Require(task.StallNudges == 2 && stand.Said.Count == 2 && stand.Said.Last()[0] == "parent", "escalation retried");
     }
 
+    /// Failed result/question delivery retries cleanly on idle Sweep: once-only success, backoff and cap, busy/confirm
+    /// deferral, stopped/waiting-confirmation guard (`CanRetryDelivery` / `StopAll`), stale question pruning, in-flight
+    /// `Pending` protection without blocking the next turn, and no lock inversion under concurrent Sweep.
+    static void DeliveryRetry() {
+        // 1. First failure -> backoff -> idle Sweep delivers once and only once
+        {
+            long now = 10000;
+            var stand = new Stand(); stand.States["parent"] = "idle";
+            var hands = stand.Hands(); var send = hands.Say;
+            int attempts = 0;
+            hands.Say = (t, words) => { attempts++; if (attempts == 1) throw new InvalidOperationException("folder busy"); send(t, words); };
+            var tasks = new Delegations(hands) { Clock = () => now };
+            string id = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "核查接口")));
+            var task = tasks.Given("parent").Single();
+            tasks.Turned(task.Child, "done", "接口核查完成");
+            Require(attempts == 1 && stand.Said.Count == 0 && !task.Delivered && tasks.Pending("parent"), "first delivery failure keeps result queued and pending");
+            tasks.Sweep();
+            now += tasks.DeliveryRetryMs - 1;
+            tasks.Sweep();
+            Require(attempts == 1 && stand.Said.Count == 0 && tasks.Pending("parent"), "backoff prevents immediate retry spam");
+            now += 1;
+            tasks.Sweep();
+            Require(attempts == 2 && stand.Said.Count == 1 && stand.Said[0][0] == "parent" && stand.Said[0][1].Contains("接口核查完成")
+                && task.Delivered && !tasks.Pending("parent"), "idle Sweep retries and delivers once");
+            now += 60000;
+            tasks.Sweep(); tasks.Sweep();
+            Require(attempts == 2 && stand.Said.Count == 1, "delivered result is never sent twice");
+            Require((string)tasks.Status("parent", id)["state"] == "completed", "status still readable");
+        }
+
+        // 2. Busy and confirm parent defer retry without burning retry budget; idle recovers once
+        {
+            long now = 20000;
+            var stand = new Stand(); stand.States["parent"] = "idle";
+            var hands = stand.Hands(); var send = hands.Say;
+            bool fail = true; int attempts = 0;
+            hands.Say = (t, words) => { attempts++; if (fail) throw new InvalidOperationException("transient"); send(t, words); };
+            var tasks = new Delegations(hands) { Clock = () => now };
+            Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "修样式")));
+            tasks.Turned(tasks.Given("parent").Single().Child, "done", "样式已修");
+            Require(attempts == 1 && stand.Said.Count == 0 && tasks.Pending("parent"), "initial delivery failed");
+            fail = false;
+            stand.States["parent"] = "busy";
+            for (int i = 0; i < tasks.MaxDeliveryRetries + 4; i++) { now += 60000; tasks.Sweep(); }
+            Require(attempts == 1 && stand.Said.Count == 0 && tasks.Pending("parent"), "busy parent is not woken and does not burn retry budget");
+            stand.States["parent"] = "confirm";
+            for (int i = 0; i < tasks.MaxDeliveryRetries + 4; i++) { now += 60000; tasks.Sweep(); }
+            Require(attempts == 1 && stand.Said.Count == 0 && tasks.Pending("parent"), "confirming parent is not woken and does not burn retry budget");
+            stand.States["parent"] = "idle";
+            tasks.Sweep();
+            Require(attempts == 2 && stand.Said.Count == 1 && stand.Said[0][1].Contains("样式已修") && !tasks.Pending("parent"), "delivers once after parent becomes idle");
+            now += 60000; tasks.Sweep();
+            Require(attempts == 2 && stand.Said.Count == 1, "no duplicate delivery after recovery");
+        }
+
+        // 3. Stopped / waiting-confirmation guard (`CanRetryDelivery`, `Turned(stopped)`, `StopAll`) & stale cleanup
+        {
+            long now = 30000;
+            var stand = new Stand(); stand.States["parent"] = "idle";
+            var hands = stand.Hands(); var send = hands.Say;
+            bool fail = true, canRetry = true; int attempts = 0;
+            hands.CanRetryDelivery = p => canRetry;
+            hands.Say = (t, words) => { attempts++; if (fail) throw new InvalidOperationException("transient"); send(t, words); };
+            var tasks = new Delegations(hands) { Clock = () => now };
+            Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "分析一")));
+            tasks.Turned(tasks.Given("parent").Single().Child, "done", "分析一完成");
+            Require(attempts == 1 && stand.Said.Count == 0, "first failure queued");
+            fail = false; canRetry = false;
+            // Waiting for user confirmation or stopped leader: Sweep and new completions must not wake it
+            for (int i = 0; i < tasks.MaxDeliveryRetries + 3; i++) { now += 60000; tasks.Sweep(); }
+            string secondId = Id(tasks.Start("parent", "codex", Args("tool", "agy", "task", "分析二")));
+            var second = tasks.Given("parent").Single(t => t.Id == secondId);
+            tasks.Turned(second.Child, "done", "分析二完成");
+            now += 60000; tasks.Sweep();
+            Require(attempts == 1 && stand.Said.Count == 0 && tasks.Pending("parent"), "CanRetryDelivery=false keeps results without waking paused/stopped leader");
+            canRetry = true;
+            tasks.Sweep();
+            Require(attempts == 2 && stand.Said.Count == 1 && stand.Said[0][1].Contains("分析一完成") && stand.Said[0][1].Contains("分析二完成") && !tasks.Pending("parent"), "resumed leader receives queued results together once");
+            now += 60000; tasks.Sweep();
+            Require(attempts == 2 && stand.Said.Count == 1, "no repeat after resume delivery");
+
+            // Parent stopped via Turned("parent", "stopped", "") after failed delivery: never wakes on stop or Sweep
+            fail = true;
+            string stopId = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "将被停止")));
+            tasks.Turned(tasks.Given("parent").Single(t => t.Id == stopId).Child, "done", "停前结果");
+            Require(attempts == 3 && tasks.Pending("parent"), "queued before parent stop");
+            fail = false;
+            tasks.Turned("parent", "stopped", "");
+            Require(attempts == 3 && stand.Said.Count == 1 && !tasks.Pending("parent"), "Turned(stopped) does not wake parent and clears pending");
+            now += 60000; tasks.Sweep();
+            Require(attempts == 3 && stand.Said.Count == 1, "Sweep never delivers after parent stopped");
+
+            // StopAll clears failed queued results and cancels in-flight re-queue
+            fail = true;
+            string saId = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "停协作")));
+            tasks.Turned(tasks.Given("parent").Single(t => t.Id == saId).Child, "done", "协作停前结果");
+            Require(attempts == 4 && tasks.Pending("parent"), "queued before StopAll");
+            fail = false;
+            tasks.StopAll("parent", "协作任务被停止");
+            Require(!tasks.Pending("parent"), "StopAll clears pending");
+            now += 60000; tasks.Sweep();
+            Require(attempts == 4 && stand.Said.Count == 1, "Sweep never delivers after StopAll");
+
+            // Status read clears stale queued result
+            fail = true;
+            string stId = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "状态已读")));
+            tasks.Turned(tasks.Given("parent").Single(t => t.Id == stId).Child, "done", "已读结果");
+            Require(attempts == 5 && tasks.Pending("parent"), "queued before Status");
+            fail = false;
+            Require(((string)tasks.Status("parent", stId)["result"]).Contains("已读结果") && !tasks.Pending("parent"), "Status marks result delivered");
+            now += 60000; tasks.Sweep();
+            Require(attempts == 5 && stand.Said.Count == 1, "Sweep does not deliver result already read via Status");
+
+            // Ended parent drops queued result without attempting delivery
+            fail = true;
+            string endId = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "父结束")));
+            tasks.Turned(tasks.Given("parent").Single(t => t.Id == endId).Child, "done", "父结束前结果");
+            Require(attempts == 6 && tasks.Pending("parent"), "queued before parent ended");
+            fail = false;
+            stand.States["parent"] = "";
+            now += 60000; tasks.Sweep();
+            Require(attempts == 6 && stand.Said.Count == 1 && tasks.Given("parent").Length == 0 && !tasks.Pending("parent"), "ended parent drops queued results");
+        }
+
+        // 4. Question (`asked`) retry recovery + stale answered / cancelled question suppression
+        {
+            long now = 40000;
+            var stand = new Stand(); stand.States["parent"] = "idle";
+            var hands = stand.Hands(); var send = hands.Say;
+            bool fail = true, canRetry = true; int attempts = 0;
+            hands.CanRetryDelivery = p => canRetry;
+            hands.Say = (t, words) => { attempts++; if (fail) throw new InvalidOperationException("transient"); send(t, words); };
+            var tasks = new Delegations(hands) { Clock = () => now };
+            string qId = Id(tasks.Start("parent", "codex", Args("tool", "codex", "task", "提问恢复")));
+            string qChild = tasks.Given("parent").Single(t => t.Id == qId).Child;
+            stand.States[qChild] = "confirm";
+            tasks.Asked(qChild, "ask-retry", "question", "选哪套方案？", "", new[] { "方案A", "方案B" });
+            Require(attempts == 1 && stand.Said.Count == 0 && tasks.Given("parent").Single().State == "waiting", "failed question delivery stays queued");
+            fail = false; stand.States["parent"] = "busy";
+            now += tasks.DeliveryRetryMs; tasks.Sweep();
+            Require(attempts == 1 && stand.Said.Count == 0, "question waits while parent is busy");
+            stand.States["parent"] = "idle"; canRetry = false;
+            tasks.Sweep();
+            Require(attempts == 1 && stand.Said.Count == 0, "question waits while CanRetryDelivery is false");
+            canRetry = true;
+            tasks.Sweep();
+            Require(attempts == 2 && stand.Said.Count == 1 && stand.Said[0][1].StartsWith("【子任务提问】")
+                && stand.Said[0][1].Contains("1. 方案A；2. 方案B"), "question retried and delivered once");
+            now += 60000; tasks.Sweep();
+            Require(attempts == 2 && stand.Said.Count == 1, "question not re-delivered");
+            Require(true.Equals(tasks.Answer("parent", qId, "1", "ask-retry")["ok"]), "retried question still answerable");
+
+            // Question answered on phone before retry -> stale question never delivered
+            fail = true;
+            stand.States[qChild] = "confirm";
+            tasks.Asked(qChild, "ask-stale", "question", "会过期的问题？", "", new[] { "甲", "乙" });
+            Require(attempts == 3 && stand.Said.Count == 1, "second question failed initially");
+            fail = false;
+            stand.States[qChild] = "busy"; // answered on phone
+            now += tasks.DeliveryRetryMs; tasks.Sweep();
+            Require(attempts == 3 && stand.Said.Count == 1 && tasks.Given("parent").Single().State == "running", "answered question pruned before retry");
+
+            // Question cancelled before retry -> never delivered
+            fail = true;
+            stand.States[qChild] = "confirm";
+            tasks.Asked(qChild, "ask-cancel", "question", "将被取消的问题？", "", new[] { "是", "否" });
+            Require(attempts == 4 && stand.Said.Count == 1, "third question failed initially");
+            fail = false;
+            tasks.Cancel("parent", qId, "不再需要");
+            now += tasks.DeliveryRetryMs; tasks.Sweep();
+            Require(attempts == 4 && stand.Said.Count == 1 && !tasks.Pending("parent"), "cancelled question never delivered");
+        }
+
+        // 5. Exponential backoff, retry cap (`DeliveryBlocked`, no livelock), and recovery on new turn
+        {
+            long now = 50000;
+            var stand = new Stand(); stand.States["parent"] = "idle";
+            var hands = stand.Hands(); var send = hands.Say;
+            bool fail = true; int attempts = 0;
+            bool blockedDuringSay = true;
+            Delegations tasks = null;
+            hands.Say = (t, words) => {
+                attempts++;
+                if (t == "parent") blockedDuringSay = tasks.DeliveryBlocked("parent");
+                if (fail) throw new InvalidOperationException("down");
+                send(t, words);
+            };
+            tasks = new Delegations(hands) { Clock = () => now };
+            Require(!tasks.DeliveryBlocked("parent") && !tasks.DeliveryBlocked(""), "not blocked initially");
+            Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "退避上限")));
+            tasks.Turned(tasks.Given("parent").Single().Child, "done", "持久故障后恢复");
+            Require(attempts == 1 && !tasks.DeliveryBlocked("parent"), "initial attempt below cap");
+            long[] expected = { 2000, 4000, 8000, 16000, 30000 };
+            for (int i = 0; i < expected.Length; i++) {
+                now += expected[i] - 1;
+                tasks.Sweep();
+                Require(attempts == i + 1 && !tasks.DeliveryBlocked("parent"), "backoff step " + i + " waits full interval");
+                now += 1;
+                tasks.Sweep();
+                Require(attempts == i + 2, "backoff step " + i + " retries when due");
+            }
+            Require(attempts == tasks.MaxDeliveryRetries && tasks.DeliveryBlocked("parent"), "reached MaxDeliveryRetries cap and reports DeliveryBlocked");
+            for (int i = 0; i < 5; i++) { now += 120000; tasks.Sweep(); }
+            Require(attempts == tasks.MaxDeliveryRetries && stand.Said.Count == 0 && tasks.DeliveryBlocked("parent"), "capped retries stop auto-sweep livelock");
+            fail = false;
+            tasks.Turned("parent", "done", "新回合结束");
+            Require(!blockedDuringSay && attempts == tasks.MaxDeliveryRetries + 1 && stand.Said.Count == 1
+                && stand.Said[0][1].Contains("持久故障后恢复") && !tasks.Pending("parent") && !tasks.DeliveryBlocked("parent"),
+                "not blocked while in-flight, and recovers cleanly when parent finishes a turn");
+
+            // Question hitting cap also reports DeliveryBlocked, and clears once delivered or cancelled
+            fail = true; attempts = 0;
+            string qId = Id(tasks.Start("parent", "codex", Args("tool", "codex", "task", "问题上限")));
+            string qChild = tasks.Given("parent").Single(t => t.Id == qId).Child;
+            stand.States[qChild] = "confirm";
+            tasks.Asked(qChild, "ask-cap", "question", "选哪个？", "", new[] { "甲", "乙" });
+            for (int i = 0; i < tasks.MaxDeliveryRetries; i++) { now += 60000; tasks.Sweep(); }
+            Require(attempts == tasks.MaxDeliveryRetries && tasks.DeliveryBlocked("parent"), "capped question reports DeliveryBlocked");
+            fail = false;
+            tasks.Turned("parent", "done", "用户继续后回合结束");
+            Require(!blockedDuringSay && !tasks.DeliveryBlocked("parent") && stand.Said.Last()[1].Contains("选哪个？"), "capped question recovers on parent turn end");
+            tasks.Cancel("parent", qId, "结束");
+
+            // Reading via Status clears DeliveryBlocked when nothing deliverable remains
+            fail = true; attempts = 0;
+            string sId = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "状态清阻塞")));
+            tasks.Turned(tasks.Given("parent").Single(t => t.Id == sId).Child, "done", "已读清阻塞");
+            for (int i = 0; i < tasks.MaxDeliveryRetries; i++) { now += 60000; tasks.Sweep(); }
+            Require(tasks.DeliveryBlocked("parent"), "blocked at cap before Status");
+            tasks.Status("parent", sId);
+            Require(!tasks.DeliveryBlocked("parent"), "Status clears DeliveryBlocked");
+
+            // Hit cap -> parent continues but first delivery still fails -> fresh backoff restarts (not re-blocked) -> next Sweep succeeds with both result & question preserved
+            fail = true; attempts = 0;
+            int saidBefore = stand.Said.Count;
+            string doneId = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "继续后重退避结果")));
+            string askId = Id(tasks.Start("parent", "codex", Args("tool", "codex", "task", "继续后重退避问题")));
+            var doneTask = tasks.Given("parent").Single(t => t.Id == doneId);
+            var askTask = tasks.Given("parent").Single(t => t.Id == askId);
+            stand.States["parent"] = "busy";
+            tasks.Turned(doneTask.Child, "done", "保底结果正文");
+            stand.States[askTask.Child] = "confirm";
+            tasks.Asked(askTask.Child, "ask-restart-backoff", "question", "继续后的问题？", "", new[] { "选项一", "选项二" });
+            stand.States["parent"] = "idle";
+            for (int i = 0; i < tasks.MaxDeliveryRetries; i++) { now += 60000; tasks.Sweep(); }
+            Require(attempts == tasks.MaxDeliveryRetries && tasks.DeliveryBlocked("parent"), "hit cap with both result and question queued");
+            for (int i = 0; i < 3; i++) { now += 60000; tasks.Sweep(); }
+            Require(attempts == tasks.MaxDeliveryRetries && tasks.DeliveryBlocked("parent"), "ordinary Sweep does not reset retry cap");
+            // User resumes leader; turn ends, but first delivery still throws transiently
+            tasks.Turned("parent", "done", "用户继续第一轮");
+            Require(attempts == tasks.MaxDeliveryRetries + 1 && stand.Said.Count == saidBefore
+                && !tasks.DeliveryBlocked("parent") && tasks.Pending("parent") && !doneTask.Delivered && askTask.State == "waiting",
+                "parent turn end restarts backoff instead of immediately re-blocking");
+            // Fresh base backoff interval (DeliveryRetryMs), not max backoff
+            fail = false;
+            now += tasks.DeliveryRetryMs - 1;
+            tasks.Sweep();
+            Require(attempts == tasks.MaxDeliveryRetries + 1 && stand.Said.Count == saidBefore, "fresh backoff waits DeliveryRetryMs before retrying");
+            now += 1;
+            tasks.Sweep();
+            string recovered = stand.Said.Last()[1];
+            Require(attempts == tasks.MaxDeliveryRetries + 2 && stand.Said.Count == saidBefore + 1
+                && recovered.Contains("保底结果正文") && recovered.Contains("继续后的问题？") && recovered.Contains("1. 选项一；2. 选项二")
+                && doneTask.Delivered && !tasks.DeliveryBlocked("parent"),
+                "next Sweep delivers both preserved result and question once");
+            now += 60000; tasks.Sweep();
+            Require(attempts == tasks.MaxDeliveryRetries + 2 && stand.Said.Count == saidBefore + 1, "no duplicate delivery after fresh-backoff recovery");
+            Require(true.Equals(tasks.Answer("parent", askId, "2", "ask-restart-backoff")["ok"]), "preserved question remains answerable");
+            tasks.Cancel("parent", askId, "清理");
+        }
+
+        // 6. Pending protected while Deliver is in-flight, concurrent dedup, no lock inversion, next turn unblocked, reopen & StopAll safe
+        {
+            long now = 60000;
+            var work = new object();
+            var stand = new Stand(); stand.States["parent"] = "idle";
+            var hands = stand.Hands(); var send = hands.Say;
+            hands.SessionOf = t => "session-" + t;
+            hands.StateOf = t => { lock (work) return stand.States.ContainsKey(t) ? stand.States[t] : ""; };
+            hands.CanRetryDelivery = p => { lock (work) return true; };
+            var entered = new ManualResetEventSlim(false);
+            var release = new ManualResetEventSlim(false);
+            int inSay = 0, maxConcurrent = 0, sayCount = 0;
+            bool pendingDuringSay = false, blockOnce = true;
+            Delegations tasks = null;
+            hands.Say = (t, words) => {
+                if (t == "parent") {
+                    int nowIn = Interlocked.Increment(ref inSay);
+                    if (nowIn > maxConcurrent) maxConcurrent = nowIn;
+                    Interlocked.Increment(ref sayCount);
+                    try {
+                        if (blockOnce) {
+                            blockOnce = false;
+                            pendingDuringSay = tasks.Pending("parent");
+                            entered.Set();
+                            Require(release.Wait(5000), "release in-flight delivery");
+                        }
+                        lock (work) send(t, words);
+                    } finally { Interlocked.Decrement(ref inSay); }
+                } else {
+                    lock (work) send(t, words);
+                }
+            };
+            tasks = new Delegations(hands) { Clock = () => now };
+            string id = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "并发保护")));
+            string child = tasks.Given("parent").Single().Child;
+            Exception workerError = null;
+            var worker = new Thread(() => { try { tasks.Turned(child, "done", "第一轮结果"); } catch (Exception ex) { workerError = ex; } });
+            worker.Start();
+            Require(entered.Wait(5000), "entered hands.Say");
+            Require(pendingDuringSay && tasks.Pending("parent"), "Pending stays true while delivery is in-flight");
+            // Concurrent Sweep under agent work lock must neither deadlock (no lock inversion) nor duplicate Say
+            var sweeper = new Thread(() => {
+                lock (work) {
+                    tasks.Sweep();
+                    Require(tasks.Pending("parent"), "Pending stays true under work lock while in-flight");
+                }
+            });
+            sweeper.Start();
+            Require(sweeper.Join(5000), "Sweep under work lock completed without deadlock");
+            Require(sayCount == 1 && maxConcurrent == 1, "no concurrent duplicate delivery");
+            release.Set();
+            Require(worker.Join(5000) && workerError == null, "in-flight delivery completed cleanly");
+            Require(!tasks.Pending("parent") && tasks.Given("parent").Single().Delivered && stand.Said.Count == 1, "Pending clears immediately after delivery so next turn is never blocked");
+
+            // Reopening a task via Send while its previous delivery is in-flight must not mark the reopened turn delivered
+            entered.Reset(); release.Reset(); blockOnce = true;
+            string reopenId = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "续派竞态")));
+            string firstChild = tasks.Given("parent").Single(t => t.Id == reopenId).Child;
+            worker = new Thread(() => { try { tasks.Turned(firstChild, "done", "旧轮结果"); } catch (Exception ex) { workerError = ex; } });
+            worker.Start();
+            Require(entered.Wait(5000), "entered hands.Say for reopen test");
+            var reopened = tasks.Send("parent", reopenId, "补充修改");
+            Require(true.Equals(reopened["ok"]) && tasks.Pending("parent"), "reopened task during in-flight delivery");
+            release.Set();
+            Require(worker.Join(5000) && workerError == null, "first delivery finished after reopen");
+            var reopenedTask = tasks.Given("parent").Single(t => t.Id == reopenId);
+            Require(!reopenedTask.Delivered && reopenedTask.State == "running" && tasks.Pending("parent"), "finished old delivery does not mark reopened turn delivered");
+            tasks.Turned(reopenedTask.Child, "done", "新轮结果");
+            Require(stand.Said.Last()[1].Contains("新轮结果") && reopenedTask.Delivered && !tasks.Pending("parent"), "reopened turn delivers normally");
+
+            // StopAll while delivery is in-flight and Say fails must clear Pending and never re-enqueue
+            entered.Reset(); release.Reset();
+            int beforeStopAttempts = sayCount;
+            bool failThis = true;
+            hands.Say = (t, words) => {
+                if (t == "parent") {
+                    Interlocked.Increment(ref sayCount);
+                    if (failThis) {
+                        failThis = false;
+                        entered.Set();
+                        Require(release.Wait(5000), "release failing in-flight delivery");
+                        throw new InvalidOperationException("stopped mid-flight");
+                    }
+                }
+                lock (work) send(t, words);
+            };
+            string flightStopId = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "中途停止")));
+            string flightStopChild = tasks.Given("parent").Single(t => t.Id == flightStopId).Child;
+            worker = new Thread(() => { try { tasks.Turned(flightStopChild, "done", "中途停前结果"); } catch (Exception ex) { workerError = ex; } });
+            worker.Start();
+            Require(entered.Wait(5000), "entered failing hands.Say");
+            tasks.StopAll("parent", "协作任务被停止");
+            Require(!tasks.Pending("parent"), "StopAll clears Pending even while delivery is in-flight");
+            release.Set();
+            Require(worker.Join(5000) && workerError == null, "failing in-flight delivery unwound cleanly");
+            now += 60000; tasks.Sweep();
+            Require(sayCount == beforeStopAttempts + 1 && !tasks.Pending("parent"), "failed in-flight delivery after StopAll is not re-queued or retried");
+
+            // Child 2 arriving during a failing in-flight delivery for Child 1: no concurrent Say, then both delivered in order once
+            entered.Reset(); release.Reset();
+            int beforeOrderAttempts = sayCount;
+            bool failFirst = true;
+            hands.Say = (t, words) => {
+                if (t == "parent") {
+                    Interlocked.Increment(ref sayCount);
+                    if (failFirst) {
+                        failFirst = false;
+                        entered.Set();
+                        Require(release.Wait(5000), "release failing first delivery");
+                        throw new InvalidOperationException("transient mid-flight");
+                    }
+                }
+                lock (work) send(t, words);
+            };
+            string firstId = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "先后一")));
+            string secondId = Id(tasks.Start("parent", "codex", Args("tool", "agy", "task", "先后二")));
+            string c1 = tasks.Given("parent").Single(t => t.Id == firstId).Child;
+            string c2 = tasks.Given("parent").Single(t => t.Id == secondId).Child;
+            worker = new Thread(() => { try { tasks.Turned(c1, "done", "结果一"); } catch (Exception ex) { workerError = ex; } });
+            worker.Start();
+            Require(entered.Wait(5000), "entered failing delivery for child 1");
+            tasks.Turned(c2, "done", "结果二");
+            Require(sayCount == beforeOrderAttempts + 1, "child 2 did not concurrently invoke Say while child 1 is in-flight");
+            release.Set();
+            Require(worker.Join(5000) && workerError == null, "failing child 1 delivery unwound");
+            Require(tasks.Pending("parent"), "both results remain pending after failure");
+            now += tasks.DeliveryRetryMs; tasks.Sweep();
+            string merged = stand.Said.Last()[1];
+            Require(sayCount == beforeOrderAttempts + 2 && merged.Contains("结果一") && merged.Contains("结果二")
+                && merged.IndexOf("结果一", StringComparison.Ordinal) < merged.IndexOf("结果二", StringComparison.Ordinal)
+                && !tasks.Pending("parent"), "retry delivers failed first item ahead of newly arrived item once");
+        }
+    }
+
     static void ParentExcerpt() {
         Func<string, string, Dictionary<string, object>> line = (role, text) =>
             new Dictionary<string, object> { { "role", role }, { "text", text } };
@@ -515,7 +921,7 @@ public static class DelegationsCheck {
     public static int Main() {
         try {
             References();
-            ModelSelection(); DefaultModels(); DefaultModelRefused(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); ParentExcerpt();
+            ModelSelection(); DefaultModels(); DefaultModelRefused(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); DeliveryRetry(); ParentExcerpt();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
             stand.States["parent"] = "busy";

@@ -280,6 +280,7 @@ public sealed partial class TerminalAgent {
         }, Models.DefaultFingerprint);
         Delegations = new Delegations(new Delegations.Hands(Policy) {
             Models = Models, Begin = BeginTask, StateOf = StateOf, Stop = StopMember, Close = CloseMember, SessionOf = SessionOf, Answer = AnswerIn,
+            CanRetryDelivery = terminal => Teams.CanReceiveTasks(terminal),
             Say = (terminal, words) => { SayToMember(terminal, words); Teams.Told(terminal); },
             Card = (terminal, card) => { TrackTask(terminal, card); CardIn(terminal, card); Teams.Board(terminal, card); },
             DirsOf = terminal => Teams.DirsOf(terminal) ?? Robots.DirsOf(terminal),
@@ -1147,7 +1148,7 @@ public sealed partial class TerminalAgent {
             if (resume && !kind.ValidSession(one.Session)) throw new ArgumentException("原会话编号无效");
             if (resume && HoldingFor(one.Tool, one.Session).Length > 0)
                 throw new InvalidOperationException("原会话仍在使用，请在原对话中继续");
-            var live = new LiveTerminal { Id = Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = one.Project, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = first.Length > 60 ? first.Substring(0, 59) + "…" : first };
+            var live = new LiveTerminal { Id = one.Terminal.Length > 0 ? one.Terminal : Guid.NewGuid().ToString("N"), Tool = one.Tool, Dir = one.Project, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = first.Length > 60 ? first.Substring(0, 59) + "…" : first };
             string place = one.Folder.Length > 0 ? one.Folder : Place(live, dirs);
             RequireFreeFolder(place);
             var offer = one.Leader ? Peers.Offer(one.Tool, place, live.Id, live.Dir, autoDir: one.AutoDir, coordinator: true, readOnly: mode == "read")
@@ -1372,7 +1373,7 @@ public sealed partial class TerminalAgent {
             tool = live.Tool;
             session = live.Chat.Session.Length > 0 ? live.Chat.Session : live.Session;
         }
-        return Teams.TeamOf(terminalId, tool, session).Length == 0;
+        return !Teams.Leads(terminalId) && Teams.TeamOf(terminalId, tool, session).Length == 0;
     }
     bool ConfirmInTerminal(string terminalId, string kind, string title, string detail, CancellationToken cancel) {
         Chat chat = null;
@@ -3688,10 +3689,12 @@ public sealed partial class TerminalAgent {
                             first = Brief(handed, read, "") + "\n\n" + HandoverAsk + "\n" + first;
                         }
                     }
+                    bool returningLeader = false, autoDir = false;
                     Action open = () => {
                         // A provisional driver must be independently disposable even when its handshake stalls.
                         // Releasing a pooled lease alone leaves the process alive until idle eviction.
-                        live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir), live.Model, live.Effort, replaceEmpty ? null : SharedServers);
+                        var offer = live.Mode == "read" ? null : Peers.Offer(tool, place, live.Id, live.Dir, coordinator: returningLeader, autoDir: autoDir);
+                        live.Pty = Chat.Open(tool, launcher, place, session, resume, live.Mode, Emitted(live), Quotas, offer, live.Model, live.Effort, replaceEmpty ? null : SharedServers);
                         live.Chat.ModelsObserved = Models.RecordLive;
                         Heard(live);
                     };
@@ -3702,54 +3705,59 @@ public sealed partial class TerminalAgent {
                             rescan: true, rescanDelay: TimeSpan.FromSeconds(1.5), markActivity: true, limited: false);
                         return;
                     }
-                    open();
-                    if (handedRuns != null) { LimitRecovery.Clear(handedRuns.Id); handedRuns.Pty.Dispose(); terminals.Remove(handedRuns.Id); }
-                    if (handed != null) {
-                        foreach (string stale in terminals.Where(kv => kv.Key != terminal && kv.Value.Pty.Closed && kv.Value.Tool == handed.Tool && String.Equals(kv.Value.Session, handed.Id, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToArray()) {
-                            terminals[stale].Pty.Dispose();
-                            terminals.Remove(stale);
+                    returningLeader = resume && handed == null && Teams.PrepareRejoin(terminal, tool, session, out autoDir);
+                    try {
+                        open();
+                        if (handedRuns != null) { LimitRecovery.Clear(handedRuns.Id); handedRuns.Pty.Dispose(); terminals.Remove(handedRuns.Id); }
+                        if (handed != null) {
+                            foreach (string stale in terminals.Where(kv => kv.Key != terminal && kv.Value.Pty.Closed && kv.Value.Tool == handed.Tool && String.Equals(kv.Value.Session, handed.Id, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToArray()) {
+                                terminals[stale].Pty.Dispose();
+                                terminals.Remove(stale);
+                            }
+                            ended.RemoveAll(e => e.Tool == handed.Tool && String.Equals(e.Session, handed.Id, StringComparison.OrdinalIgnoreCase));
                         }
-                        ended.RemoveAll(e => e.Tool == handed.Tool && String.Equals(e.Session, handed.Id, StringComparison.OrdinalIgnoreCase));
-                    }
-                    if (resume) {
-                        foreach (string stale in terminals.Where(kv => kv.Key != terminal && kv.Value.Pty.Closed && kv.Value.Tool == tool && String.Equals(kv.Value.Session, session, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToArray()) {
-                            terminals[stale].Pty.Dispose();
-                            terminals.Remove(stale);
+                        if (resume) {
+                            foreach (string stale in terminals.Where(kv => kv.Key != terminal && kv.Value.Pty.Closed && kv.Value.Tool == tool && String.Equals(kv.Value.Session, session, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToArray()) {
+                                terminals[stale].Pty.Dispose();
+                                terminals.Remove(stale);
+                            }
+                            ended.RemoveAll(e => e.Tool == tool && String.Equals(e.Session, session, StringComparison.OrdinalIgnoreCase));
                         }
-                        ended.RemoveAll(e => e.Tool == tool && String.Equals(e.Session, session, StringComparison.OrdinalIgnoreCase));
-                    }
-                    terminals[terminal] = live;
-                    if (handed != null) {
-                        if (memory != null && memory.Count > 0) {
-                            memory.Add(new Dictionary<string, object> { { "role", "switch" }, { "tool", tool }, { "text", Label(tool) } });
-                            live.Chat.Before(memory, false);
-                        } else Recall(live, place, handed.Tool, handed.Id, false);
-                        if (live.Session.Length > 0) {
-                            Handovers.Add(live.Tool, live.Session, handed.Tool, handed.Id, handedTitle, live.Model);
-                            sessions = sessions.Where(s => !Handovers.GoneOn(s.Tool, s.Id)).ToList();
-                            sessionsDirty = true;
-                            nextScan = DateTime.MinValue;
-                        } else {
-                            live.HandedFrom = handed;
-                            // Immediately hide the superseded source session while the new AI starts its first turn.
-                            sessions = sessions.Where(s => !(s.Tool == handed.Tool && String.Equals(s.Id, handed.Id, StringComparison.OrdinalIgnoreCase))).ToList();
-                            sessionsDirty = true;
+                        terminals[terminal] = live;
+                        if (handed != null) {
+                            if (memory != null && memory.Count > 0) {
+                                memory.Add(new Dictionary<string, object> { { "role", "switch" }, { "tool", tool }, { "text", Label(tool) } });
+                                live.Chat.Before(memory, false);
+                            } else Recall(live, place, handed.Tool, handed.Id, false);
+                            if (live.Session.Length > 0) {
+                                Handovers.Add(live.Tool, live.Session, handed.Tool, handed.Id, handedTitle, live.Model);
+                                sessions = sessions.Where(s => !Handovers.GoneOn(s.Tool, s.Id)).ToList();
+                                sessionsDirty = true;
+                                nextScan = DateTime.MinValue;
+                            } else {
+                                live.HandedFrom = handed;
+                                // Immediately hide the superseded source session while the new AI starts its first turn.
+                                sessions = sessions.Where(s => !(s.Tool == handed.Tool && String.Equals(s.Id, handed.Id, StringComparison.OrdinalIgnoreCase))).ToList();
+                                sessionsDirty = true;
+                            }
+                        } else if (resume) {
+                            Recall(live, place);
                         }
-                    } else if (resume) {
-                        Recall(live, place);
-                    }
-                    if (coldRestart) {
-                        Emitted(live)(json.Serialize(new Dictionary<string, object> {
-                            { "t", "note" },
-                            { "text", "已重启对话进程，已重新读取 MCP、规则等冷加载配置" },
-                            { "at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
-                        }) + "\n");
-                    }
-                    if (first.Length > 0) written = live.Chat.Submit(first, id, null);
-                    // a team's member gone on with here is that member again (Teams.Rejoin)
-                    if (resume && handed == null) {
-                        if (following) Teams.Rejoin(terminal, tool, session, true);
-                        else { string chatSession = session; bool told = first.Length > 0; Task.Run(() => Teams.Rejoin(terminal, tool, chatSession, told)); }
+                        if (coldRestart) {
+                            Emitted(live)(json.Serialize(new Dictionary<string, object> {
+                                { "t", "note" },
+                                { "text", "已重启对话进程，已重新读取 MCP、规则等冷加载配置" },
+                                { "at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
+                            }) + "\n");
+                        }
+                        if (first.Length > 0) written = live.Chat.Submit(first, id, null);
+                        // a team's member gone on with here is that member again (Teams.Rejoin)
+                        if (resume && handed == null) {
+                            if (following || returningLeader) Teams.Rejoin(terminal, tool, session, following || first.Length > 0);
+                            else { string chatSession = session; bool told = first.Length > 0; Task.Run(() => Teams.Rejoin(terminal, tool, chatSession, told)); }
+                        }
+                    } finally {
+                        if (returningLeader) Teams.EndDiscovery(terminal);
                     }
                 } else {
                     live.Model = Get(op, "model").Trim();

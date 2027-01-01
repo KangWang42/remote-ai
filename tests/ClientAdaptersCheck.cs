@@ -319,8 +319,26 @@ public static class ClientAdaptersCheck {
                 l2.Server.Call("ping", new Dictionary<string, object> { { "sessionId", "sB" } }, m => r2.Set());
                 Require(r1.Wait(5000) && r2.Wait(5000), "both multiplexed RPC calls answered");
                 Require(gotA.Wait(5000) && gotB.Wait(5000), "session notifications routed independently");
-                l1.Server.UnregisterSession("sA");
-                l2.Server.UnregisterSession("sB");
+                // a session belongs to who registered it: another neither takes it nor gives it up
+                int mine = 0, others = 0;
+                Action<Dictionary<string, object>> own = m => Interlocked.Increment(ref mine), other = m => Interlocked.Increment(ref others);
+                Action ping = () => {
+                    var done = new ManualResetEventSlim(false);
+                    int before = mine + others;
+                    l1.Server.Call("ping", new Dictionary<string, object> { { "sessionId", "sC" } }, m => done.Set());
+                    Require(done.Wait(5000) && SpinWait.SpinUntil(() => mine + others > before, 5000), "the session's message arrives");
+                };
+                Require(l1.Server.TryRegisterSession("sC", own) && l1.Server.TryRegisterSession("sC", own), "a free session is taken, and stays its owner's");
+                Require(!l2.Server.TryRegisterSession("sC", other), "a taken session is refused");
+                l2.Server.UnregisterSession("sC", other);
+                ping();
+                Require(mine == 1 && others == 0, "the owner still hears it");
+                l2.Server.RegisterSession("sC", other);         // opened on its own: it takes the session over
+                l1.Server.UnregisterSession("sC", own);
+                ping();
+                Require(mine == 1 && others == 1, "and keeps it when the earlier owner leaves");
+                l2.Server.UnregisterSession("sC", other);
+                Require(l1.Server.TryRegisterSession("sC", own), "given up, it is free again");
             }
             // Wait for 150ms idle eviction
             DateTime end = DateTime.UtcNow.AddSeconds(5);
