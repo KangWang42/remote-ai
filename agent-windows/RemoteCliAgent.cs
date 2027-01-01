@@ -298,13 +298,13 @@ public sealed partial class TerminalAgent {
         Schedules = new Schedules(Path.Combine(dataDir, "schedules.json"));
         Chains = new Chains(Path.Combine(dataDir, "chains.json"));
         Robots = new Robots(Path.Combine(dataDir, "robots.dat"), new Robots.Hands { Begin = BeginRobot, Holding = HoldingFor, Say = SayToMember, StateOf = StateOf, SessionOf = SessionOf,
-            Workspaces = () => ProjectFolders().Keys, ProjectPaths = ProjectFolders,
+            Workspaces = () => ProjectFolders().Keys, ProjectPaths = ProjectFolders, ProjectTitles = ProjectTitles,
             Precheck = CheckRobot, PickFallback = RobotFallback, Adopt = Delegations.Adopt,
             Pending = terminal => Delegations.Pending(terminal), Stop = StopMember, Close = CloseMember });
         Robots.Changed += Wake;
         Worktrees = new Worktrees(Path.Combine(dataDir, "worktrees"));
         Teams = new Teams(Path.Combine(dataDir, "teams.dat"), new Teams.Hands(Policy) {
-            Workspaces = () => ProjectFolders().Keys, ProjectPaths = ProjectFolders,
+            Workspaces = () => ProjectFolders().Keys, ProjectPaths = ProjectFolders, ProjectTitles = ProjectTitles,
             Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, Tasks = Delegations,
             Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, DefaultModel = Models.Default, Available = () => Policy.Chats(false),
             MakeWorktree = MakeTeamWorktree, WorktreeDiff = Worktrees.Diff, WorktreeStat = Worktrees.Stat, ApplyWorktree = ApplyTeamWorktree, CleanWorktrees = CleanTeamWorktrees });
@@ -1546,6 +1546,20 @@ public sealed partial class TerminalAgent {
                     saved != null && !String.IsNullOrEmpty(saved.Dir) && !AgyAppSession(saved)),
             Said = ProcessText.TruncateSafe((said ?? "").Trim(), 160)
         };
+    }
+    // Only use the existing local index. A previous automatic assignment must not vote for itself.
+    internal IDictionary<string, string[]> ProjectTitles() {
+        var dirs = ProjectFolders();
+        var automated = Robots.RunSessions();
+        return sessions.Where(s => {
+            string root;
+            if (String.IsNullOrEmpty(s.Dir) || !dirs.TryGetValue(s.Dir, out root) || !SamePath(root, s.ControlFolder)
+                || String.IsNullOrWhiteSpace(s.Title) || !ConversationId(s.Tool, s.Id)
+                || Marks.Is("hidden", s.Tool, s.Id) || automated.Contains(s.Tool + ":" + s.Id)
+                || Teams.TeamOf(s.Tool, s.Id).Length != 0 || taskLinks.Of(s.Tool, s.Id) != null) return false;
+            return !Regex.IsMatch(s.Title, @"^\s*【(?:协作任务|子任务|自动任务|Agent 代理跟进)");
+        }).OrderByDescending(s => s.Updated).GroupBy(s => s.Dir).ToDictionary(g => g.Key,
+            g => g.Select(s => ProcessText.TruncateSafe(s.Title.Trim(), 160)).Distinct(StringComparer.OrdinalIgnoreCase).Take(32).ToArray());
     }
     IEnumerable<ConversationView> Conversations() {
         var byId = sessions.Where(s => !String.IsNullOrEmpty(s.Id)).GroupBy(s => s.Tool + ":" + s.Id, StringComparer.OrdinalIgnoreCase)

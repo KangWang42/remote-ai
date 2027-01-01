@@ -119,7 +119,13 @@ public static class PeersCheck {
             chat.Exchange("进度", new string('好', 220)); chat.StatusIs("busy");
             saved.Add(new TerminalAgent.SessionInfo { Id = target.Session, Tool = "codex", Title = "saved", Dir = "demo" });
             string archived = Guid.NewGuid().ToString();
-            saved.Add(new TerminalAgent.SessionInfo { Id = archived, Tool = "codex", Title = "归档", Dir = "demo", Updated = Int64.MaxValue });
+            saved.Add(new TerminalAgent.SessionInfo { Id = archived, Tool = "codex", Title = "归档", Dir = "demo", ControlFolder = workDir, Updated = Int64.MaxValue });
+            var noise = new[] { "【协作任务 · 领队】目标：错误派工", "【子任务】错误派工", "【自动任务】定时检查", "旧目录的标题" }
+                .Select((title, n) => new TerminalAgent.SessionInfo { Tool = "claude", Id = Guid.NewGuid().ToString(),
+                    Title = title, Dir = "demo", ControlFolder = n == 3 ? root : workDir }).ToArray();
+            saved.AddRange(noise);
+            Require(agent.ProjectTitles()["demo"].SequenceEqual(new[] { "归档" }), "only ordinary titles in the current registered folder");
+            foreach (var row in noise) saved.Remove(row);
             string file = Path.Combine(data, "rollout.jsonl");
             Func<string, string, string> message = (role, text) => Json.Serialize(new {
                 type = "response_item", payload = new { type = "message", role, content = new[] { new { text } } }
@@ -203,6 +209,7 @@ public static class PeersCheck {
                 Require(read.Contains("历史回答") && !read.Contains("tool-noise") && Text(Json.DeserializeObject(read), "project") == "demo"
                     && At(Json.DeserializeObject(read), "total_messages").Equals(50), "query before limiting turns in saved transcript");
                 agent.Marks.Set("hidden", "codex", archived, true);
+                Require(!agent.ProjectTitles().ContainsKey("demo"), "hidden conversations cannot influence project selection");
                 Require(list(new {}).All(row => Text(row, "session") != archived), "hidden history excluded from list");
                 Denied(b, "read_conversation", new { tool = "codex", session = archived });
                 agent.Marks.Set("hidden", "codex", archived, false);

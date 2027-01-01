@@ -63,6 +63,7 @@ public sealed class Robots {
     public sealed class Hands {
         public Func<ICollection<string>> Workspaces;
         public Func<Dictionary<string, string>> ProjectPaths;
+        public Func<IDictionary<string, string[]>> ProjectTitles;
         public Func<string, string, CancellationToken, PrecheckResult> Precheck; // project, command, run cancellation
         public Func<string, string[], string> PickFallback;
         public Action<string, string, string> Adopt;
@@ -168,6 +169,10 @@ public sealed class Robots {
     }
     public bool Owns(string terminal) {
         lock (gate) return items.Any(r => r.Working != null && r.Working.Terminal == terminal);
+    }
+    internal HashSet<string> RunSessions() {
+        lock (gate) return new HashSet<string>(items.SelectMany(r => r.Runs).Where(run => !String.IsNullOrEmpty(run.Session))
+            .Select(run => run.Tool + ":" + run.Session), StringComparer.OrdinalIgnoreCase);
     }
     internal string RunAutonomy(string terminal, bool sending = false) {
         lock (gate) {
@@ -350,7 +355,12 @@ public sealed class Robots {
             if (robot.AutoDir) {
                 var names = TaskProjects.Available(hands.Workspaces);
                 var paths = hands.ProjectPaths == null ? null : hands.ProjectPaths();
-                robot.Dir = TaskProjects.Match(robot.Text, names, paths).FirstOrDefault() ?? names[0];
+                // Never let a title or a folder name decide where a shell command runs.
+                var choice = TaskProjects.Choose(robot.Text, names, paths, robot.Check.Length > 0 || hands.ProjectTitles == null ? null : hands.ProjectTitles());
+                if (choice.Dirs.Length != 1) throw new ArgumentException(choice.Why + "。请为自动任务选择项目");
+                robot.Dir = choice.Dirs[0];
+                if (robot.Check.Length > 0 && names.Length > 1 && !TaskProjects.Match(robot.Text, names, paths).Contains(robot.Dir))
+                    throw new ArgumentException("预检命令需要明确的项目，请为自动任务选择项目");
                 if (robot.Dir != robot.SessionDir) robot.Session = "";
                 bool commands = !robot.Read && robot.Crew.Length > 0;
                 projects = TaskProjects.AutoGuide(robot.Dir, names, paths, commands);

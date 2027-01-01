@@ -23,12 +23,15 @@ const labels = {
   'GPT反代 参照 探针': '需要选择 · 07-GPT反代、05-探针',
   '反代页面打不开': '需要选择 · 07-GPT反代、03-反代网页',
   '反代和探针都看一下': '需要选择 · 3 个可能的项目',
-  '在线观影': '需要选择项目',
-  '部署线上 Emby 并换域名': '需要选择项目',
+  '在线观影': '由电脑匹配项目',
+  '部署线上 Emby 并换域名': '由电脑匹配项目',
   '新建一个记账网站项目': '自动 · 新建项目',
-  '新建项目管理页面': '需要选择项目',
+  '新建项目管理页面': '由电脑匹配项目',
 };
 for (const [goal, label] of Object.entries(labels)) assert.equal(autoProjectLabel(goal, projects), label, goal);
+for (const goal of ['在线观影的反代线路', '在线观影的反代线路和 Emby 服务器']) {
+  assert.equal(autoProjectLabel(goal, projects.slice(0, 2)), '由电脑匹配项目');
+}
 
 const found = (text, names) => findProjects(text, names).dirs;
 assert.deepEqual(found('APP-server 和 app-SERVER 服务端', ['app', 'app-server', '服务', '服务端']).sort(), ['app-server', '服务端'].sort());

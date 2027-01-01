@@ -105,9 +105,17 @@ static class RobotsCheck {
         robots.Turned(first.Terminal, "done", "已完成");
         Require(robots.RunAutonomy(first.Terminal) == null, "finished robot has no authority");
         Require(robots.AutoDirOf(first.Terminal) == null, "automatic grant expires");
+        Require(robots.RunSessions().Contains("codex:session-of-" + first.Terminal.Substring(0, 4)), "exclude scheduled sessions from project clues");
+        checkedDir = "";
+        foreach (string text in new[] { "查看结果", "检查探针和shop", "新建项目" }) {
+            item["text"] = text; robots.Set(item);
+            Require(Refused(() => robots.RunNow(id)).Contains("选择项目") && checkedDir == "" && stand.Begun.Count == 1,
+                "no first-project fallback, even for prechecks: " + text);
+        }
+        item["text"] = "查看shop结果"; robots.Set(item);
         robots.RunNow(id);
         var next = stand.Begun.Last();
-        Require(next.Dir == "shop" && checkedDir == "shop" && next.Session == "", "fallback and no reuse of a session in another project");
+        Require(next.Dir == "shop" && checkedDir == "shop" && next.Session == "", "explicit change and no reuse of a session in another project");
         var tasks = new Delegations(new Delegations.Hands(new ToolPolicy(folder, t => "fake")) {
             AutoDirOf = robots.AutoDirOf, DirsOf = robots.DirsOf, Workspaces = hands.Workspaces, StateOf = hands.StateOf
         });

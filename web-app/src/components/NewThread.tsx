@@ -185,7 +185,7 @@ export function ProjectPicker({ value, projects, multi, auto, disabled, onChange
           {auto && (
             <button type="button" class={`project-option project-auto${value.length ? '' : ' on'}`} aria-pressed={!value.length}
               onClick={() => { onChange([]); close(true); }}>
-              <span><strong>{AUTO_PROJECT}</strong><small>按任务写明的项目匹配，不明确时需选择</small></span>
+              <span><strong>{AUTO_PROJECT}</strong><small>电脑结合项目名、目录和对话标题匹配，不明确时再选择</small></span>
               <span class="project-check is-one" aria-hidden="true">{value.length ? '' : '✓'}</span>
             </button>
           )}

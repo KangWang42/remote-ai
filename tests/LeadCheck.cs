@@ -27,6 +27,7 @@ public static class LeadCheck {
         public string[] Installed = { "claude", "codex", "agy" };
         public string[] Projects = { "web-shop", "探针", "论文" };
         public Dictionary<string, string> Paths = new Dictionary<string, string> { { "探针", @"E:\work\Monitor" } };
+        public Dictionary<string, string[]> Titles;
         public Teams Teams; public Delegations Tasks;
         public Action<string> Discover;
         public bool RefuseDelivery;
@@ -57,7 +58,7 @@ public static class LeadCheck {
                 Workspaces = () => Projects, AutoDirOf = t => Teams.AutoDirOf(t),
                 Available = () => Installed, Limits = Limits });
             Teams = new Teams(file, new Teams.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
-                Workspaces = () => Projects, ProjectPaths = () => Paths,
+                Workspaces = () => Projects, ProjectPaths = () => Paths, ProjectTitles = () => Titles,
                 Begin = one => {
                     string t = one.Leader ? one.Terminal : "lead" + (++made);
                     if (one.Leader) {
@@ -402,6 +403,76 @@ public static class LeadCheck {
         item["goal"] = "welfare 播放器源码";
         team = pc.Teams.Promote(item, from, out words);
         Require(team.Dir == "07-GPT反代" && team.Dirs.Single() == "07-GPT反代" && words.Contains("welfare 播放器源码"), "the goal names where the conversation is");
+    }
+
+    /// A goal that names no project is known by what its owner talked about in one, if something else there bears it out.
+    static void ProjectTopics(string folder) {
+        string root = Path.Combine(folder, "topics");
+        string[] names = { "07-GPT反代", "03-反代网页", "05-探针", "10-remote-cli" };
+        var paths = names.ToDictionary(name => name, name => Directory.CreateDirectory(Path.Combine(root, name)).FullName);
+        foreach (string inner in new[] { "emby_theater", "emby_cn_exit", "danmaku", "service_watch" }) Directory.CreateDirectory(Path.Combine(paths["05-探针"], "services", inner));
+        foreach (string inner in new[] { "welfare", "docs" }) Directory.CreateDirectory(Path.Combine(paths["07-GPT反代"], inner));
+        const string watching = "中转站的在线观影入口显示空白";
+        const string goal = "在线观影如何选择 emby 服务？检查服务器反代线路和剧集解码错误，参考 GitHub 上的开源项目";
+        Func<Dictionary<string, string[]>> kept = () => new Dictionary<string, string[]> {
+            { "05-探针", new[] { watching, "更新探针面板" } },
+            { "07-GPT反代", new[] { "目前存在以下的问题，如何处理", "反代代码如何落实到服务器后台", "github 开源代码有一些错误" } },
+            { "10-remote-cli", new[] { "目前手机页面存在以下问题 增加一个按钮", "不同项目的差异很大", null, "" } } };
+        var titles = kept();
+        Func<string, TaskProjects.Choice> choose = words => TaskProjects.Choose(words, names, paths, titles);
+
+        var picked = choose(goal);
+        Require(picked.Dirs.SequenceEqual(new[] { "05-探针" }), "what was talked about, borne out by a component: " + picked.Why);
+        Require(picked.Why == "05-探针（以往对话谈到“在线观影”，其中有组件“emby”）", "the reason is in the goal's own words: " + picked.Why);
+        Require(TaskProjects.Choose(goal, names.Reverse().ToArray(), paths, titles).Dirs.Single() == "05-探针", "in whatever order they are listed");
+        Require(TaskProjects.Choose(goal, names, paths).Dirs.Length == 0 && TaskProjects.Choose(goal, names, paths, new Dictionary<string, string[]>()).Dirs.Length == 0, "nothing to go by without the titles");
+
+        // one thing alone is no answer, nor are words said of any work
+        foreach (string words in new[] { "在线观影", "部署线上 Emby 并换域名", "反代线上打不开", "目前存在以下的问题 增加一个按钮 差异很大", "反代代码如何落实到自己服务器后台", "github 开源代码有一些错误", "embys 在线看影" })
+            Require(choose(words).Dirs.Length == 0, "open: " + words + " -> " + choose(words).Why);
+        Require(choose("在线观影").Why.Contains("05-探针（以往对话谈到“在线观影”）") && choose("在线观影").Why.Contains("依据不足"), "the candidate is told: " + choose("在线观影").Why);
+        // a part of a name that only one project has gives way too
+        string[] two = { "07-GPT反代", "05-探针" };
+        var against = TaskProjects.Choose("在线观影的反代写得不对", two, paths, titles);
+        Require(against.Dirs.Length == 0 && against.Why.Contains("05-探针") && against.Why.Contains("07-GPT反代"), "a part of a name against a conversation: " + against.Why);
+        Require(choose("welfare 播放器").Dirs.Single() == "07-GPT反代", "a folder keeps its say");
+        Require(choose("在线观影 emby 和 welfare 播放器").Dirs.Length == 0, "but not beside a topic of another project");
+
+        // the same word in a title and a component, or two words from two conversations
+        titles["05-探针"] = new[] { "Emby 剧集刮削" };
+        Require(choose("部署线上 emby 并换域名").Dirs.Single() == "05-探针", "talked about, and there");
+        titles["05-探针"] = new[] { watching, "弹幕同步延迟两秒" };
+        Require(choose("在线观影时弹幕同步延迟").Dirs.Single() == "05-探针", "two conversations");
+        titles["05-探针"] = new[] { "在线观影时弹幕同步延迟两秒" };
+        Require(choose("弹幕同步延迟，在线观影也卡").Dirs.Length == 0, "one conversation is one thing");
+
+        // several projects share the topic
+        titles = kept(); titles["10-remote-cli"] = new[] { "手机上的在线观影页" };
+        var shared = choose(goal);
+        Require(shared.Dirs.Length == 0 && shared.Why.Contains("多个项目") && shared.Why.Contains("05-探针") && shared.Why.Contains("10-remote-cli"), "shared: " + shared.Why);
+        Require(!shared.Why.Contains("中转站") && !shared.Why.Contains("手机上"), "no title is repeated");
+        titles = kept(); titles["07-GPT反代"] = new[] { "跳转解码后没有声音", "剧集封面抓取失败" };
+        Require(choose("在线观影 emby 跳转解码 剧集封面抓取").Dirs.Length == 0, "two projects borne out");
+        // a conversation the goal itself began, here or elsewhere, is not one about it
+        titles = kept(); titles["07-GPT反代"] = new[] { goal.Substring(0, 40) + "…", goal };
+        Require(choose(goal).Dirs.Single() == "05-探针", "its own words do not count");
+
+        // what the goal names outright, and a project still to be made, come first
+        titles = kept();
+        Require(choose("10-remote-cli 里加在线观影 emby 入口").Dirs.Single() == "10-remote-cli", "a named project");
+        Require(choose("新建一个在线观影 emby 项目").Creates && choose("新建在线观影项目，用 emby").Creates && !choose("新建一个页面 修复项目 在线观影 emby").Creates, "a new project");
+
+        var pc = new Computer(null) { Projects = names, Paths = paths, Titles = titles };
+        var item = Ask("cdef012345678905", "codex", "claude");
+        item.Remove("dir"); item["auto_dir"] = true; item["goal"] = goal;
+        string said;
+        Refused(() => pc.Teams.Promote(item, new Teams.SourceChat { Terminal = "chat", Tool = "codex", Dir = "07-GPT反代", InTurn = true }, out said), "a conversation of another project");
+        Require(pc.Teams.All().Length == 0 && pc.Told.Count == 0, "nothing said to it");
+        var team = pc.Teams.Start(item);
+        Require(team.Dir == "05-探针" && team.Dirs.Single() == "05-探针" && team.Log.Any(s => s.Text == "项目：" + picked.Why) && !team.Log.Any(s => s.Text.Contains("中转站")), "begun there, and why");
+        item = Ask("cdef012345678906", "codex", "claude"); item.Remove("dir"); item["auto_dir"] = true; item["goal"] = goal;
+        team = pc.Teams.Promote(item, new Teams.SourceChat { Terminal = "chat", Tool = "codex", Dir = "05-探针", InTurn = true }, out said);
+        Require(team.Dir == "05-探针" && team.Dirs.Single() == "05-探针", "its own conversation is taken");
     }
 
     // An actual MCP bridge, isolated agent data, and a chat with no external process attached.
@@ -1034,7 +1105,7 @@ public static class LeadCheck {
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-lead-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
-            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); KeepingModels(folder); Projects(folder); AutoProjects(folder); ProjectChoice(folder); CreateProjects(folder); Promoting(); Finishing(folder); Decisions(folder); FirstDiscovery(); FailedDelivery(); LeaderWait(folder); UncertainSteer(); SendDecisions(); GoingOn(folder);
+            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); KeepingModels(folder); Projects(folder); AutoProjects(folder); ProjectChoice(folder); ProjectTopics(folder); CreateProjects(folder); Promoting(); Finishing(folder); Decisions(folder); FirstDiscovery(); FailedDelivery(); LeaderWait(folder); UncertainSteer(); SendDecisions(); GoingOn(folder);
             Console.WriteLine("lead: " + checks + " checks passed (including autonomy, cards and answers)");
             return 0;
         } catch (Exception problem) { Console.Error.WriteLine("lead check failed: " + problem.Message + "\n" + problem.StackTrace); return 1; }

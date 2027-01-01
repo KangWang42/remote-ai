@@ -302,11 +302,11 @@ def exercise(browser, output):
             verify(f"mock.starts.length==={before} && mock.followUps.length===4 && !!$('.quick-dispatch textarea').value")
         run("mock.teams.splice(-2); mock.chat=null; enterText('.quick-dispatch textarea',''); settled()")
         verify("$$('.quick-dispatch .dispatch-template').map(b=>b.textContent).join()==='全局跟进,多项目并行,多线开发,文档审查,好价巡检' && !$('.quick-dispatch').innerText.includes('夜间')")
-        for words, label in (("整理一下发布说明", "需要选择项目"), ("修好 PROJECT-12 的测试", "自动 · project-12"), ("project-12 和 Project-3 都要改", "需要选择 · project-12、project-3")):
+        for words, label in (("整理一下发布说明", "由电脑匹配项目"), ("修好 PROJECT-12 的测试", "自动 · project-12"), ("project-12 和 Project-3 都要改", "需要选择 · project-12、project-3")):
             run(f"enterText('.quick-dispatch textarea','{words}'); settled()")
             verify(f"{shown}==='{label}' && !$('.quick-dispatch .primary').disabled")
         run("$('.quick-dispatch .project-trigger').click(); settled()")
-        verify("$('.project-menu .project-option').classList.contains('project-auto') && $('.project-auto').ariaPressed==='true' && $('.project-auto').innerText.includes('按任务写明的项目匹配，不明确时需选择')")
+        verify("$('.project-menu .project-option').classList.contains('project-auto') && $('.project-auto').ariaPressed==='true' && $('.project-auto').innerText.includes('电脑结合项目名、目录和对话标题匹配，不明确时再选择')")
         verify("$('.project-menu-note').textContent==='可单选或多选（最多 8 个）' && $$('.project-options .project-option').length===20 && !$('.project-options .on')")
         for skin in ('paper', 'night'):
             run(f"RemoteCliPaint('{skin}'); settled()")
@@ -361,9 +361,9 @@ def exercise(browser, output):
 
         # standing work: automatic, then two projects, then automatic again; switching it off keeps it automatic
         run("mock.sets=[]; $$('.quick-dispatch .dispatch-template').at(-1).click(); settled()")
-        verify(f"{shown}==='需要选择项目'")
+        verify(f"{shown}==='由电脑匹配项目'")
         run("$('.quick-dispatch .primary').click(); settled()")
-        verify("projectShown('.dlg')==='需要选择项目' && $('.robot-whole').textContent.includes('在 自动匹配的项目 里做')")
+        verify("projectShown('.dlg')==='由电脑匹配项目' && $('.robot-whole').textContent.includes('在 自动匹配的项目 里做')")
         run("enterText('.auto-form textarea','巡检 project-7 的价格'); settled()")
         verify("projectShown('.dlg')==='自动 · project-7'")
         capture("auto-robot-1360")
@@ -475,7 +475,7 @@ def exercise(browser, output):
         wait("$('.decision-queue .sec-count').textContent==='4' && !$('.decision-queue').innerText.includes('成员的问题')", "told by its task")
         run("$('.dispatch-template').click(); settled()")
         verify("$('.dispatch-template').textContent==='全局跟进' && $('.quick-dispatch textarea').value==='查看本机所有正在进行的对话和任务进展，汇总卡点并帮我接着推进。重点：'")
-        verify("$('.quick-dispatch [aria-label=执行方式]').value==='lead' && $('.quick-dispatch [aria-label=自治档位]').value==='auto' && projectShown('.quick-dispatch')==='需要选择项目'")
+        verify("$('.quick-dispatch [aria-label=执行方式]').value==='lead' && $('.quick-dispatch [aria-label=自治档位]').value==='auto' && projectShown('.quick-dispatch')==='由电脑匹配项目'")
         run("$$('.hub-threads .home-card').find(e=>e.innerText.includes('重构登录页')).click(); settled()")
         wait("$('.thread .head-title')?.textContent.includes('重构登录页')", "one press opens it")
         run("$('.nav-hub').click(); settled()")

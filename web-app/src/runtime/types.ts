@@ -121,14 +121,14 @@ export function findProjects(text: string, projects: string[]): { dirs: string[]
   const named = [...new Set(found.filter((m) => m.sure || m.stated).map((m) => m.dir))];
   if (named.length === 1 && found.some((m) => m.stated)) return { dirs: named, creates: false };
   const dirs = [...new Set(found.map((m) => m.dir))];
-  if (dirs.length === 1 && !named.length && projects.length > 1 && OPERATIONS.test(text)) return { dirs: [], creates: false };
+  // Only the computer can weigh weak name fragments against local conversations and service folders.
+  if (!named.length && projects.length > 1 && dirs.length === 1) return { dirs: [], creates: false };
   const creates = !dirs.length && NEW_PROJECT.test(text);
   return { dirs: dirs.length || creates || projects.length !== 1 ? dirs : projects, creates };
 }
 const COMMON_NAMES = new RegExp('^(?:项目|代码|源码|文档|测试|数据|工具|脚本|资料|备份|网站|网页|android|api|apps?|assets|backend|backup|bin|build|clients?|common|config|core|css|dashboard|data|dist|docs?|examples'
   + '|frontend|hooks|images|img|include|ios|js|libs?|logs?|main|node_modules|obj|out|output|packages|pages?|panel|plugins|public|relay|results|runtime|schema|scripts?|secrets|servers?|services?|shared|site|skills'
   + '|src|static|styles|target|temp|templates|tests?|themes|tmp|tools?|utils|vendor|web)$', 'i');
-const OPERATIONS = /线上|上线|部署|域名|运维|服务器|隧道|DNS|Tunnel|Nginx|Emby/i;
 const NEW_PROJECT = /(?:新建|创建|新开)(?:一个|个)?[^\s，。,.；;、]{0,16}项目(?=$|[\s，。,.；;、：:]|用|来|叫|名|并|放)/;
 
 /** What the picker says while the computer is to choose: the project it finds, those it cannot tell apart, or that one
@@ -138,7 +138,7 @@ export function autoProjectLabel(text: string, projects: string[]): string {
   const { dirs, creates } = findProjects(text, projects);
   if (creates) return '自动 · 新建项目';
   if (dirs.length === 1) return `自动 · ${projectName(dirs[0])}`;
-  return !dirs.length ? '需要选择项目' : `需要选择 · ${dirs.length > 2 ? `${dirs.length} 个可能的项目` : dirs.map(projectName).join('、')}`;
+  return !dirs.length ? '由电脑匹配项目' : `需要选择 · ${dirs.length > 2 ? `${dirs.length} 个可能的项目` : dirs.map(projectName).join('、')}`;
 }
 
 /** The project of one piece of work, told where the whole has others beside it. */

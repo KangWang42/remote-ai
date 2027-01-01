@@ -36,6 +36,40 @@ internal static class TaskProjects {
         return Mentions(text, workspaces.ToArray(), paths, false).Where(m => m.Sure).Select(m => m.Name).Distinct().ToArray();
     }
 
+    // A close repeat of a request the owner placed by hand is useful even without an indexed conversation.
+    // Compare both directions so a long new goal quoting a small old one doesn't inherit its project.
+    static HashSet<string> Fragments(string goal) {
+        var words = Regex.Matches(goal.ToLowerInvariant(), @"[\p{L}\p{Nd}]+").Cast<Match>().Select(m => m.Value);
+        return new HashSet<string>(words.SelectMany(w => w.Length < 3 ? new[] { w } :
+            Enumerable.Range(0, w.Length - 2).Select(i => w.Substring(i, 3))));
+    }
+    internal static Choice Choose(string goal, string[] names, IDictionary<string, string> paths,
+            IDictionary<string, string[]> titles, IDictionary<string, string[]> examples) {
+        if (examples.Count == 0 || names.Length < 2 || NewProject.IsMatch(goal))
+            return Choose(goal, names, paths, titles);
+        var mentioned = Mentions(goal, names, paths, true);
+        if (mentioned.Any(m => m.Sure || m.Stated)) return Choose(goal, names, paths, titles);
+        var query = Fragments(goal);
+        var similar = new List<string>();
+        var history = titles == null ? new Dictionary<string, string[]>() : new Dictionary<string, string[]>(titles);
+        foreach (string name in names) {
+            string[] saved, prior;
+            if (!examples.TryGetValue(name, out saved)) continue;
+            history.TryGetValue(name, out prior);
+            history[name] = (prior ?? new string[0]).Concat(saved.Select(s => ProcessText.TruncateSafe(s, 160))).ToArray();
+            if (query.Count >= 6 && saved.Any(s => {
+                var sample = Fragments(s);
+                return sample.Count >= 6 && sample.Count(query.Contains) * 5 >= Math.Max(sample.Count, query.Count) * 4;
+            })) similar.Add(name);
+        }
+        var choice = Choose(goal, names, paths, history);
+        if (similar.Count == 0) return choice;
+        var candidates = similar.Concat(mentioned.Where(m => m.Folder).Select(m => m.Name)).Concat(choice.Dirs).Distinct().ToArray();
+        if (candidates.Length != 1)
+            return new Choice { Why = "相似任务涉及不同项目：" + String.Join("、", candidates.Take(3)) };
+        return new Choice { Dirs = candidates, Why = candidates[0] + "（你曾为相似任务选择此项目）" };
+    }
+
     /// What a goal says about where it belongs. `Dirs` is empty while that is open, and `Why` then says what the owner
     /// has to settle; the first project of the list never stands in for an answer.
     internal sealed class Choice {
@@ -53,15 +87,32 @@ internal static class TaskProjects {
     const RegexOptions Loose = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     // Work on what is running. The folder a word is found in only says where the source lies.
     static readonly Regex Operations = new Regex("线上|上线|部署|域名|运维|服务器|隧道|DNS|Tunnel|Nginx|Emby", Loose);
-    static readonly Regex NewProject = new Regex(@"(?:新建|创建|新开)(?:一个|个)?[^\s，。,.；;、]{0,16}项目(?=$|[\s，。,.；;、：:]|用|来|叫|名|并|放)", Loose);
+    static readonly Regex NewProject = new Regex(@"(?:新建|创建|新开)(?:一个|个)?(?:[^\s，。,.；;、]| (?=[A-Za-z0-9])|(?<=[A-Za-z0-9]) ){0,24}项目(?=$|[\s，。,.；;、：:]|用|来|叫|名|并|放)", Loose);
 
-    internal static Choice Choose(string goal, string[] names, IDictionary<string, string> paths = null) {
+    /// Where a goal belongs. What it names outright comes first. Else `titles` (project -> the titles of its owner's
+    /// ordinary conversations) may tell what it is about (`Topic`): that outweighs a part of a name, and is no answer
+    /// where several projects share it or it stands alone.
+    internal static Choice Choose(string goal, string[] names, IDictionary<string, string> paths = null, IDictionary<string, string[]> titles = null) {
         var found = Mentions(goal, names, paths, true);
         // "X 项目" settles it, unless another project is named as well
         var named = found.Where(m => m.Sure || m.Stated).Select(m => m.Name).Distinct().ToArray();
         if (named.Length == 1 && found.Any(m => m.Stated)) found = found.Where(m => m.Name == named[0]).ToList();
         var groups = found.GroupBy(m => m.Name).ToArray();
-        string told = String.Join("、", groups.Take(3).Select(g => ProcessText.TruncateSafe(g.Key, 40, "…") + "（" + Reason(g.First()) + "）")) + (groups.Length > 3 ? " 等 " + groups.Length + " 个" : "");
+        string told = Told(groups.Select(g => new KeyValuePair<string, string>(g.Key, Reason(g.First()))));
+        if (titles != null && named.Length == 0 && names.Length > 1 && !NewProject.IsMatch(goal)) {
+            var topics = Topics(goal, names, paths, titles);
+            var about = names.Where(name => Backed(name, topics, found)).ToArray();
+            // a folder of another project the goal names is no less than what was talked about; a part of a name is
+            var rivals = groups.Where(g => !about.Contains(g.Key) && (about.Length == 0 || g.Any(m => m.Folder))).ToArray();
+            if (about.Length == 1 && rivals.Length == 0) return new Choice { Dirs = about, Why = Told(about.Select(name => Lead(name, topics))) };
+            var leads = about.Length > 0 ? about : names.Where(name => topics.Any(t => t.Talked.ContainsKey(name))).ToArray();
+            // one clue keeps its say unless it is a part of a name and the conversations speak for another project
+            bool clue = about.Length == 0 && groups.Length == 1 && (groups[0].Any(m => m.Folder) || leads.Contains(groups[0].Key));
+            if (leads.Length > 0 && !clue) {
+                var all = leads.Select(name => Lead(name, topics)).Concat(rivals.Where(g => !leads.Contains(g.Key)).Select(g => new KeyValuePair<string, string>(g.Key, Reason(g.First())))).ToArray();
+                return new Choice { Why = all.Length > 1 ? "可能属于多个项目：" + Told(all) : "可能是 " + Told(all) + "，但依据不足" };
+            }
+        }
         if (groups.Length == 1) {
             if (named.Length == 0 && names.Length > 1 && Operations.IsMatch(goal)) return new Choice { Why = "可能是 " + told + "，但任务涉及线上操作，不能据此确定项目" };
             return new Choice { Dirs = new[] { groups[0].Key }, Why = told };
@@ -71,7 +122,108 @@ internal static class TaskProjects {
         if (names.Length == 1) return new Choice { Dirs = names.ToArray(), Why = names[0] + "（只有这一个项目）" };
         return new Choice { Why = "任务没有写明属于哪个项目" };
     }
+    static string Told(IEnumerable<KeyValuePair<string, string>> projects) {
+        var all = projects.ToArray();
+        return String.Join("、", all.Take(3).Select(p => ProcessText.TruncateSafe(p.Key, 40, "…") + "（" + p.Value + "）")) + (all.Length > 3 ? " 等 " + all.Length + " 个" : "");
+    }
     static string Reason(Mention m) { return (m.Folder ? "其中有文件夹“" : "写到“") + ProcessText.TruncateSafe(m.Word, 30, "…") + "”"; }
+
+    // ---- what a goal is about, by what its owner talked about in each project
+    /// A word of the goal that is no everyday one, and the projects it is known in: the titles that have it, and the
+    /// components (the folders in `services`) called by it.
+    sealed class Topic {
+        public string Word = "";
+        public readonly Dictionary<string, HashSet<string>> Talked = new Dictionary<string, HashSet<string>>();
+        public readonly HashSet<string> Parts = new HashSet<string>(), Known = new HashSet<string>();
+        public bool Only(string project) { return Known.Count == 1 && Known.Contains(project); }
+    }
+    // What is said of any work. Words that stay side by side once these are taken out tell what it is about.
+    static readonly Regex Everyday = new Regex(String.Join("|", ("目前 现在 当前 正在 存在 以下 以上 问题 如何 怎么 怎样 为什么 为何 什么 一个 一些 一下 一直 一起 这个 那个 这些 那些 这里 那里 可以 需要 能够 不能 不会 不了 不到 没有 无法 还是 还有 有人 有些 有没有 是不是 能不能 要不要 "
+        + "不同 差异 很大 比较 增加 添加 新增 新建 创建 删除 修改 修复 更新 升级 优化 改进 完善 调整 继续 开始 完成 处理 解决 落实 实现 支持 使用 采用 自己 我们 你们 他们 用户 自动 手动 正常 异常 错误 失败 报错 原因 方案 建议 要求 功能 项目 仓库 代码 开源 源码 文件 文档 资料 数据 "
+        + "页面 界面 网页 网站 按钮 图片 显示 打开 关闭 点击 查看 看看 看到 看不到 检查 测试 验证 部署 上线 线上 本地 发布 版本 服务器 服务端 服务 后台 前台 前端 后端 系统 平台 程序 软件 应用 手机 电脑 客户端 接口 登录 注册 账号 密码 配置 设置 安装 运行 启动 重启 状态 时间 "
+        + "信息 内容 列表 记录 日志 结果 情况 方式 方法 地方 部分 所有 全部 其他 相关 直接 重新 已经 应该 可能 如果 但是 因为 所以 然后 以及 并且 或者 比如 例如 帮我 帮忙 对话 会话 任务 协作 线路 域名 网络 连接 访问 加载 速度 体验 效果 出现 发现 导致 进行 提供 分析 总结 设计 开发 管理 工具 脚本 "
+        + "的 了 吗 呢 吧 啊 我 你 他 她 它 这 那 是 把 被 让 给 和 与 或 及 就 都 也 还 很 再 又 却 请").Split(' ').OrderByDescending(word => word.Length)));
+    static readonly HashSet<string> Jargon = new HashSet<string>(("about add admin agy and antigravity are auth browser bug bugs can cdn chatgpt claude cloudflare code codex cron css csv debian deepseek demo deploy dns docker email error errors fix for from gemini git github "
+        + "gitlab gpt grok haiku has have html http https how into issue issues java json key linux login logout macos mail mysql new nginx node not npm offline old online openai opus pdf png postgres project projects proxy python redis release rust sonnet sql sqlite ssh ssl status svg systemd task "
+        + "tasks tcp that the this tls token tokens tunnel ubuntu udp update url user users version vpn vps was what why windows with worker workers xml yaml you your").Split(' '), StringComparer.OrdinalIgnoreCase);
+    const int PhraseChars = 4;
+
+    static List<Topic> Topics(string goal, string[] names, IDictionary<string, string> paths, IDictionary<string, string[]> titles) {
+        var phrases = new Dictionary<string, List<KeyValuePair<string, string>>>();       // four characters, a Latin word -> project, title
+        string start = goal.Trim();
+        foreach (string name in names) {
+            string[] said;
+            if (!titles.TryGetValue(name, out said) || said == null) continue;
+            foreach (string title in said.Where(t => !String.IsNullOrWhiteSpace(t)).Select(t => t.Trim().TrimEnd('…', '.')).Distinct()) {
+                // (a conversation this goal itself began says nothing about it)
+                if (title.Length >= 12 && (start.StartsWith(title, StringComparison.Ordinal) || title.StartsWith(start, StringComparison.Ordinal))) continue;
+                foreach (string key in Phrases(title).SelectMany(Pieces).Concat(Latin(title)).Distinct()) {
+                    List<KeyValuePair<string, string>> seen;
+                    if (!phrases.TryGetValue(key, out seen)) phrases[key] = seen = new List<KeyValuePair<string, string>>();
+                    seen.Add(new KeyValuePair<string, string>(name, title));
+                }
+            }
+        }
+        var parts = names.ToDictionary(name => name, name => {
+            string path;
+            var inner = paths != null && paths.TryGetValue(name, out path) ? Inside(path, "services") : new string[0];
+            return new HashSet<string>(inner.SelectMany(folder => Latin(folder).Concat(Phrases(folder, 2))), StringComparer.Ordinal);
+        });
+        var topics = new Dictionary<string, Topic>();
+        Func<string, Topic> topic = word => { Topic one; if (!topics.TryGetValue(word, out one)) topics[word] = one = new Topic { Word = word }; return one; };
+        Action<Topic, string> talked = (one, key) => {
+            foreach (var seen in phrases[key]) {
+                if (!one.Talked.ContainsKey(seen.Key)) one.Talked[seen.Key] = new HashSet<string>();
+                one.Talked[seen.Key].Add(seen.Value);
+            }
+        };
+        foreach (string phrase in Phrases(goal)) {
+            var pieces = Pieces(phrase).ToArray();
+            for (int at = 0; at < pieces.Length; at++) {
+                if (!phrases.ContainsKey(pieces[at])) continue;
+                int end = at;
+                while (end + 1 < pieces.Length && phrases.ContainsKey(pieces[end + 1])) end++;
+                // what hangs together is one topic, of every project that has a piece of it
+                var one = topic(phrase.Substring(at, end - at + PhraseChars));
+                for (; at <= end; at++) talked(one, pieces[at]);
+            }
+        }
+        var latin = new HashSet<string>(Latin(goal));
+        var chinese = Phrases(goal, 2).ToArray();
+        foreach (string word in latin) if (phrases.ContainsKey(word)) talked(topic(word), word);
+        foreach (string name in names)
+            foreach (string part in parts[name])
+                if (part[0] < 128 ? latin.Contains(part) : chinese.Any(p => p.Contains(part))) topic(part).Parts.Add(name);
+        foreach (var one in topics.Values) {
+            one.Known.UnionWith(one.Talked.Keys); one.Known.UnionWith(one.Parts);
+            one.Known.UnionWith(names.Where(name => name.IndexOf(one.Word, StringComparison.OrdinalIgnoreCase) >= 0));
+        }
+        return topics.Values.ToList();
+    }
+    /// Two things that do not depend on each other speak for the project alone: what was talked about there, and a
+    /// component or folder of it, or another word from another conversation.
+    static bool Backed(string project, List<Topic> topics, List<Mention> found) {
+        var own = topics.Where(t => t.Only(project)).ToArray();
+        var talked = own.Where(t => t.Talked.ContainsKey(project)).ToArray();
+        if (talked.Length == 0) return false;
+        return own.Any(t => t.Parts.Contains(project))
+            || found.Any(m => m.Folder && m.Name == project && !found.Any(other => other.Name != project && String.Equals(other.Word, m.Word, StringComparison.OrdinalIgnoreCase)))
+            || talked.Length > 1 && talked.SelectMany(t => t.Talked[project]).Distinct().Count() > 1;
+    }
+    /// Why a project is thought of, in the goal's own words: the titles are not repeated.
+    static KeyValuePair<string, string> Lead(string project, List<Topic> topics) {
+        Func<IEnumerable<Topic>, string> words = some => String.Join("、", some.OrderByDescending(t => t.Only(project)).Take(2).Select(t => "“" + ProcessText.TruncateSafe(t.Word, 30, "…") + "”"));
+        string talked = words(topics.Where(t => t.Talked.ContainsKey(project))), parts = words(topics.Where(t => t.Parts.Contains(project)));
+        return new KeyValuePair<string, string>(project, (talked.Length > 0 ? "以往对话谈到" + talked : "") + (talked.Length > 0 && parts.Length > 0 ? "，" : "") + (parts.Length > 0 ? "其中有组件" + parts : ""));
+    }
+    static IEnumerable<string> Phrases(string text, int least = PhraseChars) {
+        return Regex.Matches(Everyday.Replace(text, " "), @"[\u4e00-\u9fff]{" + least + ",}").Cast<Match>().Select(m => m.Value);
+    }
+    static IEnumerable<string> Pieces(string phrase) { return Enumerable.Range(0, phrase.Length - PhraseChars + 1).Select(at => phrase.Substring(at, PhraseChars)); }
+    static string[] Latin(string text) {
+        return Regex.Matches(text, "[A-Za-z0-9]{3,}").Cast<Match>().Select(m => m.Value.ToLowerInvariant())
+            .Where(word => word.Any(Char.IsLetter) && !Common.Contains(word) && !Jargon.Contains(word)).Distinct().ToArray();
+    }
 
     static List<Mention> Mentions(string text, string[] names, IDictionary<string, string> paths, bool clues) {
         var sure = new List<Mention>(); var maybe = new List<Mention>();
@@ -115,10 +267,13 @@ internal static class TaskProjects {
     /// Two characters inside one Latin word: `shop` is not found in `shopping`.
     static bool Runs(char left, char right) { return left < 128 && right < 128 && Char.IsLetterOrDigit(left) && Char.IsLetterOrDigit(right); }
     static IEnumerable<string> Folders(string path) {
+        return Inside(path).Where(name => !Common.Contains(name) && (name.Length >= 4 || Regex.IsMatch(name, @"\A[\u4e00-\u9fff]{2,}\z")));
+    }
+    /// The folders in a project, or in one of its folders.
+    static string[] Inside(string path, string folder = "") {
         try {
-            if (!Path.IsPathRooted(path) || !Directory.Exists(path)) return new string[0];
-            return Directory.EnumerateDirectories(path).Take(200).Select(Path.GetFileName).Where(name => name[0] != '.' && !Common.Contains(name)
-                && (name.Length >= 4 || Regex.IsMatch(name, @"\A[\u4e00-\u9fff]{2,}\z"))).ToArray();
+            if (!Path.IsPathRooted(path) || !Directory.Exists(path = Path.Combine(path, folder))) return new string[0];
+            return Directory.EnumerateDirectories(path).Take(200).Select(Path.GetFileName).Where(name => name[0] != '.').ToArray();
         } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { }
         return new string[0];
     }
@@ -199,6 +354,7 @@ public sealed partial class Teams {
         public string[] Dirs = new string[0];
         public bool AutoDir;
         internal string Scope = "";     // how `auto_dir` came to its project, for the record as the task begins
+        internal string ChosenRoot = ""; // local only, ties a manual choice to this registration
         public bool Discuss;
         public string Guidance = "", QueuedGuidance = "";
         internal HashSet<string> Reviewing = new HashSet<string>();
@@ -308,6 +464,9 @@ public sealed partial class Teams {
     public sealed class Hands {
         public Func<ICollection<string>> Workspaces;
         public Func<Dictionary<string, string>> ProjectPaths;
+        /// Project -> the titles of its owner's ordinary conversations, not those a task began. Optional: what a goal is
+        /// about is told from them (`TaskProjects.Choose`).
+        public Func<IDictionary<string, string[]>> ProjectTitles;
         public Func<Opening, string> Begin;                                      // -> terminal
         public Action<string, string> Say;                                       // terminal, words
         /// Native image-aware member delivery. Older callers may keep using Say,
@@ -373,7 +532,7 @@ public sealed partial class Teams {
         var team = new Team {
             Autonomy = SavedAutonomy(word("autonomy")),
             Id = word("id"), AutoDir = autoDir, Dirs = autoDir ? many("dirs").OfType<string>().Distinct().ToArray() : TaskProjects.Parse(kept, saved: true), Mode = word("mode"), Goal = word("goal"), Context = word("context"), Rules = word("rules"),
-            State = word("state"), Note = word("note"), Phase = word("phase"), Picked = word("picked"),
+            ChosenRoot = word("chosen_root"), State = word("state"), Note = word("note"), Phase = word("phase"), Picked = word("picked"),
             Discuss = String.Equals(word("discuss"), "True", StringComparison.OrdinalIgnoreCase),
             AutoRoster = String.Equals(word("auto_roster"), "True", StringComparison.OrdinalIgnoreCase),
             Tasks = many("tasks").OfType<Dictionary<string, object>>().Where(t => t.ContainsKey("task_id") && t.ContainsKey("state")).ToList(),
@@ -419,6 +578,7 @@ public sealed partial class Teams {
         var all = items.Select(t => new Dictionary<string, object> {
             { "autonomy", t.Autonomy },
             { "id", t.Id }, { "dir", t.Dir }, { "dirs", t.Dirs }, { "auto_dir", t.AutoDir }, { "mode", t.Mode }, { "goal", t.Goal }, { "context", t.Context }, { "rules", t.Rules },
+            { "chosen_root", t.ChosenRoot },
             { "state", t.State }, { "note", t.Note }, { "phase", t.Phase }, { "picked", t.Picked },
             { "discuss", t.Discuss }, { "spent", t.Spent }, { "held", t.Held },
             { "guidance", t.Guidance }, { "queued_guidance", t.QueuedGuidance },
@@ -776,6 +936,17 @@ public sealed partial class Teams {
         return members.ToArray();
     }
 
+    // Completed, manually scoped requests are examples for this computer only. Removing a team
+    // removes its example. Automatic starts and promoted conversations cannot reinforce a guess.
+    Dictionary<string, string[]> ManualExamples(IDictionary<string, string> paths) {
+        if (paths == null) return new Dictionary<string, string[]>();
+        lock (gate) return items.Where(t => {
+            string current;
+            return t.State == "done" && !t.AutoDir && t.Dirs.Length == 1 && t.ChosenRoot.Length > 0
+                && paths.TryGetValue(t.Dir, out current) && String.Equals(current, t.ChosenRoot, StringComparison.OrdinalIgnoreCase);
+        }).GroupBy(t => t.Dir).ToDictionary(g => g.Key, g => g.Select(t => t.Goal).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+    }
+
     /// `home`: the project of the conversation that becomes the leader (Promote). The goal has to name it: where a
     /// conversation happens to be is no answer to a goal that leaves its project open.
     Team ParseTeam(Dictionary<string, object> given, out string projects, string home = null) {
@@ -796,11 +967,11 @@ public sealed partial class Teams {
         if (autoDir) {
             var available = TaskProjects.Available(hands.Workspaces);
             var paths = hands.ProjectPaths == null ? null : hands.ProjectPaths();
-            var choice = TaskProjects.Choose(word("goal"), available, paths);
+            var choice = TaskProjects.Choose(word("goal"), available, paths, hands.ProjectTitles == null ? null : hands.ProjectTitles(), ManualExamples(paths));
             dirs = choice.Dirs;
             if (dirs.Length == 0 && !choice.Creates) throw new ArgumentException(choice.Why + "。请选择项目后再派");
             if (home != null && dirs.FirstOrDefault() != home)
-                throw new ArgumentException((dirs.Length > 0 ? "任务写明的项目是「" + dirs[0] + "」" : choice.Why) + "，当前对话在「" + home + "」。请另外新建任务");
+                throw new ArgumentException((dirs.Length > 0 ? "任务属于「" + dirs[0] + "」" : choice.Why) + "，当前对话在「" + home + "」。请另外新建任务");
             // a project still to be made has no folder: its leader begins in one that is there, and is told so
             primary = dirs.FirstOrDefault() ?? available[0];
             projects = TaskProjects.AutoGuide(primary, available, paths) + TaskProjects.OpenGuide(choice);
@@ -838,6 +1009,11 @@ public sealed partial class Teams {
         };
         if (!Regex.IsMatch(team.Id, @"\A[a-f0-9]{16,32}\z") || Array.IndexOf(Modes, team.Mode) < 0) throw new ArgumentException("协作任务无效");
         if (team.Goal.Length == 0 || team.Goal.Length > 4000) throw new ArgumentException("目标需为 1 至 4000 字");
+        if (!autoDir && home == null && dirs.Length == 1 && hands.ProjectPaths != null) {
+            var paths = hands.ProjectPaths();
+            string root;
+            if (paths != null && paths.TryGetValue(primary, out root)) team.ChosenRoot = root ?? "";
+        }
         if (team.Mode == "review" && tools.Length != 2) throw new ArgumentException("写审需要一个写的 AI 和一个审查的 AI");
         if (mode == "panel") {
             if (tools.Length < 3 || tools.Length > 4 || tools.Skip(1).Distinct().Count() != tools.Length - 1)
@@ -1570,7 +1746,7 @@ public sealed partial class Teams {
         if (team.AutoDir) {
             var paths = hands.ProjectPaths == null ? null : hands.ProjectPaths();
             projects = TaskProjects.AutoGuide(team.Dir, hands.Workspaces(), paths);
-            if (team.Dirs.Length == 0) projects += TaskProjects.OpenGuide(TaskProjects.Choose(team.Goal, hands.Workspaces().ToArray(), paths));
+            if (team.Dirs.Length == 0) projects += TaskProjects.OpenGuide(TaskProjects.Choose(team.Goal, hands.Workspaces().ToArray(), paths, hands.ProjectTitles == null ? null : hands.ProjectTitles()));
         }
         return LeaderFirst(team, "", hands.Policy, projects) + extra + board
             + (recent.Length > 0 ? "\n\n## 此前进展\n" + Cut(recent, 8000) : "")
