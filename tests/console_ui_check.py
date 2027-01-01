@@ -863,7 +863,7 @@ def main():
             value("document.querySelector('.new-btn').click()")
             until("!!document.querySelector('.new-page')", "new empty chat form")
             press(".new-page button", "开始")
-            until("document.querySelector('.run-status')?.textContent === '等待消息' && document.querySelector('.tool-switch-btn')?.textContent.includes('Claude')", "empty Claude chat ready")
+            until("document.querySelector('.run-status')?.textContent === '等待消息' && document.querySelector('.tool-switch-btn')?.title.includes('Claude') && document.querySelector('.tool-switch-btn').textContent.includes('Opus')", "empty Claude chat ready on Opus")
             original, = listed()
             assert original[2], original
             until("""(() => {

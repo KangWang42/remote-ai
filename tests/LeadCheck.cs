@@ -46,7 +46,7 @@ public static class LeadCheck {
                     return t; },
                 Say = Say, Stop = t => Stopped.Add(t), Close = t => { Closed.Add(t); States[t] = ""; },
                 Restart = (t, model, effort) => { Restarts.Add(t + "|" + model); return StateOf(t).Length > 0; },
-                Changes = dir => "M cart.js", Available = () => Installed, Limits = Limits, Tasks = Tasks });
+                Changes = dir => "M cart.js", DefaultModel = new Models(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => null), null).Default, Available = () => Installed, Limits = Limits, Tasks = Tasks });
         }
         void Open(string t, string tool, bool read, string model, string effort, string words) {
             States[t] = "busy"; Tools[t] = tool + (read ? ":read" : "") + (model.Length > 0 ? "#" + model : "") + (effort.Length > 0 ? "~" + effort : "");
@@ -444,6 +444,50 @@ public static class LeadCheck {
         Require(finalTeam.State == "done", "done is kept: " + finalTeam.State + " / " + String.Join(",", finalTeam.Awaited) + " / " + String.Join(",", finalTeam.Tasks.Select(t => (string)t["task_id"] + ":" + (string)t["state"])));
     }
 
+    /// Models that were not chosen: Claude Code leads and works with Opus, others with their own default, what was named
+    /// stays; all of it is the same after the program starts again.
+    static void KeepingModels(string folder) {
+        string file = Path.Combine(folder, "models.dat"), id = "5656565656565656";
+        var pc = new Computer(file);
+        string leader = pc.Teams.Start(Ask(id, "claude", "codex", "agy")).Members["leader"];
+        Require(pc.Tools[leader] == "claude#opus" && pc.Team(id).Models.Count == 1 && pc.Team(id).Models["claude"] == "opus", "the leader without a model: " + pc.Tools[leader]);
+        pc.Teams.Learn(leader, "claude", "12345678-1111-4111-8111-123456789abc");
+        Require(pc.Tools[pc.Task(leader, pc.Give(leader, "task", "核对", "tool", "codex")).Child] == "codex", "a member keeps its tool's default");
+        var again = new Computer(file); again.Teams.Resume(id);
+        Require(again.Tools[again.Team(id).Members["leader"]] == "claude#opus=12345678-1111-4111-8111-123456789abc", "goes on with it after a restart");
+
+        id = "5757575757575757";
+        var given = Ask(id, "codex", "claude");
+        given["roster"] = new[] { Member("leader", "codex"), Member("member-1", "claude") };
+        leader = pc.Teams.Start(given).Members["leader"];
+        pc.Teams.Learn(leader, "codex", "12345678-3333-4111-8111-123456789abc");
+        string plain = pc.Give(leader, "task", "写接口", "title", "接口", "tool", "claude"), named = pc.Give(leader, "task", "写说明", "title", "说明", "tool", "claude", "model", "sonnet");
+        foreach (string task in new[] { plain, named }) {
+            string child = pc.Task(leader, task).Child;
+            Require(pc.Tools[child] == (task == plain ? "claude#opus" : "claude#sonnet"), "a member of the roster: " + pc.Tools[child]);
+            pc.Teams.Learn(child, "claude", (task == plain ? "12345678-4444" : "12345678-5555") + "-4222-8222-123456789abc");
+        }
+        pc.End(leader, "已派出。");
+        again = new Computer(file);
+        Require((string)again.Team(id).Tasks.Single(t => (string)t["task_id"] == plain)["model"] == "opus" && again.Team(id).Bindings[named].Model == "sonnet", "kept with the task");
+        again.Teams.Resume(id); string back = again.Team(id).Members["leader"];
+        foreach (string task in new[] { plain, named }) {
+            again.Teams.Say(id, "再补一处", task);
+            string tool = again.Tools[again.Task(back, task).Child];
+            Require(tool.StartsWith(task == plain ? "claude#opus=" : "claude#sonnet="), "gone on with after a restart: " + tool);
+        }
+
+        // write and review, and another AI that takes a role over
+        pc = new Computer(null); id = "5858585858585858";
+        given = Ask(id, "codex", "claude"); given["mode"] = "review";
+        string writer = pc.Teams.Start(given).Members["writer"];
+        pc.End(writer, "写好了");
+        Require(pc.Tools[writer] == "codex" && pc.Tools[pc.Team(id).Members["reviewer"]] == "claude:read#opus", "a reviewer");
+        id = "5959595959595959"; given = Ask(id, "codex", "agy");
+        pc.Teams.Start(given); pc.Teams.Swap(id, "leader", "claude");
+        Require(pc.Tools[pc.Team(id).Members["leader"]] == "claude#opus", "Claude Code takes the lead");
+    }
+
     /// A conversation of the user's becomes the leader without losing its place.
     static void Promoting() {
         var pc = new Computer(null); string id = "6666666666666666", prompt;
@@ -591,7 +635,7 @@ public static class LeadCheck {
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-lead-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
-            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); Projects(folder); AutoProjects(folder); CreateProjects(folder); Promoting(); Decisions(folder); LeaderWait(folder); SendDecisions();
+            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); KeepingModels(folder); Projects(folder); AutoProjects(folder); CreateProjects(folder); Promoting(); Decisions(folder); LeaderWait(folder); SendDecisions();
             Console.WriteLine("lead: " + checks + " checks passed (including autonomy, cards and answers)");
             return 0;
         } catch (Exception problem) { Console.Error.WriteLine("lead check failed: " + problem.Message + "\n" + problem.StackTrace); return 1; }

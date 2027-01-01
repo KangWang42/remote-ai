@@ -407,6 +407,7 @@ class Peers:
                 "after": many("选填：要等哪些子任务完成（task_id），它们的结果会一并交给它"),
                 "read_only": {"type": "boolean", "description": "选填：只检查、不改文件"},
                 "title": text("卡片上显示的简短标题，不超过 20 字"),
+                "model": text("选填，仅 Claude Code 和 Codex：模型名或别名（如 opus、sonnet、haiku）。省略时 Claude Code 使用 Opus，其余使用工具自己的默认模型。"),
                 "isolation": {"type": "string", "enum": list(delegations_mod.ISOLATIONS),
                               "description": "shared（默认）：在本项目目录里工作；worktree：在新的独立 Git 工作树里工作，改动不进主目录"}}, ["task"]),
              "annotations": marks("派出子任务", False, False)},

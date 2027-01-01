@@ -93,6 +93,10 @@ public sealed class Delegations {
         public string Result = "", Error = "", Note = "";
         public long Started, Ended, LastActivity;
         internal int StallNudges;
+        /// The model is this program's default (Models.Default), not one that was asked for: where it alone cannot be used,
+        /// the task goes on with the tool's own. `ModelNote` says so, with the result too.
+        internal bool Assumed;
+        public string ModelNote = "";
         /// What it was given to do, what it is told when it begins (or goes on), and its conversation in the tool.
         public string Words = "", Next = "", Session = "";
         public bool Read, Isolated;
@@ -206,12 +210,12 @@ public sealed class Delegations {
         }
         string label, effort = Word(args, "effort"), error;
         if (model.Length == 0) { model = seat.Model; if (effort.Length == 0) effort = seat.Effort; }
-        if (!models.Resolve(tool, model, out model, out label, out error) ||
-            !models.ResolveEffort(tool, model, effort, out effort, out error)) return Fail(error);
+        if (!models.Resolve(tool, model, out model, out label, out error)) return Fail(error);
+        task.Tool = tool; SetModel(task, model);
+        if (!models.ResolveEffort(tool, task.Model, effort, out effort, out error)) return Fail(error);
         if (title.Length == 0) title = Line(words);
         if (title.Length > TitleChars) title = title.Substring(0, TitleChars - 1) + "…";
-        task.Tool = tool; task.Model = model; task.Effort = effort; task.Title = title;
-        if (model.Length == 0) task.DefaultModel = models.Cached(tool).Where(c => c.IsDefault).Select(c => c.Id).FirstOrDefault() ?? "";
+        task.Effort = effort; task.Title = title;
         lock (gate) {
             tasks[task.Id] = task;
             Activity(task);
@@ -226,6 +230,15 @@ public sealed class Delegations {
         var back = Shown(task);
         back["next"] = "完成后结果会自动作为一条消息送回这段对话。不要查询或等待它；继续做其它事，没有其它事就结束本轮回答。";
         return Ok(back);
+    }
+
+    /// The model a task is begun with: the one that was named, else this program's default for its tool. Set once, so that
+    /// going on with the task, also after a restart, keeps it.
+    void SetModel(Task task, string named) {
+        task.Assumed = named.Length == 0;
+        task.Model = task.Assumed ? models.Default(task.Tool) : named;
+        task.DefaultModel = task.Model.Length > 0 ? "" : models.Cached(task.Tool).Where(c => c.IsDefault).Select(c => c.Id).FirstOrDefault() ?? "";
+        task.ModelNote = task.Assumed ? models.DefaultNote(task.Tool) : "";
     }
 
     public Dictionary<string, object> Status(string parent, string id) {
@@ -309,7 +322,12 @@ public sealed class Delegations {
         if (task == null) return Fail("没有找到这个子任务：" + id);
         if (!hands.Policy.Allows(tool)) return Fail(hands.Policy.Refusal(tool, false));
         string label, error;
-        if (!models.Resolve(tool, model ?? "", out model, out label, out error) || !models.ResolveEffort(tool, model, effort ?? "", out effort, out error)) return Fail(error);
+        // the same tool keeps the model it had, unless one is given ("" for the tool's own default)
+        bool same = tool == task.Tool, keeps = same && model == null;
+        if (keeps) { model = task.Model; if (effort == null) effort = task.Effort; }
+        if (!models.Resolve(tool, model ?? "", out model, out label, out error)) return Fail(error);
+        string begins = model.Length == 0 && !same ? models.Default(tool) : model;
+        if (!models.ResolveEffort(tool, begins, effort ?? "", out effort, out error)) return Fail(error);
         string before = Tool.LabelOf(task.Tool);
         bool begun;
         lock (gate) {
@@ -319,7 +337,9 @@ public sealed class Delegations {
         Halt(task);
         lock (gate) {
             Forget(task);
-            task.Tool = tool; task.Model = model; task.Effort = effort; task.DefaultModel = ""; task.Chosen = false;
+            task.Tool = tool; task.Effort = effort; task.Chosen = false;
+            if (!same) SetModel(task, model);
+            else if (!keeps) { task.Model = model; task.Assumed = false; task.DefaultModel = ""; task.ModelNote = ""; }
             Again(task, begun ? "用户把这项工作从 " + before + " 转交给你" : "", note);
         }
         string refused = task.State == "running" ? Launch(task) : null;
@@ -375,14 +395,16 @@ public sealed class Delegations {
         bool child;
         lock (gate) child = tasks.Values.Any(t => t.Child == terminal && Open(t));
         if (child && hands.SessionOf != null) session = hands.SessionOf(terminal) ?? "";
-        Crew.Seat next = null;
-        if (child && out_) {
+        Crew.Seat next = null; bool plain = false;
+        if (child && (out_ || how == "failed")) {
             Task failing;
             lock (gate) {
                 failing = tasks.Values.FirstOrDefault(t => t.Child == terminal && Open(t));
-                if (failing != null) { spent[failing.Tool] = Now() + SpentFor; if (!failing.Tried.Contains(failing.Tool)) failing.Tried.Add(failing.Tool); }
+                // only the default model is out: the same tool goes on with its own, before another tool takes over
+                plain = failing != null && how == "failed" && failing.Assumed && failing.Model.Length > 0 && Models.DefaultRefused(failing.Tool, said);
+                if (failing != null && out_ && !plain) { spent[failing.Tool] = Now() + SpentFor; if (!failing.Tried.Contains(failing.Tool)) failing.Tried.Add(failing.Tool); }
             }
-            if (failing != null && failing.Chosen) next = Pick(failing, hands.CrewOf == null ? null : hands.CrewOf(failing.Parent));
+            if (failing != null && out_ && !plain && failing.Chosen) next = Pick(failing, hands.CrewOf == null ? null : hands.CrewOf(failing.Parent));
         }
         lock (gate) {
             ended = tasks.Values.FirstOrDefault(t => t.Child == terminal && Open(t));
@@ -392,7 +414,7 @@ public sealed class Delegations {
                     if (ended.Restore != null) ended.Restore.Session = session;
                 }
                 if (how == "done" && Progress(said) && ended.Nudged < MostNudges) { Activity(ended); ended.Nudged++; nudge = true; }
-                else if (next != null) again = true;
+                else if (next != null || plain) again = true;
                 else {
                     End(ended, how == "done" ? "completed" : how == "stopped" ? "cancelled" : "failed",
                         how == "done" ? "" : how == "stopped" ? "在手机上被停止" : said.Length > 0 ? Line(said) : "子任务出错", false);
@@ -409,9 +431,19 @@ public sealed class Delegations {
             lock (gate) { left = ended.Child; ended.Child = ""; }       // (what ends now is no longer the task's)
             try { hands.Close(left); } catch (Exception) { }
             lock (gate) {
-                ended.Tool = next.Tool; ended.Model = next.Model; ended.Effort = next.Effort; ended.DefaultModel = "";
-                Again(ended, before + " 的额度用尽，这项工作由你接手", "");
-                ended.Note = before + " 额度用尽，改由 " + Tool.LabelOf(ended.Tool) + " 接手";
+                if (plain) {
+                    string refusedModel = ended.Model, kept = ended.Turns > 0 ? ended.Session : "";
+                    ended.Model = ""; ended.DefaultModel = ""; ended.Assumed = false;
+                    ended.ModelNote = "默认模型 " + refusedModel + " 不可用或额度已用完，已改用工具自己的默认模型";
+                    Again(ended, "默认模型 " + refusedModel + " 不可用或额度已用完，这项工作由你接着做", "");
+                    // (a conversation that had handed in before is there to go on with, what it was last asked in it)
+                    if (kept.Length > 0) { ended.Session = kept; ended.Next = "【继续】默认模型不可用，已换用另一个模型。请接着完成上一条要求，正确的部分不要重做。"; }
+                    ended.Note = ended.ModelNote;
+                } else {
+                    ended.Tool = next.Tool; ended.Effort = next.Effort; SetModel(ended, next.Model);
+                    Again(ended, before + " 的额度用尽，这项工作由你接手", "");
+                    ended.Note = before + " 额度用尽，改由 " + Tool.LabelOf(ended.Tool) + " 接手";
+                }
                 ended.State = "running";
             }
             string refused = Launch(ended);
@@ -583,7 +615,7 @@ public sealed class Delegations {
             var task = new Task { Id = id, Parent = parent, ParentTool = tool, Tool = b.Tool, Session = b.Session,
                 State = state, Started = b.Started, Ended = b.Started, Delivered = true, Title = title, Kind = Word(card, "kind"),
                 Dir = dir, FileScope = b.Project == team.Dir ? "" : b.Project, Model = b.Model, Effort = b.Effort,
-                DefaultModel = Word(card, "default_model"), Read = b.Read.Value, Isolated = b.Isolated.Value, Worktree = b.Worktree,
+                DefaultModel = Word(card, "default_model"), ModelNote = Word(card, "model_note"), Read = b.Read.Value, Isolated = b.Isolated.Value, Worktree = b.Worktree,
                 WorktreeId = b.WorktreeId, Branch = b.Branch, Files = b.Files, References = b.References, After = b.After, Restore = b };
             lock (gate) if (!tasks.ContainsKey(id)) tasks.Add(id, task);
         }
@@ -825,6 +857,7 @@ public sealed class Delegations {
         foreach (var task in done) {
             text.Append("\n\n## 子任务 " + task.Id + "（" + Who(task) + "）" + Ending(task));
             if (task.Worktree.Length > 0) text.Append("\n改动在独立工作树 " + task.Worktree + (task.Branch.Length > 0 ? "（分支 " + task.Branch + "）" : "") + "，主目录未改动；是否合入由你检查后决定。");
+            if (task.ModelNote.Length > 0) text.Append("\n" + task.ModelNote + "。");
             string result = task.Result.Trim();
             if (result.Length == 0) continue;
             if (result.Length <= room) { text.Append("\n" + result); room -= result.Length; }
@@ -885,6 +918,7 @@ public sealed class Delegations {
         }
         if ((tool == Peers.DelegateToolName || tool == Peers.StatusToolName) && back.ContainsKey("references"))
             text.Append("\n只读参考文件：" + String.Join("、", (string[])back["references"]));
+        if ((tool == Peers.DelegateToolName || tool == Peers.StatusToolName) && word("model_note").Length > 0) text.Append("\n" + word("model_note") + "。");
         if (word("next").Length > 0) text.Append("\n" + word("next"));
         return text.ToString();
     }
@@ -903,6 +937,7 @@ public sealed class Delegations {
         if (task.Read) shown["read"] = true;
         if (task.Model.Length > 0) shown["model"] = task.Model;
         if (task.DefaultModel.Length > 0) shown["default_model"] = task.DefaultModel;
+        if (task.ModelNote.Length > 0) shown["model_note"] = task.ModelNote;
         if (task.Effort.Length > 0) shown["effort"] = task.Effort;
         if (task.Ended > 0) shown["ended"] = task.Ended;
         if (task.Error.Length > 0) shown["error"] = task.Error;

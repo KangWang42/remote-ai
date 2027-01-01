@@ -1,7 +1,9 @@
 """Which AI is best placed for a kind of work, as the Windows program decides it (agent-windows/Crew.cs): what each tool
 is good at, in what order the tools come for each kind, and the choice among those that can work now (installed,
 allowed, account not used up). It decides nothing about the work itself: delegations.py asks it where the conversation
-that gives work out names no tool, and again where a tool it chose has run out."""
+that gives work out names no tool, and again where a tool it chose has run out. And which model a tool is begun with
+where nobody named one."""
+import re
 
 import tool_policy
 
@@ -24,6 +26,24 @@ STRENGTHS = {
     "qoder": "擅长任务拆解、多文件重构与按规范推进",
     "cline": "擅长逐步执行与编辑器联动，适合小步验证的改动",
     "pi": "轻量快速，适合小步修改、速查与交叉检查"}
+
+# What a tool is begun with where nobody named a model, whatever its own default is (agent-windows/Models.cs Favoured).
+# Claude Code takes the family's name for its newest version. A tool that is not here keeps its own default.
+DEFAULT_MODELS = {"claude": "opus"}
+_MODEL_REFUSED = re.compile(r"issue with the selected model|model[_ ]not[_ ]found|unknown model|unsupported model|当前所选模型不可用", re.IGNORECASE)
+
+
+def default_model(tool):
+    return DEFAULT_MODELS.get(tool, "")
+
+
+def default_refused(tool, said):
+    """Whether a failed turn says that only the default model cannot be used (its own limit, or the account does not
+    have it), so that the tool's other models still may."""
+    family, text = DEFAULT_MODELS.get(tool), str(said or "").strip()
+    if not family or not text or len(text) > 600:
+        return False
+    return bool(_MODEL_REFUSED.search(text) or re.search(r"\b%s\b[^.\n]{0,24}(?:limit|not available|unavailable)" % family, text, re.IGNORECASE))
 
 
 def reads(kind):

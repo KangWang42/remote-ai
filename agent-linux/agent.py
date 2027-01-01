@@ -56,6 +56,7 @@ from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
 import chat_checks
 import claude_permissions
+import crew
 import delegations as delegations_mod
 import ownership
 import peers as peers_mod
@@ -5515,7 +5516,8 @@ class Agent:
                         os.path.basename(folder.rstrip("/")))
         session = str(uuid.uuid4()) if peer_tool == "claude" else ""
         terminal = uuid.uuid4().hex
-        chat = open_chat(terminal, dir_name, folder, peer_tool, launcher, self.wake, session, False, "read", self.policy)
+        chat = open_chat(terminal, dir_name, folder, peer_tool, launcher, self.wake, session, False, "read", self.policy,
+                         model=crew.default_model(peer_tool))
         chat.auto_ask = True
         chat.quotas_note = self.quotas.note
         return chat
@@ -5667,6 +5669,7 @@ class Agent:
             raise OpError("请等这个目录中的任务结束后再转交")
         launcher = self.policy.require(tool, automatic)
         model, effort, mode = chat_options(op, source, cfg.get("RemoteMaxMode"))
+        model = model or crew.default_model(tool)
         target_id = legacy["terminal"] if legacy else source.id
         if legacy:
             mode = chat_options(legacy, source, mode)[2]
@@ -5809,7 +5812,8 @@ class Agent:
             terminal, resume = one["terminal"], bool(one["session"])
             try:
                 self.open_member(terminal, parent.project, cwd, tool, launcher, one["session"], resume, "read" if one["read"] else str(cfg.get("RemoteMaxMode") or ""),
-                                 None if one["read"] or tool not in CHAT_TOOLS else self.peers.offer(tool, cwd, terminal, child=True), one["words"])
+                                 None if one["read"] or tool not in CHAT_TOOLS else self.peers.offer(tool, cwd, terminal, child=True), one["words"],
+                                 model=one.get("model", ""))
             except (OpError, OSError) as error:
                 raise delegations_mod.Refused("没有启动：" + str(error))
         self.wake()
@@ -5821,7 +5825,7 @@ class Agent:
         if folder in self.limits.folders:
             raise OpError('正在转交，请稍候')
 
-    def open_member(self, terminal, project, cwd, tool, launcher, session, resume, mode, mcp, words):
+    def open_member(self, terminal, project, cwd, tool, launcher, session, resume, mode, mcp, words, model=""):
         """Begins (or, `resume`, goes on with) a conversation of a team's or of a task, and says its words: run through
         its tool's structured mode where it has one, else in a terminal (called with self.work held)."""
         self.require_free_folder(cwd)
@@ -5829,7 +5833,7 @@ class Agent:
             # named by us, so the terminal knows its conversation at once (as start_terminal does)
             session = "ses_" + secrets.token_hex(13) if tool == "opencode" else str(uuid.uuid4())
         if tool in CHAT_TOOLS:
-            live = open_chat(terminal, project, cwd, tool, launcher, self.wake, session, resume, mode, self.policy, mcp=mcp)
+            live = open_chat(terminal, project, cwd, tool, launcher, self.wake, session, resume, mode, self.policy, mcp=mcp, model=model)
             live.quotas_note = self.quotas.note
             live.on_session = lambda sid: self.teams.learn(terminal, tool, sid)
             self.hear(live)
@@ -5928,7 +5932,7 @@ class Agent:
                       if one["tool"] == live.tool and one["id"] == live.session), None)
         return int(entry.get("updated") or 0) if entry else 0
 
-    def begin_member_in(self, tool, dir_name, words, read, folder_override=None, leads=False, session=""):
+    def begin_member_in(self, tool, dir_name, words, read, folder_override=None, leads=False, session="", model=""):
         cfg = read_config(self.data)
         dirs = self.projects.all(cfg)
         if dir_name not in dirs:
@@ -5956,7 +5960,7 @@ class Agent:
             terminal = uuid.uuid4().hex
             mode = "read" if read else str(cfg.get("RemoteMaxMode") or "")
             self.open_member(terminal, dir_name, cwd, tool, launcher, session, bool(session), mode,
-                             None if read or tool not in CHAT_TOOLS else self.peers.offer(tool, cwd, terminal, child=not leads), words)
+                             None if read or tool not in CHAT_TOOLS else self.peers.offer(tool, cwd, terminal, child=not leads), words, model=model)
             return terminal
 
     # ---- the runs of a robot: conversations this program begins (robots.py Hands)
@@ -5972,7 +5976,8 @@ class Agent:
             mode = "read" if one["read"] else str(cfg.get("RemoteMaxMode") or "")
             # (it may give work out only where its owner said to whom)
             self.open_member(one["terminal"], one["dir"], cwd, one["tool"], launcher, one["session"], bool(one["session"]), mode,
-                             None if mode == "read" else self.peers.offer(one["tool"], cwd, one["terminal"], child=not one["commands"]), one["words"])
+                             None if mode == "read" else self.peers.offer(one["tool"], cwd, one["terminal"], child=not one["commands"]), one["words"],
+                             model=crew.default_model(one["tool"]))
         self.wake()
 
     def holding_for(self, tool, session):
@@ -6344,6 +6349,15 @@ class Agent:
                     raise OpError("对话选项无效")
                 model, effort, mode = chat_options(op, source or handed_runs, cfg.get("RemoteMaxMode"))
                 resume = not fresh and bool(session)     # (a new one of Claude Code's is named above, as for a terminal)
+                # one shown the other way, started anew or gone on with keeps the model it had here, as on Windows
+                if "model" not in op and handed is None:
+                    had = source or next((t for t in reversed(list(self.terminals.values())) if isinstance(t, Chat)
+                                          and resume and t.tool == tool and t.session == session), None)
+                    model = getattr(had, "model", "") or ""
+                # a new conversation, or another AI that takes one over, has the default where no model was chosen; the
+                # switch of a conversation at hand (`reopen`) may ask for the tool's own by ""
+                if not model and source is None and (not resume or handed is not None):
+                    model = crew.default_model(tool)
                 first_text = str(op.get("text") or "").strip()
                 handed_title, handed_msgs, handed_more = "", [], False
                 if handed is not None:

@@ -117,7 +117,7 @@ class DelegationsTest(unittest.TestCase):
         self.tasks.turned("parent", "done", "")
         self.assertEqual(len(self.stand.said), 1)
         told = self.stand.said[0][1]
-        for part in ("【子任务结果】", "不是用户的新要求", "## 子任务 %s（Claude Code · 核证公开法条）已完成" % a, "结论：条文一致", "失败：构建失败", "独立工作树 /wt/" + self.stand.children[1]):
+        for part in ("【子任务结果】", "不是用户的新要求", "## 子任务 %s（Claude Code · 核证公开法条 · opus）已完成" % a, "结论：条文一致", "失败：构建失败", "独立工作树 /wt/" + self.stand.children[1]):
             self.assertIn(part, told)
         status = self.tasks.status("parent", a)
         self.assertEqual(status["state"], "completed")
@@ -202,6 +202,43 @@ class DelegationsTest(unittest.TestCase):
         named = self.start(tool="codex", task="点名做")
         self.tasks.turned(self.child(named), "done", "You've hit your usage limit.")
         self.assertEqual(self.tasks.status("parent", named)["state"], "failed")
+
+    def test_claude_code_begins_with_opus_unless_a_model_is_named(self):
+        plain = self.start(tool="claude", task="改接口")
+        self.assertEqual((self.stand.last["model"], self.stand.cards[-1]["model"]), ("opus", "opus"))
+        named = self.start(tool="claude", task="小改", model="sonnet")
+        self.assertEqual(self.stand.last["model"], "sonnet")
+        self.start(tool="codex", task="核对")
+        self.assertEqual(self.stand.last["model"], "")
+        for one, model in ((plain, "opus"), (named, "sonnet")):
+            self.tasks.turned(self.child(one), "done", "好了")
+            self.assertTrue(self.tasks.send("parent", one, "再补一处")["ok"])
+            self.assertEqual((self.stand.last["model"], bool(self.stand.last["session"])), (model, True))
+        self.assertTrue(self.tasks.swap("parent", named, "codex")["ok"])
+        self.assertEqual(self.stand.last["model"], "")
+        self.assertTrue(self.tasks.swap("parent", named, "claude")["ok"])
+        self.assertEqual(self.stand.last["model"], "opus")
+        opened = self.stand.next
+        self.assertIn("模型名称无效", self.tasks.start("parent", "codex", {"tool": "claude", "task": "x", "model": "a b"})["error"])
+        self.assertIn("可以指定模型", self.tasks.start("parent", "codex", {"tool": "cline", "task": "x", "model": "opus"})["error"])
+        self.assertEqual(self.stand.next, opened)
+
+    def test_goes_on_with_the_tools_own_model_where_only_opus_is_out(self):
+        for how, said in (("done", "You've hit your Opus limit · resets 3pm"), ("failed", "There's an issue with the selected model (opus). It may not exist.")):
+            one = self.start(tool="claude", task="写导出")
+            first = self.child(one)
+            self.tasks.turned(first, how, said)
+            self.assertNotEqual(self.child(one), first)
+            self.assertEqual((self.stand.last["tool"], self.stand.last["model"]), ("claude", ""))
+            self.assertIn("写导出", self.stand.last["words"])
+            self.tasks.turned(self.child(one), "done", "写好了")
+            self.assertIn("默认模型 opus 不可用或额度已用完", self.tasks.said(delegations.STATUS, self.tasks.status("parent", one)))
+            self.tasks.send("parent", one, "再补一处")
+            self.assertEqual(self.stand.last["model"], "")
+        named, whole = self.start(tool="claude", task="写", model="opus"), self.start(tool="claude", task="写")
+        self.tasks.turned(self.child(named), "failed", "You've hit your Opus limit")
+        self.tasks.turned(self.child(whole), "failed", "You've hit your usage limit.")
+        self.assertEqual([self.tasks.status("parent", one)["state"] for one in (named, whole)], ["failed", "failed"])
 
     def test_order_and_files(self):
         a = self.start(tool="codex", task="写接口", title="接口", files=["src/api/"])

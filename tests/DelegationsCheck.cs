@@ -85,6 +85,99 @@ public static class DelegationsCheck {
             Require(text.Contains("gpt-6.2-astra") && text.Contains("high"), "selection visible: " + text);
     }
 
+    static Models.Choice One(string id, string label, bool isDefault = false) { return new Models.Choice { Id = id, Label = label, IsDefault = isDefault, Efforts = new[] { "low", "high" } }; }
+    static Models Catalogue(params Models.Choice[] claude) {
+        var models = new Models(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => null), null);
+        models.RecordLive("claude", claude);
+        models.RecordLive("codex", new[] { One("gpt-6.2-astra", "GPT-6.2 Astra"), One("gpt-6.2-sol", "GPT-6.2 Sol", true) });
+        models.RecordLive("agy", new[] { One("gemini-4-carbon", "Carbon"), One("gemini-4-neon", "Neon", true) });
+        return models;
+    }
+    static Delegations With(Stand stand, Models models) {
+        var hands = stand.Hands(); hands.Models = models; hands.SessionOf = t => "session-" + t; stand.States["parent"] = "idle";
+        return new Delegations(hands);
+    }
+
+    /// Where nobody names a model Claude Code works with Opus, though its own default is another; a named one is kept, the
+    /// other tools keep their default, and a task that goes on keeps what it was begun with.
+    static void DefaultModels() {
+        var models = Catalogue(One("sonnet", "Sonnet 5.6", true), One("opus[1m]", "Opus 5.6 (1M)"), One("claude-opus-5-5", "Opus 5.5"), One("claude-opus-5-6", "Opus 5.6"), One("haiku", "Haiku 4.5"));
+        Require(models.Default("claude") == "claude-opus-5-6" && models.Default("codex") == "" && models.Default("agy") == "", "the newest Opus without a variant mark; others keep their own");
+        Require(models.Cached("claude").Single(c => c.IsDefault).Id == "claude-opus-5-6" && models.Cached("codex").Single(c => c.IsDefault).Id == "gpt-6.2-sol"
+            && models.Cached("agy").Single(c => c.IsDefault).Id == "gemini-4-neon" && models.Summary("claude").Contains("默认模型 claude-opus-5-6"), "the list marks what is begun by default");
+        Require(Catalogue(One("claude-opus-5-6", "Opus 5.6"), One("opus", "Opus 5.5"), One("sonnet", "Sonnet", true)).Default("claude") == "opus", "the tool's own alias comes first");
+        Require(Catalogue(One("sonnet", "Sonnet", true), One("opus[1m]", "Opus")).Default("claude") == "opus[1m]", "a variant where there is no other");
+        Require(new Models(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => null), null).Default("claude") == "opus", "the alias before a list is known");
+
+        var stand = new Stand(); var tasks = With(stand, models);
+        var back = tasks.Start("parent", "codex", Args("tool", "claude", "task", "改接口", "effort", "high")); string id = Id(back);
+        Require(stand.Last.Model == "claude-opus-5-6" && stand.Last.Effort == "high" && back["model"].Equals("claude-opus-5-6") && stand.Cards.Last()["model"].Equals("claude-opus-5-6")
+            && !back.ContainsKey("model_note"), "delegate_task without a model");
+        foreach (string named in new[] { "sonnet", "haiku" }) {
+            string other = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "小改", "model", named)));
+            Require(stand.Last.Model == named, "asked for: " + named);
+            tasks.Turned(tasks.Given("parent").Single(t => t.Id == other).Child, "done", "好了");
+            Require(true.Equals(tasks.Send("parent", other, "再看一处")["ok"]) && stand.Last.Model == named && stand.Last.Session.Length > 0, "task_send keeps " + named);
+            tasks.Cancel("parent", other, "");
+        }
+        foreach (string tool in new[] { "codex", "agy" }) {
+            string other = Id(tasks.Start("parent", "claude", Args("tool", tool, "task", "核对")));
+            Require(stand.Last.Model == "" && stand.Cards.Last()["default_model"].Equals(tool == "codex" ? "gpt-6.2-sol" : "gemini-4-neon"), tool + " keeps its own default");
+            tasks.Cancel("parent", other, "");
+        }
+        tasks.Turned(tasks.Given("parent").Single(t => t.Id == id).Child, "done", "好了");
+        // the list changes meanwhile: a task that goes on does not
+        models.RecordLive("claude", new[] { One("opus", "Opus 6"), One("sonnet", "Sonnet 6", true) });
+        Require(true.Equals(tasks.Send("parent", id, "补一处")["ok"]) && stand.Last.Model == "claude-opus-5-6" && stand.Last.Effort == "high" && stand.Last.Session.Length > 0, "task_send keeps the model");
+        tasks.Turned(tasks.Given("parent").Single(t => t.Id == id).Child, "done", "好了");
+        Require(true.Equals(tasks.Start("parent", "codex", Args("task_id", id, "task", "再补一处"))["ok"]) && stand.Last.Model == "claude-opus-5-6" && stand.Last.Session.Length > 0, "delegate_task with task_id too");
+
+        // on the phone: another AI, the same one again, and the tool's own default where it is asked for
+        string moved = Id(tasks.Start("parent", "claude", Args("tool", "codex", "task", "转交")));
+        Require(true.Equals(tasks.Swap("parent", moved, "claude", null, null, "")["ok"]) && stand.Last.Model == "opus", "handed to Claude Code without a model");
+        Require(true.Equals(tasks.Swap("parent", moved, "claude", "sonnet", null, "")["ok"]) && stand.Last.Model == "sonnet", "with one");
+        Require(true.Equals(tasks.Swap("parent", moved, "claude", null, null, "")["ok"]) && stand.Last.Model == "sonnet", "begun anew it keeps it");
+        Require(true.Equals(tasks.Swap("parent", moved, "claude", "", null, "")["ok"]) && stand.Last.Model == "", "the tool's own default is asked for");
+        Require(true.Equals(tasks.Swap("parent", moved, "codex", null, null, "")["ok"]) && stand.Last.Model == "", "Codex keeps its own");
+    }
+
+    /// Opus cannot be used: the task goes on with the tool's own default, and that is said with its result.
+    static void DefaultModelRefused() {
+        var models = Catalogue(One("sonnet", "Sonnet", true), One("haiku", "Haiku"));
+        var stand = new Stand(); var tasks = With(stand, models);
+        var back = tasks.Start("parent", "codex", Args("tool", "claude", "task", "改接口")); Id(back);
+        Require(stand.Last.Model == "" && back["default_model"].Equals("sonnet") && Delegations.Said(Peers.DelegateToolName, back).Contains("没有提供 Opus"), "no Opus in the list: " + Delegations.Said(Peers.DelegateToolName, back));
+        tasks.Turned(stand.Last.Terminal, "done", "好了");
+        // (the stand-in names the conversations itself)
+        tasks.Turned(tasks.Given("parent")[0].Child, "done", "好了");
+        Require(stand.Said.Last()[0] == "parent" && stand.Said.Last()[1].Contains("没有提供 Opus"), "told with the result");
+
+        models = Catalogue(One("opus", "Opus"), One("sonnet", "Sonnet", true));
+        Func<Delegations, string, Delegations.Task> at = (d, task) => d.Given("parent").Single(t => t.Id == task);
+        foreach (string refused in new[] { "You've hit your Opus limit · resets 3pm", "There's an issue with the selected model (opus). It may not exist or you may not have access to it." }) {
+            stand = new Stand(); tasks = With(stand, models);
+            string id = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "写导出"))), first = at(tasks, id).Child;
+            tasks.Turned(first, refused.Contains("limit") ? "done" : "failed", refused);
+            Require(at(tasks, id).State == "running" && at(tasks, id).Child != first && stand.Last.Tool == "claude" && stand.Last.Model == "" && stand.Last.Words.Contains("写导出") && stand.Said.Count == 0, "the same tool goes on: " + refused);
+            tasks.Turned(at(tasks, id).Child, "done", "导出写好了");
+            Require(stand.Said.Last()[1].Contains("默认模型 opus 不可用或额度已用完") && stand.Said.Last()[1].Contains("导出写好了") && stand.Cards.Last().ContainsKey("model_note"), "told with the result: " + stand.Said.Last()[1]);
+            tasks.Send("parent", id, "再补一处");
+            Require(stand.Last.Model == "" && stand.Last.Session.Length > 0, "and goes on with what it ended with");
+        }
+        // after a result, the conversation itself goes on with the other model
+        stand = new Stand(); tasks = With(stand, models);
+        string again = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "写导出")));
+        tasks.Turned(at(tasks, again).Child, "done", "好了"); tasks.Send("parent", again, "改表头"); string session = stand.Last.Session;
+        tasks.Turned(at(tasks, again).Child, "failed", "You've reached your Opus limit");
+        Require(stand.Last.Model == "" && stand.Last.Session == "session-child-2" && session == "session-child-1" && stand.Last.Words.StartsWith("【继续】"), "resumed: " + stand.Last.Session);
+
+        // one that was asked for is not replaced, nor is the whole account's limit taken for the model's
+        stand = new Stand(); tasks = With(stand, models);
+        string named = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "写", "model", "opus"))), whole = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "写")));
+        tasks.Turned(at(tasks, named).Child, "failed", "You've hit your Opus limit"); tasks.Turned(at(tasks, whole).Child, "failed", "You've hit your usage limit.");
+        Require(at(tasks, named).State == "failed" && at(tasks, whole).State == "failed" && stand.Opened.Count == 2, "told as failed");
+    }
+
     /// A turn that ended with a note of progress is no result: the task is sent back, twice at most.
     static void Progress() {
         string historical = "I'm generating the icon assets and preview sheets now; I'll inspect the renders as soon as the script finishes.";
@@ -422,7 +515,7 @@ public static class DelegationsCheck {
     public static int Main() {
         try {
             References();
-            ModelSelection(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); ParentExcerpt();
+            ModelSelection(); DefaultModels(); DefaultModelRefused(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); ParentExcerpt();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
             stand.States["parent"] = "busy";
@@ -439,7 +532,7 @@ public static class DelegationsCheck {
             Require(stand.Last.Words.StartsWith("【子任务】Codex") && stand.Last.Words.Contains("核对 docs/a.md") && stand.Last.Words.Contains("不要再派出子任务"), "first words: " + stand.Last.Words);
             Require(stand.Last.Words.Contains("read_parent_context") && !stand.Last.Words.Contains("你看不到那段对话"), "on-demand parent context in child prompt");
             Require(Delegations.Said(Peers.DelegateToolName, started).Contains("已派出子任务 " + a) && Delegations.Said(Peers.DelegateToolName, started).Contains("不要查询或等待"), "start said");
-            Require(stand.Cards.Last()["state"].Equals("running") && stand.Cards.Last()["id"].Equals("task-" + a) && stand.Cards.Last()["title"].Equals("核证公开法条"), "running card");
+            Require(stand.Cards.Last()["state"].Equals("running") && stand.Cards.Last()["id"].Equals("task-" + a) && stand.Cards.Last()["title"].Equals("核证公开法条 · opus"), "running card");
             string b = Id(tasks.Start("parent", "codex", Args("tool", "agy", "task", "复核界面文字", "isolation", "worktree")));
             Require(stand.Last.Worktree && tasks.Of("child-2").Id == b && tasks.Of("parent") == null, "worktree asked; task found by its conversation");
 
@@ -452,7 +545,7 @@ public static class DelegationsCheck {
             tasks.Turned("parent", "done", "我先等结果");
             Require(stand.Said.Count == 1 && stand.Said[0][0] == "parent", "told once after the giver's turn");
             string told = stand.Said[0][1];
-            Require(told.StartsWith("【子任务结果】") && told.Contains("不是用户的新要求") && told.Contains("## 子任务 " + a + "（Claude Code · 核证公开法条）已完成") && told.Contains("结论：条文一致")
+            Require(told.StartsWith("【子任务结果】") && told.Contains("不是用户的新要求") && told.Contains("## 子任务 " + a + "（Claude Code · 核证公开法条 · opus）已完成") && told.Contains("结论：条文一致")
                 && told.Contains("## 子任务 " + b) && told.Contains("失败：构建失败") && told.Contains("独立工作树 C:/wt/child-2") && !told.Contains("还有"), "results told: " + told);
             Require(((string)tasks.Status("parent", a)["state"]) == "completed" && ((string)tasks.Status("parent", a)["result"]).Contains("条文一致"), "status gives the result");
             Require(!true.Equals(tasks.Status("other", a)["ok"]), "another conversation cannot read it");

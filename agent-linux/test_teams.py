@@ -28,13 +28,13 @@ class FakeHands:
 
     tasks, leads = None, ("claude", "codex")
 
-    def begin_in(self, tool, dir_name, words, read, folder_override=None, leads=False, session=""):
+    def begin_in(self, tool, dir_name, words, read, folder_override=None, leads=False, session="", model=""):
         if self.fail_open:
             raise self.fail_open
         self.count += 1
         terminal = "t%d" % self.count
         self.opened.append({"tool": tool, "dir": dir_name, "words": words, "read": read,
-                            "folder": folder_override, "terminal": terminal, "session": session})
+                            "folder": folder_override, "terminal": terminal, "session": session, "model": model})
         return terminal
 
     def say(self, terminal, words):
@@ -355,11 +355,12 @@ class Computer:
     def __init__(self, file="", installed=("claude", "codex", "opencode")):
         self.states, self.tools, self.words, self.stopped, self.closed, self.used = {}, {}, [], [], [], {}
         self.installed, self.made = list(installed), 0
-        self.task_sessions = []
+        self.task_sessions, self.task_models, self.models = [], [], []
         limits = lambda tool: [{"name": "five_hour", "used": self.used[tool]}] if tool in self.used else []
 
         def begin(one):
             self.task_sessions.append(one.get("session", ""))
+            self.task_models.append(one["model"])
             self.open(one["terminal"], one["tool"], one["read"], one["words"])
             return {"terminal": one["terminal"], "project": "demo", "root": "/tmp/demo", "folder": "/tmp/demo", "mode": "read" if one["read"] else "full"}
 
@@ -375,8 +376,9 @@ class Computer:
 
         self.sessions = []
 
-        def lead(tool, dir_name, words, read, folder=None, leads=False, session=""):
+        def lead(tool, dir_name, words, read, folder=None, leads=False, session="", model=""):
             self.sessions.append(session)
+            self.models.append(model)
             self.made += 1
             self.open("lead%d" % self.made, tool, read, words)
             return "lead%d" % self.made
@@ -577,6 +579,18 @@ class LeadTest(unittest.TestCase):
         old = teams.Team.from_json({"id": "c" * 24, "mode": "lead", "state": "paused", "phase": "verify", "rounds": 3, "awaited": ["opencode"], "tools": ["codex", "opencode"]})
         self.assertEqual((old.rounds, old.phase, old.awaited), (0, "", ["leader"]))
 
+    def test_claude_code_leads_with_opus_also_after_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = os.path.join(folder, "teams.json")
+            pc = Computer(file)
+            leader = pc.start("claude", "codex")
+            pc.teams.learn(leader, "claude", "leader-session")
+            self.assertEqual((pc.models, pc.team.models), (["opus"], {"claude": "opus"}))
+            again = Computer(file)
+            again.id = pc.id
+            again.teams.resume(pc.id)
+            self.assertEqual((again.sessions, again.models), (["leader-session"], ["opus"]))
+
     def test_restored_lead_task_can_continue_by_task_id_with_same_session(self):
         with tempfile.TemporaryDirectory() as folder:
             file = os.path.join(folder, "teams.json")
@@ -606,6 +620,8 @@ class LeadTest(unittest.TestCase):
             self.assertEqual(restored[0]["id"], task_id)
             continued = restored[0]["child"]
             self.assertEqual(again.task_sessions[-1], child_session)
+            self.assertEqual((pc.task_models, again.task_models), (["opus"], ["opus"]))
+            self.assertEqual(again.models, [""])            # (Codex leads, with its own default)
             again.teams.say(pc.id, "continue same task again", task_id)
             self.assertEqual(again.tasks.given(back)[0]["child"], continued)
             self.assertEqual(len(again.tasks.given(back)), 1)

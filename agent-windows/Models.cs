@@ -71,6 +71,47 @@ public sealed class Models {
         return "";
     }
 
+    /// The model family this program begins a tool with where nobody named a model, whatever the tool's own default is.
+    /// A tool that is not here keeps its own default. (Linux: agent-linux/crew.py DEFAULT_MODELS.)
+    static readonly Dictionary<string, string> Favoured = new Dictionary<string, string> { { "claude", "opus" } };
+    /// Of a tool's list, the model it is begun with by default: the family's plain alias, else its newest version, one
+    /// with a variant mark ("opus[1m]") only where there is no other. Null where the family is not offered.
+    static Choice Favourite(string tool, IEnumerable<Choice> list) {
+        string family;
+        if (!Favoured.TryGetValue(tool ?? "", out family)) return null;
+        return list.Where(c => Regex.Split(c.Id + " " + c.Label, @"[^a-zA-Z0-9]+").Contains(family, StringComparer.OrdinalIgnoreCase))
+            .OrderByDescending(c => String.Equals(c.Id, family, StringComparison.OrdinalIgnoreCase)).ThenBy(c => c.Id.Contains("["))
+            .ThenByDescending(c => ModelVersion(c.Id)).FirstOrDefault();
+    }
+    /// What a new conversation of `tool` is begun with where no model was named; "" for the tool's own default, also where
+    /// its list does not have the favoured family. Before a list is known the family's name is used, which Claude Code takes.
+    public string Default(string tool) {
+        string family;
+        if (!Favoured.TryGetValue(tool ?? "", out family)) return "";
+        var list = Cached(tool);
+        var found = Favourite(tool, list);
+        return found != null ? found.Id : list.Length == 0 ? family : "";
+    }
+    /// Why `Default` leaves a favoured tool to its own default, in words; "" where it does not.
+    public string DefaultNote(string tool) {
+        return Favoured.ContainsKey(tool ?? "") && Default(tool).Length == 0 ? "电脑上的 " + Tool.LabelOf(tool) + " 没有提供 Opus，已使用工具自己的默认模型" : "";
+    }
+    static readonly Regex ModelRefused = new Regex(@"issue with the selected model|model[_ ]not[_ ]found|unknown model|unsupported model|当前所选模型不可用", RegexOptions.IgnoreCase);
+    /// Whether a failed turn says that only the favoured model cannot be used (its own limit, or the account does not have
+    /// it), so that the tool's other models still may.
+    public static bool DefaultRefused(string tool, string said) {
+        string family, text = (said ?? "").Trim();
+        if (!Favoured.TryGetValue(tool ?? "", out family) || text.Length == 0 || text.Length > 600) return false;
+        return ModelRefused.IsMatch(text) || Regex.IsMatch(text, @"\b" + family + @"\b[^.\n]{0,24}(?:limit|not available|unavailable)", RegexOptions.IgnoreCase);
+    }
+    /// The list as it is offered, its default marked as this program begins the tool.
+    static Choice[] Marked(string tool, IEnumerable<Choice> found) {
+        var clean = Clean(found);
+        var favourite = Favourite(tool, clean);
+        if (favourite != null) foreach (var one in clean) one.IsDefault = one == favourite;
+        return clean;
+    }
+
     public Choice[] Cached(string tool) {
         Choice[] list;
         lock (gate) return kept.TryGetValue(tool, out list) ? list : new Choice[0];
@@ -166,7 +207,7 @@ public sealed class Models {
     /// Records models learned from a live conversation (especially `InSession` ACP tools that keep every session).
     public void RecordLive(string tool, IEnumerable<Choice> choices) {
         if (String.IsNullOrEmpty(tool) || choices == null) return;
-        var cleaned = Clean(choices);
+        var cleaned = Marked(tool, choices);
         if (cleaned.Length == 0) return;
         string stamp = fingerprint != null ? (fingerprint(tool) ?? "") : "";
         lock (gate) {
@@ -210,7 +251,7 @@ public sealed class Models {
                         Task current;
                         bool isLatest = !reading.TryGetValue(tool, out current) || ReferenceEquals(current, task);
                         if (found != null && isLatest) {
-                            kept[tool] = Clean(found);
+                            kept[tool] = Marked(tool, found);
                             stamps[tool] = stamp;
                         }
                         if (isLatest) {

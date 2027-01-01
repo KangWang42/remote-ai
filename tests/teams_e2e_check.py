@@ -56,6 +56,7 @@ def main():
         STANDIN_CODEX_MODELS_FILE=str(codex_models_file),
         STANDIN_CODEX_CONFIG_FILE=str(codex_config_file),
         STANDIN_CLAUDE_LOG=str(claude_log),
+        STANDIN_CLAUDE_DEFAULT="claude-sonnet-5-5",      # the CLI's own default is not what the program begins it with
         STANDIN_AGY_RECORD=str(agy_log),
         STANDIN_AGY_IMAGE="1",
         STANDIN_TEAM_AUTO="1",
@@ -195,6 +196,46 @@ def main():
         turns = [e for e in events if e["event"] == "turn/start"]
         assert len(starts) >= 1 and starts[-1]["model"] == "gpt-6.2-sol" and starts[-1]["config_effort"] == "high", starts
         assert len(turns) >= 2 and all(t["model"] == "gpt-6.2-sol" and t["effort"] == "high" for t in turns[-2:]), turns
+
+        # 2b) Claude Code without a model: a quick dispatch and a new conversation from the phone work with Opus, a named
+        # model is kept (the member above), and what was begun is listed with its model
+        def claude_model(words):
+            """The model Claude Code was begun with for the turn that has `words`."""
+            packets = [json.loads(line) for line in claude_log.read_text(encoding="utf-8").splitlines()] if claude_log.exists() else []
+            args = next((p["args"] for p in reversed(packets) if p.get("event") == "turn" and words in p["text"]), None)
+            return None if args is None else args[args.index("--model") + 1] if "--model" in args else ""
+
+        def shown(found):
+            """A conversation as the phone lists it, once the computer has reported it."""
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                one = next((t for t in call("/api/terminal")["terminals"] if found(t)), None)
+                if one:
+                    return one
+                time.sleep(0.1)
+            raise AssertionError("not listed: %s" % [(t["id"], t["tool"], t["team"], t["state"]) for t in call("/api/terminal")["terminals"]])
+
+        assert claude_model("【子任务】") == "sonnet", claude_model("【子任务】")
+        for name, item in (("dispatch", {"mode": "lead", "auto_roster": True, "roster": [{"role": "leader", "tool": "claude"}]}),
+                           ("review", {"mode": "review", "tools": ["claude", "codex"]})):
+            quick_id = secrets.token_hex(16)
+            quick = work("team_start", item=dict({"id": quick_id, "dir": "web-shop", "goal": "默认模型 " + name}, **item))["team"]
+            kept = quick["roster"][0]["model"] if name == "dispatch" else quick["models"]["claude"]
+            assert kept == "opus", quick
+            listed = shown(lambda t: t["team"] == quick_id and t["tool"] == "claude")
+            assert listed["model"] == "opus", listed
+            work("team_stop", team=quick_id)
+            work("team_remove", team=quick_id)
+        for asked, expected in (({}, "opus"), ({"model": ""}, "opus"), ({"model": "sonnet"}, "sonnet")):
+            plain = op(action="start", tool="claude", dir="web-shop", form="chat", **asked)["terminal"]
+            listed = shown(lambda t: t["id"] == plain and t["state"] == "running")
+            assert listed["model"] == expected, (asked, listed)
+            op(action="close", terminal=plain)
+        for tool in ("codex", "agy"):
+            plain = op(action="start", tool=tool, dir="web-shop", form="chat")["terminal"]
+            listed = shown(lambda t: t["id"] == plain and t["state"] == "running")
+            assert not listed.get("model"), listed
+            op(action="close", terminal=plain)
 
         # 3) More work via `team_say` keeps model & effort on subsequent turns
         turns_before = len(turns)

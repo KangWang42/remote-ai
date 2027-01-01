@@ -234,6 +234,7 @@ public sealed partial class Teams {
         public Func<string, Quotas.Window[]> Limits;                             // tool -> its main windows still running
         public readonly ToolPolicy Policy;
         public Hands(ToolPolicy policy) { Policy = policy; }
+        public Func<string, string> DefaultModel;                                // tool -> what it is begun with where no model was chosen, "" for its own
         public Func<string[]> Available;                                         // chat-capable tools installed on this computer
         public Func<string, string, string, Worktrees.Created> MakeWorktree;     // project, teamId, tool -> Created
         public Func<string, string, string> WorktreeDiff;                        // worktreePath, baseCommit -> diff
@@ -1648,6 +1649,12 @@ public sealed partial class Teams {
             var member = RosterOf(team, role);
             model = member != null ? member.Model : team.Models.ContainsKey(tool) ? team.Models[tool] : "";
             effort = member != null ? member.Effort : team.Efforts.ContainsKey(tool) ? team.Efforts[tool] : "";
+            // chosen once, and kept with the task: what goes on with the conversation later, also after a restart, has the same
+            if (!resume && String.IsNullOrEmpty(model) && hands.DefaultModel != null) {
+                model = hands.DefaultModel(tool) ?? "";
+                if (model.Length > 0 && member != null) SetRosterMember(team, member.Role, member.Tool, model, effort);
+                else if (model.Length > 0) team.Models[tool] = model;
+            }
             Seat seat;
             if (resume && team.Sessions.TryGetValue(role, out seat) && seat.Tool == tool && !String.IsNullOrWhiteSpace(seat.Id))
                 resumeSession = seat.Id;

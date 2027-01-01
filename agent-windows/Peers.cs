@@ -32,7 +32,7 @@ public sealed class Peers : IDisposable {
     public const string ToolName = "ask_ai";
     public const string ResultToolName = "ask_result";
     public const string ModelsToolName = "list_models";
-    const string ModelHelp = "完整模型 ID、显示名或明确简称（如 astra、opus）。省略时使用工具默认模型。可用 list_models 查看。";
+    const string ModelHelp = "完整模型 ID、显示名或明确简称（如 astra、opus）。省略时使用默认模型：Claude Code 为 Opus，其余为工具自己的默认。可用 list_models 查看。";
     const string EffortHelp = "选填思考深度，如 low、medium、high、xhigh、max、ultra。支持的档位见 list_models。";
     public const string CollabToolName = "start_collaboration";
     public const string DelegateToolName = "delegate_task", StatusToolName = "task_status", CancelToolName = "task_cancel", AnswerToolName = "task_answer", SendToolName = "task_send";
@@ -300,7 +300,7 @@ public sealed class Peers : IDisposable {
             annotations = new { title = "新建项目", readOnlyHint = false, destructiveHint = false, idempotentHint = false, openWorldHint = false }
         });
         if (candidates.Length > 0 || peers.Length > 0) defs.Add(new {
-            name = ModelsToolName, description = "查看可用模型、工具默认模型及各模型支持的思考深度。",
+            name = ModelsToolName, description = "查看可用模型、默认模型及各模型支持的思考深度。",
             inputSchema = new { type = "object", additionalProperties = false, properties = new {
                 tool = new { type = "string", @enum = candidates.Length > 0 ? candidates : peers },
                 offset = new { type = "integer", minimum = 0, description = "结果分页时传入返回的 next_offset。" }
@@ -522,8 +522,9 @@ public sealed class Peers : IDisposable {
         string launcher = policy.Automatic(peerTool);
         if (String.IsNullOrEmpty(launcher)) return Fail(policy.Refusal(peerTool, true));
         string label, error;
-        if (!models.Resolve(peerTool, model, out model, out label, out error) ||
-            !models.ResolveEffort(peerTool, model, effort, out effort, out error)) return Fail(error);
+        if (!models.Resolve(peerTool, model, out model, out label, out error)) return Fail(error);
+        if (model.Length == 0) model = models.Default(peerTool);
+        if (!models.ResolveEffort(peerTool, model, effort, out effort, out error)) return Fail(error);
         var asked = seat.Asked.Begin(peerTool, launcher, question, fresh, model, effort, WaitSeconds(seat));
         if (asked == null) return Fail("原对话已结束");
         try { return Answered(seat, asked, 0, cancel); }

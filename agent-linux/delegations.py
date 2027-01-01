@@ -25,6 +25,8 @@ TASK_CHARS, TITLE_CHARS, STATUS_CHARS, HANDED_CHARS, MOST_KEPT = 20000, 40, 2400
 MOST_NUDGES = 2
 SPENT_FOR = 20 * 60 * 1000          # how long a tool that said it has run out is passed over
 ISOLATIONS = ("shared", "worktree")
+MODEL_TOOLS = ("claude", "codex")   # the tools whose conversations take a model (agent.py CHAT_TOOLS)
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")
 DELEGATE, SEND, STATUS, CANCEL, ANSWER = "delegate_task", "task_send", "task_status", "task_cancel", "task_answer"
 REFERENCE_GUIDE = "有参考截图、页面或说明时，先确认文件在成员的项目或工作树中可读，把项目相对路径写入 references。只传路径，不传凭证、聊天正文或文件内容。"
 STATES = {"queued": "排队中", "running": "进行中", "waiting": "在等回答", "completed": "已完成", "failed": "失败", "cancelled": "已停止"}
@@ -185,6 +187,9 @@ class Delegations:
             return _fail("isolation 只能是 shared 或 worktree")
         if kind and kind not in crew.KINDS:
             return _fail("kind 只能是 " + "、".join(crew.KINDS))
+        model = word("model")
+        if model and not MODEL_NAME.fullmatch(model):
+            return _fail("模型名称无效")
         title = title or _line(words)
         if len(title) > TITLE_CHARS:
             title = title[:TITLE_CHARS - 1] + "…"
@@ -200,6 +205,8 @@ class Delegations:
                 "references": references, "after": after, "files": [f for f in dict.fromkeys(_path(one) for one in _many(args.get("files"))) if f],
                 # the tool was chosen here, so that another may take over; those that were tried
                 "chosen": False, "tried": [], "turns": 0, "nudged": 0,
+                # the model, whether it is the default rather than one that was asked for, and what is to be said of it
+                "model": "", "assumed": False, "model_note": "",
                 "ask": "", "question": "", "choices": [], "delivered": False}
         with self.gate:
             for one in after:
@@ -223,6 +230,9 @@ class Delegations:
                 return _fail(str(refused))
             if allowed is not None and tool not in allowed:
                 return _fail("这里不能派给 %s，可派：%s" % (tool, "、".join(allowed)))
+        if model and task["tool"] not in MODEL_TOOLS:
+            return _fail("这台电脑上只有 Claude Code 和 Codex 的子任务可以指定模型")
+        self._set_model(task, model)
         with self.gate:
             self.tasks[task["id"]] = task
             task["note"] = self._waits(task)
@@ -237,6 +247,12 @@ class Delegations:
         back = self._shown(task)
         back["next"] = "完成后结果会自动作为一条消息送回这段对话。不要查询或等待它；继续做其它事，没有其它事就结束本轮回答。"
         return _ok(back)
+
+    @staticmethod
+    def _set_model(task, named=""):
+        """The model a task is begun with: the one that was named, else the default for its tool (crew.py). Set once,
+        so that going on with the task, also after a restart, keeps it."""
+        task.update(model=named or crew.default_model(task["tool"]), assumed=not named, model_note="")
 
     def available(self, parent):
         """The tools a conversation may give work to; None where that is not known here."""
@@ -342,7 +358,10 @@ class Delegations:
         self._halt(task)
         with self.gate:
             self._forget(task)
+            same = tool == task["tool"]
             task.update(tool=tool, chosen=False)
+            if not same:
+                self._set_model(task)
             self._again(task, "用户把这项工作从 " + before + " 转交给你" if begun else "", note)
         refused = self._launch(task) if task["state"] == "running" else None
         if refused is not None:
@@ -387,16 +406,18 @@ class Delegations:
         if out and how == "done":
             how = "failed"
         find = lambda: next((t for t in self.tasks.values() if t["child"] == terminal and _open(t)), None)
-        session, follower, nudge, again = "", "", False, False
+        session, follower, nudge, again, plain = "", "", False, False, False
         with self.gate:
             failing = find()
-            if failing is not None and out:
+            # only the default model is out: the same tool goes on with its own, before another tool takes over
+            plain = bool(failing is not None and how == "failed" and failing["assumed"] and failing["model"] and crew.default_refused(failing["tool"], said))
+            if failing is not None and out and not plain:
                 self.spent[failing["tool"]] = _now() + SPENT_FOR
                 if failing["tool"] not in failing["tried"]:
                     failing["tried"].append(failing["tool"])
         if failing is not None:
             session = self.hands.session_of(terminal) or ""
-            if out and failing["chosen"]:
+            if out and failing["chosen"] and not plain:
                 follower = self._pick(failing)
         with self.gate:
             ended = find()
@@ -408,7 +429,7 @@ class Delegations:
                 if how == "done" and progress(said) and ended["nudged"] < MOST_NUDGES:
                     ended["nudged"] += 1
                     nudge = True
-                elif follower:
+                elif follower or plain:
                     again = True
                 else:
                     self._end(ended, "completed" if how == "done" else "cancelled" if how == "stopped" else "failed",
@@ -422,7 +443,7 @@ class Delegations:
             except Exception:
                 pass
         elif again:
-            self._replace(ended, follower)
+            self._replace(ended, "" if plain else follower)
         elif ended is not None:
             self._show(ended)
             # its conversation is closed once it has given its result: it can be opened, and gone on with, again
@@ -437,15 +458,25 @@ class Delegations:
         self._deliver(terminal)
 
     def _replace(self, task, tool):
-        """Another AI takes a task over whose account has run out."""
+        """Another AI takes a task over whose account has run out; or ("") the same one with its own default model, where
+        only the model it was begun with cannot be used."""
         before = self.hands.label(task["tool"])
         with self.gate:
             left, task["child"] = task["child"], ""         # (what ends now is no longer the task's)
         self._close(left)
         with self.gate:
-            task["tool"] = tool
-            self._again(task, before + " 的额度用尽，这项工作由你接手", "")
-            task.update(note=before + " 额度用尽，改由 " + self.hands.label(tool) + " 接手", state="running")
+            if tool:
+                task["tool"] = tool
+                self._set_model(task)
+                self._again(task, before + " 的额度用尽，这项工作由你接手", "")
+                task.update(note=before + " 额度用尽，改由 " + self.hands.label(tool) + " 接手", state="running")
+            else:
+                model, kept = task["model"], task["session"] if task["turns"] else ""
+                self._again(task, "默认模型 %s 不可用或额度已用完，这项工作由你接着做" % model, "")
+                if kept:        # (it had handed in before: what it was last asked is in that conversation)
+                    task.update(session=kept, next="【继续】默认模型不可用，已换用另一个模型。请接着完成上一条要求，正确的部分不要重做。")
+                note = "默认模型 %s 不可用或额度已用完，已改用工具自己的默认模型" % model
+                task.update(model="", assumed=False, model_note=note, note=note, state="running")
         refused = self._launch(task)
         if refused is not None:
             with self.gate:
@@ -588,7 +619,7 @@ class Delegations:
             # (its number is chosen beforehand so that its first turn is known for the task's)
             task.update(next="", child=uuid.uuid4().hex)
             opening = {"terminal": task["child"], "parent": task["parent"], "parent_tool": task["parent_tool"], "tool": task["tool"], "title": task["title"],
-                       "words": words, "session": task["session"] if goes_on else "", "read": task["read"], "worktree": task["isolated"],
+                       "words": words, "session": task["session"] if goes_on else "", "model": task["model"], "read": task["read"], "worktree": task["isolated"],
                        "worktree_path": task["worktree"], "branch": task["branch"]}
         try:
             began = self.hands.begin(opening)
@@ -650,6 +681,7 @@ class Delegations:
                         "words": "", "next": "", "session": binding["session"], "isolated": bool(binding.get("isolated")),
                         "read": bool(binding.get("read")), "references": list(binding.get("references") or []), "after": list(binding.get("after") or []),
                         "files": list(binding.get("files") or []), "chosen": False, "tried": [], "turns": 0, "nudged": 0,
+                        "model": binding.get("model", ""), "assumed": False, "model_note": card.get("model_note", ""),
                         "ask": "", "question": "", "choices": [], "delivered": True, "_binding": binding}
             with self.gate:
                 if task_id not in self.tasks:
@@ -774,6 +806,8 @@ class Delegations:
             text.append("\n\n## 子任务 %s（%s）%s" % (task["id"], self._who(task), _ending(task)))
             if task["worktree"]:
                 text.append("\n改动在独立工作树 %s%s，主目录未改动；是否合入由你检查后决定。" % (task["worktree"], "（分支 %s）" % task["branch"] if task["branch"] else ""))
+            if task["model_note"]:
+                text.append("\n" + task["model_note"] + "。")
             result = task["result"].strip()
             if not result:
                 continue
@@ -796,14 +830,14 @@ class Delegations:
         return "".join(text)
 
     def _who(self, task):
-        return self.hands.label(task["tool"]) + " · " + task["title"]
+        return self.hands.label(task["tool"]) + " · " + task["title"] + (" · " + task["model"] if task["model"] else "")
 
     @staticmethod
     def _shown(task):
         """What the AI and the phone are shown of a task."""
         shown = {"task_id": task["id"], "tool": task["tool"], "title": task["title"], "state": task["state"], "terminal": task["child"],
                  "started": task["started"]}
-        for key in ("kind", "note", "turns", "ended", "error"):
+        for key in ("kind", "note", "turns", "ended", "error", "model", "model_note"):
             if task[key]:
                 shown[key] = task[key]
         for key in ("after", "files", "references"):
@@ -855,7 +889,7 @@ class Delegations:
     def said(self, tool, back):
         """What a task tool answers, in words the AI reads."""
         word = lambda key: str(back.get(key) or "")
-        who = self.hands.label(word("tool")) + " · " + word("title")
+        who = self.hands.label(word("tool")) + " · " + word("title") + (" · " + word("model") if word("model") else "")
         state = word("state")
         if tool == DELEGATE and not word("how"):
             text = ("子任务已排队 " if state == "queued" else "已派出子任务 ") + word("task_id") + "（" + who + "）。"
@@ -876,6 +910,8 @@ class Delegations:
                 text += "\n\n" + word("result")
         if tool in (DELEGATE, STATUS) and back.get("references"):
             text += "\n只读参考文件：" + "、".join(back["references"])
+        if tool in (DELEGATE, STATUS) and word("model_note"):
+            text += "\n" + word("model_note") + "。"
         if word("next"):
             text += "\n" + word("next")
         return text

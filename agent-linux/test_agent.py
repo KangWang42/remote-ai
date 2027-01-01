@@ -2652,6 +2652,12 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
             bot.start_terminal(dict(tool="claude", dir="demo", form="chat", mode="read"), dirs, old)
             source = bot.terminals[old]
             self.assertTrue(source.session and source.empty)
+            # Claude Code begins with Opus where no model was chosen; a named one stays, Codex has its own default
+            self.assertEqual(source.model, "opus")
+            for asked, expected in ((dict(tool="claude", model=""), "opus"), (dict(tool="claude", model="sonnet"), "sonnet"), (dict(tool="codex"), "")):
+                other = uuid.uuid4().hex
+                bot.start_terminal(dict(asked, dir="demo", form="chat", mode="read"), dirs, other)
+                self.assertEqual(bot.terminals.pop(other).model, expected)
             switch = dict(tool="codex", dir="demo", form="chat", reopen=old, replace_empty=True,
                           model="gpt-6.2-astra", effort="high")
             for bad in (dict(restart=True), dict(session=source.session), dict(worktree=True), dict(model="refused"),
@@ -2718,6 +2724,8 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
             bot.open_member.assert_not_called()
             bot.begin_member_in("codex", "demo", "新任务", False, leads=True)
             self.assertEqual(bot.open_member.call_args.args[5:7], ("", False))
+            bot.begin_member_in("claude", "demo", "新任务", False, leads=True, model="opus")
+            self.assertEqual(bot.open_member.call_args.kwargs["model"], "opus")
             self.assertFalse(bot.peers.offer.call_args.kwargs["child"])
 
     def test_work_team_actions_route_without_deadlock_and_preserve_errors(self):

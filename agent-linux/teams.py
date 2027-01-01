@@ -19,6 +19,7 @@ import re
 import threading
 import time
 
+import crew
 import delegations as delegations_mod
 import tool_policy
 from worktrees import changes_in  # noqa: F401 (re-exported for callers/tests)
@@ -1117,6 +1118,9 @@ class Teams:
                 if seat.get("tool") != tool or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", seat.get("id", "")):
                     raise OpError("没有可恢复的原会话编号")
                 how["session"] = seat["id"]
+            model = self.model_for(team, role, tool, resume)
+            if model:
+                how["model"] = model
             terminal = (begin_in(tool, team.dir, words, read, folder_override, **how) if self.hands.begin_in and folder_override
                         else begin_in(tool, team.dir, words, read, **how))
             if not terminal:
@@ -1156,6 +1160,21 @@ class Teams:
             self.take(team, terminal, tool)
         self.log(team, role, "开始：" + cut(words, 240))
         return True
+
+    def model_for(self, team, role, tool, resume):
+        """The model a member's conversation is begun with. Chosen once (crew.py where its owner chose none) and kept with
+        the task, so that what goes on with the conversation later, also after a restart, has the same."""
+        with self.gate:
+            name = role.split(":", 1)[1] if role.startswith("discuss:") else role
+            row = next((one for one in team.roster if one["role"] == name), None)
+            model = (row.get("model") if row else team.models.get(tool)) or ""
+            if not model and not resume:
+                model = crew.default_model(tool)
+                if model and row:
+                    row["model"] = model
+                elif model:
+                    team.models[tool] = model
+            return model
 
     def ask(self, team, role, tool, words, read, folder_override=None, attachments=None):
         with self.gate:

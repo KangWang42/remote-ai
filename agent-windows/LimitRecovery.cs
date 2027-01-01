@@ -369,6 +369,7 @@ public sealed partial class TerminalAgent {
         string launcher = Policy.Require(tool, automatic);
         if (model.Length > 0 && !Models.Valid(model) || effort.Length > 0 && Models.CleanEffort(effort).Length == 0)
             throw new ArgumentException("请重新选择模型和思考深度");
+        if (model.Length == 0) model = Models.Default(tool);
         string targetId = legacy == null ? left.Id : Get(legacy, "terminal");
         string mode = ClampMode(left.Mode, Get(prefs, "RemoteMaxMode"));
         if (legacy != null) mode = ClampMode(Get(legacy, "mode"), mode);

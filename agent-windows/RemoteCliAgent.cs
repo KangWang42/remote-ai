@@ -305,7 +305,7 @@ public sealed partial class TerminalAgent {
         Teams = new Teams(Path.Combine(dataDir, "teams.dat"), new Teams.Hands(Policy) {
             Workspaces = () => ProjectFolders().Keys, ProjectPaths = ProjectFolders,
             Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, Tasks = Delegations,
-            Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, Available = () => Policy.Chats(false),
+            Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, DefaultModel = Models.Default, Available = () => Policy.Chats(false),
             MakeWorktree = MakeTeamWorktree, WorktreeDiff = Worktrees.Diff, WorktreeStat = Worktrees.Stat, ApplyWorktree = ApplyTeamWorktree, CleanWorktrees = CleanTeamWorktrees });
         Teams.Changed += Wake;
         Reach.Finished += (tool, session) => { lock (rested) rested.Enqueue(new[] { tool, session }); Wake(); };
@@ -1218,14 +1218,16 @@ public sealed partial class TerminalAgent {
             one.Token.ThrowIfCancellationRequested();
             RequireTerminalSlot();
             string mode = one.Read ? "read" : ClampMode("", Get(prefs, "RemoteMaxMode"));
-            var live = new LiveTerminal { Id = one.Terminal, Tool = one.Tool, Dir = one.Dir, Session = one.Session, Model = one.Model, Effort = one.Effort, Mode = mode, Title = one.Title };
+            // (one without a model of its own has the default in each run, also where it keeps its conversation)
+            string model = one.Model.Length > 0 ? one.Model : Models.Default(one.Tool);
+            var live = new LiveTerminal { Id = one.Terminal, Tool = one.Tool, Dir = one.Dir, Session = one.Session, Model = model, Effort = one.Effort, Mode = mode, Title = one.Title };
             string place = Place(live, dirs);
             if (place == null || !Directory.Exists(place)) throw new InvalidOperationException("项目文件夹已不存在");
             RequireFreeFolder(place);
             bool resume = one.Session.Length > 0;
             // (it may give work out only where its owner said to whom)
             var offer = Peers.Offer(one.Tool, place, live.Id, live.Dir, !one.Commands, coordinator: true, readOnly: mode == "read");
-            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, offer, one.Model, one.Effort, SharedServers);
+            live.Pty = Chat.Open(one.Tool, launcher, place, one.Session, resume, mode, Emitted(live), Quotas, offer, model, one.Effort, SharedServers);
             live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             terminals[live.Id] = live;
@@ -3655,6 +3657,9 @@ public sealed partial class TerminalAgent {
                     // the model, effort and permission mode asked for; a conversation gone on with without one keeps what it had here
                     var before = resume && !op.ContainsKey("model") ? terminals.Values.Concat(ended).LastOrDefault(t => t.Chat != null && t.Tool == tool && String.Equals(t.Session, session, StringComparison.OrdinalIgnoreCase)) : null;
                     live.Model = before != null ? before.Model : Get(op, "model").Trim();
+                    // a new conversation, or another AI that takes one over, has this program's default where none was chosen; one
+                    // gone on with keeps its own, and the switch of a conversation at hand may ask for the tool's own by ""
+                    if (live.Model.Length == 0 && left == null && (!resume || handed != null)) live.Model = Models.Default(tool);
                     live.Effort = before != null ? before.Effort : Models.CleanEffort(Get(op, "effort"));
                     if (live.Model.Length > 0 && !Models.Valid(live.Model)) throw new ArgumentException("模型名称无效");
                     if (Get(op, "effort").Trim().Length > 0 && live.Effort.Length == 0) throw new ArgumentException("思考深度无效");

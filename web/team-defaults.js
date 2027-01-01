@@ -1,5 +1,5 @@
 /* Shared collaboration model & reasoning-effort defaults (used by teams.js, computer/computer.js, and me.js).
-   Recommended defaults prefer Opus 5.5 (Claude), Astra 6.2 (Codex), Neon (Antigravity CLI), and `high` effort
+   Recommended defaults prefer Opus (Claude: the one the computer marks as its default, else the newest listed), Astra 6.2 (Codex), Neon (Antigravity CLI), and `high` effort
    whenever the computer's real CLI model catalog offers them; custom choices saved in Settings override them. */
 (() => {
   'use strict';
@@ -27,7 +27,7 @@
   };
   const MODE_RANK = { read: 0, edit: 1, full: 2 };
   const RECOMMENDED_HINTS = {
-    claude: '推荐 Opus 5.5 · 思考高',
+    claude: '推荐 Opus · 思考高',
     codex: '推荐 Astra 6.2 · 思考高',
     agy: '推荐 Neon · 思考高'
   };
@@ -168,11 +168,9 @@
     const list = (catalog && catalog[tool]) || [];
     if (!list.length) return '';
     if (tool === 'claude') {
-      return matchItem(list, [
-        /opus.*5[._ -]?5.*\bhigh\b/i,
-        /opus.*5[._ -]?5|5[._ -]?5.*opus/i,
-        /\bopus\b/i
-      ]);
+      const opus = list.filter(item => /\bopus\b/i.test(item.id + ' ' + item.label));
+      const found = opus.find(item => item.isDefault) || opus.find(item => !item.id.includes('[')) || opus[0];
+      return found ? found.id : '';
     }
     if (tool === 'codex') {
       return matchItem(list, [
@@ -261,9 +259,9 @@
   function summary(tools, catalog, prefs) {
     const p = prefs || readPrefs();
     const list = (Array.isArray(tools) && tools.length ? tools : TOOLS_ORDER).filter(t => TOOLS_ORDER.includes(t));
-    if (!list.length) return 'Opus 5.5 · Astra 6.2 · Neon · 思考高';
+    if (!list.length) return 'Opus · Astra 6.2 · Neon · 思考高';
     if (!catalog) {
-      if (!hasCustomPrefs(p)) return 'Opus 5.5 · Astra 6.2 · Neon · 思考高';
+      if (!hasCustomPrefs(p)) return 'Opus · Astra 6.2 · Neon · 思考高';
       return list.map(tool => {
         const m = p.models && Object.prototype.hasOwnProperty.call(p.models, tool) ? (p.models[tool] || '默认') : '推荐';
         const e = p.efforts && Object.prototype.hasOwnProperty.call(p.efforts, tool) ? shortEffortLabel(p.efforts[tool]) : '高';

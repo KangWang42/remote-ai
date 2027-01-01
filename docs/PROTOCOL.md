@@ -839,7 +839,7 @@ run came to.
   once; later it is `skipped`. A run the program was ended in is `failed` when it starts anew.
 
 The Windows program keeps them in `robots.dat`, encrypted for the Windows account; the Linux agent in `robots.json`,
-readable by its user only. The Linux agent has no `teams-models`, so a robot there uses its tool's default model.
+readable by its user only. The Linux agent has no `teams-models`, so a robot there uses the default model (see "Default model" below).
 
 **How a conversation is told** any of this: one that runs in a terminal of the phone's has it typed there, as the
 operation `say` puts a message (pasted text, then Enter; not while its tool says that it asks a question). Any
@@ -932,11 +932,22 @@ directly in the chat of a paused awaited `review` member resumes the task.
 A member whose whole answer is only its tool saying that its account ran out (at most 600 characters, words such as
 `quota reached`, `usage limit reached`, `upgrade your plan`, `额度已用完`, and no `REVIEW` line; Antigravity CLI 1.5 ends such a turn as done) is taken as a failed turn for quota, as a tool error is.
 
-On Linux the roster chooses tools only: each runs with its own default model and reasoning effort.
+On Linux the roster chooses tools only: each runs with the default model (see "Default model" below) and its tool's own reasoning effort.
 
 With `item.auto_roster: true` (自动组队), the request supplies only a `leader` entry (including its chosen `model` and
 `effort`). The leader names the kind of work and the computer picks the AI. Without `roster`, a lead task keeps its
 `tools`, `models` and optional `efforts` maps; its members are the tools after the first.
+
+**Default model.** Where a new conversation is begun and no model was named (an omitted or empty `model`), the computer
+uses its own default for the tool: Opus for `claude`, the tool's own for every other (`agent-windows/Models.cs` `Favoured`,
+`agent-linux/crew.py` `DEFAULT_MODELS`). On Windows this is the `opus` alias if Claude Code lists it, else the newest Opus
+in its list, and `team_models` and `list_models` mark that entry as `is_default`; where the list has no Opus no model is
+passed. Before the list is known, and on Linux, the alias `opus` is passed. It applies to `delegate_task`, `ask_ai`, the
+roles of a collaboration, robots, and `start` with `form: "chat"` for a new conversation or a handover. The chosen model is
+written to `team.models` or the role's `roster` entry, the task card and the terminal, so that going on with it, also after a
+restart, uses the same one. A conversation that is resumed keeps its model. `start` with `reopen` and an empty
+`model`, and `team_swap` to the same tool with an empty `model`, ask for the tool's own default. Terminals
+(`start` without `form`) are begun without a model.
 
 **Models and reasoning effort** (`teams-models`, `teams-effort`, `agent-windows/Models.cs`). Tasks without a roster keep one model and optional effort per tool (`team.models`, `team.efforts`, with the tool's default for an omitted choice). Roster tasks keep `model` and optional `effort` on each role (persisted in `teams.dat` and `restart.json` across restarts and subsequent rounds). The agent uses the model and effort for the
 first turn, subsequent rounds (both continuing turns on an active conversation and sessions reopened after close/restart/`team_resume`), `team_swap` or failover, `discuss` and `review` readers, and `compare` candidates. They reach the tools as:
@@ -1190,7 +1201,7 @@ On Windows the caller receives `task` events with `kind: "consult"`, `id: "consu
 
 On Windows, `ask_ai` and `delegate_task` advertise cached default and representative models in `tools/list`.
 Both accept a model ID, display name or family alias. For example, `astra` selects the newest Astra version
-in the tool's catalogue. An omitted model uses the CLI default. An unknown or ambiguous selection returns
+in the tool's catalogue. An omitted model uses the default model described under "Default model". An unknown or ambiguous selection returns
 an error with candidate IDs. If the tool supplies no catalogue, a syntactically valid ID passes through.
 An explicit `effort` must match an advertised tier when the selected model lists its tiers.
 
@@ -1213,12 +1224,15 @@ conversation that is itself such a task can consult peers (`ask_ai`, plus `list_
   (`Worktrees.CreateSessionWorktree` on Windows, a detached worktree on Linux). Its permission mode is the caller's,
   never wider than `RemoteMaxMode`. Its first words are `【子任务】<caller> 在另一段对话里把这项工作派给你…` followed by
   `task`, the results it waited for, what others are doing in the same folder, and how to report. The call returns at
-  once: `已派出子任务 <id>（<tool> · <title>）` and the instruction not to wait or poll. `model` and `effort` are Windows only.
+  once: `已派出子任务 <id>（<tool> · <title>）` and the instruction not to wait or poll. `effort` is Windows only; on Linux `model` is for `claude` and `codex` and is passed on as it is given.
   - `kind` (`build`, `debug`, `ui`, `write`, `review`, `research`) lets the computer pick the AI (`agent-windows/Crew.cs`,
     `agent-linux/crew.py`): by what each is good at, how much of its account is used and what it has at hand; a review goes
     to another AI than the giver where there is one. `review` and `research` read only unless `read_only` says otherwise.
     An AI picked this way whose account runs out is replaced by the next (told what was asked and to look at the changes
     made so far) and is passed over for 20 minutes; one named by `tool` is not replaced, its failure is told.
+  - Without `model` a Claude Code task is begun with Opus. Where its turn fails because Opus alone is out (its own limit, or
+    the account does not have it), the task goes on once with the tool's own default, before another tool is considered;
+    `model_note` says so on the card, in `task_status` and with the result. A model that was named is not replaced.
   - `files`: what it will change, relative to the folder. A task that would change the same files as one at work in the
     same folder waits for it. `after`: ids of tasks it needs; it begins when they have completed, with their results in
     its first words, and is given up (and told) where one of them did not complete.
@@ -1280,7 +1294,7 @@ What the phone sees:
 
 - The giver's stream carries a `task` event per change: `{"t": "task", "id": "task-<id>", "task_id", "tool", "title",
   "state": "queued" | "running" | "waiting" | "completed" | "failed" | "cancelled", "terminal" (the task's conversation),
-  "started", "ended"?, "kind"?, "note"? (why it waits, or who took it over), "after"?, "files"?, "read"?, "turns"? (how often it was given more), "model"?, "effort"? and "default_model"? (Windows, when the CLI default was requested and is known), "error"?, "worktree"?, "branch"?, "question"? and "choices"? (while waiting),
+  "started", "ended"?, "kind"?, "note"? (why it waits, or who took it over), "after"?, "files"?, "read"?, "turns"? (how often it was given more), "model"?, "effort"?, "default_model"? (Windows, when the tool's own default is used and is known) and "model_note"? (why the default model was not used), "error"?, "worktree"?, "branch"?, "question"? and "choices"? (while waiting),
   "said"? (first line of the result)}`. The same `id` again updates the card in place.
 - The task's terminal in the list carries `parent` (the giver's terminal id) and `task` (the 8-hex id); the relay keeps
   both. With `task-links`, terminal and session entries can also carry `child`. Its `task_id` is the 8-hex id or,
