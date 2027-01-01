@@ -2747,13 +2747,13 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
         bot.worktrees = agent.worktrees.Worktrees(os.path.join(tmp.name, "worktrees"))
         opened = []
 
-        def fake_begin_in(tool, dir_name, words, read, folder_override=None):
+        def fake_begin_in(tool, dir_name, words, read, folder_override=None, model=""):
             with bot.work:
                 term_id = uuid.uuid4().hex
                 live = agent.Live.__new__(agent.Live)
                 live.id, live.project, live.dir, live.tool = term_id, dir_name, folder_override or "/tmp/demo", tool
                 live.session, live.status, live.closed, live.closing_at = "", "idle", False, None
-                live.created = int(time.time() * 1000)
+                live.model, live.created = model, int(time.time() * 1000)
                 live.begin_close = lambda: setattr(live, "closed", True)
                 bot.terminals[term_id] = live
                 opened.append(term_id)
@@ -2786,6 +2786,7 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
         self.assertEqual(len(opened), 1)
         # Reopening an active team member is refused.
         member_live = bot.terminals[opened[0]]
+        self.assertEqual((member_live.tool, member_live.model), ("claude", "opus"))
         member_live.session = str(uuid.uuid4())
         with self.assertRaises(agent.OpError):
             bot.reopening({"reopen": opened[0], "form": "chat"}, "claude", "demo")
@@ -3064,9 +3065,10 @@ class LeadWiring(unittest.TestCase):
     class Spoken(agent.Chat):
         """A conversation without its tool's program: what is said to it is kept."""
 
-        def __init__(self, terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, policy, mcp=None):
+        def __init__(self, terminal_id, project, cwd, tool, launcher, wake, session, resume, mode, policy, mcp=None, model="", effort=""):
             self.id, self.project, self.dir, self.tool, self.session, self.status = terminal_id, project, cwd, tool, session, "idle"
             self.mode, self.mcp, self.resume, self.words, self.cards = mode, mcp, resume, [], []
+            self.model, self.effort = model, effort
             self.gate, self.closed, self.closing_at, self.created = threading.RLock(), False, None, 0
             self.limit_failure = False
             self.turned = self.on_ask = self.on_session = self.on_close = None
@@ -3133,6 +3135,7 @@ class LeadWiring(unittest.TestCase):
         # only whom its owner named may be given work, and the run waits for what was given out
         self.assertTrue(ask(chat, "delegate_task", task="写接口", title="接口", tool="claude")["ok"])
         member = next(live for live in bot.terminals.values() if live is not chat)
+        self.assertEqual((chat.model, member.model), ("", "opus"))      # (Codex keeps its own default)
         chat.ends("已派出。")
         self.assertEqual(shown()["state"], "running")
         member.ends("接口好了")
@@ -3165,6 +3168,7 @@ class LeadWiring(unittest.TestCase):
         first, second = (bot.terminals[task["terminal"]] for task in shown()["tasks"])
         self.assertIn("不能派出子任务", ask(first, "delegate_task", task="再派")["error"])
         self.assertEqual(bot.task_of(first.id, "parent"), leader.id)
+        self.assertEqual((leader.model, first.model), ("", "opus"))
         leader.ends("已派出。")
         self.assertEqual((shown()["state"], shown()["phase"]), ("running", "members"))
         first.ends("接口好了")
@@ -3184,7 +3188,7 @@ class LeadWiring(unittest.TestCase):
         done = next(task for task in shown()["tasks"] if task["tool"] == "claude")
         self.assertTrue(ask(leader, "task_send", task_id=done["task_id"], message="补测试")["ok"])
         again = bot.terminals[next(task["child"] for task in bot.delegations.given(leader.id) if task["tool"] == "claude")]
-        self.assertEqual((again.resume, again.session), (True, first.session))
+        self.assertEqual((again.resume, again.session, again.model), (True, first.session, "opus"))
         self.assertIn("补测试", again.words[0])
         again.ends("补好了")
         leader.ends("看过页面了。")
@@ -3236,8 +3240,8 @@ class TeamsQuiet(unittest.TestCase):
     def _store(self, said, begun):
         return agent.teams.Teams(os.path.join(tempfile.mkdtemp(), "teams.json"), agent.teams.Hands(
             policy=fake_policy(),
-            begin_in=lambda tool, dir_name, words, read, folder=None: begun.append(
-                (tool, dir_name, read, words)) or "t%d" % (len(begun)),
+            begin_in=lambda tool, dir_name, words, read, folder=None, model="": begun.append(
+                (tool, dir_name, read, words, model)) or "t%d" % (len(begun)),
             say=lambda terminal, words: said.append((terminal, words)),
             stop=lambda terminal: None, changes=lambda dir_name: "",
             available=lambda: ["claude", "opencode"]))
@@ -3261,7 +3265,7 @@ class TeamsQuiet(unittest.TestCase):
 
         bot.teams_step({"demo": "/tmp"}, now)                   # still quiet: the turn is over
         self.assertEqual(store.of(team.id).state, "running")    # the review now goes to the writer
-        self.assertEqual([one[0] for one in begun], ["claude"])  # the writer is begun anew for round 2
+        self.assertEqual([(one[0], one[4]) for one in begun], [("claude", "opus")])  # the writer is begun anew for round 2
         self.assertIn("审查意见", begun[0][3])
 
     def test_a_record_still_growing_does_not_end_the_turn(self):
