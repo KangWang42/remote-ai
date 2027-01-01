@@ -3629,6 +3629,10 @@ public sealed partial class TerminalAgent {
                     var scanned = Scan(dirs);
                     bool found = scanned.Any(s => String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase) && s.Tool == tool
                         && (s.Dir == dir || (dir.Length == 0 && SamePath(s.Folder, folder)) || (dir.Length > 0 && dirs.ContainsKey(dir) && SamePath(s.Folder, dirs[dir]))));
+                    if (!found) {
+                        string root = dir.Length > 0 && dirs.ContainsKey(dir) ? dirs[dir] : folder;
+                        found = !String.IsNullOrEmpty(root) && ConversationFile(tool, session, root) != null;
+                    }
                     if (!found) throw new ArgumentException("电脑上没有找到这个对话");
                     RequireClaudeRelease(tool, session);
                     // a copy leaves the original where it is
