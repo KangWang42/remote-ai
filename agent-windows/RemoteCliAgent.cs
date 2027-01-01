@@ -1668,7 +1668,10 @@ public sealed partial class TerminalAgent {
                 if (send && ClampMode(caller.Mode, Get(prefs, "RemoteMaxMode")) == "read") throw new InvalidOperationException("只读对话不能发送指令");
                 if (send && SameConversation(caller, tool, session)) throw new InvalidOperationException("不能向当前对话自身发送指令");
                 target = FindConversation(tool, session);
-                if (target == null) throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派");
+                if (target == null) {
+                    string live = String.Join(";", terminals.Values.Select(t => t.Tool + ":" + t.Id + ":" + CurrentSession(t) + ":" + (t.Pty.Closed ? "closed" : "open")));
+                    throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派 [" + tool + ":" + session + " live=" + live + "]");
+                }
                 if (send) {
                     string text = ConversationText(args, "text", 2000, true);
                     if (target.State == "confirm") throw new InvalidOperationException("目标正在等待用户确认，不能代为确认或发送指令");
