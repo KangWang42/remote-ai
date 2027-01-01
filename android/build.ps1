@@ -2,7 +2,8 @@ param(
     [string]$Jdk = $env:JAVA_HOME,
     [string]$Sdk = $env:ANDROID_HOME,
     [string]$SecretDir = (Join-Path $HOME '.remote-cli-signing'),
-    [switch]$CreateSigningKey
+    [switch]$CreateSigningKey,
+    [string]$ExpectedCertificateSha256 = '2295b524c4ca4792fe305ef8c27806b41091a08a8f917e577b7ab8f7a751179d'
 )
 # Builds dist/RemoteCli-Android.apk with the Android command-line tools only (no Gradle).
 # Needs a JDK 11+ and an Android SDK with build-tools 36.0.0 and platforms/android-36.
@@ -92,6 +93,12 @@ try {
     $apk = Join-Path $output 'RemoteCli-Android.apk'
     Invoke-Tool $java @('-jar', (Join-Path $buildTools 'lib/apksigner.jar'), 'sign', '--ks', $keyFile, '--ks-key-alias', 'remotecli', '--ks-pass', 'env:REMOTECLI_SIGN_PASSWORD', '--out', $apk, $aligned)
     Invoke-Tool $java @('-jar', (Join-Path $buildTools 'lib/apksigner.jar'), 'verify', $apk)
+    $certOutput = (& $java '-jar' (Join-Path $buildTools 'lib/apksigner.jar') 'verify' '--print-certs' $apk 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { throw 'failed: apksigner certificate check' }
+    $certificate = [regex]::Match($certOutput, '(?im)Signer #1 certificate SHA-256 digest:\s*([0-9a-f:]+)').Groups[1].Value.Replace(':', '').ToLowerInvariant()
+    if (!$certificate -or $certificate -ne $ExpectedCertificateSha256.Replace(':', '').ToLowerInvariant()) {
+        throw "unexpected APK signing certificate; refusing to produce a release package"
+    }
     Invoke-Tool (Join-Path $buildTools 'zipalign.exe') @('-c', '4', $apk)
     Remove-Item -LiteralPath ($apk + '.idsig') -ErrorAction SilentlyContinue
     $hash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLower()
