@@ -1559,7 +1559,7 @@ public sealed partial class TerminalAgent {
                 || Teams.TeamOf(s.Tool, s.Id).Length != 0 || taskLinks.Of(s.Tool, s.Id) != null) return false;
             return !Regex.IsMatch(s.Title, @"^\s*【(?:协作任务|子任务|自动任务|Agent 代理跟进)");
         }).OrderByDescending(s => s.Updated).GroupBy(s => s.Dir).ToDictionary(g => g.Key,
-            g => g.Select(s => ProcessText.TruncateSafe(s.Title.Trim(), 160)).Distinct(StringComparer.OrdinalIgnoreCase).Take(32).ToArray());
+            g => g.Select(s => ProcessText.TruncateSafe(s.Title.Trim(), 160)).Distinct(StringComparer.OrdinalIgnoreCase).Take(256).ToArray());
     }
     IEnumerable<ConversationView> Conversations() {
         var byId = sessions.Where(s => !String.IsNullOrEmpty(s.Id)).GroupBy(s => s.Tool + ":" + s.Id, StringComparer.OrdinalIgnoreCase)

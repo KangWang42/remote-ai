@@ -36,39 +36,6 @@ internal static class TaskProjects {
         return Mentions(text, workspaces.ToArray(), paths, false).Where(m => m.Sure).Select(m => m.Name).Distinct().ToArray();
     }
 
-    // A close repeat of a request the owner placed by hand is useful even without an indexed conversation.
-    // Compare both directions so a long new goal quoting a small old one doesn't inherit its project.
-    static HashSet<string> Fragments(string goal) {
-        var words = Regex.Matches(goal.ToLowerInvariant(), @"[\p{L}\p{Nd}]+").Cast<Match>().Select(m => m.Value);
-        return new HashSet<string>(words.SelectMany(w => w.Length < 3 ? new[] { w } :
-            Enumerable.Range(0, w.Length - 2).Select(i => w.Substring(i, 3))));
-    }
-    internal static Choice Choose(string goal, string[] names, IDictionary<string, string> paths,
-            IDictionary<string, string[]> titles, IDictionary<string, string[]> examples) {
-        if (examples.Count == 0 || names.Length < 2 || NewProject.IsMatch(goal))
-            return Choose(goal, names, paths, titles);
-        var mentioned = Mentions(goal, names, paths, true);
-        if (mentioned.Any(m => m.Sure || m.Stated)) return Choose(goal, names, paths, titles);
-        var query = Fragments(goal);
-        var similar = new List<string>();
-        var history = titles == null ? new Dictionary<string, string[]>() : new Dictionary<string, string[]>(titles);
-        foreach (string name in names) {
-            string[] saved, prior;
-            if (!examples.TryGetValue(name, out saved)) continue;
-            history.TryGetValue(name, out prior);
-            history[name] = (prior ?? new string[0]).Concat(saved.Select(s => ProcessText.TruncateSafe(s, 160))).ToArray();
-            if (query.Count >= 6 && saved.Any(s => {
-                var sample = Fragments(s);
-                return sample.Count >= 6 && sample.Count(query.Contains) * 5 >= Math.Max(sample.Count, query.Count) * 4;
-            })) similar.Add(name);
-        }
-        var choice = Choose(goal, names, paths, history);
-        if (similar.Count == 0) return choice;
-        var candidates = similar.Concat(mentioned.Where(m => m.Folder).Select(m => m.Name)).Concat(choice.Dirs).Distinct().ToArray();
-        if (candidates.Length != 1)
-            return new Choice { Why = "相似任务涉及不同项目：" + String.Join("、", candidates.Take(3)) };
-        return new Choice { Dirs = candidates, Why = candidates[0] + "（你曾为相似任务选择此项目）" };
-    }
 
     /// What a goal says about where it belongs. `Dirs` is empty while that is open, and `Why` then says what the owner
     /// has to settle; the first project of the list never stands in for an answer.
@@ -354,7 +321,6 @@ public sealed partial class Teams {
         public string[] Dirs = new string[0];
         public bool AutoDir;
         internal string Scope = "";     // how `auto_dir` came to its project, for the record as the task begins
-        internal string ChosenRoot = ""; // local only, ties a manual choice to this registration
         public bool Discuss;
         public string Guidance = "", QueuedGuidance = "";
         internal HashSet<string> Reviewing = new HashSet<string>();
@@ -532,7 +498,7 @@ public sealed partial class Teams {
         var team = new Team {
             Autonomy = SavedAutonomy(word("autonomy")),
             Id = word("id"), AutoDir = autoDir, Dirs = autoDir ? many("dirs").OfType<string>().Distinct().ToArray() : TaskProjects.Parse(kept, saved: true), Mode = word("mode"), Goal = word("goal"), Context = word("context"), Rules = word("rules"),
-            ChosenRoot = word("chosen_root"), State = word("state"), Note = word("note"), Phase = word("phase"), Picked = word("picked"),
+            State = word("state"), Note = word("note"), Phase = word("phase"), Picked = word("picked"),
             Discuss = String.Equals(word("discuss"), "True", StringComparison.OrdinalIgnoreCase),
             AutoRoster = String.Equals(word("auto_roster"), "True", StringComparison.OrdinalIgnoreCase),
             Tasks = many("tasks").OfType<Dictionary<string, object>>().Where(t => t.ContainsKey("task_id") && t.ContainsKey("state")).ToList(),
@@ -578,7 +544,6 @@ public sealed partial class Teams {
         var all = items.Select(t => new Dictionary<string, object> {
             { "autonomy", t.Autonomy },
             { "id", t.Id }, { "dir", t.Dir }, { "dirs", t.Dirs }, { "auto_dir", t.AutoDir }, { "mode", t.Mode }, { "goal", t.Goal }, { "context", t.Context }, { "rules", t.Rules },
-            { "chosen_root", t.ChosenRoot },
             { "state", t.State }, { "note", t.Note }, { "phase", t.Phase }, { "picked", t.Picked },
             { "discuss", t.Discuss }, { "spent", t.Spent }, { "held", t.Held },
             { "guidance", t.Guidance }, { "queued_guidance", t.QueuedGuidance },
@@ -938,15 +903,6 @@ public sealed partial class Teams {
 
     // Completed, manually scoped requests are examples for this computer only. Removing a team
     // removes its example. Automatic starts and promoted conversations cannot reinforce a guess.
-    Dictionary<string, string[]> ManualExamples(IDictionary<string, string> paths) {
-        if (paths == null) return new Dictionary<string, string[]>();
-        lock (gate) return items.Where(t => {
-            string current;
-            return t.State == "done" && !t.AutoDir && t.Dirs.Length == 1 && t.ChosenRoot.Length > 0
-                && paths.TryGetValue(t.Dir, out current) && String.Equals(current, t.ChosenRoot, StringComparison.OrdinalIgnoreCase);
-        }).GroupBy(t => t.Dir).ToDictionary(g => g.Key, g => g.Select(t => t.Goal).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
-    }
-
     /// `home`: the project of the conversation that becomes the leader (Promote). The goal has to name it: where a
     /// conversation happens to be is no answer to a goal that leaves its project open.
     Team ParseTeam(Dictionary<string, object> given, out string projects, string home = null) {
@@ -967,7 +923,7 @@ public sealed partial class Teams {
         if (autoDir) {
             var available = TaskProjects.Available(hands.Workspaces);
             var paths = hands.ProjectPaths == null ? null : hands.ProjectPaths();
-            var choice = TaskProjects.Choose(word("goal"), available, paths, hands.ProjectTitles == null ? null : hands.ProjectTitles(), ManualExamples(paths));
+            var choice = TaskProjects.Choose(word("goal"), available, paths, hands.ProjectTitles == null ? null : hands.ProjectTitles());
             dirs = choice.Dirs;
             if (dirs.Length == 0 && !choice.Creates) throw new ArgumentException(choice.Why + "。请选择项目后再派");
             if (home != null && dirs.FirstOrDefault() != home)
@@ -1009,11 +965,6 @@ public sealed partial class Teams {
         };
         if (!Regex.IsMatch(team.Id, @"\A[a-f0-9]{16,32}\z") || Array.IndexOf(Modes, team.Mode) < 0) throw new ArgumentException("协作任务无效");
         if (team.Goal.Length == 0 || team.Goal.Length > 4000) throw new ArgumentException("目标需为 1 至 4000 字");
-        if (!autoDir && home == null && dirs.Length == 1 && hands.ProjectPaths != null) {
-            var paths = hands.ProjectPaths();
-            string root;
-            if (paths != null && paths.TryGetValue(primary, out root)) team.ChosenRoot = root ?? "";
-        }
         if (team.Mode == "review" && tools.Length != 2) throw new ArgumentException("写审需要一个写的 AI 和一个审查的 AI");
         if (mode == "panel") {
             if (tools.Length < 3 || tools.Length > 4 || tools.Skip(1).Distinct().Count() != tools.Length - 1)
