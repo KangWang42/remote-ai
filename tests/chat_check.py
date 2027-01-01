@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+from agent_build import built_agent       # noqa: E402
 from made_up import Homes       # noqa: E402
 
 SAVED = "0199eeee-ffff-7000-8111-000000000001"
@@ -31,7 +32,7 @@ def free_port():
 
 
 def main():
-    program = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "agent-windows" / "bin") / "RemoteCliAgent.exe"
+    program = built_agent(sys.argv[1] if len(sys.argv) > 1 else None)
     port, password = free_port(), "test-" + secrets.token_hex(8)
     temp = tempfile.TemporaryDirectory(prefix="remote-ai-chat-", ignore_cleanup_errors=True)
     data, shop = Path(temp.name) / "agent", Path(temp.name) / "projects" / "web-shop"

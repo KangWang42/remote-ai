@@ -21,3 +21,15 @@ def compile_check(main, exe, extra=(), references=(), resources=()):
                     *["/reference:" + name + ".dll" for name in REFERENCES + list(references)],
                     *["/resource:" + str(path) + "," + name for path, name in resources],
                     "/main:" + main, "/out:" + str(exe), *dict.fromkeys(sources)], check=True)
+
+
+def built_agent(folder=None):
+    """The agent's program for a check that runs it: in `folder`, or the one agent-windows/build.ps1 leaves in
+    agent-windows/bin, which has to be newer than its sources: a check of an older one says nothing about them."""
+    program = Path(folder or ROOT / "agent-windows" / "bin").resolve() / "RemoteCliAgent.exe"
+    if not folder:
+        built = program.stat().st_mtime if program.exists() else 0
+        newer = [name + ".cs" for name in AGENT if (ROOT / "agent-windows" / (name + ".cs")).stat().st_mtime > built]
+        if newer:
+            raise SystemExit("%s 早于源码（%s），请先运行 agent-windows\\build.ps1，或指定另一个构建目录" % (program, "、".join(newer[:5])))
+    return program

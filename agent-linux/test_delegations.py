@@ -3,6 +3,7 @@ peers.py offers: the same cases as tests/DelegationsCheck.cs on Windows."""
 import os
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -183,6 +184,26 @@ class ClosingTest(unittest.TestCase):
         number[0] = "known"
         self.sweep()
         self.assertEqual((len(self.stand.closed), self.of(task)["session"], self.of(task)["close_error"]), (1, "known", ""))
+
+    def test_an_older_card_does_not_come_after_a_newer_one(self):
+        """The giver is told, and the conversation closed, on another thread while the card of its end is on its way."""
+        card, raced = self.hands.card, []
+
+        def slow(terminal, shown):
+            if not raced and shown["state"] == "completed":
+                raced.append(threading.Thread(target=self.tasks.turned, args=("parent", "done", ""), daemon=True))
+                raced[0].start()
+                raced[0].join(10)
+                self.assertFalse(raced[0].is_alive())
+            card(terminal, shown)
+
+        self.hands.card = slow
+        task = self.give()
+        child = self.of(task)["child"]
+        self.stand.states[child] = "idle"
+        self.tasks.turned(child, "done", "好了")
+        self.assertTrue(raced and self.of(task)["closed"])
+        self.assertEqual([shown.get("closed", False) for shown in self.stand.cards if shown["state"] == "completed"], [False, True])
 
 
 class DelegationsTest(unittest.TestCase):

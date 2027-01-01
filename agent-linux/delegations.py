@@ -184,6 +184,7 @@ class Delegations:
         self.tasks, self.owed, self.questions = {}, {}, {}
         self.spent = {}             # tool -> until when it is passed over
         self.begun = set()          # conversations that were begun: only of these it can be said that they are gone
+        self.cards = {}             # task -> its cards still to be handed over, while one is being handed over (_show)
 
     # ---- what the AI that gives work out asks for (peers.py)
     def start(self, parent, parent_tool, args):
@@ -993,15 +994,29 @@ class Delegations:
         return shown
 
     def _show(self, task):
+        """Hands the task's card over as it is now. Cards are made under the gate and handed over outside it, by one
+        thread at a time: a task that is over can be told of and closed on another thread while its card is still on its
+        way, and who keeps the cards keeps the last one."""
         with self.gate:
             card = dict(self._shown(task), t="task", id="task-" + task["id"])
             said = _line(task["result"], 200) if task["state"] == "completed" else ""
             if said:
                 card["said"] = said
-        try:
-            self.hands.card(task["parent"], card)
-        except Exception:
-            pass
+            cards = self.cards.get(task["id"])
+            if cards is not None:       # another thread is handing its cards over, and takes this one too
+                cards.append(card)
+                return
+            cards = self.cards[task["id"]] = [card]
+        while True:
+            with self.gate:
+                if not cards:
+                    del self.cards[task["id"]]
+                    break
+                card = cards.pop(0)
+            try:
+                self.hands.card(task["parent"], card)
+            except Exception:
+                pass
         if self.changed:
             try:
                 self.changed()

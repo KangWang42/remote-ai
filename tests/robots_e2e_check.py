@@ -17,11 +17,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+from agent_build import built_agent       # noqa: E402
 from made_up import Homes       # noqa: E402
 
 
 def main():
-    program = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "agent-windows" / "bin").resolve() / "RemoteCliAgent.exe"
+    program = built_agent(sys.argv[1] if len(sys.argv) > 1 else None)
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0)); port = reserved.getsockname()[1]
     password = "test-" + secrets.token_hex(8)

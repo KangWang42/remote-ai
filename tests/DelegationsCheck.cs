@@ -988,11 +988,29 @@ public static class DelegationsCheck {
         string j = give("癸"); stand.States["parent"] = "busy"; stand.States[of(j).Child] = "idle"; tasks.Turned(of(j).Child, "done", "好了"); tasks.Turned("parent", "stopped", "");
         tasks.Sweep(); Require(stand.Closed.Count == 1 && stand.States[of(j).Child] == "idle", "a result nobody was told stays to be read");
     }
+    /// The giver is told, and the conversation closed, on another thread while the card of its end is still on its way:
+    /// the card that says it is closed is the last one all the same.
+    static void CardsInOrder() {
+        var stand = new Stand(); var hands = stand.Hands(); var card = hands.Card; Delegations tasks = null; bool raced = false;
+        hands.Card = (t, shown) => {
+            if (!raced && shown["state"].Equals("completed")) {
+                raced = true;
+                var other = new System.Threading.Thread(() => tasks.Turned("parent", "done", "")); other.Start();
+                Require(other.Join(10000), "the other thread is not held up");
+            }
+            card(t, shown);
+        };
+        tasks = new Delegations(hands); stand.States["parent"] = "idle";
+        string id = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "做"))), child = tasks.Given("parent").Single().Child;
+        stand.States[child] = "idle"; tasks.Turned(child, "done", "好了");
+        Require(raced && stand.Closed.SequenceEqual(new[] { child }) && tasks.Given("parent").Single(t => t.Id == id).Closed, "told and closed meanwhile");
+        Require(stand.Cards.Count(c => c["state"].Equals("completed")) == 2 && stand.Cards.Last().ContainsKey("closed"), "an older card does not come after a newer one");
+    }
 
     public static int Main() {
         try {
             References();
-            ModelSelection(); DefaultModels(); DefaultModelRefused(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); DeliveryRetry(); ParentExcerpt(); Closing();
+            ModelSelection(); DefaultModels(); DefaultModelRefused(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); DeliveryRetry(); ParentExcerpt(); Closing(); CardsInOrder();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
             stand.States["parent"] = "busy";

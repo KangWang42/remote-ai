@@ -25,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+from agent_build import built_agent       # noqa: E402
 from made_up import Homes       # noqa: E402
 
 
@@ -35,7 +36,7 @@ def free_port():
 
 
 def main():
-    program = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "agent-windows" / "bin") / "RemoteCliAgent.exe"
+    program = built_agent(sys.argv[1] if len(sys.argv) > 1 else None)
     port, password = free_port(), "test-" + secrets.token_hex(8)
     temp = tempfile.TemporaryDirectory(prefix="remote-ai-teams-e2e-", ignore_cleanup_errors=True)
     data, shop = Path(temp.name) / "agent", Path(temp.name) / "projects" / "web-shop"
@@ -259,7 +260,9 @@ def main():
             op(action="close", terminal=plain)
 
         # 3) More work via `team_say` keeps model & effort on subsequent turns
-        turns_before = len(turns)
+        # (the reviewer of 2b is a Codex too, and may have begun its turn before that task was stopped)
+        leader_turns = lambda: [e for e in read_codex_log() if e["event"] == "turn/start" and not e["text"].startswith("【协作任务 · 审查")]
+        turns_before = len(leader_turns())
         work("team_say", team=manual_id, text="再补做一轮核验")
         deadline = time.time() + 30
         while time.time() < deadline:
@@ -268,7 +271,7 @@ def main():
                 break
             time.sleep(0.3)
         assert team["state"] == "done" and len(team["tasks"]) >= 2, team
-        turns_after = [e for e in read_codex_log() if e["event"] == "turn/start"]
+        turns_after = leader_turns()
         assert len(turns_after) >= turns_before + 2 and all(t["model"] == "gpt-6.2-sol" and t["effort"] == "high" for t in turns_after[turns_before:]), turns_after
 
         # 4) Auto-roster (`auto_roster: true`) passes leader model & effort too
@@ -317,7 +320,8 @@ def main():
                 "id": attachment_team, "mode": "review", "dir": "web-shop",
                 "goal": "协作原生图片测试", "rounds": 2, "tools": [writer, "codex"],
             })
-            work("team_say", team=attachment_team, text="", attachments=[image])
+            # (without a name it goes to whoever is at work, which is soon the reviewer)
+            work("team_say", team=attachment_team, text="", target="writer", attachments=[image])
             deadline = time.monotonic() + 15
             packets = []
             while time.monotonic() < deadline:

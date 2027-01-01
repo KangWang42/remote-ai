@@ -125,6 +125,9 @@ public sealed class Delegations {
         /// Its conversation is seen to be closed; else, where it should be, why it is not.
         public bool Closed;
         public string CloseError = "";
+        /// Its cards still to be handed over, oldest first, and whether one is being handed over now (`Show`).
+        internal readonly Queue<Dictionary<string, object>> Cards = new Queue<Dictionary<string, object>>();
+        internal bool Showing;
     }
 
     sealed class DeliveryItem {
@@ -1263,17 +1266,29 @@ public sealed class Delegations {
         }
         return shown;
     }
+    /// Hands the task's card over as it is now. Cards are made under the gate and handed over outside it, by one thread
+    /// at a time: a task that is over can be told of and closed on another thread while its card is still on its way,
+    /// and who keeps the cards keeps the last one.
     void Show(Task task) {
-        Dictionary<string, object> card;
         lock (gate) {
-            card = Shown(task);
+            var card = Shown(task);
             card["title"] = task.Title + Selection(task.Model, task.Effort, task.DefaultModel);
             card["t"] = "task";
             card["id"] = "task-" + task.Id;
             string said = task.State == "completed" ? Line(task.Result, 200) : "";
             if (said.Length > 0) card["said"] = said;
+            task.Cards.Enqueue(card);
+            if (task.Showing) return;
+            task.Showing = true;
         }
-        try { hands.Card(task.Parent, card); } catch (Exception) { }
+        while (true) {
+            Dictionary<string, object> next;
+            lock (gate) {
+                if (task.Cards.Count == 0) { task.Showing = false; break; }
+                next = task.Cards.Dequeue();
+            }
+            try { hands.Card(task.Parent, next); } catch (Exception) { }
+        }
         var changed = Changed;
         if (changed != null) try { changed(); } catch (Exception) { }
     }

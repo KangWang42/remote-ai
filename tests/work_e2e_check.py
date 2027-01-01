@@ -17,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+from agent_build import built_agent       # noqa: E402
 from made_up import Homes       # noqa: E402
 
 PORT = 8743
@@ -41,7 +42,7 @@ def main():
     environment["PATH"] = str(tools) + ";" + environment["PATH"]
     (data / "config.json").write_text(json.dumps({"Server": "http://127.0.0.1:%d" % PORT, "RemoteEnabled": True, "RemoteMaxMode": "full", "RemoteDirs": ["web-shop=" + str(shop)]}), encoding="utf-8")
     relay = subprocess.Popen([sys.executable, str(ROOT / "relay" / "server.py"), "--port", str(PORT), "--data", str(Path(temp.name) / "relay")], env=environment, stdout=subprocess.DEVNULL)
-    program = ROOT / "agent-windows" / "bin" / "RemoteCliAgent.exe"
+    program = built_agent()
     subprocess.run([str(program), "--set-password", str(data)], input=password.encode(), check=True)
     agent = subprocess.Popen([str(program), "--data", str(data)], env=environment)
     try:
