@@ -1561,6 +1561,19 @@ public sealed partial class TerminalAgent {
                 yield return ConversationOf(null, saved);
         }
     }
+    // Resolve an exact address without depending on the asynchronous saved-session scan. A live terminal is
+    // authoritative for its current session, while the persisted inventory remains the fallback for closed chats.
+    // Hidden conversations stay hidden and a stale terminal.Session is never allowed to override Chat.Session.
+    ConversationView FindConversation(string tool, string session) {
+        LiveTerminal live = terminals.Values.FirstOrDefault(t => !t.Pty.Closed && t.Tool == tool
+            && String.Equals(CurrentSession(t), session, StringComparison.OrdinalIgnoreCase));
+        if (live != null && !Marks.Is("hidden", tool, session)) {
+            SessionInfo saved = sessions.FirstOrDefault(s => s.Tool == tool && String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase));
+            return ConversationOf(live, saved);
+        }
+        SessionInfo archived = sessions.FirstOrDefault(s => s.Tool == tool && String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase));
+        return archived == null || Marks.Is("hidden", tool, session) ? null : ConversationOf(null, archived);
+    }
     static int ConversationNumber(Dictionary<string, object> args, string key, int fallback, int max) {
         object value;
         if (!args.TryGetValue(key, out value)) return fallback;
@@ -1652,7 +1665,7 @@ public sealed partial class TerminalAgent {
                 if (!ConversationId(tool, session)) throw new ArgumentException("工具或会话编号无效，请使用对话清单中的编号");
                 if (send && ClampMode(caller.Mode, Get(prefs, "RemoteMaxMode")) == "read") throw new InvalidOperationException("只读对话不能发送指令");
                 if (send && SameConversation(caller, tool, session)) throw new InvalidOperationException("不能向当前对话自身发送指令");
-                target = Conversations().FirstOrDefault(c => c.Tool == tool && String.Equals(c.Session, session, StringComparison.OrdinalIgnoreCase));
+                target = FindConversation(tool, session);
                 if (target == null) throw new ArgumentException("未找到这段对话，请核对清单中的编号，不要另派");
                 if (send) {
                     string text = ConversationText(args, "text", 2000, true);

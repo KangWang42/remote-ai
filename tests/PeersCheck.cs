@@ -138,6 +138,8 @@ public static class PeersCheck {
                 Require(new[] { "list_conversations", "read_conversation", "send_to_conversation" }.All(tools.Contains), "ordinary chat offers coordination");
                 Require(Call(b, "list_conversations", new {}).Contains(target.Session) &&
                     Call(b, "read_conversation", new { tool = "codex", session = archived, query = "原文" }).Contains("历史回答"), "ordinary chat can locate and read");
+                // The live terminal must remain addressable while the saved-session inventory is between scans.
+                saved.RemoveAll(s => s.Tool == target.Tool && String.Equals(s.Id, target.Session, StringComparison.OrdinalIgnoreCase));
                 var pending = Json.DeserializeObject(Denied(b, "send_to_conversation", new { tool = "codex", session = target.Session, text = "请汇总", approved = true }));
                 Require(true.Equals(At(pending, "requires_confirmation")) && chat.ReceivedText == "进度", "client cannot grant approval");
                 bool allow = false;
