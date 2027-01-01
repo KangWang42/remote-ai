@@ -110,7 +110,9 @@ public sealed partial class Teams {
                     }
                 } else if (marker == "PANEL:DONE") {
                     t.State = "done";
-                    outcome = t.Note = t.Answers.Values.All(a => Verdict(a) == true) ? "会审一致通过" : "会审已汇总，存在保留意见或未核实项";
+                    bool agreed = t.Answers.Values.All(a => Verdict(a) == true);
+                    if (!agreed) t.Ours.Clear();        // (what is left open can be looked into: nothing is closed)
+                    outcome = t.Note = agreed ? "会审一致通过" : "会审已汇总，存在保留意见或未核实项";
                 } else {
                     t.State = "paused"; t.Awaited.Add("writer");
                     t.Pending["writer"] = PanelEdit(t) + "\n\n上次答复：\n" + Fold(said, 6000)

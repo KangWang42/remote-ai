@@ -30,14 +30,20 @@ public static class LeadCheck {
         public Teams Teams; public Delegations Tasks;
         public Action<string> Discover;
         public bool RefuseDelivery;
+        /// Work is begun only beside a giver that is there, as the agent does it.
+        public bool Strict;
+        /// The numbers conversations have in their tools, where a check needs real ones; and those that do not close.
+        public readonly Dictionary<string, string> Numbers = new Dictionary<string, string>();
+        public readonly HashSet<string> Stuck = new HashSet<string>();
+        public void Look() { lock (Work) { Tasks.Sweep(); Teams.Sweep(StateOf); } }
         static int made;
         /// The agent's own lock: held while a conversation is told something and while Sweep looks (RemoteCliAgent.cs).
         public readonly object Work = new object();
         public void Sweep() { lock (Work) Teams.Sweep(StateOf); }
         public Computer(string file) {
             Tasks = new Delegations(new Delegations.Hands(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => "fake")) {
-                Begin = one => { Open(one.Terminal, one.Tool, one.Read, one.Model, one.Effort, one.Words); if (one.Session.Length > 0) Tools[one.Terminal] += "=" + one.Session; string project = one.Dir.Length > 0 ? one.Dir : "web-shop"; string root = "ROOT:" + project; return new Delegations.Began { Terminal = one.Terminal, Worktree = one.Worktree ? root + "/wt" : "", WorktreeId = one.Worktree ? "wt-" + one.Terminal : "", Branch = one.Worktree ? "remote/" + one.Terminal : "", Project = project, Root = root, Folder = one.Worktree ? root + "/wt" : root, Mode = one.Read ? "read" : "full" }; },
-                StateOf = StateOf, SessionOf = t => "session-" + t, Answer = (t, ask, decision) => { States[t] = "busy"; return true; },
+                Begin = one => { if (Strict && StateOf(one.Parent).Length == 0) throw new InvalidOperationException("原对话已结束"); Open(one.Terminal, one.Tool, one.Read, one.Model, one.Effort, one.Words); if (one.Session.Length > 0) Tools[one.Terminal] += "=" + one.Session; string project = one.Dir.Length > 0 ? one.Dir : "web-shop"; string root = "ROOT:" + project; return new Delegations.Began { Terminal = one.Terminal, Worktree = one.Worktree ? root + "/wt" : "", WorktreeId = one.Worktree ? "wt-" + one.Terminal : "", Branch = one.Worktree ? "remote/" + one.Terminal : "", Project = project, Root = root, Folder = one.Worktree ? root + "/wt" : root, Mode = one.Read ? "read" : "full" }; },
+                StateOf = StateOf, SessionOf = t => Numbers.ContainsKey(t) ? Numbers[t] : "session-" + t, Answer = (t, ask, decision) => { States[t] = "busy"; return true; },
                 CanRetryDelivery = t => Teams.CanReceiveTasks(t),
                 Say = (t, words) => {
                     if (RefuseDelivery) throw new InvalidOperationException("delivery unavailable");
@@ -58,7 +64,7 @@ public static class LeadCheck {
                     Open(t, one.Tool, one.Read, one.Model, one.Effort, one.Words);
                     if (one.Session.Length > 0) Tools[t] += "=" + one.Session;
                     return t; },
-                Say = Say, Stop = t => Stopped.Add(t), Close = t => { Closed.Add(t); States[t] = ""; },
+                Say = Say, Stop = t => Stopped.Add(t), Close = t => { Closed.Add(t); if (!Stuck.Contains(t)) States[t] = ""; },
                 Restart = (t, model, effort) => { Restarts.Add(t + "|" + model); return StateOf(t).Length > 0; },
                 Changes = dir => "M cart.js", DefaultModel = new Models(new ToolPolicy(System.AppDomain.CurrentDomain.BaseDirectory, t => null), null).Default, Available = () => Installed, Limits = Limits, Tasks = Tasks });
         }
@@ -586,6 +592,49 @@ public static class LeadCheck {
         Require(pc.Last("chat-2") == prompt, "from the phone: told at once");
     }
 
+    /// The conversations of a lead task: a member's closes once its result was told, the leader's only a while after the
+    /// whole task is done, and never one its owner brought; what was closed is gone on with by its number.
+    static void Finishing(string folder) {
+        const string number = "12345678-1111-4111-8111-123456789abc", work = "12345678-2222-4222-8222-123456789abc";
+        string file = Path.Combine(folder, "finishing.dat"), id = "9191919191919191", prompt;
+        var pc = new Computer(file);
+        pc.Strict = true; string leader = pc.Teams.Start(Ask(id, "codex", "claude")).Members["leader"]; pc.Teams.Learn(leader, "codex", number); pc.Teams.Lingers = TimeSpan.Zero;
+        string a = pc.Give(leader, "task", "写接口", "title", "接口"), b = pc.Give(leader, "task", "写页面", "title", "页面"), one = pc.Task(leader, a).Child, two = pc.Task(leader, b).Child;
+        pc.Numbers[one] = work; pc.Teams.Learn(one, "claude", work);
+        pc.End(one, "接口好了"); pc.Look();
+        Require(pc.Closed.Count == 0, "the leader is at work: the result is not told yet, its conversation stays");
+        pc.End(leader, "等页面。"); pc.Look();
+        Require(pc.Closed.SequenceEqual(new[] { one }) && pc.Team(id).State == "running" && pc.StateOf(two) == "busy" && pc.StateOf(leader) == "busy", "told: that one is closed, the other and the leader are not");
+        Require(true.Equals(pc.Team(id).Tasks.Single(t => (string)t["task_id"] == a)["closed"]) && pc.Card(id, a) == "completed", "the list says so");
+        pc.End(two, "构建失败", "failed"); pc.End(leader, "TEAM: WAIT\n页面要不要先不做？"); pc.End(leader, "TEAM: WAIT\n页面要不要先不做？"); for (int i = 0; i < 3; i++) pc.Look();
+        Require(pc.Team(id).State == "paused" && pc.Team(id).Phase == "decision" && pc.Closed.Count == 1 && pc.StateOf(two) == "idle" && pc.StateOf(leader) == "idle", "a failed member, and a leader that waits for its owner, stay");
+        pc.Teams.Say(id, "先不做"); pc.End(leader, "全部完成。"); pc.Teams.Lingers = TimeSpan.FromMinutes(30); pc.Look(); pc.Look();
+        Require(pc.Team(id).State == "done" && pc.Closed.Count == 1, "done: the leader stays a while for its owner");
+        pc.Teams.Lingers = TimeSpan.Zero; pc.Look();
+        Require(pc.Closed.SequenceEqual(new[] { one, leader }) && pc.Team(id).State == "done" && pc.StateOf(two) == "idle", "then it is closed; the failed member is still there");
+        // gone on with after that, its tasks are its own again
+        string next = pc.Teams.Say(id, "接口再加一个字段", a).Members["leader"]; pc.States[next] = "idle"; pc.Look();
+        Require(next != leader && pc.Tools[next].EndsWith("=" + number) && pc.Last(next) == "" && pc.Team(id).Phase == "members", "the leader is back in its conversation, with nothing said to it");
+        Require(pc.Tools[pc.Task(pc.Team(id).Lead, a).Child].EndsWith("=" + work) && pc.Card(id, a) == "running" && pc.Closed.Count == 2, "a member is gone on with in its conversation: " + next);
+
+        // the program starts again while a member is at work: its conversation that came back is the task's, and not doubled
+        string kept = pc.Task(pc.Team(id).Lead, a).Child; pc.Numbers[kept] = work;
+        var again = new Computer(file) { Strict = true }; again.States[kept] = "idle"; again.Tools[kept] = "claude"; again.Numbers[kept] = work; again.Teams.Lingers = TimeSpan.Zero;
+        for (int i = 0; i < 3; i++) again.Look();
+        Require(again.Closed.Count == 0, "nothing is closed because the program began again");
+        again.Teams.Resume(id); string back = again.Team(id).Members["leader"]; for (int i = 0; i < 3; i++) again.Look();
+        Require(again.Closed.Count == 0 && again.Task(back, a).Child == kept, "the member that came back is known");
+        again.Teams.Say(id, "接着做", a);
+        Require(again.Closed.SequenceEqual(new[] { kept }) && again.Task(back, a).Child != kept && again.Tools[again.Task(back, a).Child].EndsWith("=" + work), "one program for one conversation");
+
+        // a conversation its owner brought leads on and is never closed by itself
+        pc = new Computer(null); pc.Teams.Lingers = TimeSpan.Zero; pc.States["chat"] = "idle"; pc.Tools["chat"] = "codex";
+        var given = Ask("9292929292929292", "codex"); given["auto_roster"] = true; given["roster"] = new[] { Member("leader", "codex") };
+        pc.Teams.Promote(given, new Teams.SourceChat { Terminal = "chat", Tool = "codex", Dir = "web-shop", Session = number }, out prompt);
+        pc.End("chat", "全部完成。"); for (int i = 0; i < 3; i++) pc.Look();
+        Require(pc.Team("9292929292929292").State == "done" && pc.Closed.Count == 0, "the owner's own conversation stays");
+    }
+
     static void Decisions(string folder) {
         string file = Path.Combine(folder, "decisions.dat"), id = "7777777777777777";
         var old = Encoding.UTF8.GetBytes("[{\"id\":\"1111111111111111\",\"mode\":\"lead\",\"state\":\"done\",\"tools\":[\"codex\",\"claude\"]}]");
@@ -966,7 +1015,7 @@ public static class LeadCheck {
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-lead-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try {
-            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); KeepingModels(folder); Projects(folder); AutoProjects(folder); ProjectChoice(folder); CreateProjects(folder); Promoting(); Decisions(folder); FirstDiscovery(); FailedDelivery(); LeaderWait(folder); UncertainSteer(); SendDecisions(); GoingOn(folder);
+            Working(); Choosing(); Owner(); Replacing(); Keeping(folder); KeepingModels(folder); Projects(folder); AutoProjects(folder); ProjectChoice(folder); CreateProjects(folder); Promoting(); Finishing(folder); Decisions(folder); FirstDiscovery(); FailedDelivery(); LeaderWait(folder); UncertainSteer(); SendDecisions(); GoingOn(folder);
             Console.WriteLine("lead: " + checks + " checks passed (including autonomy, cards and answers)");
             return 0;
         } catch (Exception problem) { Console.Error.WriteLine("lead check failed: " + problem.Message + "\n" + problem.StackTrace); return 1; }

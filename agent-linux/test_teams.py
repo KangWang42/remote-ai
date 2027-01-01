@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import tool_policy
 from pathlib import Path
@@ -151,6 +152,43 @@ class TeamsTest(unittest.TestCase):
         self.assertIn("我加了 add 函数", second["words"])
         self.teams.turned(second["terminal"], "done", "REVIEW: PASS")
         self.assertEqual(self.teams.of(team.id).state, "done")
+
+    def finished(self, last):
+        """A review of one round whose reviewer said `last`; and how its two conversations stand."""
+        states = {}
+        self.hands.close = lambda terminal: (self.hands.closed_terms.append(terminal), states.__setitem__(terminal, ""))
+        team = self.teams.start(self.item(rounds=1))
+        for at, said in enumerate(("写好了", last)):
+            terminal = self.opened_terminal(at)
+            self.teams.learn(terminal, ("claude", "opencode")[at], "12345678-1111-4111-8111-00000000000%d" % at)
+            states[terminal] = "idle"
+            self.teams.turned(terminal, "done", said)
+            self.assertEqual(self.hands.closed_terms, [])
+        self.assertEqual(self.teams.of(team.id).state, "done")
+        return team.id, states
+
+    def test_members_of_a_passed_review_are_closed(self):
+        team, states = self.finished("REVIEW: PASS")
+        self.teams.sweep(states.get)
+        self.teams.sweep(states.get)
+        self.assertEqual(sorted(self.hands.closed_terms), sorted(states))
+
+    def test_members_stay_where_points_are_open_or_the_owner_wrote(self):
+        _, states = self.finished("REVIEW: CHANGES\n1. 漏了边界")
+        self.teams.sweep(states.get)
+        self.assertEqual(self.hands.closed_terms, [])
+
+    def test_a_member_its_owner_wrote_to_stays_and_one_that_does_not_close_is_said(self):
+        team, states = self.finished("REVIEW: PASS")
+        self.teams.closer.retry = 0
+        self.hands.close = mock.Mock(side_effect=OSError("拒绝访问"))
+        self.teams.owner_spoke(self.opened_terminal(0))
+        for _ in range(6):
+            self.teams.sweep(states.get)
+        self.assertEqual([one.args[0] for one in self.hands.close.call_args_list], [self.opened_terminal(1)] * 3)
+        said = [step["text"] for step in self.teams.of(team).log if "未能关闭" in step["text"]]
+        self.assertEqual(len(said), 1)
+        self.assertIn("拒绝访问", said[0])
 
     def test_changes_verdict_starts_the_next_round_and_rounds_run_out(self):
         team = self.teams.start(self.item(rounds=2))
@@ -361,6 +399,8 @@ class Computer:
         def begin(one):
             self.task_sessions.append(one.get("session", ""))
             self.task_models.append(one["model"])
+            if not self.state_of(one["parent"]):
+                raise delegations.Refused("原对话已结束")
             self.open(one["terminal"], one["tool"], one["read"], one["words"])
             return {"terminal": one["terminal"], "project": "demo", "root": "/tmp/demo", "folder": "/tmp/demo", "mode": "read" if one["read"] else "full"}
 
@@ -476,6 +516,39 @@ class LeadTest(unittest.TestCase):
         pc.states[leader] = "busy"
         pc.teams.sweep(pc.state_of)
         self.assertEqual(pc.team.state, "running")
+
+    def test_members_close_once_told_and_the_leader_a_while_after_the_end(self):
+        pc = self.pc
+        look = lambda: [(pc.tasks.sweep(), pc.teams.sweep(pc.state_of)) for _ in range(3)]
+        leader = pc.start("codex", "claude")
+        pc.teams.learn(leader, "codex", "leader-session")
+        a, b = pc.give(leader, task="写接口", title="接口"), pc.give(leader, task="写页面", title="页面")
+        one, two = pc.child(leader, a), pc.child(leader, b)
+        pc.end(one, "接口好了")
+        look()
+        self.assertEqual(pc.closed, [])                 # (the leader is at work: not told yet)
+        pc.end(leader, "等页面。")
+        look()
+        self.assertEqual((pc.closed, pc.state_of(two), pc.state_of(leader)), ([one], "busy", "busy"))
+        self.assertTrue(next(task for task in pc.team.tasks if task["task_id"] == a)["closed"])
+        pc.end(two, "构建失败", "failed")
+        pc.end(leader, "页面先不做，接口好了。")
+        pc.states[leader] = "idle"
+        pc.teams.turned(leader, "done", "页面先不做，接口好了。")
+        look()
+        self.assertEqual((pc.team.state, pc.closed, pc.state_of(two)), ("done", [one], "idle"))
+        with mock.patch.object(teams, "LINGERS", 0):
+            look()
+            self.assertEqual((pc.closed, pc.state_of(two), pc.team.state), ([one, leader], "idle", "done"))
+            pc.teams.say(pc.id, "接口再加一个字段", a)
+            back = pc.team.members["leader"]
+            self.assertEqual((pc.last(back), pc.team.phase), ("", "members"))
+            pc.states[back] = "idle"
+            look()
+            pc.end(pc.child(back, a), "字段加好了")
+            self.assertIn("字段加好了", pc.last(back))
+            look()
+        self.assertEqual((pc.sessions[-1], pc.task_sessions[-1], len(pc.closed)), ("leader-session", "session-" + one, 3))
 
     def test_who_may_lead_and_who_may_work(self):
         pc = self.pc

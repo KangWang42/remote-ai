@@ -18,6 +18,8 @@ public static class DelegationsCheck {
         public readonly List<string[]> Said = new List<string[]>(), Opened = new List<string[]>();
         public readonly List<string> Stopped = new List<string>(), Closed = new List<string>(), Answered = new List<string>();
         public readonly List<Dictionary<string, object>> Cards = new List<Dictionary<string, object>>();
+        /// Conversations that stay when they are closed, and those whose closing fails.
+        public readonly HashSet<string> Stuck = new HashSet<string>(), Jammed = new HashSet<string>();
         public Delegations.Opening Last;
         int next;
         public Delegations.Hands Hands() {
@@ -33,9 +35,11 @@ public static class DelegationsCheck {
                 StateOf = t => States.ContainsKey(t) ? States[t] : "",
                 Say = (t, words) => { if (!States.ContainsKey(t) || States[t] == "") throw new InvalidOperationException("ended"); Said.Add(new[] { t, words }); },
                 Stop = t => Stopped.Add(t),
-                Close = t => { Closed.Add(t); States[t] = ""; },
+                Close = t => { Closed.Add(t); if (Stuck.Contains(t)) return; if (Jammed.Contains(t)) throw new InvalidOperationException("拒绝访问"); States[t] = ""; },
+                SessionOf = t => "session-" + t,
                 Answer = (t, ask, decision) => { Answered.Add(t + " " + ask + " " + decision); return States.ContainsKey(t) && States[t] == "confirm"; },
-                Card = (t, card) => Cards.Add(card) };
+                // (a task whose turn ended is heard once its conversation rests)
+                Card = (t, card) => { Cards.Add(card); string child = (string)card["terminal"], now; if ("completed failed cancelled".Contains((string)card["state"]) && States.TryGetValue(child, out now) && now == "busy") States[child] = "idle"; } };
         }
     }
     static Dictionary<string, object> Args(params string[] pairs) {
@@ -373,7 +377,8 @@ public static class DelegationsCheck {
     /// with the conversation that gave it out.
     static void Continuing() {
         var unknown = new Stand();
-        var lost = new Delegations(unknown.Hands());
+        var nameless = unknown.Hands(); nameless.SessionOf = null;
+        var lost = new Delegations(nameless);
         string lostId = Id(lost.Start("parent", "codex", Args("task", "检查", "tool", "claude")));
         lost.Turned(lost.Given("parent").Single().Child, "done", "已检查");
         var refused = lost.Send("parent", lostId, "继续检查");
@@ -918,10 +923,76 @@ public static class DelegationsCheck {
         }
     }
 
+    /// When a task's conversation is closed, and when it stays.
+    static void Closing() {
+        foreach (string said in new[] { "结果如下。\n\n需要用户决定：导出用 CSV 还是 Excel", "TEAM: WAIT\n请确认方案", "阻塞：缺少登录凭据", "改好了。要不要也改手机页？", "已改完，待用户确认后再删除旧文件。" })
+            Require(Delegations.Undecided(said), "left to somebody: " + said);
+        foreach (string said in new[] { "全部通过。\n改动文件：a.cs", "已完成，无需用户确认。", "没有需要用户决定的事。", "需要用户决定的事：无。", "## 需要用户决定\n无", "阻塞：无。已完成", "未验证：真实手机" })
+            Require(!Delegations.Undecided(said), "nothing left: " + said);
+
+        var stand = new Stand(); var tasks = new Delegations(stand.Hands()); tasks.Closer.RetryMs = 0; stand.States["parent"] = "idle";
+        Func<string, Delegations.Task> of = one => tasks.Given("parent").Single(t => t.Id == one);
+        Func<string, string> give = words => Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", words)));
+        Action<string, string, string> end = (one, how, said) => { string t = of(one).Child; stand.States[t] = "idle"; tasks.Turned(t, how, said); tasks.Sweep(); stand.States["parent"] = "idle"; };
+
+        // completed and told: closed once, and gone on with in the same conversation of the tool
+        string a = give("甲"), first = of(a).Child; end(a, "done", "做好了");
+        Require(stand.Closed.SequenceEqual(new[] { first }) && of(a).Closed && of(a).Session == "session-" + first, "closed, and known by its number");
+        tasks.Status("parent", a); tasks.Sweep(); tasks.Turned(first, "done", "又说一遍");
+        Require(stand.Closed.Count == 1 && stand.Said.Count == 1, "asked about or heard again: nothing is closed or told twice");
+        Require(true.Equals(tasks.Send("parent", a, "再补一处")["ok"]) && stand.Last.Session == "session-" + first && of(a).State == "running" && !of(a).Closed, "gone on with");
+        tasks.Sweep(); Require(stand.Closed.Count == 1 && stand.States[of(a).Child] == "busy", "a task at work again is not closed");
+        end(a, "done", "补好了"); Require(stand.Closed.Count == 2 && of(a).Closed, "and closed when that is told");
+
+        // what failed, was stopped on the phone, or leaves a decision stays; so does one its owner wrote into
+        string b = give("乙"), c = give("丙"), d = give("丁"), e = give("戊");
+        stand.States["parent"] = "busy"; string mine = of(e).Child; stand.States[mine] = "idle"; tasks.Turned(mine, "done", "好了");
+        tasks.OwnerSpoke(mine);
+        stand.States["parent"] = "idle"; tasks.Sweep(); stand.States["parent"] = "idle";
+        end(b, "failed", "构建失败"); end(c, "stopped", ""); end(d, "done", "需要用户决定：保留哪一版");
+        for (int i = 0; i < 4; i++) tasks.Sweep();
+        Require(stand.Closed.Count == 2 && new[] { b, c, d, e }.All(one => stand.States[of(one).Child] == "idle" && of(one).CloseError == ""), "failed, stopped, undecided and the owner's stay open");
+        // a question or an approval under way is no end at all
+        string q = give("己"); stand.States[of(q).Child] = "confirm"; tasks.Asked(of(q).Child, "ask", "question", "", "用哪个", new[] { "甲", "乙" }); tasks.Sweep();
+        Require(of(q).State == "waiting" && !stand.Closed.Contains(of(q).Child), "waiting for an answer"); tasks.Cancel("parent", q, "");
+
+        // one that is still open is closed before its conversation goes on elsewhere; in use it is left alone
+        string open = of(b).Child; stand.States[open] = "busy";
+        Require(((string)tasks.Send("parent", b, "再试")["error"]).Contains("正在使用") && of(b).State == "failed" && !stand.Closed.Contains(open), "in use: nothing changes");
+        stand.States[open] = "idle";
+        Require(true.Equals(tasks.Send("parent", b, "再试")["ok"]) && stand.Closed.Last() == open && stand.Last.Session == "session-" + open && of(b).Child != open, "one program for one conversation");
+        tasks.Cancel("parent", b, "不做了"); Require(of(b).Closed && of(b).Session.Length > 0 && true.Equals(tasks.Send("parent", b, "还是做")["ok"]), "cancelled: closed, and can be gone on with");
+        tasks.Cancel("parent", b, "");
+
+        // it does not close: tried again, then told, never called closed; ended by hand it is
+        string f = give("庚"), stuck = of(f).Child; stand.Jammed.Add(stuck); int before = stand.Closed.Count; end(f, "done", "好了");
+        for (int i = 0; i < 6; i++) tasks.Sweep();
+        Require(stand.Closed.Count == before + Closer.MostTries && !of(f).Closed && of(f).CloseError.Contains("未能关闭：拒绝访问")
+            && stand.Cards.Last()["close_error"].Equals(of(f).CloseError) && !stand.Cards.Last().ContainsKey("closed") && stand.Cards.Last()["state"].Equals("completed"), "why it is open is kept and shown");
+        Require(Delegations.Said(Peers.StatusToolName, tasks.Status("parent", f)).Contains("未能关闭"), "and said");
+        tasks.CloseWaitMs = 0; int opened = stand.Opened.Count;
+        Require(((string)tasks.Send("parent", f, "再来")["error"]).Contains("没有关闭") && stand.Opened.Count == opened, "nor is it opened a second time");
+        stand.States[stuck] = ""; tasks.Sweep(); Require(of(f).Closed && of(f).CloseError == "" && stand.Cards.Last()["closed"].Equals(true), "ended by hand");
+        string g = give("辛"), quiet = of(g).Child; stand.Stuck.Add(quiet); end(g, "done", "好了"); for (int i = 0; i < 6; i++) tasks.Sweep();
+        Require(of(g).CloseError.Contains("程序没有退出"), "one that stays without a word");
+
+        // without a number it could not be opened again: it stays until that is known; an untold result keeps it too
+        stand = new Stand(); var hands = stand.Hands(); string number = ""; hands.SessionOf = t => number; bool deaf = true; var say = hands.Say;
+        hands.Say = (t, words) => { if (deaf && t == "parent") throw new InvalidOperationException("busy"); say(t, words); };
+        tasks = new Delegations(hands); tasks.DeliveryRetryMs = 0; stand.States["parent"] = "idle";
+        string h = give("壬"); end(h, "done", "好了"); Require(stand.Closed.Count == 0 && !of(h).Delivered && of(h).CloseError == "", "not told yet");
+        deaf = false; tasks.Sweep(); stand.States["parent"] = "idle"; tasks.Sweep();
+        Require(of(h).Delivered && stand.Closed.Count == 0 && of(h).CloseError.Contains("会话编号") && stand.Cards.Last()["close_error"] != null, "told, but it could not be opened again");
+        number = "known"; tasks.Sweep(); Require(stand.Closed.Count == 1 && of(h).Closed && of(h).Session == "known" && of(h).CloseError == "", "its number is known");
+        // the giver was stopped before it was told: the result is only there
+        string j = give("癸"); stand.States["parent"] = "busy"; stand.States[of(j).Child] = "idle"; tasks.Turned(of(j).Child, "done", "好了"); tasks.Turned("parent", "stopped", "");
+        tasks.Sweep(); Require(stand.Closed.Count == 1 && stand.States[of(j).Child] == "idle", "a result nobody was told stays to be read");
+    }
+
     public static int Main() {
         try {
             References();
-            ModelSelection(); DefaultModels(); DefaultModelRefused(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); DeliveryRetry(); ParentExcerpt();
+            ModelSelection(); DefaultModels(); DefaultModelRefused(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); DeliveryRetry(); ParentExcerpt(); Closing();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
             stand.States["parent"] = "busy";
@@ -944,7 +1015,7 @@ public static class DelegationsCheck {
 
             // results while the giver is busy wait for its turn to end, and go together in one message
             tasks.Turned("child-1", "done", "结论：条文一致。\n改动文件：无");
-            Require(stand.Said.Count == 0 && stand.Closed.Contains("child-1"), "busy giver not told yet; task's conversation closed");
+            Require(stand.Said.Count == 0 && !stand.Closed.Contains("child-1"), "busy giver not told yet: the conversation stays until it is");
             Require(stand.Cards.Last()["state"].Equals("completed") && ((string)stand.Cards.Last()["said"]).StartsWith("结论"), "completed card");
             tasks.Turned("child-2", "failed", "构建失败：缺少依赖");
             stand.States["parent"] = "idle";
@@ -953,6 +1024,7 @@ public static class DelegationsCheck {
             string told = stand.Said[0][1];
             Require(told.StartsWith("【子任务结果】") && told.Contains("不是用户的新要求") && told.Contains("## 子任务 " + a + "（Claude Code · 核证公开法条 · opus）已完成") && told.Contains("结论：条文一致")
                 && told.Contains("## 子任务 " + b) && told.Contains("失败：构建失败") && told.Contains("独立工作树 C:/wt/child-2") && !told.Contains("还有"), "results told: " + told);
+            Require(stand.Closed.SequenceEqual(new[] { "child-1" }) && stand.Cards.Last()["id"].Equals("task-" + a) && stand.Cards.Last()["closed"].Equals(true), "told: the one that completed is closed, the one that failed stays open");
             Require(((string)tasks.Status("parent", a)["state"]) == "completed" && ((string)tasks.Status("parent", a)["result"]).Contains("条文一致"), "status gives the result");
             Require(!true.Equals(tasks.Status("other", a)["ok"]), "another conversation cannot read it");
 

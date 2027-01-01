@@ -1075,7 +1075,7 @@
       else if (sessionRef) { statusText = '查看历史'; statusTone = 'hist'; }
       else if (t) { statusText = '已结束'; statusTone = 'hist'; }
       else if (isEnded) { statusText = '未参与'; statusTone = 'idle'; }
-      const said = task ? task.note || task.error || task.said || '' : '';
+      const said = task ? task.close_error || task.note || task.error || task.said || '' : '';
       return { role, task, said, tid, t, liveTerm, ms, sessionRef, tool, active, waitingResume, asking, askText, failed, canOpen, route, statusText, statusTone };
     }
 

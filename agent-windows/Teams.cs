@@ -254,6 +254,9 @@ public sealed partial class Teams {
         public List<Seat> Past = new List<Seat>();
         /// Every terminal this task began, replaced members' too: all of them are closed when the task is removed.
         public List<string> Opened = new List<string>();
+        /// Of those the members' that this program may close by itself once the task is done (`Tidy`): not one its owner
+        /// began, opened again or wrote into afterwards.
+        internal List<string> Ours = new List<string>();
         internal Team Copy() {
             var copy = (Team)MemberwiseClone();
             copy.Dirs = Dirs.ToArray();
@@ -269,7 +272,7 @@ public sealed partial class Teams {
             copy.Diffs = new Dictionary<string, string>(Diffs);
             copy.Failed = new Dictionary<string, string>(Failed); copy.Pending = new Dictionary<string, string>(Pending); copy.Held = new Dictionary<string, string>(Held);
             copy.Models = new Dictionary<string, string>(Models); copy.Efforts = new Dictionary<string, string>(Efforts);
-            copy.Sessions = new Dictionary<string, Seat>(Sessions); copy.Past = Past.ToList(); copy.Opened = Opened.ToList();
+            copy.Sessions = new Dictionary<string, Seat>(Sessions); copy.Past = Past.ToList(); copy.Opened = Opened.ToList(); copy.Ours = Ours.ToList();
             return copy;
         }
         /// When anything last happened in it, in Unix seconds.
@@ -341,7 +344,7 @@ public sealed partial class Teams {
     public event Action Changed;
 
     public Teams(string file, Hands hands) {
-        this.file = file; this.hands = hands;
+        this.file = file; this.hands = hands; Closer = new Closer(t => { if (this.hands.Close != null) this.hands.Close(t); });
         if (file == null || !File.Exists(file)) return;
         try {
             string text = Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(file), null, DataProtectionScope.CurrentUser));
@@ -389,6 +392,7 @@ public sealed partial class Teams {
         // Retain the known terminals of older saved tasks even if those members are replaced after upgrading.
         team.Opened = many("opened").Select(Convert.ToString).Concat(team.Members.Values)
             .Where(t => !String.IsNullOrEmpty(t)).Distinct().ToList();
+        team.Ours = many("ours").Select(Convert.ToString).ToList();
         object roster;
         if (kept.TryGetValue("roster", out roster) && roster != null)
             team.Roster = ReadRoster(roster, team.AutoRoster, true);
@@ -425,7 +429,7 @@ public sealed partial class Teams {
             { "worktrees", t.Worktrees }, { "base_commits", t.BaseCommits },
             { "summaries", t.Summaries }, { "stats", t.Stats }, { "diffs", t.Diffs },
             { "failed", t.Failed }, { "pending", t.Pending }, { "models", t.Models }, { "efforts", t.Efforts },
-            { "sessions", t.Sessions.ToDictionary(p => p.Key, p => p.Value.Tool + ":" + p.Value.Id) }, { "past", t.Past.Select(s => s.Tool + ":" + s.Id).ToArray() }, { "opened", t.Opened },
+            { "sessions", t.Sessions.ToDictionary(p => p.Key, p => p.Value.Tool + ":" + p.Value.Id) }, { "past", t.Past.Select(s => s.Tool + ":" + s.Id).ToArray() }, { "opened", t.Opened }, { "ours", t.Ours },
             { "log", t.Log.Select(s => new Dictionary<string, object> { { "at", s.At }, { "who", s.Who }, { "text", s.Text } }).ToArray() }
         }).ToArray();
         string fresh = null;
@@ -1164,6 +1168,7 @@ public sealed partial class Teams {
             string title;
             lock (gate) { var one = team.Tasks.FirstOrDefault(t => Word(t, "task_id") == target); title = one == null ? null : Word(one, "title"); }
             if (title == null) throw new ArgumentException("没有找到这个成员");
+            LeaderBack(team);
             if (hands.Tasks == null || !hands.Tasks.Given(team.Lead).Any(t => t.Id == target)) throw new InvalidOperationException("无法核验原子任务的归属或范围，请先恢复原领队并核对任务记录");
             var back = hands.Tasks.Send(team.Lead, target, Attachments.WithText(text, attachments), true);
             if (!true.Equals(back["ok"])) throw new InvalidOperationException(Word(back, "error"));
@@ -1344,12 +1349,19 @@ public sealed partial class Teams {
 
     /// The owner gives a member's task to another AI, or to the same one anew.
     Team SwapTask(Team team, string task, string tool, string model, string effort, string note) {
+        LeaderBack(team);
         if (hands.Tasks == null || !hands.Tasks.Given(team.Lead).Any(t => t.Id == task)) throw new ArgumentException("这个成员的任务已经结束，请把要求发给领队");
         var back = hands.Tasks.Swap(team.Lead, task, tool, model, effort, note);
         if (!true.Equals(back["ok"])) throw new InvalidOperationException(Word(back, "error"));
         Running(team, false);
         Log(team, "切换", "「" + Word(back, "title") + "」改由 " + Label(tool) + " 做" + (note.Length > 0 ? "（" + Cut(note, 120) + "）" : ""));
         return Of(team.Id);
+    }
+    /// A leader whose conversation was closed after its task was done (`Tidy`) is opened again, without a word, where its
+    /// owner gives one of its members more to do: what that one hands in is the leader's to hear.
+    void LeaderBack(Team team) {
+        lock (gate) if (team.State != "done" || !team.Lead.StartsWith(Delegations.Absent, StringComparison.Ordinal)) return;
+        if (!Open(team, "leader", ToolOf(team, "leader"), "", false, null, null, true)) throw new InvalidOperationException(team.Note);
     }
     /// The leader is gone for now: its tasks go on and what they hand in is kept until another takes over (`Take`).
     void Park(Team team) {
@@ -1517,7 +1529,7 @@ public sealed partial class Teams {
                 ClearFailure(team, role, ToolOf(team, role));
                 Save();
                 changed = true;
-            }
+            } else if (team.State == "done" && team.Ours.Remove(terminal)) Save();
         }
         if (changed) Tell();
     }
@@ -1644,7 +1656,7 @@ public sealed partial class Teams {
     }
     /// A task of a leader's moved on: its card is kept with the team, and said in the record where it began or ended.
     public void Board(string terminal, Dictionary<string, object> card) {
-        Team team; string was = "", state = Word(card, "state"), id = Word(card, "task_id"), who, text = "";
+        Team team; string was = "", had = "", left = Word(card, "close_error"), state = Word(card, "state"), id = Word(card, "task_id"), who, text = "";
         var binding = hands.Tasks == null ? null : hands.Tasks.Capture(terminal, id, Word(card, "terminal"));
         lock (gate) {
             team = LedBy(terminal);
@@ -1653,7 +1665,7 @@ public sealed partial class Teams {
             int at = team.Tasks.FindIndex(t => Word(t, "task_id") == id);
             var kept = new Dictionary<string, object>(card); kept.Remove("t"); kept.Remove("id");
             if (at >= 0) {
-                was = Word(team.Tasks[at], "state");
+                was = Word(team.Tasks[at], "state"); had = Word(team.Tasks[at], "close_error");
                 if (Word(team.Tasks[at], "session").Length > 0 && Word(team.Tasks[at], "terminal") == Word(card, "terminal")) kept["session"] = team.Tasks[at]["session"];
                 team.Tasks[at] = kept;
             } else team.Tasks.Add(kept);
@@ -1679,7 +1691,7 @@ public sealed partial class Teams {
             else if (state == "completed") text = who + " 完成" + title + (Word(card, "said").Length > 0 ? "：" + Word(card, "said") : "");
             else if (state == "failed") text = who + " 没有做成" + title + (error.Length > 0 ? "：" + error : "");
             else if (state == "cancelled") text = title + "已停止" + (error.Length > 0 ? "：" + error : "");
-        }
+        } else if (left.Length > 0 && left != had) text = title + left;
         if (text.Length > 0) Log(team, "成员", text); else Tell();
     }
     /// The leader was told something (a result, a question): it is its turn.
@@ -1825,6 +1837,45 @@ public sealed partial class Teams {
             lock (gate) { if (team.State != "done") continue; Running(team, true); }
             Tell();
         }
+        Tidy(stateOf);
+    }
+    /// How long a leader's conversation stays after its task is done, for its owner to go on in it (as a robot's run does).
+    internal TimeSpan Lingers = TimeSpan.FromMinutes(30);
+    internal readonly Closer Closer;
+    /// Since when a leader of a task that is done was seen idle; begins anew with this program.
+    readonly Dictionary<string, long> rested = new Dictionary<string, long>();
+    /// Closes the conversations of the tasks that are done: the members' at once, the leader's after a while. Only what
+    /// this program began, that is idle and can be opened again by its number; a task its owner has to decide, that
+    /// waits, was stopped or failed keeps them all. The tasks of a leader are closed by themselves (Delegations.cs).
+    void Tidy(Func<string, string> stateOf) {
+        Closer.Sweep(stateOf);
+        KeyValuePair<Team, string>[] over;
+        lock (gate) over = items.Where(t => t.State == "done").SelectMany(t => t.Members.Where(m => t.Ours.Contains(m.Value)
+            && t.Sessions.ContainsKey(m.Key) && !String.IsNullOrEmpty(t.Sessions[m.Key].Id)).Select(m => new KeyValuePair<Team, string>(t, m.Value))).ToArray();
+        foreach (string gone in rested.Keys.Except(over.Select(o => o.Value)).ToArray()) rested.Remove(gone);
+        foreach (var one in over) {
+            var team = one.Key; string terminal = one.Value, state = stateOf(terminal);
+            bool leads = team.Mode == "lead";
+            if (state.Length > 0 && state != "idle" || leads && hands.Tasks != null && hands.Tasks.Pending(terminal)) { rested.Remove(terminal); continue; }
+            if (leads && state.Length > 0) {
+                long since;
+                if (!rested.TryGetValue(terminal, out since)) rested[terminal] = since = Now();
+                if (Now() - since < Lingers.TotalMilliseconds) continue;
+            }
+            string role;
+            lock (gate) {
+                role = team.Members.FirstOrDefault(m => m.Value == terminal).Key;
+                if (team.State != "done" || role == null || !team.Ours.Remove(terminal)) continue;
+                Save();
+            }
+            rested.Remove(terminal);
+            if (state.Length == 0) continue;
+            if (leads) Park(team);      // (what it gave out can be gone on with once it is opened again)
+            Closer.Close(terminal, stateOf, problem => {
+                if (problem.Length > 0) Log(team, "结果", Who(team, role) + " 的对话未能关闭：" + Short(problem, 80));
+                else Tell();
+            });
+        }
     }
 
     /// Removes a task that is not at work, closing every terminal it began (its conversations stay in the tools'
@@ -1898,6 +1949,7 @@ public sealed partial class Teams {
                 team.Members[role] = terminal;
                 if (one.Session.Length > 0) team.Restoring.Add(terminal);
                 if (!team.Opened.Contains(terminal)) team.Opened.Add(terminal);
+                if (!team.Ours.Contains(terminal)) team.Ours.Add(terminal);
                 if (!restarting) {
                     if (one.Session.Length == 0) team.Sessions.Remove(role);
                     ClearFailure(team, role, one.Tool);
@@ -1945,7 +1997,7 @@ public sealed partial class Teams {
         }
         lock (gate) { opening--; Monitor.PulseAll(gate); }
         if (team.Mode == "lead" && role == "leader") Take(team, terminal, tool);
-        Log(team, role, "开始：" + Cut(words, 240));
+        Log(team, role, words.Length > 0 ? "开始：" + Cut(words, 240) : "已接回原对话");
         return true;
     }
     void Ask(Team team, string role, string tool, string words, bool read, string folderOverride = null, IList<Attachment> attachments = null) {

@@ -5319,7 +5319,8 @@ class Agent:
                         live.say(text, op_id, attachments)
                         live.auto_hop = False
                         self.limits.clear(live)
-                        self.robots.owner_spoke(live.id)
+                        for kept in (self.teams, self.delegations, self.robots):
+                            kept.owner_spoke(live.id)
                     elif action == "stop":
                         live.stop_turn()
                     elif action == "answer":
@@ -5343,6 +5344,8 @@ class Agent:
                         raise OpError("输入无效")
                     self.last_input = time.time()
                     live.write(data)
+                    for kept in (self.teams, self.delegations):
+                        kept.owner_spoke(live.id)
                 elif action == "resize":
                     cols, rows = op.get("cols"), op.get("rows")
                     if not all(isinstance(v, int) and not isinstance(v, bool) for v in (cols, rows)) \
@@ -5873,8 +5876,11 @@ class Agent:
             live = self.terminals.get(terminal)
             if live is None or live.closed or live.status == "ended":
                 return ""
-            # (of a terminal it is not known; one that runs a task is at work until its record has gone quiet)
-            return live.status if isinstance(live, Chat) else "busy"
+            if isinstance(live, Chat):
+                return live.status
+        # (a terminal does not say it: it is at work until its record has gone quiet, `teams_step`)
+        with self.team_seen_lock:
+            return "busy" if terminal in self.team_seen else "idle"
 
     def answer_in(self, terminal, ask, decision):
         with self.work:

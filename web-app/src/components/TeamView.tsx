@@ -24,6 +24,7 @@ interface TeamTask {
   note?: string;
   error?: string;
   question?: string;
+  close_error?: string;
   choices?: string[];
   said?: string;
 }
@@ -374,16 +375,17 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
                 </button>
               );
             })}
-            {work.map((task) => (
-              <div key={task.task_id} class={`task-member${task.state === 'failed' ? ' is-failed' : ''}`}>
+            {work.map((task) => {
+              const trouble = task.question || task.error || task.close_error || task.note;
+              return <div key={task.task_id} class={`task-member${task.state === 'failed' ? ' is-failed' : ''}`}>
                 <button type="button" class="member" disabled={!task.session && !task.terminal} onClick={() => openTask(task)}>
                   <span class="tool-mark" style={toolBadgeStyle(task.tool)}>{toolMeta(task.tool).mono}</span>
                   <span class="member-text">
                     <strong title={task.title}>{task.title.split(' · ')[0]}</strong>
                     <ProjectTags dirs={taskProject(team, task)} />
-                    <span title={task.question || task.error || task.note || task.said || ''}>
+                    <span title={trouble || task.said || ''}>
                       {toolLabel(task.tool)} · {TASK_STATE[task.state] || task.state}
-                      {task.question || task.error || task.note ? ` · ${task.question || task.error || task.note}` : ''}
+                      {trouble ? ` · ${trouble}` : ''}
                     </span>
                   </span>
                 </button>
@@ -394,8 +396,8 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
                       onClick={() => setSwap({ role: task.task_id, tool: task.tool, title: task.title })}>换 AI 接手</button>
                   </div>
                 )}
-              </div>
-            ))}
+              </div>;
+            })}
           </div>
         </section>
 

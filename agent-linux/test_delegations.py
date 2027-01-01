@@ -5,11 +5,13 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 import tool_policy
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import closer  # noqa: E402
 import delegations  # noqa: E402
 import peers  # noqa: E402
 import task_links  # noqa: E402
@@ -18,6 +20,7 @@ import task_links  # noqa: E402
 class Stand:
     def __init__(self):
         self.states, self.said, self.stopped, self.closed, self.answered, self.cards, self.last = {}, [], [], [], [], [], None
+        self.stuck = set()          # conversations whose closing fails
         self.next, self.children, self.installed, self.used = 0, [], ["claude", "codex", "cline", "nope"], {}
 
     def hands(self):
@@ -38,7 +41,15 @@ class Stand:
 
         def close(terminal):
             self.closed.append(terminal)
+            if terminal in self.stuck:
+                raise OSError("拒绝访问")
             self.states[terminal] = ""
+
+        def card(terminal, shown):
+            self.cards.append(shown)
+            # (a task whose turn ended is heard once its conversation rests)
+            if shown["state"] in ("completed", "failed", "cancelled") and self.states.get(shown["terminal"]) == "busy":
+                self.states[shown["terminal"]] = "idle"
 
         def answer(terminal, ask, decision):
             self.answered.append("%s %s %s" % (terminal, ask, decision))
@@ -46,9 +57,132 @@ class Stand:
 
         return delegations.Hands(policy=tool_policy.Policy(os.path.join(tempfile.gettempdir(), "absent-policy"), lambda tool: sys.executable),
                                  begin=begin, state_of=lambda t: self.states.get(t, ""), say=say, stop=self.stopped.append, close=close,
-                                 answer=answer, card=lambda t, c: self.cards.append(c), label=peers.peers_label,
+                                 answer=answer, card=card, label=peers.peers_label,
                                  session_of=lambda t: "s-" + t, available=lambda parent: self.installed,
                                  limits=lambda tool: [{"name": "five_hour", "used": self.used.get(tool, 0)}])
+
+
+class ClosingTest(unittest.TestCase):
+    """When a task's conversation is closed, and when it stays (tests/DelegationsCheck.cs Closing)."""
+
+    def setUp(self):
+        self.stand = Stand()
+        self.hands = self.stand.hands()
+        self.tasks = delegations.Delegations(self.hands)
+        self.tasks.closer.retry = 0
+        self.stand.states["parent"] = "idle"
+
+    def give(self, words="做"):
+        back = self.tasks.start("parent", "codex", {"tool": "claude", "task": words})
+        self.assertTrue(back["ok"], back)
+        return back["task_id"]
+
+    def of(self, task_id):
+        return next(t for t in self.tasks.given("parent") if t["id"] == task_id)
+
+    def end(self, task_id, how="done", said="好了"):
+        child = self.of(task_id)["child"]
+        self.stand.states[child] = "idle"
+        self.tasks.turned(child, how, said)
+        self.sweep()
+        self.stand.states["parent"] = "idle"
+        return child
+
+    def sweep(self, times=1):
+        for _ in range(times):
+            self.tasks.sweep()
+
+    def test_what_a_result_leaves_open(self):
+        for said in ("结果如下。\n\n需要用户决定：导出用 CSV 还是 Excel", "TEAM: WAIT\n请确认方案", "阻塞：缺少登录凭据", "改好了。要不要也改手机页？",
+                     "已改完，待用户确认后再删除旧文件。"):
+            self.assertTrue(delegations.undecided(said), said)
+        for said in ("全部通过。\n改动文件：a.cs", "已完成，无需用户确认。", "没有需要用户决定的事。", "需要用户决定的事：无。", "## 需要用户决定\n无",
+                     "阻塞：无。已完成", "未验证：真实手机"):
+            self.assertFalse(delegations.undecided(said), said)
+
+    def test_closed_once_told_and_gone_on_with(self):
+        task = self.give()
+        first = self.end(task)
+        self.assertEqual(self.stand.closed, [first])
+        self.assertTrue(self.of(task)["closed"] and self.stand.cards[-1]["closed"])
+        self.tasks.status("parent", task)
+        self.tasks.turned(first, "done", "又说一遍")
+        self.sweep()
+        self.assertEqual((len(self.stand.closed), len(self.stand.said)), (1, 1))
+        self.assertTrue(self.tasks.send("parent", task, "再补一处")["ok"])
+        self.assertEqual(self.stand.last["session"], "s-" + first)
+        self.sweep()
+        self.assertEqual(len(self.stand.closed), 1)
+        self.assertEqual(self.stand.states[self.of(task)["child"]], "busy")
+        self.end(task)
+        self.assertEqual(len(self.stand.closed), 2)
+
+    def test_what_stays_open(self):
+        failed, stopped, left, mine, asking = (self.give(str(n)) for n in range(5))
+        self.stand.states["parent"] = "busy"
+        own = self.of(mine)["child"]
+        self.stand.states[own] = "idle"
+        self.tasks.turned(own, "done", "好了")
+        self.tasks.owner_spoke(own)
+        self.stand.states["parent"] = "idle"
+        self.end(failed, "failed", "构建失败")
+        self.end(stopped, "stopped", "")
+        self.end(left, "done", "需要用户决定：保留哪一版")
+        self.stand.states[self.of(asking)["child"]] = "confirm"
+        self.tasks.asked(self.of(asking)["child"], "ask", "question", "", "用哪个", ["甲", "乙"])
+        self.sweep(4)
+        self.assertEqual(self.stand.closed, [])
+        self.assertEqual(self.of(asking)["state"], "waiting")
+
+    def test_one_program_for_one_conversation(self):
+        task = self.give()
+        first = self.end(task, "failed", "构建失败")
+        self.stand.states[first] = "busy"
+        self.assertIn("正在使用", self.tasks.send("parent", task, "再试")["error"])
+        self.assertEqual((self.of(task)["state"], self.stand.closed), ("failed", []))
+        self.stand.states[first] = "idle"
+        self.assertTrue(self.tasks.send("parent", task, "再试")["ok"])
+        self.assertEqual((self.stand.closed, self.stand.last["session"]), ([first], "s-" + first))
+        self.tasks.cancel("parent", task)
+        self.assertTrue(self.of(task)["closed"] and self.of(task)["session"])
+        self.assertTrue(self.tasks.send("parent", task, "还是做")["ok"])
+
+    def test_one_that_does_not_close_is_told(self):
+        task = self.give()
+        self.stand.stuck.add(self.of(task)["child"])
+        child = self.end(task)
+        self.sweep(6)
+        self.assertEqual(len(self.stand.closed), closer.MOST_TRIES)
+        self.assertFalse(self.of(task)["closed"])
+        self.assertIn("未能关闭：拒绝访问", self.stand.cards[-1]["close_error"])
+        self.assertNotIn("closed", self.stand.cards[-1])
+        self.assertIn("未能关闭", self.tasks.said(delegations.STATUS, self.tasks.status("parent", task)))
+        begun = len(self.stand.children)
+        with mock.patch.object(delegations, "CLOSE_WAIT", 0):
+            self.assertIn("没有关闭", self.tasks.send("parent", task, "再来")["error"])
+        self.assertEqual(len(self.stand.children), begun)
+        self.stand.states[child] = ""
+        self.sweep()
+        self.assertTrue(self.of(task)["closed"])
+        self.assertNotIn("close_error", self.stand.cards[-1])
+
+    def test_not_before_it_was_told_nor_without_a_number(self):
+        say, number = self.hands.say, [""]
+        self.hands.session_of = lambda terminal: number[0]
+        self.hands.say = mock.Mock(side_effect=RuntimeError("busy"))
+        task = self.give()
+        with mock.patch.object(delegations, "DELIVERY_RETRY", 0):
+            self.end(task)
+            self.assertEqual((self.stand.closed, self.of(task)["delivered"], self.of(task)["close_error"]), ([], False, ""))
+            self.assertTrue(self.tasks.pending("parent"))
+            self.hands.say = say
+            self.sweep()
+        self.assertEqual(len(self.stand.said), 1)
+        self.assertIn("会话编号", self.of(task)["close_error"])
+        self.assertEqual(self.stand.closed, [])
+        number[0] = "known"
+        self.sweep()
+        self.assertEqual((len(self.stand.closed), self.of(task)["session"], self.of(task)["close_error"]), (1, "known", ""))
 
 
 class DelegationsTest(unittest.TestCase):
@@ -110,7 +244,7 @@ class DelegationsTest(unittest.TestCase):
         self.assertEqual(self.tasks.of(self.stand.children[1])["id"], b)
         self.tasks.turned(self.stand.children[0], "done", "结论：条文一致。")
         self.assertEqual(self.stand.said, [])
-        self.assertIn(self.stand.children[0], self.stand.closed)
+        self.assertEqual(self.stand.closed, [])             # (not told yet: the conversation stays until it is)
         self.assertEqual(self.stand.cards[-1]["said"], "结论：条文一致。")
         self.tasks.turned(self.stand.children[1], "failed", "构建失败：缺少依赖")
         self.stand.states["parent"] = "idle"

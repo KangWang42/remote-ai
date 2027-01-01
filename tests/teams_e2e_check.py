@@ -6,6 +6,7 @@ Verifies:
 - `team_start` (manual preset members and `auto_roster: true`) passes leader `model` & `effort` into Codex `thread/start` (`config.model_reasoning_effort`) and every `turn/start`
 - the leader gives work out with `delegate_task` through the real MCP bridge, the member's result comes back to it, and the task ends with the leader's last turn
 - Restarting the agent restores persisted `roster[0].model` and `roster[0].effort` from `teams.dat` and reuses them when it goes on
+- a member's conversation closes once its result was told, goes on in the same session when given more, and closes again
 - `team_remove` closes every terminal the task began (leader and members), their conversations stay in the history
   listed by themselves, and a conversation of the phone's own goes on running
 
@@ -196,6 +197,26 @@ def main():
         turns = [e for e in events if e["event"] == "turn/start"]
         assert len(starts) >= 1 and starts[-1]["model"] == "gpt-6.2-sol" and starts[-1]["config_effort"] == "high", starts
         assert len(turns) >= 2 and all(t["model"] == "gpt-6.2-sol" and t["effort"] == "high" for t in turns[-2:]), turns
+
+        # 2a) The member handed in its work: its program ends and the phone's list has it no more as open, the leader stays;
+        # given more to do it goes on in the same conversation, and is closed again
+        def member_closed(before=""):
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                task = next(t for t in work("teams")["teams"] if t["id"] == manual_id)["tasks"][0]
+                open_now = {t["id"] for t in call("/api/terminal")["terminals"] if t["state"] == "running"}
+                if task.get("closed") and task["terminal"] != before and task["state"] == "completed":
+                    assert not task.get("close_error") and task["terminal"] not in open_now, (task, open_now)
+                    return task, open_now
+                time.sleep(0.2)
+            raise AssertionError(("not closed", task, open_now))
+
+        first, still_open = member_closed()
+        assert team["members"]["leader"] in still_open, (team["members"], still_open)
+        work("team_say", team=manual_id, text="这一项再核对一次", target=first["task_id"])
+        second, still_open = member_closed(first["terminal"])
+        assert second["session"] == first["session"] and second["turns"] == 1 and team["members"]["leader"] in still_open, (first, second)
+        print("a finished member's conversation closes, goes on by task id in the same session, and closes again")
 
         # 2b) Claude Code without a model: a quick dispatch and a new conversation from the phone work with Opus, a named
         # model is kept (the member above), and what was begun is listed with its model

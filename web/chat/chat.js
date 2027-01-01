@@ -394,7 +394,7 @@
     }
     card.node.dataset.state = e.state;
     card.title.textContent = (e.tool === 'agy' ? 'AGY' : TOOLS[e.tool] || e.tool) + ' · ' + (e.title || '子任务');
-    card.line.textContent = e.state === 'completed' ? (e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.note || e.said || (e.worktree ? '在独立工作树里进行' : '正在进行')) : (e.said || e.note || e.error || '展开查看结果');
+    card.line.textContent = e.state === 'completed' ? (e.close_error || e.said || '已交回结果') : e.state === 'waiting' ? '在等回答：' + (e.question || '') : e.state === 'running' ? (e.note || e.said || (e.worktree ? '在独立工作树里进行' : '正在进行')) : (e.said || e.note || e.error || '展开查看结果');
     if (e.kind === 'consult') {
       card.node.setAttribute('aria-expanded', String(!!card.open));
       if (card.open) card.line.textContent = e.question + '\n\n' + card.line.textContent;

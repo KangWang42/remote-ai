@@ -319,7 +319,7 @@ const TimelineRow = memo(function TimelineRow({
     const ticking = !c.ended && c.started && ['running', 'waiting', 'queued'].includes(c.state);
     const line =
       c.state === 'completed'
-        ? c.said || '已交回结果'
+        ? c.close_error || c.said || '已交回结果'
         : c.state === 'waiting'
           ? `在等回答：${c.question || ''}`
           : c.state === 'running'

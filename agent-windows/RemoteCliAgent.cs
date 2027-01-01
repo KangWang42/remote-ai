@@ -3805,6 +3805,7 @@ public sealed partial class TerminalAgent {
                         live.AutomaticHop = false;
                         LimitRecovery.Clear(live.Id);
                         Teams.OwnerSpoke(live.Id);
+                        Delegations.OwnerSpoke(live.Id);
                         Robots.OwnerSpoke(live.Id);
                     }
                     else if (action == "stop") live.Chat.Stop();

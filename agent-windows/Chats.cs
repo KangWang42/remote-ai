@@ -474,7 +474,8 @@ public abstract class Chat : IRunning {
     public void Resize(int cols, int rows) { }
     public void Dispose() {
         lock (gate) {
-            if (disposed) return;
+            // (asked again where the program did not go: it is ended again)
+            if (disposed && (Closed || process == null)) return;
             disposed = true;
             firstOutput.TrySetResult(false);
             closingProcess = process != null && !process.HasExited;

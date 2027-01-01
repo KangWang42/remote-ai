@@ -386,6 +386,41 @@ public static class TeamsCheck {
         Require(Team(promoted, id).Note.Contains("未核实"), "missing verdict never equals unanimous approval");
     }
 
+    /// The members' conversations of a task that is done are closed; those of one that waits, was stopped or has open
+    /// points stay, and one that does not close is said in the record.
+    static void Closing() {
+        var states = new Dictionary<string, string>(); var refused = new HashSet<string>(); int shut = 0;
+        var hands = Hands(); var begin = hands.Begin; var say = hands.Say;
+        hands.Begin = one => { string t = begin(one); states[t] = "busy"; return t; };
+        hands.Say = (t, words) => { if (states[t] == "") throw new InvalidOperationException("ended"); states[t] = "busy"; say(t, words); };
+        hands.Close = t => { shut++; if (refused.Contains(t)) throw new InvalidOperationException("拒绝访问"); states[t] = ""; };
+        hands.Changes = dir => "";
+        var teams = new Teams(null, hands); teams.Closer.RetryMs = 0; Func<string, string> of = t => states.ContainsKey(t) ? states[t] : "";
+        Action<string, string, string> end = (t, how, said) => { states[t] = "idle"; teams.Turned(t, how, said); for (int i = 0; i < 3; i++) teams.Sweep(of); };
+        int numbers = 0;
+        Func<string, string, Teams.Team> start = (id, mode) => {
+            var t = teams.Start(new Dictionary<string, object> { { "id", id }, { "mode", mode }, { "dir", "web-shop" }, { "goal", "加优惠券" }, { "rounds", 1 }, { "tools", mode == "panel" ? new object[] { "claude", "codex", "agy" } : new object[] { "claude", "codex" } } });
+            return t; };
+        Action<string> learn = id => { foreach (var m in Team(teams, id).Members) teams.Learn(m.Value, m.Key == "writer" ? "claude" : "codex", "12345678-1111-4111-8111-" + (++numbers).ToString("000000000000")); };
+
+        string a = "a1a1a1a1a1a1a1a1"; start(a, "review"); string writer = Team(teams, a).Members["writer"];
+        end(writer, "done", "写好了"); learn(a); string reviewer = Team(teams, a).Members["reviewer"]; Require(shut == 0, "under review: the writer stays");
+        end(reviewer, "done", "REVIEW: PASS\n可以");
+        Require(Team(teams, a).State == "done" && shut == 2 && of(writer) == "" && of(reviewer) == "", "passed: both conversations are closed");
+        teams.Say(a, "再加一项"); string reopened = Team(teams, a).Members["writer"];
+        Require(reopened != writer && of(reopened) == "busy" && Team(teams, a).State == "running", "and can be gone on with");
+        teams.Stop(a); states[reopened] = "idle"; for (int i = 0; i < 3; i++) teams.Sweep(of); Require(shut == 2, "stopped: nothing is closed"); teams.Remove(a);
+
+        string b = "b2b2b2b2b2b2b2b2"; shut = 0; start(b, "review"); writer = Team(teams, b).Members["writer"]; end(writer, "done", "写好了"); learn(b); reviewer = Team(teams, b).Members["reviewer"];
+        end(reviewer, "done", "REVIEW: CHANGES\n1. 漏了边界"); Require(Team(teams, b).State == "paused" && shut == 0, "rounds spent, findings open: both stay");
+        teams.Resume(b); end(Team(teams, b).Members["writer"], "done", "改了"); refused.Add(reviewer); teams.OwnerSpoke("nobody");
+        states[reviewer] = "idle"; teams.Turned(reviewer, "done", "REVIEW: PASS"); teams.OwnerSpoke(writer); teams.Sweep(of);
+        Require(of(writer) == "idle" && of(reviewer) == "idle" && shut == 1, "one its owner wrote into stays; the other does not close");
+        for (int i = 0; i < 6; i++) teams.Sweep(of);
+        var log = Team(teams, b).Log.Where(s => s.Text.Contains("未能关闭")).ToArray();
+        Require(shut == Closer.MostTries && log.Length == 1 && log[0].Text.Contains("拒绝访问"), "tried again, and said once in the record");
+    }
+
     public static int Main() {
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-teams-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -622,6 +657,7 @@ public static class TeamsCheck {
             CollaborationAttachments(folder);
             Promoting(folder);
             Panel(folder);
+            Closing();
         } catch (Exception problem) {
             Console.Error.WriteLine("teams check failed: " + problem.Message + "\n" + problem.StackTrace);
             return 1;

@@ -247,6 +247,7 @@ install() {
     cp "$repo/agent-linux/agent.py" "$share/agent.py"
     cp "$repo/agent-linux/chat_checks.py" "$share/chat_checks.py"
     cp "$repo/agent-linux/claude_permissions.py" "$share/claude_permissions.py"
+    cp "$repo/agent-linux/closer.py" "$share/closer.py"
     cp "$repo/agent-linux/crew.py" "$share/crew.py"
     cp "$repo/agent-linux/tool_policy.py" "$share/tool_policy.py"
     cp "$repo/agent-linux/task_links.py" "$share/task_links.py"

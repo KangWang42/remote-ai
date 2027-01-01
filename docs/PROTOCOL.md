@@ -1295,7 +1295,7 @@ conversation that is itself such a task can consult peers (`ask_ai`, plus `list_
   Repeating the request keeps the original task id and does not create another task. Pending questions and approvals
   are not restored.
 - `task_status(task_id)`: state and, once ended, the result (folded to 24,000 characters); marks it delivered.
-- `task_cancel(task_id, reason?)`: stops and closes the task's conversation; an ended task keeps its result.
+- `task_cancel(task_id, reason?)`: stops the task and closes its conversation where that can be opened again (below); an ended task keeps its result.
 - `task_answer(task_id, answer)`: answers the question with choices a task asks, by the choice's number (from 1) or
   words. Approvals (commands, edits) are not answerable here: they stay on the phone.
 - `read_parent_context(turns?, query?)` (Windows, delegated subtasks only, read-only): returns excerpts from the parent
@@ -1319,13 +1319,27 @@ conversation that is itself such a task can consult peers (`ask_ai`, plus `list_
   `auto` leaders and robots can send directly. `semi`/`manual` leaders receive `requires_confirmation`
   until the owner approves that specific target and message via `TEAM: WAIT` confirmation.
 
-When a task's turn ends (`done` → completed, `stopped` → cancelled, `failed`), its conversation is closed and its
+When a task's turn ends (`done` → completed, `stopped` → cancelled, `failed`), its
 result is told to the giver with `say`: at once where the giver is `idle`, else when the giver's turn ends; results of
 several tasks that ended meanwhile go in one message. The message begins `【子任务结果】…由 Remote AI 送回，不是用户的新要求`,
 gives each task as `## 子任务 <id>（<tool> · <title>）已完成，用时 N 秒` and its result (12,000 characters in all; a
 longer one is folded where it is alone, else pointed to `task_status`), says how many are still open, and asks to go on with
 the work. A question with choices from a task is told the same way, beginning `【子任务提问】`. The giver stopped
 (`turn` `stopped`) or ended stops its open tasks. A task whose conversation ends by itself fails and is told.
+**When the conversations close** (Windows and Linux). A task's conversation is closed by itself once the task completed and its
+result reached the giver (the message above was taken, or `task_status` gave it), while it is idle and its number in its
+tool is known. It stays open where the task failed or was stopped on the phone, where its result asks for a decision
+(blocked, ends with a question, `TEAM: WAIT`, "需要用户决定…"), where it waits for an answer or approval, where the giver
+was stopped before it heard the result, and where the owner wrote into it after it ended. `task_send` goes on with the
+same conversation of the tool in a new terminal; one still open is closed first, and the send is refused while it is in
+use. A conversation counts as closed only once its program is seen gone: the task's card then has `"closed": true`.
+Otherwise closing is tried three times and the card has `close_error` (why it is open), which the lists and the team's
+record show; it is removed once the conversation is gone. In a team that is `done` the members' conversations
+(`review`, `compare`, a `panel` that agreed) are closed at once and a leader's after 30 minutes idle; a conversation the
+owner began, opened again or wrote into stays, and so do all those of a team that is paused, stopped, failed or has open
+points. A later word to the team or to one of a leader's tasks opens them again by their numbers. Nothing is closed
+because the program began again.
+
 An answer that only says work is still under way ("测试还在跑") is sent back to the same conversation, at most twice, instead
 of being told as a result.
 

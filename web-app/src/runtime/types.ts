@@ -431,6 +431,9 @@ export interface TaskCard {
   error?: string;
   question?: string;
   note?: string;
+  /** Its conversation is closed; or, where it should be, why it is not. */
+  closed?: boolean;
+  close_error?: string;
   worktree?: string;
 }
 

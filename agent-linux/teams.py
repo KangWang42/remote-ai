@@ -19,6 +19,7 @@ import re
 import threading
 import time
 
+import closer
 import crew
 import delegations as delegations_mod
 import tool_policy
@@ -29,6 +30,7 @@ MOST_ROUNDS = 10        # the most rounds a new team may ask for
 MAX_TOTAL_ROUNDS = 20   # the most rounds a team can reach by being continued
 MAX_PAST_SESSIONS = 60
 CHAIN_QUIET_DEFAULT = 45.0
+LINGERS = 30 * 60       # how long a leader's conversation stays after its task is done, for its owner (as robots.py)
 
 MODES = ("review", "lead", "compare")
 TOOL_LABELS = dict(tool_policy.LABELS, shell="终端", agy="Antigravity CLI")
@@ -163,6 +165,7 @@ class Team:
         self.members = {}           # role -> terminal id
         self.restoring = {}         # role -> terminal until the resumed driver's first turn ends
         self.opened = []            # all terminal ids started by this task
+        self.ours = []              # of those the members' that `tidy` may close once the task is done: not one its owner wrote into
         self.sessions = {}          # role -> {"id": str, "tool": str}
         self.past = []              # [{"id": str, "tool": str}] (conversations belonging to this task)
         self.awaited = []           # roles whose turn is awaited
@@ -201,7 +204,7 @@ class Team:
                 "roster": self.roster, "auto_roster": self.auto_roster,
                 "tools": self.tools, "rounds": self.rounds, "round": self.round,
                 "created": self.created, "updated": self.updated,
-                "members": self.members, "opened": self.opened,
+                "members": self.members, "opened": self.opened, "ours": self.ours,
                 "bindings": self.bindings,
                 "sessions": self.sessions, "past": self.past,
                 "awaited": self.awaited, "answers": self.answers,
@@ -234,6 +237,7 @@ class Team:
             if term not in opened:
                 opened.append(term)
         team.opened = opened
+        team.ours = [str(one) for one in kept.get("ours") or [] if isinstance(one, str) and one]
         team.bindings = {str(k): dict(v) for k, v in (kept.get("bindings") or {}).items() if isinstance(v, dict)}
         for role, seat in (kept.get("sessions") or {}).items():
             if isinstance(seat, dict) and seat.get("id") and seat.get("tool"):
@@ -291,6 +295,8 @@ class Teams:
         self.error_types = tuple(error_types) if error_types else (OpError, ValueError)
         self.gate = threading.Condition(threading.RLock())
         self.opening = 0
+        self.closer = closer.Closer(lambda terminal: self.hands.close and self.hands.close(terminal))
+        self.rested = {}                    # since when a leader of a task that is done was seen idle
         self.items = []
         self.changed = None                 # a callable woken when a team changed
         self.load()
@@ -823,6 +829,7 @@ class Teams:
 
     def done_or_refused(self, team, task_id, act, gone):
         """What the owner asks of one of the leader's tasks: done by delegations.py, or refused in its words."""
+        self.leader_back(team)
         tasks = self.hands.tasks
         if tasks is None or not any(one["id"] == task_id for one in tasks.given(team.lead)):
             raise OpError(gone)
@@ -1152,6 +1159,7 @@ class Teams:
                 team.sessions.pop(role, None)
             if terminal not in team.opened:
                 team.opened.append(terminal)
+            team.ours.append(terminal)
             if role not in team.awaited:
                 team.awaited.append(role)
             self.opening -= 1
@@ -1160,7 +1168,7 @@ class Teams:
             self.gate.notify_all()
         if team.mode == "lead":
             self.take(team, terminal, tool)
-        self.log(team, role, "开始：" + cut(words, 240))
+        self.log(team, role, "开始：" + cut(words, 240) if words else "已接回原对话")
         return True
 
     def model_for(self, team, role, tool, resume):
@@ -1403,6 +1411,7 @@ class Teams:
             self.end(team, "done", "审查通过（第 " + str(team.round) + " 轮）")
             return
         if team.round >= team.rounds:
+            team.ours.clear()       # (what is left open can be looked into: nothing is closed)
             self.end(team, "done", "已到 " + str(team.rounds) + " 轮，最后一轮的审查意见没有处理")
             return
         with self.gate:
@@ -1436,7 +1445,7 @@ class Teams:
         """A task of a leader's moved on: its card is kept with the team, and said in the record where it began or ended."""
         kept = {key: value for key, value in card.items() if key not in ("t", "id")}
         binding = self.hands.tasks.capture(terminal, kept.get("task_id", ""), kept.get("terminal", "")) if self.hands.tasks else None
-        state, was = kept.get("state"), ""
+        state, was, had = kept.get("state"), "", ""
         with self.gate:
             team = self.led_by(terminal)
             if team is None:
@@ -1445,7 +1454,7 @@ class Teams:
             if at is None:
                 team.tasks.append(kept)
             else:
-                was = team.tasks[at]["state"]
+                was, had = team.tasks[at]["state"], team.tasks[at].get("close_error", "")
                 if team.tasks[at].get("session") and team.tasks[at].get("terminal") == kept.get("terminal"):
                     kept["session"] = team.tasks[at]["session"]
                 team.tasks[at] = kept
@@ -1484,6 +1493,8 @@ class Teams:
                 text = who + " 没有做成" + title + after("error")
             elif state == "cancelled":
                 text = title + "已停止" + after("error")
+        elif kept.get("close_error") and kept["close_error"] != had:
+            text = title + kept["close_error"]
         if text:
             self.log(team, "成员", text)
         else:
@@ -1519,6 +1530,55 @@ class Teams:
             if state_of(team.members["leader"]) in ("busy", "confirm"):
                 self.running(team, True)
                 self.tell_changed()
+        self.tidy(state_of)
+
+    def owner_spoke(self, terminal):
+        """The owner wrote into a member's conversation of a task that is done: it is theirs now, and stays. (A leader
+        written to is at work again, and so is its task: `sweep`.)"""
+        with self.gate:
+            for team in self.items:
+                if team.state == "done" and team.mode != "lead" and terminal in team.ours:
+                    team.ours.remove(terminal)
+                    self.save()
+
+    def tidy(self, state_of):
+        """Closes the conversations of the tasks that are done: the members' at once, the leader's after a while. Only what
+        this program began, that is idle and can be opened again by its number; a task its owner has to decide, that
+        waits, was stopped or failed keeps them all. The tasks of a leader are closed by themselves (delegations.py)."""
+        self.closer.sweep(state_of)
+        with self.gate:
+            over = [(team, role, terminal) for team in self.items if team.state == "done" for role, terminal in team.members.items()
+                    if terminal in team.ours and team.sessions.get(role, {}).get("id")]
+        for gone in set(self.rested) - {terminal for _, _, terminal in over}:
+            del self.rested[gone]
+        for team, role, terminal in over:
+            state, leads = state_of(terminal), team.mode == "lead"
+            if state not in ("", "idle") or leads and self.hands.tasks is not None and self.hands.tasks.pending(terminal):
+                self.rested.pop(terminal, None)
+                continue
+            if leads and state and time.monotonic() - self.rested.setdefault(terminal, time.monotonic()) < LINGERS:
+                continue
+            with self.gate:
+                if team.state != "done" or team.members.get(role) != terminal or terminal not in team.ours:
+                    continue
+                team.ours.remove(terminal)
+                self.save()
+            self.rested.pop(terminal, None)
+            if not state:
+                continue
+            if leads:
+                self.park(team)     # (what it gave out can be gone on with once it is opened again)
+            self.closer.close(terminal, state_of, lambda problem, team=team, role=role: self.log(
+                team, "结果", self.label(self.tool_of(team, role)) + " 的对话未能关闭：" + short_text(problem, 80)) if problem else self.tell_changed())
+
+    def leader_back(self, team):
+        """A leader whose conversation was closed after its task was done (`tidy`) is opened again, without a word, where
+        its owner gives one of its members more to do: what that one hands in is the leader's to hear."""
+        with self.gate:
+            if team.state != "done" or not team.lead.startswith(delegations_mod.ABSENT):
+                return
+        if not self.open(team, "leader", self.tool_of(team, "leader"), "", False, None, resume=True):
+            raise OpError(team.note)
 
     def park(self, team):
         """The leader is gone for now: its tasks go on and what they hand in is kept until another takes over (`take`)."""
