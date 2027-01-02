@@ -1196,10 +1196,10 @@ class Pure(unittest.TestCase):
 
         # what is said to a conversation is typed into the terminal of the phone's that runs it
         class Typed:
-            closed, tool = False, "claude"
+            closed, tool, status = False, "claude", "idle"
 
             def __init__(self):
-                self.got, self.session, self.dir = [], session.upper(), data
+                self.id, self.got, self.session, self.dir = "t", [], session.upper(), data
 
             def write(self, text):
                 self.got.append(text)
