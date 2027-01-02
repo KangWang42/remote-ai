@@ -451,6 +451,8 @@ def main():
 
                 # 4. SelectPopover combobox a11y + search filter
                 b.value("document.querySelector('.new-btn').click()")
+                b.until("!!document.querySelector('.quick-dispatch')", "quick composer")
+                b.value("document.querySelector('.dispatch-more').click()")
                 b.until("!!document.querySelector('.new-page')", "full new thread")
                 assert b.value("""(() => {
                   const trs = Array.from(document.querySelectorAll('.cselect-trigger'));

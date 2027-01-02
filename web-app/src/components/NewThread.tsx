@@ -266,7 +266,7 @@ export function leadPlan(features: string[], tools: string[], automatic: boolean
 /**
  * Begins a conversation: what to do is the main thing on the page; where (project), with which AI and how widely
  * it may work sit on one line above it. An AI that has a chat mode is begun as a chat (it can be shown on its own
- * screen later); one that has none runs on its screen. `draft.together`: the full settings of 协作 instead, work for several AIs.
+ * screen later); one that has none runs on its screen. `draft.together`: the full settings of Agent instead, work for several AIs.
  */
 export function NewThread({ draft, onBack, device, dir: initialDir, onAddProject, onStarted, onTeamStarted }: Props) {
   const features = device?.features || [];
@@ -515,7 +515,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, onAddProject
             ← 返回任务
           </button>
         </div>
-        <h1 class="new-title">{together ? '协作' : '新建对话'}</h1>
+        <h1 class="new-title">{together ? 'Agent' : '新建对话'}</h1>
         <div class="new-line">
           <div class="new-field">
             <span>项目</span>

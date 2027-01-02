@@ -107,7 +107,7 @@ export function Sidebar(p: Props) {
         </div>
         <div class="new-row">
           <button type="button" class="new-btn" onClick={() => p.onNew()} title="新建对话 (Ctrl+N)"><Plus /><span>新建对话</span></button>
-          <button type="button" class="team-btn" aria-haspopup="dialog" title="发起协作 (Ctrl+Shift+N)" onClick={p.onTeam}>协作</button>
+          <button type="button" class="team-btn" aria-haspopup="dialog" title="发起 Agent (Ctrl+Shift+N)" onClick={p.onTeam}>Agent</button>
         </div>
         <nav class="side-nav" aria-label="工作区导航">
           <button type="button" class={`nav-item${p.activeNav ? ' on' : ''}`} aria-current={p.activeNav ? 'page' : undefined} onClick={p.onHome}>

@@ -66,7 +66,8 @@ def check(browser, origin, out):
 
     def new_form(team=False):
         press('.team-btn' if team else '.new-btn')
-        if team: press('.dispatch-more')
+        until("!!document.querySelector('.quick-dispatch')", 'quick composer')
+        press('.dispatch-more')
         until("!!document.querySelector('.new-page')", 'new form')
 
     open_case('late')

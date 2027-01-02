@@ -73,6 +73,7 @@ export function App() {
   const [center, setCenter] = useState<Center>({ kind: 'home' });
   const [newKey, setNewKey] = useState(0);
   const [dispatchProject, setDispatchProject] = useState<string>();
+  const [dispatchMode, setDispatchMode] = useState<'chat' | 'agent'>('agent');
   // the conversation in view: by its key, and by its terminal while its tool has not named it yet
   const [sel, setSel] = useState<{ key: string; terminal: string }>({ key: '', terminal: '' });
   const [split, setSplit] = useState('');
@@ -482,9 +483,19 @@ export function App() {
     setSplit('');
     setNarrowList(false);
   };
-  const newTeam = (dir = '') => setDispatchProject(dir);
-  /** One AI, one conversation. Work for several is begun by `newTeam`; each has a page of its own. */
-  const newChat = (dir = '', text = '') => showNew({ together: false, ...(dir && { dir, dirs: [dir] }), ...(text && { text }) });
+  const newTeam = (dir = '') => {
+    setDispatchMode('agent');
+    setDispatchProject(dir);
+  };
+  /** Open the quick one-AI composer. Text seeds from file/Git fixes still use the full form. */
+  const newChat = (dir = '', text = '') => {
+    if (text) {
+      showNew({ together: false, ...(dir && { dir, dirs: [dir] }), text });
+      return;
+    }
+    setDispatchMode('chat');
+    setDispatchProject(dir);
+  };
   const showNew = (seed: Partial<NewThreadDraft>) => {
     if (center.kind === 'new' && (seed.text || newDraft.current?.together !== seed.together)) setNewKey((n) => n + 1);
     newDraft.current = { ...newDraft.current, ...seed };
@@ -688,7 +699,7 @@ export function App() {
     const projIdleEndable = projEndable.filter((t) => !t.busy && t.needs !== 'confirm');
     const items: MenuItem[] = [
       { label: '新建对话', run: () => newChat(name) },
-      { label: '发起协作', run: () => newTeam(name) },
+      { label: '发起 Agent', run: () => newTeam(name) },
       { label: '打开终端', run: () => attempt(async () => {
           const id = await act.openShell(name);
           setTermFocus(id);
@@ -1102,7 +1113,7 @@ export function App() {
       <div class="col-main">
         <div class="compact-actions">
           {!current && <button type="button" class="back-to-list" onClick={() => setNarrowList(true)}>← 项目与对话</button>}
-          <button type="button" class="btn" aria-haspopup="dialog" onClick={() => newTeam()}>协作</button>
+          <button type="button" class="btn" aria-haspopup="dialog" onClick={() => newTeam()}>Agent</button>
           <button type="button" class="btn primary" onClick={() => newChat()}>新建对话</button>
         </div>
         <div class="main-area">{middle}</div>
@@ -1206,8 +1217,8 @@ export function App() {
       {settings && <SettingsDialog onRefresh={refresh} device={device} skin={skin} syncHealth={syncHealth} onSkin={setSkin} onToast={say} onClose={() => setSettings(false)} />}
       {device && (
         <QuickDispatch device={device} model={model} online={connected && device.online}
-          dialog={{ open: dispatchProject !== undefined, project: dispatchProject, fallback: current?.project, close: () => setDispatchProject(undefined) }}
-          onMore={(seed) => showNew({ ...seed, together: true })}
+          dialog={{ open: dispatchProject !== undefined, mode: dispatchMode, project: dispatchProject, fallback: current?.project, close: () => setDispatchProject(undefined) }}
+          onMore={(seed) => showNew({ ...seed, together: seed.together ?? true })}
           onOpenTeam={(team) => { openTeam(team); refresh(); }}
           onStarted={openTerminal}
           onSaved={(message) => { refresh(); say(message); }} />
@@ -1219,7 +1230,7 @@ export function App() {
           onClose={() => setPalette(false)}
           commands={[
             { label: '新建对话', keys: 'Ctrl+N', run: () => newChat() },
-            { label: '发起协作', keys: 'Ctrl+Shift+N', run: () => newTeam() },
+            { label: '发起 Agent', keys: 'Ctrl+Shift+N', run: () => newTeam() },
             ...(current && canRestart(current, features).ok
               ? [{ label: '重启当前对话（重读 MCP / 规则等冷加载配置）', run: () => attempt(() => restartThread(current)) }]
               : []),

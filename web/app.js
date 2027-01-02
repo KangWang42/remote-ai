@@ -26,7 +26,7 @@
   let relayVersion = '';
   // The tabs at the foot. The one last used is kept while the app is open (a terminal's page leads back to it);
   // ?tab=<name> opens one by a link. A project in detail belongs to 项目: `project` is set only there.
-  const TABS = { tasks: '任务', projects: '项目', together: '协作', me: '我的' };
+  const TABS = { tasks: '任务', projects: '项目', together: 'Agent', me: '我的' };
   let tab = 'tasks';
   try { tab = sessionStorage.getItem('rcli-tab') || tab; } catch (error) { /* no storage */ }
   tab = new URLSearchParams(location.search).get('tab') || tab;

@@ -598,6 +598,8 @@ def main():
 
             # ---- a new conversation: the project picker opens over the page and chooses
             value("document.querySelector('.new-btn').click()")
+            until("!!document.querySelector('.quick-dispatch')", "quick composer")
+            value("document.querySelector('.dispatch-more').click()")
             until("!!document.querySelector('.new-page')", "the new conversation")
             value("document.querySelector('.new-field .cselect-trigger').click()")
             until("!!document.querySelector('.cselect-menu')", "the projects")
@@ -793,6 +795,8 @@ def main():
             browser.ask("Emulation.setDeviceMetricsOverride", **WIDE)
             until("getComputedStyle(document.querySelector('.col-side')).display !== 'none'", "desktop sidebar visible again")
             value("document.querySelector('.new-btn').click()")
+            until("!!document.querySelector('.quick-dispatch')", "quick composer")
+            value("document.querySelector('.dispatch-more').click()")
             until("!!document.querySelector('.new-page')", "new empty chat form")
             press(".new-page button", "开始")
             until("document.querySelector('.run-status')?.textContent === '等待消息' && document.querySelector('.tool-switch-btn')?.title.includes('Claude') && document.querySelector('.tool-switch-btn').textContent.includes('Opus')", "empty Claude chat ready on Opus")
