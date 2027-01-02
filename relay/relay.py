@@ -272,7 +272,7 @@ def _team_status(card, source):
         return result
 
     if isinstance(source.get("title"), str):
-        card["title"] = source["title"][:24]
+        card["title"] = source["title"][:40]
     if source.get("status") in ("waiting", "running", "paused", "failed", "done"):
         card["status"] = source["status"]
     if type(source.get("retry_at")) is int and 0 < source["retry_at"] < 253402300800:
@@ -280,7 +280,7 @@ def _team_status(card, source):
     if type(source.get("archived")) is bool:
         card["archived"] = source["archived"]
     if isinstance(source.get("merged"), list):
-        card["merged"] = [{"id": m["id"], "title": m["title"][:24], "state": m["state"]}
+        card["merged"] = [{"id": m["id"], "title": m["title"][:40], "state": m["state"]}
                           for m in source["merged"][:60] if isinstance(m, dict) and _team(m.get("id"))
                           and isinstance(m.get("title"), str) and m.get("state") in TEAM_STATES]
     leader = seat(source.get("leader"), True)
@@ -757,7 +757,7 @@ ALLOWED_FEATURES = frozenset(
         "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work",
         "chains", "brief", "schedule-days", "robots", "robots-v2", "teams-autonomy", "teams-answer", "codex-desktop-control", "agy-desktop-control",
         "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-models", "teams-grouped",
-        "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "teams-status",
+        "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "teams-status", "tidy",
         "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy", "limit-handover", "task-links",
     )
     + tuple(CHAT_FEATURES.values())
@@ -989,7 +989,7 @@ class Relay:
         self._logged = {}           # terminal -> [seq of the last piece in its file, characters in the file]
         self._pending = _Operations()
         self._env_path = os.path.join(os.path.dirname(os.path.abspath(path)), "environment.json")
-        self._device = {"seen": 0, "instance": "", "environment_id": self._load_environment_id(), "enabled": False, "workspaces": [], "tools": [], "projects": [], "candidates": [], "team_cards": [], "routes": []}
+        self._device = {"seen": 0, "instance": "", "environment_id": self._load_environment_id(), "enabled": False, "workspaces": [], "tools": [], "projects": [], "candidates": [], "team_cards": [], "routes": [], "auto_archive": 1}
         self._sessions = []         # conversations saved on the computer, as its last report listed them
         self._session_titles = {}   # session id -> title (rebuilt only when self._sessions changes)
         self._last_attached = None  # last attached map pushed to sidebar_feed
@@ -2415,7 +2415,12 @@ class Relay:
             features = self._device.get("features", [])
             if question.get("name") == "limit_auto" and ("limit-handover" not in features or type(question.get("value")) is not bool):
                 raise RemoteError("请更新电脑端后再设置自动转交")
-            policy_request = action == "settings_read" or question.get("name", "").startswith("tool_") or question.get("name") == "limit_auto"
+            if question.get("name") == "auto_archive":
+                if "tidy" not in features:
+                    raise RemoteError("请更新电脑端后再设置自动归档天数")
+                if question.get("value") not in ("0", "1", "3", "7"):
+                    raise RemoteError("自动归档天数只能是 0、1、3 或 7")
+            policy_request = action == "settings_read" or question.get("name", "").startswith("tool_") or question.get("name") in ("limit_auto", "auto_archive")
             if "settings" not in features and not (policy_request and "tool-policy" in features):
                 raise RemoteError("电脑端版本不支持在手机上设置，请更新电脑端")
             return self._held(question, now, wait)
@@ -2912,6 +2917,7 @@ class Relay:
                            tools=[x for x in info.get("tools", []) if isinstance(x, str) and x in LABELS],
                            tool_policy=_tool_policy(info.get("tool_policy")),
                            limit_auto=info.get("limit_auto") is True and "limit-handover" in info.get("features", []),
+                           auto_archive=info.get("auto_archive") if type(info.get("auto_archive")) is int and info.get("auto_archive") in (0, 1, 3, 7) and "tidy" in info.get("features", []) else 1,
                            agy_external=[x for x in info["agy_external"][:16] if type(x) is int and 0 < x < 8640000000000000]
                            if info.get("enabled") is True and isinstance(info.get("agy_external"), list) else [],
                            workspaces=[x for x in info.get("workspaces", []) if isinstance(x, str) and 0 < len(x) <= 60],

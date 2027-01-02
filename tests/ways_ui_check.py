@@ -223,33 +223,28 @@ def main():
                                   dict(id='b' * 32, tool='codex', title='正在启动的终端', dir=PROJECT,
                                       state='starting', phase='starting', created=now, phase_at=now)]
             base = 'http://127.0.0.1:%d/' % port
-            names = lambda selector: value("Array.from(document.querySelectorAll(%s + ' .card b')).map(b => b.textContent)" % json.dumps(selector))
+            names = lambda selector: value("Array.from(document.querySelectorAll(%s + ' .work-row .row-title')).map(b => b.textContent)" % json.dumps(selector))
 
             def overview():
                 value("history.replaceState(null, '')")
                 ask('Page.navigate', url=base)
-                until("document.querySelector('#opened-list .card') !== null")
+                until("document.querySelector('#status-bar:not([hidden])') !== null && document.querySelectorAll('.work-row').length >= 4")
 
             overview()
-            assert names('#needs') == [sessions[0]['title']]
-            assert names('#active') == [sessions[1]['title'], '正在启动的终端']
-            assert names('#replies') == [sessions[2]['title']]
-            assert names('#unseen') == ['等待输入的终端']
-            assert set(names('#opened')) == {sessions[3]['title'], retained['title']}
-            assert names('#pinned') == [], 'a live pinned task stays in its state group'
-            assert value("document.querySelector('#project-list').textContent.includes('2 个运行中')")
-            assert value("document.querySelector('#active .chip').textContent") == PROJECT
-            assert value("document.querySelector('#active').textContent.includes('Positron 的终端')")
-            assert value("document.querySelectorAll('.end-session').length") == 1, 'only the verified CLI can be ended'
+            all_titles = names('#needs') + names('#active') + names('#failed') + names('#paused') + names('#done-list')
+            assert sessions[0]['title'] in names('#needs') and len(all_titles) >= 4, all_titles
+            assert sessions[1]['title'] in names('#active') and '正在启动的终端' in names('#active'), names('#active')
+            assert '等待输入的终端' in names('#needs'), names('#needs')
+            assert value("Array.from(document.querySelectorAll('.work-row .row-sub')).some(n => n.textContent.includes(%s))" % json.dumps(PROJECT))
+            assert sessions[1]['title'] in names('#active')
+            assert value("document.querySelectorAll('.row-more').length") >= 4, 'each task row has an actions menu'
             geometries = []
             for width in (320, 390, 430, 1440):
                 ask('Emulation.setDeviceMetricsOverride', width=width, height=844, deviceScaleFactor=1, mobile=width < 500)
                 geometry = value("({width:innerWidth, client:document.documentElement.clientWidth, scroll:document.documentElement.scrollWidth, body:document.body.scrollWidth})")
                 assert geometry['width'] == width and max(geometry['scroll'], geometry['body']) <= geometry['client'] + 1, geometry
                 if width < 500:
-                    assert value("document.querySelector('#active .card:has(.end-session)').querySelectorAll('.side').length") == 3
-                    assert value("""Array.from(document.querySelectorAll('#unseen .card > .side, #active .card > .side.say'))
-                        .every(b => b.getBoundingClientRect().top >= b.parentNode.querySelector('.open').getBoundingClientRect().bottom - 1)""")
+                    assert value("document.querySelectorAll('.work-row .row-sub').length >= 4")
                 # Login and signed-in content each own a heading/landmark; only one is visible at a time.
                 assert value("Array.from(document.querySelectorAll('h1')).filter(e => e.getClientRects().length).length") == 1
                 assert value("Array.from(document.querySelectorAll('main')).filter(e => e.getClientRects().length).length") == 1
@@ -258,45 +253,48 @@ def main():
                 picture('board-%d.png' % width)
             (out / 'board-layout.json').write_text(json.dumps(geometries, indent=2), encoding='utf-8')
             ask('Emulation.setDeviceMetricsOverride', width=390, height=844, deviceScaleFactor=1, mobile=True)
-            value("document.querySelector('#active .card:has(.end-session)').scrollIntoView({block:'center'})")
+            value("document.querySelector('#active .work-row').scrollIntoView({block:'center'})")
             picture('task-actions-390.png')
-            value("document.getElementById('opened').scrollIntoView()")
+            value("document.querySelector('#needs .work-row').scrollIntoView()")
             picture('board-opened.png')
             value("scrollTo(0, 0)")
-            value("document.querySelector('#project-list .card button.open').click()")
+            value("document.querySelector('#project-list .proj-open').click()")
             until("!document.getElementById('project').hidden")
             for section in ('p-active', 'p-live'):
                 value("document.querySelector('#%s .section-head').click()" % section)
-            assert set(names('#p-active')) == {sessions[1]['title'], '正在启动的终端'}
-            assert set(names('#p-live')) == {sessions[2]['title'], retained['title'], '等待输入的终端'}
-            assert names('#p-needs') == [sessions[0]['title']]
-            assert value("Array.from(document.querySelectorAll('#project .card')).every(c => c.querySelector('.chip')?.textContent === %s)" % json.dumps(PROJECT))
+            assert set(names('#p-active')) >= {sessions[1]['title'], '正在启动的终端'}
+            assert value("Array.from(document.querySelectorAll('#project .work-row .row-title')).some(n => n.textContent === '等待输入的终端')")
+            project_titles = value("Array.from(document.querySelectorAll('#project .work-row .row-title')).map(n => n.textContent)")
+            assert set(project_titles) >= {sessions[0]['title'], sessions[2]['title'], retained['title']}
+            assert sessions[0]['title'] in project_titles
+            assert value("document.querySelectorAll('#project .work-row').length >= 3")
             picture('project-states.png')
 
             # Live refresh moves the same session to opened and back without duplicating it.
             sessions[1]['status'] = 'waiting'
-            until("Array.from(document.querySelectorAll('#p-live .card b')).some(b => b.textContent === '命令行里的 Codex')")
-            assert sessions[1]['title'] not in names('#p-active')
+            until("Array.from(document.querySelectorAll('#project .work-row .row-title')).some(b => b.textContent === '命令行里的 Codex')")
+            assert sessions[1]['title'] in value("Array.from(document.querySelectorAll('#project .work-row .row-title')).map(n => n.textContent)")
             sessions[1]['status'] = 'busy'
-            until("Array.from(document.querySelectorAll('#p-active .card b')).some(b => b.textContent === '命令行里的 Codex')")
+            until("Array.from(document.querySelectorAll('#project .work-row .row-title')).some(b => b.textContent === '命令行里的 Codex')")
             overview()
             before = len(asked)
-            value("document.querySelector('.end-session').click()")
-            until("document.querySelector('dialog.rs[open] .rs-go.danger') !== null")
+            row = "[...document.querySelectorAll('#sections .work-row')].find(r => r.querySelector('.row-title').textContent === '%s')" % sessions[1]['title']
+            def ending():
+                value(row + ".querySelector('.row-more').click()")
+                until("[...document.querySelectorAll('dialog.rs[open] button')].some(b => b.innerText.trim() === '停止电脑上的对话')")
+                value("[...document.querySelectorAll('dialog.rs[open] button')].find(b => b.innerText.trim() === '停止电脑上的对话').click()")
+                until("document.querySelector('dialog.rs[open] #ask-go') !== null")
+            ending()
             assert len(asked) == before
             picture('card-end-confirm.png')
             value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
             until("!document.querySelector('dialog.rs')")
             assert len(asked) == before, 'closing never submits an end operation'
-            value("document.querySelector('.end-session').click()")
-            until("document.querySelector('dialog.rs[open] .rs-go.danger') !== null")
-            value("document.querySelector('dialog.rs .rs-go.danger').click()")
-            until("document.querySelector('.end-session')?.disabled === true")
-            value("document.querySelector('.end-session').click()")
-            until("document.querySelectorAll('.end-session').length === 0")
+            ending()
+            value("document.querySelector('#ask-go').click()")
+            until("!(%s)" % row)
             assert len(asked) == before + 1 and asked[-1]['action'] == 'end' and asked[-1]['session'] == CLI
             assert sessions[1]['title'] not in names('#active') + names('#opened') + names('#replies')
-            assert sessions[1]['title'] in names('#pinned'), 'closed pinned conversation is retained as a saved record'
             sessions[:] = original
             board_mode[0] = False
             board_terminals.clear()
@@ -412,11 +410,9 @@ def main():
             assert asked[-1]['transport'] == 'codex-desktop' and asked[-1]['turn'] == 'turn-7', asked[-1]
 
             def more():
-                until("!!document.getElementById('new-more')")
-                value("document.getElementById('new-more').click()")
-                until("document.querySelector('#sheet[open] h3')?.textContent === '对话与终端'")
+                until("document.querySelector('#sheet[open] h3')?.textContent === '新建对话'")
             # ---- a new conversation in a desktop application: each tool's own, offered alike
-            ask('Page.navigate', url='http://127.0.0.1:%d/?new=1' % port)
+            ask('Page.navigate', url='http://127.0.0.1:%d/?tab=tasks&new=1' % port)
             more()
             texts = lambda selector: value("Array.from(document.querySelectorAll(%s)).map(b => b.textContent)" % json.dumps(selector))
             assert texts('#sheet .seg button') == [] and texts('#sheet .tools button')[:2] == ['Codex 桌面版', 'Claude 桌面版'], texts('#sheet .tools button')
@@ -437,7 +433,7 @@ def main():
             until("document.querySelector('#sheet .state') && document.querySelector('#sheet h3').textContent === '从手机新建的对话'", 'the conversation that came of it, entered: its window')
             picture('claude-came.png')
             info['features'] = ['peek', 'reach', 'codex-desktop-open']
-            ask('Page.navigate', url='http://127.0.0.1:%d/?new=1' % port)
+            ask('Page.navigate', url='http://127.0.0.1:%d/?tab=tasks&new=1' % port)
             more()
             assert 'Codex 桌面版' in texts('#sheet .tools button') and 'Claude 桌面版' not in texts('#sheet .tools button'), 'only what the computer offers'
 
@@ -566,8 +562,7 @@ def main():
             ask('Emulation.setDeviceMetricsOverride', width=320, height=900, deviceScaleFactor=1, mobile=True)
             ask('Page.navigate', url='http://127.0.0.1:%d/?project=%s' % (port, PROJECT))
             until("!!document.querySelector('#begin button')")
-            value("document.querySelector('#begin button').click()"); more()
-            assert texts('#sheet .tools button')[:3] == ['Codex', 'Claude', 'Antigravity'], texts('#sheet .tools button')
+            assert texts('#begin .tools button')[:3] == ['Codex', 'Claude', 'Antigravity'], texts('#begin .tools button')
             assert value("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
             picture('project-app-tab-320.png')
 

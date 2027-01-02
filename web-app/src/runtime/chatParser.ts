@@ -31,6 +31,7 @@ function stripHandoverAsk(text: string): string {
 export class ChatTimelineReducer {
   phase: { state: string; at: number; workingMode?: string } | null = null;
   private turnStarted = 0;
+  private blankTurn = false;
   private items: ChatMessageItem[] = [];
   private index = new Map<string, number>();
   /** A task's card (by its event id) and the item it is shown as. */
@@ -44,6 +45,7 @@ export class ChatTimelineReducer {
   reset(chunks: ChatChunk[] = [], hasOlder = false): ChatMessageItem[] {
     this.phase = null;
     this.turnStarted = 0;
+    this.blankTurn = false;
     this.items = [];
     this.index.clear();
     this.cards.clear();
@@ -142,6 +144,9 @@ export class ChatTimelineReducer {
             this.phase = { state: 'busy', at: this.turnStarted };
           }
           const text = stripHandoverAsk(String(ev.text || ''));
+          // (a turn begun with nothing to say, which up to v2.12.0 a follow-up could be: not shown, nor its end)
+          this.blankTurn = !text.trim();
+          if (this.blankTurn) return;
           this.add({
             id,
             role: RELAYED.test(text) ? 'relayed' : 'user',
@@ -207,11 +212,13 @@ export class ChatTimelineReducer {
         return;
       case 'turn':
         this.turnStarted = 0;
+        if (this.blankTurn) { this.blankTurn = false; return; }
         if (ev.end === 'failed')
           this.add({
             id: key,
             role: 'error',
             text: String(ev.error || '这一轮出错了'),
+            detail: typeof ev.error_detail === 'string' && ev.error_detail ? ev.error_detail : undefined,
             failureKind: typeof ev.failure_kind === 'string' && ev.failure_kind ? ev.failure_kind : undefined,
             at: ev.at,
           });
@@ -240,7 +247,7 @@ export class ChatTimelineReducer {
 
 /** The messages `/api/conversation` reads from a saved record (and a chat's `history`): `role`, `text`, `detail`, `result`. */
 export function parseTranscriptMessages(reply: any): ChatMessageItem[] {
-  const raw = Array.isArray(reply?.messages) ? reply.messages : [];
+  const raw = (Array.isArray(reply?.messages) ? reply.messages : []).filter((m: any) => String(m.role || '').toLowerCase() !== 'user' || String(m.text || '').trim());
   return raw.map((m: any, i: number): ChatMessageItem => {
     const role = String(m.role || '').toLowerCase();
     const id = String(m.id || `m${i}`);

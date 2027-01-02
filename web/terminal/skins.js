@@ -5,9 +5,10 @@
   // Native hosts migrate their own preferences, including any separate terminal theme.
   if (!window.RemoteCliNative) {
     try {
-      if (!localStorage.getItem('rcli-pixel-theme-applied')) {
-        localStorage.setItem('rcli-skin', 'pixel');
-        localStorage.setItem('rcli-pixel-theme-applied', '1');
+      // 2.13.0: the plain look is the look; whoever was given the pixel one without choosing it is taken out of it once.
+      if (!localStorage.getItem('rcli-plain-theme-applied')) {
+        if (localStorage.getItem('rcli-skin') === 'pixel') localStorage.setItem('rcli-skin', 'paper');
+        localStorage.setItem('rcli-plain-theme-applied', '1');
       }
     } catch (_) { /* storage disabled */ }
   }

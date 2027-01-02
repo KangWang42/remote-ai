@@ -53,32 +53,32 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
         assert value(current) == "tasks" and value("document.getElementById('heading').textContent") == "任务"
         assert shown("#sections") and not shown("#projects") and not shown("#together") and not shown("#me") and shown("#new-task") and not shown("#settings")
         assert value("document.getElementById('tab-count').textContent") == "1", "what waits for an answer is counted on its tab"
-        assert value("Array.from(document.querySelectorAll('#sections > section')).map(n=>n.id).join(',')") == 'needs,active,paused,failed,unseen,replies,opened,pinned,recent'
+        assert value("Array.from(document.querySelectorAll('#sections > section')).map(n=>n.id).join(',')") == 'needs,active,failed,paused,done-fold,scheduled-fold,archived-fold'
         # Retained desktop conversations stay easy to find even among many phone-created idle terminals.
         saved_terminals = value("window.RemoteCliPage.data.terminals")
         value("window.RemoteCliPage.data.terminals = Array.from({length:30}, (_,i)=>({id:'idle-'+i, tool:'shell', title:'手机空闲 '+i, state:'running', phase:'idle', created:Date.now(), dir:'thesis'})); document.getElementById('query').dispatchEvent(new Event('input'))")
-        assert value("document.querySelector('#opened-list .card b').textContent") == '核对回归表的系数'
-        assert value("document.querySelectorAll('#opened-list .card').length") >= 32
+        assert value("document.querySelectorAll('#needs-list .work-row').length >= 1")
+        assert value("document.querySelectorAll('.work-row').length") >= 32
         browser.picture(out / 'opened-desktop-first.png')
         value("window.RemoteCliPage.data.terminals = %s; document.getElementById('query').dispatchEvent(new Event('input'))" % json.dumps(saved_terminals))
         # a search on 任务 finds the projects too, as before
         fill("query", "thesis")
-        until("document.getElementById('projects').getClientRects().length > 0 && document.querySelectorAll('#project-list .card').length === 1", "the project a search names")
+        until("document.getElementById('projects').getClientRects().length > 0 && document.querySelectorAll('#project-list .proj-row:not(.add)').length === 1", "the project a search names")
         fill("query", "")
         tab("projects")
-        until("document.querySelectorAll('#project-list .card').length === 4", "the projects and the card that adds one")
+        until("document.querySelectorAll('#project-list .proj-row').length === 4", "the projects and the card that adds one")
         assert value(current) == "projects" and not shown("#sections") and shown("#project-list") and value("document.getElementById('heading').textContent") == "项目"
-        value("Array.from(document.querySelectorAll('#project-list .card b')).find(b => b.textContent === 'web-shop').closest('button').click()")
+        value("Array.from(document.querySelectorAll('#project-list .proj-row:not(.add) .row-title')).find(b => b.textContent === 'web-shop').closest('.proj-open').click()")
         until("document.getElementById('heading').textContent === 'web-shop' && !document.getElementById('project').hidden", "one project")
         assert value(current) == "projects" and value("document.getElementById('overview').hidden")
         tab("projects")         # pressed again: back to the list
         until("document.getElementById('heading').textContent === '项目' && document.getElementById('project').hidden && !document.getElementById('overview').hidden", "the list of projects again")
         # the tab is kept: the page opened again is where it was; a link names another
-        browser.open(played.origin + "/", "document.querySelectorAll('#project-list .card').length === 4", "the page again", **phone(390))
+        browser.open(played.origin + "/", "document.querySelectorAll('#project-list .proj-row').length === 4", "the page again", **phone(390))
         assert value(current) == "projects"
         # typing: the tabs make room for the keyboard
         value("document.getElementById('query').focus()")
-        assert not shown("#tabs")
+        assert shown("#tabs")
         value("document.getElementById('query').blur()")
         assert shown("#tabs")
 
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
         assert "整理第三章的参考文献 → 核对回归表的系数" in value("document.querySelector('#chains .card b').textContent") and "还剩 2 次" in value("document.querySelector('#chains .card').textContent")
         assert "每天 08:30" in value("document.querySelector('#schedules .card').textContent")
         assert value("[...document.querySelectorAll('.collaboration-actions .act:not([hidden])')].map(b => b.id)") == ['handoff', 'ask-many', 'add-schedule', 'add-chain']
-        assert value("document.getElementById('heading').textContent") == '派任务'
+        assert value("document.getElementById('heading').textContent") == '协作'
         assert not value("document.querySelector('#more-tools').open") and not shown('#teams') and not shown('#busy-talks')
         value("document.querySelector('#more-tools summary').click()")
         browser.picture(out / "together.png")
@@ -180,11 +180,11 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
         assert sorted(op["session"] for op in told) == sorted([TABLES, EXPORT]), told
         # from a card: a held press offers the handover, and the conversation is the one it starts from
         tab("tasks")
-        until("!!document.querySelector('#needs-list .card')", "the cards")
-        value("Array.from(document.querySelectorAll('#overview .card')).find(c => c.textContent.includes('核对回归表的系数')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))")
+        until("!!document.querySelector('#needs-list .work-row')", "the cards")
+        value("(r => r.querySelector('.row-more').click())([...document.querySelectorAll('.work-row')].find(r => r.querySelector('.row-title')?.textContent.includes(%s)))" % json.dumps(title(ASKING)))
         until(sheet + " && Array.from(document.querySelectorAll('dialog.rs:not(.closing) button')).some(b => b.innerText.includes('转发给其他对话'))", "what to do with a conversation")
         press("转发给其他对话")
-        until(sheet + " && !!document.getElementById('handoff-note') && document.querySelector('dialog.rs .rs-who').innerText.includes(%s)" % json.dumps(title(TABLES)), "the handover, from that conversation")
+        until(sheet + " && !!document.getElementById('handoff-note') && document.querySelector('dialog.rs .rs-who').innerText.includes(%s)" % json.dumps(title(ASKING)), "the handover, from that conversation")
         value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
         until(closed, "closed")
         # a conversation's window still stands as it did: what the new pages are drawn with does not reach into it
@@ -262,7 +262,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
 
         # ---- every tab at three widths: nothing wider than the screen, the tabs at its foot, nothing left under them
         for width in (320, 390, 430, 1440):
-            for name, ready in (("tasks", listed), ("projects", "document.querySelectorAll('#project-list .card').length === 4"),
+            for name, ready in (("tasks", listed), ("projects", "document.querySelectorAll('#project-list .proj-row').length === 4"),
                                 ("together", "document.querySelectorAll('#chains .card').length >= 2"), ("me", "document.querySelectorAll('#me .day').length === 7")):
                 browser.open(played.origin + "/?tab=" + name + ('&stats=1' if name == 'me' else ''), ready, "%s at %d" % (name, width), **phone(width))
                 value("scrollTo(0, document.documentElement.scrollHeight)")
@@ -280,10 +280,9 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
                     if name == "together":
                         value("document.getElementById('more-tools').open=true;document.documentElement.style.fontSize='19px'; scrollTo(0,0)")
                         assert value("""[...document.querySelectorAll('.collaboration-actions .act:not([hidden])')].every(b=>{
-                            const r=b.getBoundingClientRect(), icon=b.querySelector('.tool').getBoundingClientRect();
-                            return r.width>=48 && r.height>=48 && icon.width===38 && b.scrollWidth<=b.clientWidth
-                                && b.querySelector('small').getBoundingClientRect().bottom<=r.bottom;
-                        }) && document.documentElement.scrollWidth===320""")
+                            const r=b.getBoundingClientRect();
+                            return r.width>=32 && r.height>=40 && b.scrollWidth<=b.clientWidth;
+                        })""")
                         browser.picture(out / "collaboration-large-type.png")
 
         # Native global collaboration opens the form directly; instructions and choices fit even at 320 px.

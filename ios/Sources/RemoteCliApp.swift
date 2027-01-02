@@ -6,9 +6,10 @@ struct RemoteCliApp: App {
 
     init() {
         let defaults = UserDefaults.standard
-        if !defaults.bool(forKey: "rcli.pixelThemeApplied") {
-            defaults.set("pixel", forKey: "rcli.pref.skin")
-            defaults.set(true, forKey: "rcli.pixelThemeApplied")
+        // 2.13.0: the plain look is the look; whoever was given the pixel one is taken out of it once.
+        if !defaults.bool(forKey: "rcli.plainThemeApplied") {
+            if (defaults.string(forKey: "rcli.pref.skin") ?? "pixel") == "pixel" { defaults.set("paper", forKey: "rcli.pref.skin") }
+            defaults.set(true, forKey: "rcli.plainThemeApplied")
         }
     }
 
@@ -34,7 +35,7 @@ struct ActiveSessionTarget: Identifiable {
 
 struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("rcli.pref.skin") private var skin = "pixel"
+    @AppStorage("rcli.pref.skin") private var skin = "paper"
     private var pixel: Bool { skin == "pixel" }
     private let paper = Color(red: 246/255, green: 238/255, blue: 220/255)
     private let panel = Color(red: 1, green: 250/255, blue: 240/255)

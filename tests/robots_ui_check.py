@@ -63,14 +63,16 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-robots-", ignore_cleanup_erro
         until(paused + "?.innerText.includes('已停用')", 'disabled work is paused')
 
         # The single entry carries timing and the selected example into the detailed form.
-        page("&do=robot", has("new-example-3")); look("new")
-        press("new-more"); until(has("robot-text"), "an empty form")
+        page("&do=robot", "!!document.getElementById('new-example-3')"); look("new")
+        value("document.getElementById('new-more').click()"); until(has("robot-text"), "an empty form")
         press("robot-save"); until(live + "?.querySelector('.rs-said')?.textContent === '请写下要做的事'", "what to do is asked for")
         typed("robot-text", "看看依赖有没有更新，列出来")
         assert value(live + ".querySelector('#robot-name').placeholder") == "看看依赖有没有更新", "a name from its words"
-        value(live + ".querySelector('.rs-back').click()"); until(has("new-example-3"), "back at the examples")
-        press("new-example-3"); press("new-more")
-        until(live + "?.querySelector('#robot-text')?.value === RemoteRobotWords.examples[3].text", "the example fills the form")
+        value(live + ".querySelector('.rs-back').click()"); until("!!document.getElementById('new-example-3')", "back at the examples")
+        value("document.getElementById('new-example-3').click()")
+        until("!!document.getElementById('new-more') && !document.getElementById('new-more').disabled", "example selected")
+        value("document.getElementById('new-more').click()")
+        until(live + "?.querySelector('#robot-text')?.value.trim().length > 10", "the example fills the form")
         typed("robot-name", "分工完成")
         assert value(live + ".querySelector('#robot-dir').innerText.includes('web-shop')"), 'default workspace selected'
         press("robot-dir"); words("thesis"); until(has("robot-model"), "back at the form")
@@ -116,17 +118,17 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-robots-", ignore_cleanup_erro
         assert played.robots[0]["on"] is False
         value("document.querySelector('[data-tab=tasks]').click()")
         until(paused + "?.innerText.includes('已停用')", "paused robot")
-        value(paused + ".querySelector('.open').click()"); until(has("robot-edit"), "the second"); press("robot-edit")
+        value(paused + ".querySelector('.row-main').click()"); until(has("robot-edit"), "the second"); press("robot-edit")
         until(has("robot-remove"), "its form"); press("robot-remove")
         until(live + "?.querySelector('#robot-remove').innerText.includes('确认删除')", "asked once more"); press("robot-remove")
         until(closed + " && !" + paused, "removed")
 
         # every width, light and dark
         for width in (320, 390, 1440):
-            for name, query, ready in (("list", "", listed % 1), ("form", "&do=robot", has("new-more")), ("detail", "&do=robot&item=" + "1" * 32, has("robot-run"))):
+            for name, query, ready in (("list", "", listed % 1), ("form", "&do=robot", "!!document.getElementById('new-more')"), ("detail", "&do=robot&item=" + "1" * 32, has("robot-run"))):
                 page(query + ("&skin=night" if width == 320 else "&skin=paper"), ready, width)
                 if name == "form":
-                    press("new-more"); until(has("robot-text"), "full schedule form")
+                    value("document.getElementById('new-more').click()"); until(has("robot-text"), "full schedule form")
                 time.sleep(.3)
                 metrics = value("""(() => { const p=document.documentElement, f=document.querySelector('dialog.rs[open] .rs-body'), ids=[...document.querySelectorAll('[id]')].map(n=>n.id);
                   return {scroll:Math.max(p.scrollWidth, document.body.scrollWidth), sheet:f ? f.scrollWidth - f.clientWidth : 0, duplicates:ids.filter((id,i)=>ids.indexOf(id)!==i), errors:window.__errors,
@@ -137,7 +139,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-robots-", ignore_cleanup_erro
         # a computer whose program does not know robots shows none of it
         played.info["features"].remove("robots")
         page("&skin=paper", "document.querySelectorAll('#schedules .card:not(.add)').length===1")
-        assert value("document.getElementById('robots').hidden && !document.getElementById('add-robot') && document.getElementById('quick-when').hidden")
+        assert value("document.getElementById('robots').hidden && !document.getElementById('add-robot')")
     finally:
         browser.close(); played.close()
 print("Robots on the phone: list, example, AI and project, runs, answer, begin, stop, read only, switch, removal, three widths and an older computer passed")

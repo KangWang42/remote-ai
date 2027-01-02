@@ -1,4 +1,4 @@
-"""The desktop console (web-app/ → web/console/) on the real relay and the Windows agent just built, with made-up
+﻿"""The desktop console (web-app/ → web/console/) on the real relay and the Windows agent just built, with made-up
 homes of Claude Code and Codex and stand-ins for both (tests/made_up.py, tests/chat_standin.py): nothing real is
 listed or started. A conversation is listed once however it runs; a saved one is gone on with by a message, as a
 chat; a chat is shown on its tool's own screen and back with the same conversation (`reopen`); menus, the
@@ -205,7 +205,7 @@ def main():
                         " addEventListener('unhandledrejection', e => __errors.push('rejected: ' + (e.reason && e.reason.message || e.reason)));")
             origin = "http://127.0.0.1:%d" % port
             q = json.dumps
-            titles = "Array.from(document.querySelectorAll('.proj .th-row .th-title')).map(n => n.textContent)"
+            titles = "Array.from(document.querySelectorAll('.sidebar .proj .th-row .th-title')).map(n => n.textContent)"
             press = lambda scope, text: until("(() => { const b = Array.from(document.querySelectorAll(%s)).find(b => b.textContent.trim() === %s && !b.disabled); if (!b) return false; b.click(); return true; })()"
                                               % (q(scope), q(text)), "press " + text)
             # the element at the middle of what is found is that element or within it: nothing lies over it
@@ -213,7 +213,7 @@ def main():
             listed = lambda: value("fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').map(t => [t.id, t.form || '', t.session || '']))")
             errors = lambda: value("JSON.stringify(window.__errors)")
 
-            # ---- the list: conversations by project, each once; today badges and sidebar filters
+            # ---- the list: conversations by project, each once; the task page owns status counts
             browser.open(origin + "/console/#p=" + PASSWORD, "!!document.querySelector('.proj')", "the console's projects", **WIDE)
             if len(sys.argv) > 4:
                 compact_gate.touch()
@@ -223,59 +223,46 @@ def main():
             while value("document.querySelectorAll('.proj .th-row').length") != 3:
                 assert time.monotonic() < deadline, ("initial history scan", value(titles), errors())
                 time.sleep(0.2)
-            until("document.documentElement.dataset.skin === 'pixel' && document.querySelector('.brand-mark')?.naturalWidth === 180", "fresh install theme and logo")
+            until("document.documentElement.dataset.skin === 'paper' && document.querySelector('.brand-mark')?.naturalWidth === 180", "fresh install theme and logo")
             assert value("RemoteAiConsoleIdle()") == "home"
             assert sorted(value(titles)) == sorted(["整理周报", "补充单元测试", "结算页金额多一位小数"]), value(titles)
             assert value("document.querySelectorAll('.proj-name').length") == 2
             assert value("document.querySelectorAll('.sidebar .th-row').length") == 3
-            press(".side-filters button", "等我拍板")
-            until("document.querySelector('.side-empty')?.textContent.includes('没有匹配的任务') && !document.querySelector('.th-row')", "empty attention filter")
+            assert value("[...document.querySelectorAll('.side-nav .nav-label')].map(e=>e.textContent)") == ["任务"]
+            assert value("document.querySelectorAll('.state-strip button').length === 5")
+            assert value("document.querySelector('.state-strip').innerText.includes('等我拍板') && document.querySelector('.state-strip').innerText.includes('已完成')")
+            assert value("[...document.querySelectorAll('.proj .th-time')].every(n=>n.textContent.trim())")
+            press('.state-strip button span', '等我拍板')
+            until("!!document.querySelector('.work-empty') && !document.querySelector('.work-row')", "empty attention filter")
             assert value("RemoteAiConsoleIdle()") == "keep"
-            press(".side-filters button", "等我拍板")
-            until("document.querySelectorAll('.proj .th-row').length === 3", "toggle off attention filter")
-            assert value("Array.from(document.querySelectorAll('.proj .th-row')).filter(n => n.querySelector('.th-time:is(.is-recent, .is-today)')).map(n => n.querySelector('.th-title').textContent).sort()") == sorted(["补充单元测试", "结算页金额多一位小数"])
-            assert value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'web-shop')?.querySelector('.th-time:is(.is-recent, .is-today)')?.textContent")
-            assert not value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'notes')?.querySelector('.th-time:is(.is-recent, .is-today)')")
+            press('.state-strip button span', '等我拍板')
             value("document.querySelector('.proj .proj-toggle').click()")
             until("document.querySelector('.proj .proj-toggle')?.getAttribute('aria-expanded') === 'false'", "project folds")
             value("document.querySelector('.proj .proj-toggle').click()")
             until("document.querySelectorAll('.proj .th-row').length === 3 && document.querySelector('.proj .proj-toggle')?.getAttribute('aria-expanded') === 'true'", "project unfolds")
-            filter_labels = value("Array.from(document.querySelectorAll('.side-filters .filter-pill')).map(b => b.firstChild.textContent.trim())")
-            assert filter_labels == ["全部", "等我拍板", "运行中"], filter_labels
-            # T3-style status grouping toggle in sidebar
-            press(".view-switch button", "按状态")
-            until("document.querySelectorAll('.status-shelf').length >= 1", "status shelves rendered")
-            press(".view-switch button", "按项目")
-            until("document.querySelectorAll('.proj .th-row').length === 3", "project grouping restored")
-            assert value("[...document.querySelectorAll('.nav-label')].map(e=>e.textContent)") == ['任务']
-            press('.home-head button','看板')
-            until("document.querySelectorAll('.work-board .work-group').length===7", 'seven work columns')
-            assert value("[...document.querySelectorAll('.work-board .sec-count')].every(n=>n.textContent==='0')")
-            browser.picture(out / 'board.png')
-            press('.home-head button','列表')
-            until("!!document.querySelector('.work-sections')", 'task list')
-            assert value("[...document.querySelectorAll('.kpi-val')].map(n=>n.textContent)") == ['0']*5
-            assert not value("!!document.querySelector('.work-card,.home .quick-dispatch,.nav-badge')")
+            assert value("document.querySelector('.state-strip button[data-status=done]').getAttribute('aria-pressed') === 'false'")
+            value("document.querySelector('.state-strip button[data-status=done]').click()")
+            until("document.querySelector('.state-strip button[data-status=done]').getAttribute('aria-pressed') === 'true'", "status strip filter")
+            value("document.querySelector('.state-strip button[data-status=done]').click()")
+            until("document.querySelector('.state-strip button[data-status=done]').getAttribute('aria-pressed') === 'false'", "status strip filter cleared")
+            assert value("[...document.querySelectorAll('.state-strip b')].map(n=>n.textContent)") == ['0'] * 5
+            assert not value("!!document.querySelector('.home .quick-dispatch,.nav-badge')")
             assert sorted(value("[...document.querySelectorAll('.proj .th-title')].map(n=>n.textContent)")) == sorted(['整理周报','补充单元测试','结算页金额多一位小数'])
             assert value("[...document.querySelectorAll('.th-row')].every(n=>getComputedStyle(n,'::before').content==='none')")
-            check_skin_colors(value, [('.side-nav', 'backgroundColor', 'panel'), ('.nav-item.on', 'backgroundColor', 'accent-soft'), ('.nav-item.on', 'color', 'accent-ink')])
+            check_skin_colors(value, [('.nav-item.on', 'backgroundColor', 'accent-soft'), ('.nav-item.on', 'color', 'accent-ink')])
             browser.picture(out / 'list.png')
-            badge = "['.tool-mark','.th-title'].map(s=>document.querySelector('.proj '+s).getBoundingClientRect().x)"
-            before = value(badge)
             value("window.resumeTitle = document.querySelector('.proj .th-title').textContent; document.querySelector('.proj .th-row').click()")
             until("document.querySelector('.head-title')?.textContent.includes(resumeTitle)", 'resume the displayed conversation')
-            press('.side-nav .nav-item','任务')
+            value("document.querySelector('.brand').click()")
             until("!!document.querySelector('.home')",'back from resumed conversation')
-            press('.sidebar button','多选')
-            until("!!document.querySelector('.side-batch')", 'batch mode')
+            value("document.querySelector('.home-head button').click()")
+            until("!!document.querySelector('.pick-bar')", 'task multi-select mode')
             assert value('RemoteAiConsoleIdle()') == 'keep'
-            value("document.querySelectorAll('.proj .th-row')[0].click(); document.querySelectorAll('.proj .th-row')[1].click()")
-            until("document.querySelectorAll('.th-check.on').length===2",'two conversations selected')
-            assert value(badge)[1] >= before[1] and on_top('.proj .tool-mark')
+            assert value("document.querySelector('.pick-bar')?.textContent.includes('已选 0 项')")
             browser.picture(out / 'batch.png')
-            value("document.querySelector('.side-batch-head button').click()")
-            until("!document.querySelector('.side-batch')", 'exited multi-select mode')
-            value("document.querySelector('.new-btn').click()")
+            value("document.querySelector('.pick-bar .link-btn:last-child').click()")
+            until("!document.querySelector('.pick-bar')", 'exited multi-select mode')
+            value("document.querySelector('.team-btn').click()")
             until("!!document.querySelector('.quick-dispatch')", 'dispatch dialog')
             # What this computer says it can do decides whether a project is asked for before the work is given out
             features = value("fetch('../api/terminal').then(r => r.json()).then(j => j.device.features)")
@@ -305,16 +292,23 @@ def main():
             write("")
             value("document.querySelector('.dlg-head button').click()")
             print("projects of a new piece of work:", "automatic" if automatic else "chosen by hand (older computer)", flush=True)
-            until("(s => s && (s.click(), true))(document.querySelector('.legacy-rules:not([open]) > summary'))", "expand legacy rules")
-            until("document.querySelector('.legacy-rules[open] .legacy-schedules h2')?.textContent.includes('定时提问')", "legacy schedules opened")
-            press(".home-sec-head button", "新建定时")
+            # The legacy section only appears for users who already have a rule.
+            seed = {"id": "a" * 32, "session": SAVED, "text": "旧版定时提问", "kind": "daily", "time": "09:00", "on": False}
+            result = value("""fetch('/api/work',{method:'POST',headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({id:crypto.randomUUID().replaceAll('-',''),action:'schedule_set',item:%s})}).then(r=>r.json())""" % q(seed))
+            assert result["schedule"]["id"] == seed["id"], result
+            value("document.querySelector('.proj .th-row').click()")
+            until("!!document.querySelector('.thread-head')", "leave tasks before reloading legacy schedules")
+            value("document.querySelector('.brand').click()")
+            until("!!document.querySelector('.legacy-rules:not([open]) > summary')", "legacy rules collapsed")
+            value("document.querySelector('.legacy-rules summary').click()")
+            press(".legacy-schedules .home-sec-head button", "新建定时")
             until("!!document.querySelector('.dlg textarea')", "schedule creation dialog")
             value("(t => { t.value = '每天检查测试结果'; t.dispatchEvent(new Event('input', { bubbles: true })); })(document.querySelector('.dlg textarea'))")
             press(".dlg-foot button", "保存")
-            until("!document.querySelector('.dlg') && document.querySelectorAll('.auto-grid .auto-card').length === 1", "created schedule card visible")
+            until("!document.querySelector('.dlg') && document.querySelectorAll('.legacy-schedules .auto-card').length===2 && document.querySelector('.legacy-schedules').innerText.includes('每天检查测试结果')", "created schedule card visible")
             browser.picture(out / "schedules.png")
-            press(".side-nav .nav-label", "任务")
-            until("document.querySelectorAll('.proj .th-row').length === 3", "back to overview")
+            value("document.querySelector('.legacy-rules summary').click()")
             press(".side-foot button", "设置")
             until("document.querySelectorAll('.quota-bar').length >= 4", "account quota windows")
             assert not value("document.querySelector('.dlg a[href*=\"/computer/\"]')"), "settings dialog must never navigate away to mobile /computer/"
@@ -407,11 +401,10 @@ def main():
             chats = [t for t in listed() if t[2] == SAVED]
             assert len(chats) == 1 and chats[0][1] == "chat", chats
             until("RemoteAiConsoleIdle() === " + q(chats[0][0]), "active chat has a restore target")
-            # With a conversation open, no overview item needs to be selected.
             check_skin_colors(value, [
-                (".side-nav", "backgroundColor", "panel"),
-                (".side-nav", "borderRightColor", "divider"),
-                (".nav-item:not(.on) .nav-label", "color", "muted"),
+                (".side-search-wrap", "backgroundColor", "panel"),
+                (".side-search-wrap", "borderRightColor", "card-border"),
+                (".side-search-wrap", "color", "muted"),
                 (".thread-head", "backgroundColor", "chat-bg"),
             ])
             original_skin = value("document.documentElement.dataset.skin")
@@ -420,10 +413,14 @@ def main():
             browser.picture(out / "chat.png")
             value("RemoteCliPaint(%s)" % json.dumps(original_skin))
             assert value("document.querySelectorAll('.sidebar .th-row').length === 3")
-            value("document.querySelector('.side-filters button:nth-child(2)').click()")
-            until("document.querySelector('.side-filters .on')?.textContent === '等我拍板1' && document.querySelectorAll('.proj .th-row').length === 1", "confirmation filter")
-            assert value(titles) == ["结算页金额多一位小数"]
-            press(".side-filters button", "全部")
+            value("document.querySelector('.brand').click()")
+            until("!!document.querySelector('.home')", "back to tasks")
+            value("document.querySelector('.state-strip button[data-status=waiting]').click()")
+            until("document.querySelector('.state-strip button[data-status=waiting][aria-pressed=true]')", "confirmation filter")
+            assert value("document.querySelectorAll('.work-row').length === 1 && document.querySelector('[data-group=waiting] .work-open').textContent === '结算页金额多一位小数'")
+            value("document.querySelector('.state-strip button[data-status=waiting]').click()")
+            value("Array.from(document.querySelectorAll('.sidebar .proj .th-row')).find(n => n.textContent.includes('结算页')).click()")
+            until("!!document.querySelector('.composer input[type=file]')", "return to conversation")
             value("""(() => {
               const input = document.querySelector('.composer input[type=file]');
               const transfer = new DataTransfer();
@@ -515,7 +512,6 @@ def main():
             # ---- cold-restart the live chat in-place to reload cold-loaded configs while preserving session
             before_restart = [t[0] for t in listed() if t[2] == SAVED]
             assert len(before_restart) == 1, before_restart
-            assert value("document.querySelectorAll('.active-strip .as-tab .as-tab-x').length") >= 1, "top tab bar renders close button"
             press(".thread-head button", "重启")
             until("fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.some(t => t.state === 'running' && t.form === 'chat' && t.session === %s && t.id !== %s))" % (q(SAVED), q(before_restart[0])),
                   "cold restart replaced terminal on the same session")
@@ -602,7 +598,6 @@ def main():
 
             # ---- a new conversation: the project picker opens over the page and chooses
             value("document.querySelector('.new-btn').click()")
-            press('.dispatch-more','更多选项 ›')
             until("!!document.querySelector('.new-page')", "the new conversation")
             value("document.querySelector('.new-field .cselect-trigger').click()")
             until("!!document.querySelector('.cselect-menu')", "the projects")
@@ -610,14 +605,15 @@ def main():
             press(".cselect-menu .cselect-item-label", "notes")
             assert value("document.querySelector('.new-field .cselect-val').textContent") == "notes"
             browser.picture(out / "new.png")
-            press(".new-field .seg button", "多个 AI")
+            value("document.querySelector('.team-btn').click()")
+            press('.dispatch-more','更多选项 ›')
+            until("!!document.querySelector('.team-advanced')", "the whole form of 协作")
             value("document.querySelector('.team-advanced').click()")
             press(".team-mode-bar button", "会审")
             until("document.querySelector('.team-plan')?.innerText.includes('只读审查')", "panel reviewer selection")
             press(".team-row .seg button", "5 轮")
             until("document.querySelector('.team-row .seg .on')?.innerText === '5 轮'", "panel rounds")
             browser.picture(out / "panel.png")
-            press(".new-field .seg button", "一个 AI")
 
             # ---- a file's changes and file explorer recency/git badges, sort, filter, direct diff, and per-thread file memory
             value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes('结算页')).click()")
@@ -749,7 +745,7 @@ def main():
             browser.picture(out / "diff.png")
             assert errors() == "[]", errors()
 
-            # ---- sidebar batch-close workflows: live bar, multi-select with group checkboxes, confirm dialog, hover quick-close, status shelf batch-close
+            # The project menu still closes idle conversations with a per-item confirmation.
             for title_part, msg in (("补充单元测试", "看下边界用例"), ("整理周报", "汇总本周改动")):
                 value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes(%s)).click()" % q(title_part))
                 until("document.querySelector('.head-title')?.textContent === %s" % q(title_part), "opened " + title_part)
@@ -757,63 +753,33 @@ def main():
                 until("!!document.querySelector('.ask-card')", "ask card for " + title_part)
                 press(".ask-card button", "允许")
                 until("document.querySelector('.run-status')?.textContent === '等待消息'", "idle open for " + title_part)
-
-            until("document.querySelector('.side-live-bar')?.textContent.includes('运行对话 3') && document.querySelector('.side-live-bar')?.textContent.includes('关空闲 (3)')",
-                  "sidebar live bar shows 3 endable conversations")
-            browser.picture(out / "side-live-bar.png")
             # Project context menu exposes project-level batch close
             value("(n => n.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 220 })))(Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'web-shop').querySelector('.proj-head'))")
-            until("Array.from(document.querySelectorAll('.ctx-item .ctx-label')).some(n => n.textContent === '关闭空闲对话 (2)')", "project menu has idle batch close")
-            value("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
-            until("!document.querySelector('.ctx-menu')", "project menu closed")
-            # Thread context menu exposes close-others action
-            value("(n => n.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 300 })))(Array.from(document.querySelectorAll('.th-row')).find(n => n.textContent.includes('结算页')))")
-            until("Array.from(document.querySelectorAll('.ctx-item .ctx-label')).some(n => n.textContent === '结束其它运行对话 (2)')", "thread menu has close others")
-            value("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
-            until("!document.querySelector('.ctx-menu')", "thread menu closed")
-            # Enter sidebar multi-select mode -> group checkbox on web-shop -> batch-end dialog with per-item toggle
-            press(".side-live-bar button", "多选")
-            until("!!document.querySelector('.side-batch') && document.querySelectorAll('.grp-check').length >= 2 && document.querySelectorAll('.proj .th-check').length === 3",
-                  "sidebar multi-select mode with group & row checkboxes")
-            value("Array.from(document.querySelectorAll('.proj')).find(n => n.querySelector('.proj-name')?.textContent === 'web-shop').querySelector('.grp-check').click()")
-            until("document.querySelector('.side-batch-head')?.textContent.includes('已选 2 项')", "group checkbox selected 2 web-shop threads")
-            browser.picture(out / "side-batch.png")
-            press(".side-batch-acts button", "结束 (2)")
+            press('.ctx-item .ctx-label', '关闭空闲对话 (2)')
             until("!!document.querySelector('.end-dlg-list') && document.querySelectorAll('.end-dlg-row').length === 2", "batch-end confirmation dialog opened")
             browser.picture(out / "side-end-dialog.png")
             value("Array.from(document.querySelectorAll('.end-dlg-row')).find(n => n.textContent.includes('结算页')).querySelector('input').click()")
             until("Array.from(document.querySelectorAll('.dlg-foot button')).some(b => b.textContent.trim() === '关闭 1 个对话')", "unchecked one thread in dialog")
             press(".dlg-foot button", "关闭 1 个对话")
-            until("!document.querySelector('.dlg') && !document.querySelector('.side-batch')", "closed selected thread and exited multi-select")
+            until("!document.querySelector('.dlg')", "closed selected thread")
             until("fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 2)", "2 live terminals remain after batch close")
-            assert value("document.querySelectorAll('.proj .th-row').length") == 3, "closed thread stays listed as saved conversation"
-            # Top active-strip tab close button closes an idle-open tab immediately without confirmation dialog
-            value("Array.from(document.querySelectorAll('.active-strip .as-tab')).find(n => n.textContent.includes('整理周报')).querySelector('.as-tab-x').click()")
-            until("!document.querySelector('.dlg') && fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 1)",
-                  "top tab close button ended idle-open thread without modal")
-            # Status shelf batch close for remaining open thread
-            press(".view-switch button", "按状态")
-            press('.sidebar button','多选')
-            press('.batch-pick-pill','选空闲 (1)')
-            press('.side-batch-acts button','结束 (1)')
-            until("!!document.querySelector('.end-dlg-list') && document.querySelectorAll('.end-dlg-row').length === 1", "shelf batch-end dialog opened")
-            press(".dlg-foot button", "关闭 1 个对话")
-            until("!document.querySelector('.dlg') && fetch('../api/terminal').then(r => r.json()).then(j => j.terminals.filter(t => t.state === 'running').length === 0)",
-                  "all live terminals closed via status shelf")
-            press(".view-switch button", "按项目")
-            until("!document.querySelector('.side-live-bar') && document.querySelectorAll('.proj .th-row').length === 3",
-                  "live bar hidden when no running threads remain and all 3 saved threads kept")
+            for remaining, title_part in enumerate(('整理周报', '结算页')):
+                value("Array.from(document.querySelectorAll('.proj .th-row')).find(n=>n.textContent.includes(%s)).dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,clientX:120,clientY:200}))" % q(title_part))
+                press('.ctx-item .ctx-label', '结束')
+                until("fetch('../api/terminal').then(r=>r.json()).then(j=>j.terminals.filter(t=>t.state==='running').length===%d)" % (1 - remaining), 'closed idle conversation')
+            assert sorted(value(titles)) == sorted(['整理周报','补充单元测试','结算页金额多一位小数']), value(titles)
             assert errors() == "[]", errors()
 
-            # ---- a compact desktop window (e.g. half-screen / high-DPI): sidebar and main console stay side by side
-            browser.open(origin + "/console/", "document.querySelectorAll('.proj .th-row').length >= 3", "the console, compact desktop", width=780, height=700, deviceScaleFactor=1, mobile=False)
+            # ---- a compact desktop window keeps both columns; a narrow window opens on 任务 first.
+            browser.open(origin + "/console/", "document.querySelectorAll('.sidebar .proj .th-row').length >= 3", "the console, compact desktop", width=780, height=700, deviceScaleFactor=1, mobile=False)
             assert value("getComputedStyle(document.querySelector('.col-side')).display") != "none"
             assert value("getComputedStyle(document.querySelector('.col-main')).display") != "none"
 
-            # ---- a narrow window: the list, or what was opened from it
-            browser.open(origin + "/console/", "document.querySelectorAll('.proj .th-row').length >= 3", "the list, narrow", width=390, height=844, deviceScaleFactor=1, mobile=True)
-            assert value("getComputedStyle(document.querySelector('.col-main')).display") == "none"
-            value("Array.from(document.querySelectorAll('.proj .th-row')).find(n => n.textContent.includes('补充单元测试')).click()")
+            browser.open(origin + "/console/", "document.querySelectorAll('.sidebar .proj .th-row').length >= 3", "the list, narrow", width=390, height=844, deviceScaleFactor=1, mobile=True)
+            until("!!document.querySelector('.home') && document.querySelector('.home').getClientRects().length > 0", "task page is the narrow default")
+            press('.back-to-list', '← 项目与对话')
+            until("!!document.querySelector('.sidebar').offsetWidth", 'projects visible')
+            value("Array.from(document.querySelectorAll('.sidebar .proj .th-row')).find(n => n.textContent.includes('补充单元测试')).click()")
             until("getComputedStyle(document.querySelector('.col-side')).display === 'none' && !!document.querySelector('.thread-head')", "the conversation, narrow")
             assert value("document.documentElement.scrollWidth <= innerWidth"), "nothing wider than the window"
             browser.picture(out / "narrow.png")
@@ -827,7 +793,6 @@ def main():
             browser.ask("Emulation.setDeviceMetricsOverride", **WIDE)
             until("getComputedStyle(document.querySelector('.col-side')).display !== 'none'", "desktop sidebar visible again")
             value("document.querySelector('.new-btn').click()")
-            press('.dispatch-more','更多选项 ›')
             until("!!document.querySelector('.new-page')", "new empty chat form")
             press(".new-page button", "开始")
             until("document.querySelector('.run-status')?.textContent === '等待消息' && document.querySelector('.tool-switch-btn')?.title.includes('Claude') && document.querySelector('.tool-switch-btn').textContent.includes('Opus')", "empty Claude chat ready on Opus")
@@ -864,7 +829,7 @@ def main():
 
             browser.open(origin + "/console/", "!!document.querySelector('.proj .th-row')", "back on the console", **WIDE)
             # 自动任务: made from an example, begun at once, its answer read, and removed
-            value("document.querySelector('.new-btn').click()")
+            value("document.querySelector('.team-btn').click()")
             press('.dispatch-template','好价巡检')
             press('.quick-dispatch button','自动任务设置')
             until("document.querySelectorAll('.dlg .robot-example').length === 6", "the examples of a new robot")
@@ -879,15 +844,22 @@ def main():
             until("!!document.querySelector('.project-option[data-value=web-shop]')", 'choose the robot workspace')
             value("document.querySelector('.project-option[data-value=web-shop]:not(.on)')?.click()")
             press(".dlg-foot button", "保存")
-            until("!document.querySelector('.dlg') && document.querySelectorAll('[data-work^=robot]').length === 1", "the robot is listed")
-            value("document.querySelector('[data-group=scheduled] summary').click(); document.querySelector('[data-work^=robot] .work-toggle').click()")
+            until("!document.querySelector('.dlg')", "the robot was saved")
+            until("!!document.querySelector('[data-group=scheduled]')", "scheduled group exists")
+            value("document.querySelector('[data-group=scheduled] .fold-head button').click()")
+            until("!!document.querySelector('[data-group=scheduled] [data-work^=robot]')", "the robot is listed")
+            assert value("document.querySelector('[data-group=scheduled] [data-work^=robot] .work-open').textContent.includes('每日简报')")
+            value("document.querySelector('[data-group=scheduled] [data-work^=robot] .row-more').click()")
+            until("!!document.querySelector('.ctx-menu')", "robot row menu")
+            assert value("Array.from(document.querySelectorAll('.ctx-menu .ctx-label')).some(n => n.textContent.includes('记录与设置'))")
+            press('.ctx-label', '记录与设置')
             press("[data-work^=robot] .work-actions button", "立即执行")
             robot_state = "fetch('/api/work',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:crypto.randomUUID().replaceAll('-',''),action:'robots'})}).then(r=>r.json()).then(r=>r.robots[0]?.last)"
             until(robot_state + ".then(run=>run && run.state!=='running')", "the robot finished")
             result = value(robot_state)
             assert result['state'] == 'done', result
             until("!!document.querySelector('[data-group=scheduled] [data-work^=robot]')", "back in the schedule")
-            value("document.querySelector('[data-work^=robot] .work-toggle[aria-expanded=false]')?.click()")
+            value("if (!document.querySelector('[data-work^=robot] .work-actions')) document.querySelector('[data-work^=robot] .work-open').click()")
             press("[data-work^=robot] .work-actions button", "记录")
             until("document.querySelector('.robot-run[open] .md-root')?.textContent.includes('已检查 3 个文件')", "its answer")
             time.sleep(0.2)
@@ -896,7 +868,7 @@ def main():
             browser.picture(out / "robots.png")
             press("[data-work^=robot] .work-actions button", "编辑")
             press(".dlg-foot button", "删除"); press(".dlg-foot button", "确认删除")
-            until("!document.querySelector('.dlg') && !document.querySelector('[data-work^=robot]')", "the robot is removed")
+            until("!document.querySelector('.dlg') && !document.querySelector('[data-work^=robot]') && !document.querySelector('[data-group=scheduled]')", "the robot is removed")
             assert errors() == "[]", errors()
         finally:
             if browser:

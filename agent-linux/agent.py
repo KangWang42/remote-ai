@@ -61,6 +61,7 @@ import chat_checks
 import claude_permissions
 import crew
 import delegations as delegations_mod
+import auto_archive
 import ownership
 import peers as peers_mod
 import quotas as quotas_store
@@ -214,7 +215,7 @@ MAX_CHAINS = 20
 LONGEST_TURN, LONGEST_WAIT = 3 * 3600, 600      # a turn is counted for no longer; a first answer later than this is none
 MAX_SCHEDULES = 30
 MARKS = ("pinned", "hidden")     # what the owner says of single conversations from the phone
-MAX_MARKS = 300                 # of each kind; with more, the ones marked longest ago give way
+MAX_MARKS = 2000                # of each kind; with more, the ones marked longest ago give way
 SAID_MESSAGES = 40      # of a conversation, the last this many things its user and the tool said are shown on the phone
 SAID_RUN = 30           # with what the tool did between them: of one unbroken run, the last this many
 SAID_CHARS = 1500       # and of each, this much
@@ -411,6 +412,8 @@ def said_opencode(session):
     out, updated = [], 0
 
     def add(role, text):
+        if role == "user":
+            text = without_notice(text)
         text = text.strip()
         if text:
             out.append({"role": role, "text": text if len(text) <= SAID_CHARS else text[:SAID_CHARS - 1] + "…"})
@@ -449,6 +452,8 @@ def said_cline(session):
     out, updated = [], 0
 
     def add(role, text):
+        if role == "user":
+            text = without_notice(text)
         text = text.strip()
         if text:
             out.append({"role": role, "text": text if len(text) <= SAID_CHARS else text[:SAID_CHARS - 1] + "…"})
@@ -486,6 +491,8 @@ def said_pi(path):
     out, steps, asked = [], {}, [0]
 
     def add(role, text):
+        if role == "user":
+            text = without_notice(text)
         text = " ".join(text.split()) if role == "tool" else text.strip()
         room = SAID_NOTED if role == "thought" else SAID_CHARS
         if text:
@@ -1041,6 +1048,8 @@ def said(path, tool):
     text = "\n".join(kept_lines)
 
     def add(role, text):
+        if role == "user":
+            text = without_notice(text)
         text = " ".join(text.split()) if role == "tool" else text.strip()
         room = SAID_NOTED if role == "thought" else SAID_CHARS
         if text:
@@ -1317,6 +1326,15 @@ def is_handover_message(text):
     """True when `text` is an in-place hand-over opening message (`【对话交接】...【现在的要求】\\n...`)."""
     return (isinstance(text, str) and text.startswith("【对话交接】")
             and ("\n\n" + HANDOVER_ASK + "\n") in text)
+
+
+def without_notice(text):
+    return re.sub(r"(?:\r?\n){0,2}【中断的子任务】[\s\S]*?【名单结束】", "", text or "")
+
+
+def require_message(text, attachments=None):
+    if not (text or "").strip() and not attachments:
+        raise OpError("要说的话是空的，没有发出")
 
 
 def strip_handover_ask(text):
@@ -3400,12 +3418,13 @@ class Chat(Live):
         self.start(launcher, session, resume, mode)
 
     def say(self, text, op_id="", attachments=None):
+        require_message(text, attachments)
         with self.gate:
             self.send_turn(text, op_id, attachments)
             self.empty = False
             self.request_number += 1
             self.limit_failure = False
-            request = strip_handover_ask(attachment_text(text, attachments or []))
+            request = strip_handover_ask(attachment_text(without_notice(text), attachments or []))
             self.first_request = self.first_request or request
             self.remember("user", request)
 
@@ -3492,7 +3511,7 @@ class Chat(Live):
             if code and not self.stopping and not self.closing_at:
                 self.note(chat_checks.format_error(tail, code))
             if was_working:
-                how = "stopped" if (self.stopping or self.closing_at) else "failed"
+                how = "stopped" if (self.halting or self.stopping or self.closing_at) else "failed"
                 self.turn_ended(how, "" if how == "stopped" else (tail or "对话已意外退出"), code)
             self.state("ended")
             self.flush()
@@ -3620,6 +3639,7 @@ class Chat(Live):
             self.turn_words_id = item
             self.turn_words = (text or "")[-120000:]
         elif kind == "user":
+            text = without_notice(text)
             self.turn_words_id, self.turn_words = "", ""
         self.event(t="item", id=item, kind=kind, text=text or "", at=int(time.time() * 1000), **more)
         if kind == "text":
@@ -3657,6 +3677,8 @@ class Chat(Live):
             kind = chat_checks.classify(error, exit_code)["kind"]
             shown = chat_checks.format_error(error, exit_code)
         more = {"error": shown} if shown else {}
+        if how == "failed" and error and shown != error:
+            more["error_detail"] = chat_checks.redact(error, 400)
         if kind and kind != "unknown":
             more["failure_kind"] = kind
         self.event(t="turn", end=how, at=int(time.time() * 1000), **more)
@@ -3667,10 +3689,11 @@ class Chat(Live):
         self.remember("assistant", said)
         self.turn_words, self.turn_words_id = "", ""
         if how == "failed" and shown:
-            if not said.strip():
-                said = shown
-            elif shown.lower() not in said.lower():
-                said = said + "\n" + shown
+            diagnostic = chat_checks.redact(error, 400) or shown
+            if crashed and kind == "process_crash":
+                diagnostic = shown + " " + diagnostic
+            if diagnostic.lower() not in said.lower():
+                said = (said + "\n" + diagnostic).strip()
         heard = self.turned
         if heard:
             threading.Thread(target=heard, args=(how, said), daemon=True).start()
@@ -4938,6 +4961,7 @@ class Agent:
         self.data = data
         self.password = password
         self.instance = secrets.token_hex(16)
+        self.auto_archive = auto_archive.AutoArchive(data)
         self.projects = Projects(data)
         self.marks = Marks(data)
         self.handovers = Handovers(data)
@@ -4959,8 +4983,7 @@ class Agent:
         self.delegations = delegations_mod.Delegations(delegations_mod.Hands(
             begin=self.begin_task, state_of=self.state_of, say=self.say_to_giver, stop=self.stop_member, close=self.close_member,
             answer=self.answer_in, card=self.card_in, label=peers_mod.peers_label, session_of=self.session_of,
-            available=self.crew_of, limits=self.quotas.of, policy=self.policy, reads_only=self.reads_only,
-            live_of=lambda terminal: self.teams.live_of(terminal), live_noted=lambda terminal, text: self.teams.live_noted(terminal, text)),
+            available=self.crew_of, limits=self.quotas.of, policy=self.policy),
             changed=lambda: self.wake())
         self.peers = peers_mod.Peers(peers_mod.socket_path(data), self.policy, quota_of=self.quotas.of,
                                      config_dir=data, chat_tools=CHAT_TOOLS,
@@ -4974,7 +4997,8 @@ class Agent:
             changes=self.changes_of, available=self.chat_tools_available, limits=self.quotas.of, policy=self.policy,
             make_worktree=self.make_team_worktree, worktree_diff=self.worktrees.diff,
             worktree_stat=self.worktrees.stat, apply_worktree=self.apply_team_worktree,
-            clean_worktrees=self.clean_team_worktrees, tasks=self.delegations, leads=CHAT_TOOLS),
+            clean_worktrees=self.clean_team_worktrees, tasks=self.delegations, leads=CHAT_TOOLS,
+            auto_archive_days=lambda: self.auto_archive.days),
             chat_tools=CHAT_TOOLS,
             error_types=(OpError, teams.OpError, worktrees.OpError, ValueError))
         self.teams_version = 0
@@ -5146,8 +5170,8 @@ class Agent:
             team_features = [one for one in TEAM_FEATURES if one[:-5] in self.tools[0]]
             payload = {
                 "info": {"instance": self.instance, "enabled": enabled, "tools": self.tools[0],
-                         "features": FEATURES + team_features + ["tool-policy", "limit-handover", "task-links"],
-                         "limit_auto": self.limits.automatic,
+                         "features": FEATURES + team_features + ["tool-policy", "limit-handover", "task-links", "tidy"],
+                         "limit_auto": self.limits.automatic, "auto_archive": self.auto_archive.days,
                          "tool_policy": self.policy.report(self.installed_tools),
                          "superseded": list(dict.fromkeys(self.marks.kept["replaced"] + self.handovers.superseded()))[-400:],
                          "quotas": self.quotas.report() if enabled else [],
@@ -5235,6 +5259,7 @@ class Agent:
                     sweep.append(live)
             for key in [k for k, live in self.terminals.items() if live.can_forget()]:
                 live = self.terminals.pop(key)
+                self.delegations.remember_session(key, live.session)
                 if live not in sweep:
                     sweep.append(live)
                 forgotten.append(live)
@@ -5266,16 +5291,23 @@ class Agent:
                 if type(op.get("value")) is not bool:
                     raise OpError("请选择是否自动转交")
                 self.limits.set_automatic(op["value"])
-                result = {"tool_policy": self.policy.report(), "limit_auto": self.limits.automatic}
+                result = self.policy_settings()
+            elif action == "settings_change" and op.get("name") == "auto_archive":
+                try:
+                    self.auto_archive.set(op.get("value"))
+                    self.teams.apply_archive_policy()
+                except (ValueError, OSError) as exc:
+                    raise OpError(str(exc) or "自动归档设置未保存") from exc
+                result = self.policy_settings()
             elif action == "settings_change" and str(op.get("name") or "").startswith("tool_"):
                 try:
                     self.policy.change(op["name"][5:], op.get("value"))
                 except OSError as exc:
                     raise OpError("设置未保存，请检查电脑端的数据目录") from exc
                 self.tools = ([], 0.0)
-                result = {"tool_policy": self.policy.report(), "limit_auto": self.limits.automatic}
+                result = self.policy_settings()
             elif action == "settings_read":
-                result = {"tool_policy": self.policy.report(), "limit_auto": self.limits.automatic}
+                result = self.policy_settings()
             elif action in PROJECT_ACTIONS:
                 self.projects.change(op, action, cfg, self.terminals)
             elif action in FILE_ACTIONS:
@@ -5363,8 +5395,7 @@ class Agent:
                                 raise OpError("请先处理当前确认请求")
                             self.teams.say(team.id, text, "leader", attachments)
                         else:
-                            live.say(text, op_id, attachments)
-                            self.teams.owner_said(live.id, text)
+                            live.say(text + self.delegations.interrupted_notice(live.id), op_id, attachments)
                         live.auto_hop = False
                         self.limits.clear(live)
                         for kept in (self.teams, self.delegations, self.robots):
@@ -5373,6 +5404,8 @@ class Agent:
                         cancelled = self.limits.stop(live)
                         if live.status != "idle" or not (cancelled or live.saving_limit is not None or live.limit_failure):
                             live.stop_turn()
+                            # The next message can arrive before the tool reports the interrupted turn.
+                            self.delegations.stop_all(live.id, "原对话被停止")
                     elif action == "answer":
                         live.answer(str(op.get("ask") or ""), str(op.get("decision") or ""))
                     elif action == "close" and "if_empty" in op:
@@ -5383,6 +5416,8 @@ class Agent:
                         threading.Thread(target=self.dispose_draft, args=(live,), daemon=True).start()
                     elif action == "close":
                         self.limits.clear(live)
+                        if self.delegations.of(live.id):
+                            self.delegations.turned(live.id, "stopped", "")
                         live.begin_close()
                         self.teams.closed(live.id)
                         self.robots.closed(live.id)
@@ -5403,6 +5438,8 @@ class Agent:
                         raise OpError("尺寸无效")
                     live.resize(cols, rows)
                 elif action == "close":
+                    if self.delegations.of(live.id):
+                        self.delegations.turned(live.id, "stopped", "")
                     live.begin_close()
                     self.teams.closed(live.id)
                 else:
@@ -5967,14 +6004,22 @@ class Agent:
             return [tool for tool in CHAT_TOOLS if self.policy.allows(tool, True)]
         return [tool for tool in crew if self.policy.allows(tool)]
 
+    def policy_settings(self):
+        return {"tool_policy": self.policy.report(), "limit_auto": self.limits.automatic, "auto_archive": self.auto_archive.days}
+
     def begin_task(self, one):
         """Begins a task's conversation beside the one that gives it out, or goes on with it: in the giver's folder,
         never working more widely than the computer allows, or in a worktree of the project where that is asked (a new
         one, or the one the task has already)."""
+        if not (one.get("words") or "").strip():
+            raise delegations_mod.Refused("要说的话是空的，没有发出")
         tool = one["tool"]
         launcher = self.policy.require(tool)
         cfg = read_config(self.data)
         with self.work:
+            current = self.delegations.of(one["terminal"])
+            if not current or current["state"] != "running":
+                raise delegations_mod.Refused("子任务已停止")
             parent = self.terminals.get(one["parent"])
             if not isinstance(parent, Chat) or parent.closed:
                 raise delegations_mod.Refused("原对话已结束")
@@ -6024,6 +6069,8 @@ class Agent:
     def open_member(self, terminal, project, cwd, tool, launcher, session, resume, mode, mcp, words, model="", leader=False):
         """Begins (or, `resume`, goes on with) a conversation of a team's or of a task, and says its words: run through
         its tool's structured mode where it has one, else in a terminal (called with self.work held)."""
+        if not (leader and resume and session and words == ""):
+            require_message(words)
         self.require_free_folder(cwd)
         if not session and tool in ("claude", "opencode", "qoder", "pi"):
             # named by us, so the terminal knows its conversation at once (as start_terminal does)
@@ -6136,6 +6183,8 @@ class Agent:
         return int(entry.get("updated") or 0) if entry else 0
 
     def begin_member_in(self, tool, dir_name, words, read, folder_override=None, leads=False, session="", model=""):
+        if not (leads and session and words == ""):
+            require_message(words)
         cfg = read_config(self.data)
         dirs = self.projects.all(cfg)
         if dir_name not in dirs:
@@ -6206,6 +6255,7 @@ class Agent:
         self.say_to_member_with_attachments(terminal, words, None)
 
     def say_to_member_with_attachments(self, terminal, words, attachments=None):
+        require_message(words, attachments)
         live = self.member(terminal)
         self.require_free_folder(live.dir)
         cfg = read_config(self.data)
@@ -6287,7 +6337,10 @@ class Agent:
             if live.closed:
                 with self.team_seen_lock:
                     self.team_seen.pop(terminal, None)
-                self.heard(terminal, "stopped", "")
+                if self.delegations.of(terminal) and not live.closing_at:
+                    self.heard(terminal, "failed", "工具进程意外退出")
+                else:
+                    self.heard(terminal, "stopped", "")
                 continue
             if not live.session:
                 continue                    # the scan has not named its conversation yet

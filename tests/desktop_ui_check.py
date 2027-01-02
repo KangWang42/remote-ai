@@ -218,12 +218,10 @@ def main():
                 raise AssertionError(code)
 
             def more():
-                until("!!document.getElementById('new-more')")
-                value("document.getElementById('new-more').click()")
-                until("document.querySelector('#sheet[open] h3')?.textContent === '对话与终端'")
+                until("document.querySelector('#sheet[open] h3')?.textContent === '新建对话'")
 
             def navigate():
-                ask('Page.navigate', url='http://127.0.0.1:%d/?new=1' % port)
+                ask('Page.navigate', url='http://127.0.0.1:%d/?tab=tasks&new=1' % port)
                 more()
 
             def composer():
@@ -408,9 +406,7 @@ def main():
                 assert shape['width'] == width and shape['scroll'] <= width and shape['body'] <= width, shape
 
             def project_page():
-                ask('Page.navigate', url='http://127.0.0.1:%d/?project=%s' % (port, urllib.parse.quote(info['workspaces'][0])))
-                until("!!document.querySelector('#begin button')")
-                value("document.querySelector('#begin button').click()"); more()
+                navigate()
                 assert value("Array.from(document.querySelectorAll('#sheet .tools button')).map(b => b.textContent).join()") == 'Codex,Claude,Antigravity,Codex 桌面版,Claude 桌面版,Antigravity 桌面版,终端'
 
             def in_app(name):

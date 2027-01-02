@@ -68,10 +68,10 @@ public final class MainActivity extends Activity {
         return night ? "night" : "paper";
     }
     /** The app's own screens use the app's skin, whatever the page shown last looked like. */
-    private void repaint() { kit.palette(Kit.shade(resolveSkin(prefs.getString("look-skin", "pixel")))); }
+    private void repaint() { kit.palette(Kit.shade(resolveSkin(prefs.getString("look-skin", "paper")))); }
     /** The look: one skin for the app (workbench and lists), and for the terminal either the same or one of its own. */
     void look() {
-        final String app = prefs.getString("look-skin", "pixel"), terminal = prefs.getString("look-termskin", "");
+        final String app = prefs.getString("look-skin", "paper"), terminal = prefs.getString("look-termskin", "");
         String appShown = "auto".equals(app) ? "跟随系统" : Kit.title(app);
         String termShown = terminal.isEmpty() ? "跟随 App" : "auto".equals(terminal) ? "跟随系统" : Kit.title(terminal);
         kit.sheet("外观", "对所有电脑生效。", new String[]{"App 外观", "终端外观"},
@@ -101,7 +101,7 @@ public final class MainActivity extends Activity {
     TextView message;
     final Handler ticker = new Handler(Looper.getMainLooper());
     final ExecutorService net = Executors.newFixedThreadPool(3);
-    private Kit kit;
+    Kit kit;
     private Workbench bench;
     private ComputerManagement computerManagement;
     private UuRemote uuRemote;
@@ -122,7 +122,7 @@ public final class MainActivity extends Activity {
     private EditText nameBox, addressBox, passwordBox;
     private GithubUpdater updater;
     private Scanner scanner;
-    private String screen = "";                 // one of the tabs ("home", "projects", "together", "me"), "add", "scan" or "web"
+    private String screen = "";                 // one of the tabs ("home", "projects", "me"), "add", "scan" or "web"
     private final Runnable watch = this::checkConnection;
     private boolean foreground;
     private volatile long usedAt;          // when the phone was last touched, for what a page may only do then
@@ -202,12 +202,13 @@ public final class MainActivity extends Activity {
                 if (!Tabs.has(screen) || message == null) android.widget.Toast.makeText(MainActivity.this, text, android.widget.Toast.LENGTH_LONG).show(); else { message.setTextColor(kit.MUTED); message.setText(text); }
             }
         });
-        if (!prefs.getBoolean("pixel-theme-applied", false)) {
-            prefs.edit().putString("look-skin", "pixel").putBoolean("pixel-theme-applied", true).apply();
+        // 2.13.0: the plain look is the look; whoever was given the pixel one without choosing it is taken out of it once.
+        if (!prefs.getBoolean("plain-theme-applied", false)) {
+            prefs.edit().putString("look-skin", "pixel".equals(prefs.getString("look-skin", "pixel")) ? "paper" : prefs.getString("look-skin", "paper")).putBoolean("plain-theme-applied", true).apply();
         }
         kit = new Kit(this);
         bench = new Workbench(this, kit);
-        if (state != null) bench.restoreState(state.getBundle("workbench"));
+        if (state != null) bench.tasks.restoreState(state.getBundle("workbench"));
         computerManagement = new ComputerManagement(this, kit, bench);
         uuRemote = new UuRemote(this, kit);
         routes = new RouteCoordinator(this, net);
@@ -234,7 +235,7 @@ public final class MainActivity extends Activity {
         out.putString("appTab", appTab);
         out.putString("origin", currentOrigin);
         rememberWorkbenchPosition();
-        out.putBundle("workbench", bench.saveState());
+        out.putBundle("workbench", bench.tasks.saveState());
     }
 
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); if (!external(intent, false)) linked(intent); }
@@ -285,6 +286,31 @@ public final class MainActivity extends Activity {
         if (computer == null) { if (cold) home(""); toastMessage("这部手机未保存对应电脑，请在 Remote AI 中重新复制运维入口。"); }
         else manage(computer.optString("url"));
         return true;
+    }
+    private View snack;
+    /** A word at the foot of the screen, above the tabs; `undo` takes back what it tells of, while it can be read. */
+    void snack(String text, Runnable undo, long ms) {
+        if (snack != null) { root.removeView(snack); snack = null; }
+        android.widget.LinearLayout bar = kit.row();
+        bar.setPadding(kit.dp(16), 0, kit.dp(undo == null ? 16 : 4), 0); bar.setMinimumHeight(kit.dp(48));
+        bar.setBackground(kit.shape(kit.INK, 0, 10));
+        TextView said = kit.text(text, 14, kit.PANEL);
+        said.setMaxLines(3); said.setEllipsize(android.text.TextUtils.TruncateAt.END); said.setPadding(0, kit.dp(10), 0, kit.dp(10));
+        said.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        bar.addView(said, new android.widget.LinearLayout.LayoutParams(0, -2, 1));
+        final View shown = bar;
+        Runnable off = () -> { if (snack == shown) { root.removeView(shown); snack = null; } };
+        if (undo != null) {
+            TextView back = kit.semibold("撤销", 14.5f, kit.PANEL);
+            back.setGravity(Gravity.CENTER); back.setMinHeight(kit.dp(48)); back.setPadding(kit.dp(14), 0, kit.dp(14), 0);
+            kit.press(back, () -> { off.run(); undo.run(); });
+            bar.addView(back);
+        }
+        FrameLayout.LayoutParams place = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        place.setMargins(kit.dp(12), 0, kit.dp(12), kit.dp(76));
+        root.addView(bar, place);
+        snack = bar;
+        ticker.postDelayed(off, ms);
     }
     private void toastMessage(String text) { android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show(); }
 
@@ -370,7 +396,7 @@ public final class MainActivity extends Activity {
                 .setInterpolator(Motion.EASE_OUT).start();
         }
         screen = name;
-        if ("home".equals(name)) bench.restorePosition(scroll);
+        if ("home".equals(name)) bench.tasks.restorePosition(scroll);
     }
 
     /** Puts `bar` at the foot of the list in the tabs' place; null gives the tabs back. */
@@ -379,12 +405,13 @@ public final class MainActivity extends Activity {
         LinearLayout shell = (LinearLayout) tabsView.getParent();
         if (footBar != null) shell.removeView(footBar);
         footBar = bar;
+        tabs.away = bar != null;
         tabsView.setVisibility(bar == null ? View.VISIBLE : View.GONE);
         if (bar != null) shell.addView(bar, new LinearLayout.LayoutParams(-1, -2));
     }
 
     void rememberWorkbenchPosition() {
-        if ("home".equals(screen) && nativeScroll != null) bench.rememberPosition(nativeScroll);
+        if ("home".equals(screen) && nativeScroll != null) bench.tasks.rememberPosition(nativeScroll);
     }
 
     // ---- the app's own lists: back to the one that was open last, or to 任务 with what went wrong
@@ -399,13 +426,22 @@ public final class MainActivity extends Activity {
     void appPage(String tab) {
         if (!Tabs.has(tab)) return;
         rememberWorkbenchPosition();
+        if ("together".equals(tab)) { dispatch(); return; }
         appTab = tab;
         if ("home".equals(tab)) { home(""); return; }
         repaint();
         boolean projects = "projects".equals(tab);
-        show(projects ? bench.build(tab, "") : appPages.build(tab), tab);
-        if (!projects) appPages.refresh(tab);
+        show(projects ? bench.build(tab, "") : appPages.build(), tab);
+        if (!projects) appPages.refresh();
         bench.refresh();        // (also under 协作 and 我的: what waits for an answer is counted on the tab of 任务)
+    }
+    /** 协作 is the page of a computer (web/together.js), the same for every way in: of the one used last, else of one that answers. */
+    private void dispatch() {
+        java.util.List<String> on = bench.reachable();
+        String last = prefs.getString("server", "");
+        if (on.isEmpty() && computers().length() > 0) on = java.util.Collections.singletonList(last.isEmpty() ? computers().optJSONObject(0).optString("url") : last);
+        if (on.isEmpty()) { home("请先添加电脑"); return; }
+        together(on.contains(last) ? last : on.get(0));
     }
     /** One computer's own page of a tab: where what the app lists of it is seen whole and changed. */
     void computerPage(String url, String tab) { openPage(url, "", "/?tab=" + tab + ("me".equals(tab) ? "&stats=1" : "")); }
@@ -594,7 +630,9 @@ public final class MainActivity extends Activity {
         if (session == null || !session.matches("[A-Za-z0-9-]{8,64}")) { open(address, "", project); return; }
         openPage(address, "", "/?project=" + Uri.encode(project) + "&take=" + session);
     }
-    /** The computer's page with the sheet of a new conversation: in one of its projects, in an application or in a terminal. */
+    /** That computer's page of 协作, ready to write in. */
+    private void together(String address) { openPage(address, "", "/?tab=together"); }
+    /** A new conversation on that computer: which AI and which project are asked on its page. */
     void startNew(String address) { openPage(address, "", "/?tab=tasks&new=1"); }
     void organize(String address, String tool, String session) {
         String target = session.isEmpty() ? "" : "&session=" + Uri.encode(session) + "&tool=" + Uri.encode(tool);
@@ -620,7 +658,7 @@ public final class MainActivity extends Activity {
         return watching() && allowed ? "已开启" : allowed ? "未开启" : "需授权";
     }
     String appearanceName() {
-        String chosen = prefs.getString("look-skin", "pixel");
+        String chosen = prefs.getString("look-skin", "paper");
         return "auto".equals(chosen) ? "跟随系统" : Kit.title(chosen);
     }
     void toggleWatch() {
@@ -989,7 +1027,7 @@ public final class MainActivity extends Activity {
      * itself in another skin, it is loaded once more.
      */
     private String lookScript(boolean terminal, boolean drawn) {
-        String own = prefs.getString("look-termskin", ""), skin = terminal && !own.isEmpty() ? own : prefs.getString("look-skin", "pixel");
+        String own = prefs.getString("look-termskin", ""), skin = terminal && !own.isEmpty() ? own : prefs.getString("look-skin", "paper");
         String grantsJson = ShellGrants.descriptorJson(versionName(), "apk-v2", new Bridge().canDictate(), watching());
         StringBuilder script = new StringBuilder("(function(){try{window.RemoteCliShellDescriptor=Object.freeze(").append(grantsJson).append(");var s=localStorage,was=s.getItem('rcli-skin')||'night';");
         for (String key : new String[]{"skin", "text", "font", "spacing", "cursor", "renderer"}) {
@@ -1006,6 +1044,7 @@ public final class MainActivity extends Activity {
     private final FilePicker filePicker = new FilePicker(this);
     @Override public void onUserInteraction() { super.onUserInteraction(); usedAt = android.os.SystemClock.elapsedRealtime(); }
 
+    private volatile String dispatchWords = "";
     private final class Bridge {
         @JavascriptInterface public boolean canUploadFiles() { return true; }
         /** Declarative shell capability descriptor JSON (`grants`). */
@@ -1127,7 +1166,7 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (movedTo.isEmpty() || !movedTo.equals(at)) return;
                 try {
-                    JSONArray list = computers(), now = new JSONArray();
+                    JSONArray list = MainActivity.this.computers(), now = new JSONArray();
                     boolean known = false;
                     for (int i = 0; i < list.length(); i++) known |= movedTo.equals(list.getJSONObject(i).optString("url"));
                     String discardedId = "";
@@ -1148,14 +1187,20 @@ public final class MainActivity extends Activity {
          * The tabs at the foot of a computer's page are the app's: the page asks which of them the app has lists
          * for, and a press on one of those leads to that list (by the page's name of the tab).
          */
-        @JavascriptInterface public String appTabs() { return String.join(",", Tabs.NAMES); }
+        @JavascriptInterface public String appTabs() { return "tasks,projects,me"; }        // (协作 is the page itself)
+        /** How many computers 协作 can be for, and the choice of another one; `words`: what is written already goes along. */
+        @JavascriptInterface public int computers() { return MainActivity.this.computers().length(); }
+        @JavascriptInterface public void dispatchElsewhere(String words) {
+            runOnUiThread(() -> pick("选择电脑", bench.reachable(), url -> { dispatchWords = words; together(url); }));
+        }
+        @JavascriptInterface public String dispatchWords() { String words = dispatchWords; dispatchWords = ""; return words; }
         @JavascriptInterface public void appPage(String tab) {
             final String key = Tabs.key(tab);
             if (key != null) runOnUiThread(() -> MainActivity.this.appPage(key));
         }
         /** The name this phone gave the computer whose pages are shown, for the line under the page's heading. */
         @JavascriptInterface public String computer() {
-            JSONArray list = computers();
+            JSONArray list = MainActivity.this.computers();
             for (int i = 0; i < list.length(); i++) {
                 JSONObject one = list.optJSONObject(i);
                 if (one != null && (currentComputerUrl.equals(one.optString("url")) || currentOrigin.equals(one.optString("url"))) && !one.optString("name").isEmpty()) return one.optString("name");
@@ -1193,7 +1238,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if ("home".equals(screen) && bench.back()) return;
+        if ("home".equals(screen) && bench.tasks.back()) return;
         if ("computer".equals(screen)) { home(""); return; }
         if ("reminders".equals(screen)) { appPage("me"); return; }
         if ("scan".equals(screen) || "add".equals(screen)) { endScan(); home(""); return; }
@@ -1202,7 +1247,7 @@ public final class MainActivity extends Activity {
         if (Tabs.has(screen) && !"home".equals(screen)) { appPage("home"); return; }
         super.onBackPressed();
     }
-    @Override protected void onPause() { super.onPause(); foreground = false; if (watching() && computers().length() > 0) Watcher.start(this); ticker.removeCallbacks(watch); bench.stop(); computerManagement.stop(); CookieManager.getInstance().flush(); if (web != null) web.onPause(); if (scanner != null) { endScan(); home(""); } }
-    @Override protected void onResume() { super.onResume(); foreground = true; reprobeRoutes(true); if (watching()) Watcher.start(this, true); if (web != null) { web.onResume(); ticker.post(watch); if ("web".equals(screen)) ticker.postDelayed(() -> { if (foreground && "web".equals(screen) && web != null) web.evaluateJavascript("window.RemoteAiConsoleRefresh&&window.RemoteAiConsoleRefresh()", null); }, ShellGrants.FOREGROUND_DUAL_RACE_MS); } if (Tabs.has(screen)) bench.refresh(); if ("together".equals(screen) || "me".equals(screen)) appPages.refresh(screen); if ("computer".equals(screen)) computerManagement.refresh(); if ("reminders".equals(screen)) reminderSettings(); if (updater != null) updater.checkIfDue(); }
+    @Override protected void onPause() { super.onPause(); foreground = false; bench.tasks.tidy.flush(); if (watching() && computers().length() > 0) Watcher.start(this); ticker.removeCallbacks(watch); bench.stop(); computerManagement.stop(); CookieManager.getInstance().flush(); if (web != null) web.onPause(); if (scanner != null) { endScan(); home(""); } }
+    @Override protected void onResume() { super.onResume(); foreground = true; reprobeRoutes(true); if (watching()) Watcher.start(this, true); if (web != null) { web.onResume(); ticker.post(watch); if ("web".equals(screen)) ticker.postDelayed(() -> { if (foreground && "web".equals(screen) && web != null) web.evaluateJavascript("window.RemoteAiConsoleRefresh&&window.RemoteAiConsoleRefresh()", null); }, ShellGrants.FOREGROUND_DUAL_RACE_MS); } if (Tabs.has(screen)) bench.refresh(); if ("me".equals(screen)) appPages.refresh(); if ("computer".equals(screen)) computerManagement.refresh(); if ("reminders".equals(screen)) reminderSettings(); if (updater != null) updater.checkIfDue(); }
     @Override protected void onDestroy() { foreground = false; ticker.removeCallbacks(watch); bench.stop(); computerManagement.stop(); if (routes != null) routes.stopMonitoring(); net.shutdownNow(); if (updater != null) updater.stop(); if (web != null) { detachWeb(); web.destroy(); web = null; } super.onDestroy(); }
 }

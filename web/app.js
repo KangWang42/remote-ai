@@ -26,15 +26,16 @@
   let relayVersion = '';
   // The tabs at the foot. The one last used is kept while the app is open (a terminal's page leads back to it);
   // ?tab=<name> opens one by a link. A project in detail belongs to 项目: `project` is set only there.
-  const TABS = { tasks: '任务', projects: '项目', together: '派任务', me: '我的' };
+  const TABS = { tasks: '任务', projects: '项目', together: '协作', me: '我的' };
   let tab = 'tasks';
   try { tab = sessionStorage.getItem('rcli-tab') || tab; } catch (error) { /* no storage */ }
   tab = new URLSearchParams(location.search).get('tab') || tab;
   if (!TABS[tab]) tab = 'tasks';
   // The views of 协作 and 我的, by the name of their tab: each draws itself into its own part of the page.
   const views = {};
-  // Project detail starts as a compact index. Each long section opens only when the user asks for it.
-  const projectFolds = { active: false, live: false, history: false, ended: false };
+  // Project detail opens active/open/history directly so conversations can be managed without extra taps.
+  const projectFolds = { active: true, live: true, history: true, ended: false };
+  const taskFolds = { done: false, scheduled: false, archived: false };
   // The first list is asked for while the sign-in is still being checked: over a tunnel each answer takes a
   // quarter of a second, and waiting for one before asking for the other doubled the time to the first picture.
   let early = null;
@@ -62,7 +63,8 @@
     pi: svg('<circle cx="12" cy="12" r="8.5"/><path d="M9 9.5c0 3 6 0 6 3s-6 0-6 3"/>'),
     omp: svg('<circle cx="12" cy="12" r="9"/><path d="M8 15V9l4 4 4-4v6"/>'),
     say: svg('<path d="M20.5 3.5L3.5 10.5l6.5 3 3 6.5zM10 13.5L20.5 3.500"/>', 18),
-    pin: svg('<path d="M9 3.5h6l-1 6 3.5 3.5v1.5h-11V13L10 9.5zM12 14.5V21"/>', 13),
+    pin: svg('<path d="M9 3.5h6l-1 6 3.5 3.5v1.5h-11V13L10 9.5zM12 14.5V21"/>', 12),
+    search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>', 18),
     shell: svg('<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7.5 10l3 2.2-3 2.2M12.5 15h4"/>'), mark: svg('<path d="M7 8l5 4-5 4M13.5 16.5h4.5"/>', 30)
   };
   function el(tag, props, ...children) {
@@ -75,14 +77,29 @@
     return node;
   }
   function ago(ms) {
-    const s = Math.max(0, (Date.now() - ms) / 1000);
+    if (!ms) return '';
+    const at = ms > 0 && ms < 1e11 ? ms * 1000 : ms;
+    const s = Math.max(0, (Date.now() - at) / 1000);
     return s < 90 ? '刚刚' : s < 3600 ? Math.round(s / 60) + ' 分钟前' : s < 86400 ? Math.round(s / 3600) + ' 小时前' : Math.round(s / 86400) + ' 天前';
   }
-  function toast(text) {
+  function toast(text, undo, bad, ms) {
     const box = $('toast');
-    if (!text) { box.hidden = true; return; }
-    box.textContent = text; box.hidden = false;
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => { box.hidden = true; }, 3200);
+    clearTimeout(toastTimer);
+    if (!text) { box.hidden = true; box.classList.remove('bad', 'with-undo'); box.replaceChildren(); return; }
+    box.classList.toggle('bad', !!bad);
+    box.classList.toggle('with-undo', typeof undo === 'function');
+    const nodes = [el('span', { className: 'toast-msg', textContent: text })];
+    if (typeof undo === 'function') {
+      nodes.push(el('button', { type: 'button', className: 'toast-undo', textContent: '撤销', onclick: () => {
+        clearTimeout(toastTimer);
+        box.hidden = true;
+        box.replaceChildren();
+        undo();
+      } }));
+    }
+    box.replaceChildren(...nodes);
+    box.hidden = false;
+    toastTimer = setTimeout(() => { box.hidden = true; box.replaceChildren(); }, ms || (typeof undo === 'function' ? 6000 : 3200));
   }
 
   // ---- look: chosen on the page of settings, and put on here
@@ -109,10 +126,13 @@
   }
   paint();
   if (window.RemoteCliOnSystemTheme) window.RemoteCliOnSystemTheme(paint);
-  $('back').innerHTML = ICON.back; $('settings').innerHTML = ICON.gear; $('new-task').innerHTML = svg('<path d="M12 5v14M5 12h14"/>', 24);
-  $('organize').innerHTML = svg('<path d="M12 3.5l1.9 5.6 5.6 1.9-5.6 1.9L12 18.5l-1.9-5.6-5.6-1.9 5.6-1.9z"/>', 16) + '<span>整理</span>';
+  $('back').innerHTML = ICON.back;
+  $('settings').innerHTML = svg(ICON.gear.replace(/^<svg[^>]*>|<\/svg>$/g, ''), 18);
+  $('new-task').innerHTML = svg('<path d="M12 5v14M5 12h14"/>', 18);
+  $('search-toggle').innerHTML = ICON.search;
+  $('organize').innerHTML = svg('<path d="M12 3.5l1.9 5.6 5.6 1.9-5.6 1.9L12 18.5l-1.9-5.6-5.6-1.9 5.6-1.9z"/>', 17);
   document.querySelectorAll('#tabs button').forEach(button => {
-    button.querySelector('.glyph').innerHTML = button.dataset.tab === 'projects' ? svg(ICON.folder.replace(/^<svg[^>]*>|<\/svg>$/g, ''), 24) : ICON[button.dataset.tab];
+    button.querySelector('.glyph').innerHTML = button.dataset.tab === 'projects' ? svg(ICON.folder.replace(/^<svg[^>]*>|<\/svg>$/g, ''), 20) : svg(ICON[button.dataset.tab].replace(/^<svg[^>]*>|<\/svg>$/g, ''), 20);
     button.addEventListener('click', () => go(button.dataset.tab));
   });
   // Everything that is set, for this computer and for these pages, is on one page: the line, the program on the
@@ -190,7 +210,8 @@
   // A question with a few answers, optionally with fields to fill in; resolves with the answer, or null when dismissed.
   // It rises as the sheet of ui/sheet.js: a single answer that ends or saves something is its one button at the foot;
   // several are rows with a mark for what each does, those that end or delete something apart at the end.
-  const MARK = { pin: 'pin', hide: 'hide', finish: 'stop', end: 'stop', handoff: 'hand', add: 'folder', enter: 'enter', delete: 'trash', remove: 'trash', rename: 'pen',
+  const MARK = { open: 'enter', reply: 'chat', say: 'chat', continue: 'refresh', retry: 'refresh', stop: 'stop', archive: 'hide', restore: 'refresh',
+    pin: 'pin', hide: 'hide', finish: 'stop', end: 'stop', handoff: 'hand', add: 'folder', enter: 'enter', delete: 'trash', remove: 'trash', rename: 'pen',
     resume: 'term', chat: 'chat', 'chat-close': 'chat', close: 'term', copy: 'copy', organize: 'spark', follow_up: 'clock', select: 'tick' };
   function ask(title, text, choices, fields) {
     const kit = window.RemoteSheet.ui;
@@ -198,7 +219,7 @@
       const inputs = {};
       const answer = c => p.sheet.close(fields ? Object.assign({ choice: c.value }, ...Object.keys(inputs).map(k => ({ [k]: inputs[k].value.trim() }))) : c.value);
       const single = choices.length === 1 && (fields || choices[0].kind === 'danger' || choices[0].kind === 'solid');
-      if (text || (single && !fields)) p.body.append(kit.summary(text || title, choices.some(c => c.kind === 'danger') ? 'bad' : '', choices.some(c => c.kind === 'danger') ? 'stop' : 'spark'));
+      if (text) p.body.append(choices.some(c => c.kind === 'danger') ? kit.note(text) : kit.summary(text, '', 'spark'));
       (fields || []).forEach(f => {
         inputs[f.key] = kit.input({ id: 'field-' + f.key, value: f.value || '', placeholder: f.placeholder || '', max: f.max || 240, label: f.label });
         inputs[f.key].addEventListener('keydown', event => { if (event.key === 'Enter' && single) { event.preventDefault(); answer(choices[0]); } });
@@ -1125,9 +1146,6 @@
     if (how === 'chat' || how === 'chat-close') return chat(session.tool, session.dir, session.id, how === 'chat-close', extra, text ? { text } : null);
     return start(session.tool, session.dir, session.id, how === 'close', how === 'copy', extra);
   }
-  // A new conversation is begun by begin.js: for one project on its page, for any of them from 任务 and from the
-  // app's own lists (?new=1).
-  const beginAnywhere = () => window.RemoteCliPage.begin.anywhere();
   // A project is made of a folder on the computer: one of those that already have conversations (each says by what
   // it is used: a desktop app, an editor, a terminal), found by searching when they are many, or one that is typed.
   const FEW = 6;
@@ -1199,11 +1217,65 @@
     if (card.mode === 'compare') return list.map(t => TOOLS[t] || t).join(' vs ');
     return (TOOLS[list[0]] || list[0] || '') + (list.length > 1 ? ' 带 ' + summarizeTeamTools(list.slice(1)) : card.auto_roster ? ' 自动组队' : '');
   };
+  // ---- putting work away: one RemoteTidy instance per page
+  async function sendTerminalOp(payload) {
+    const op = Object.assign({ id: newId() }, payload);
+    let result = await api('api/terminal', op);
+    for (let n = 0; n < 62 && result.state === 'queued'; n++) {
+      await new Promise(done => setTimeout(done, n < 3 ? 150 : 400));
+      result = await api('api/terminal', op);
+    }
+    if (result.error) throw new Error(result.error);
+    if (result.state === 'queued') throw new Error('电脑没有响应，请确认电脑端程序在运行');
+    return result;
+  }
+  let tidyInstance = null;
+  function getTidy() {
+    if (!tidyInstance && window.RemoteTidy) {
+      tidyInstance = new window.RemoteTidy({
+        send: (path, payload) => path === 'terminal'
+          ? sendTerminalOp(payload)
+          : api('api/' + path, Object.assign({ id: newId() }, payload)),
+        ask: (title, text, yes) => ask(title, text, [{ label: yes || '确定', value: true, kind: 'danger' }]).then(Boolean),
+        toast,
+        changed: () => draw(),
+        reload: async () => { await window.RemoteTeams?.load?.(); await refresh(true); }
+      });
+    }
+    return tidyInstance;
+  }
+  const tidyHides = key => !!(tidyInstance && tidyInstance.hides(key));
+  const tidyOf = x => ({
+    key: listKey(x),
+    title: x.title || '未命名',
+    status: x.status || '',
+    robot: !!x.robot,
+    team: x.team ? x.team.id : '',
+    terminal: x.t ? x.t.id : '',
+    session: x.s?.id || x.t?.session || '',
+    tool: x.tool || '',
+    dir: x.t ? (x.t.dir || '') : (x.s ? (x.s.dir || '') : (x.project || '')),
+    folder: x.t ? (x.t.folder || '') : (x.s ? (x.s.folder || '') : ''),
+    elsewhere: !!(x.s && !x.t && x.s.live)
+  });
+
   // The work list, the dispatch page and the navigation badge share the same ownership graph.
-  const chatStatus = x => RemoteWork.chat({ needs: x.confirmChild ? 'confirm' : x.phase || x.s?.needs,
-    busy: x.live && ['starting', 'busy'].includes(x.phase), activeTasks: x.workers,
-    limit: x.limit || x.s?.limit || x.t?.limit });
-  const totals = items => RemoteWork.counts(items.filter(x => !x.twice && !x.hidden));
+  function chatStatus(x) {
+    const busy = x.live && ['starting', 'busy'].includes(x.phase);
+    // its turn is over and it waits for the next word: in a terminal here, or on the computer where words can reach it
+    const elsewhere = !x.t && !!x.s?.live && x.s.status === 'waiting' && x.s.now !== false && Array.isArray(x.s.reach) && x.s.transport !== 'codex-desktop';
+    const open = !x.child && !busy && (elsewhere || (!!x.t && x.live));
+    const idleHours = open && x.at ? Math.max(0, (Date.now() - x.at) / 3600000) : 0;
+    return RemoteWork.chat({
+      needs: x.confirmChild ? 'confirm' : x.phase || x.s?.needs,
+      busy,
+      activeTasks: x.workers,
+      limit: x.limit || x.s?.limit || x.t?.limit,
+      open,
+      idle_hours: idleHours
+    });
+  }
+  const totals = items => RemoteWork.counts(items.filter(x => !x.twice && !tidyHides(listKey(x))));
   const visibleWork = x => !RemoteWork.shelved(x);
   function things(children = []) {
     const sessions = data.sessions || [], saved = {}, out = [];
@@ -1211,7 +1283,7 @@
     const teamCards = window.RemoteTeams?.listed() || data.device.team_cards || [];
     const groups = new Map(), bySession = new Map(), byTerminal = new Map();
     function member(owner, m) {
-      owner.members ||= [];     // a conversation of its own that gave work out
+      owner.members ||= [];
       const link = m.s?.child || m.t?.child;
       if (link?.task_id) Object.assign(m, { role: '子任务', taskId: link.task_id, state: link.state, title: link.title || m.s?.title || m.t?.title, result: link.said });
       const key = m.session && m.tool + ':' + m.session;
@@ -1229,17 +1301,17 @@
       for (const m of RemoteTeams.members(c)) member(owner, m);
     }
     const jobs = [];
-    // what was folded into another task has no card of its own; its conversations stay with it
     const merged = new Map(teamCards.flatMap(c => (c.merged || []).map(m => [m.id, m])));
     for (const [id, item] of merged) if (!groups.has(id)) groups.set(id, { team: item, members: [], gone: true });
     for (const robot of new Map((window.RemoteRobots?.robots || []).map(r => [r.id, r])).values()) {
       const tool = robot.tool;
-      const owner = { robot, tool, members: [], title: RemoteWork.title(robot.name || robot.text), project: robot.dir,
-        place: robot.dir, source: 'app', rank: 1, at: robot.last?.at || 0 };
+      const dirs = window.RemoteTeams ? RemoteTeams.projectsOf(robot) : (robot.dirs?.length ? robot.dirs : robot.dir ? [robot.dir] : []);
+      const place = robot.auto_dir && !dirs.length ? '项目待定' : (dirs[0] || robot.dir || '');
+      const owner = { robot, tool, members: [], title: RemoteWork.title(robot.name || robot.text), project: dirs[0] || robot.dir || '',
+        place, source: 'app', rank: 1, at: teamUpdatedMs(robot.last?.at || 0) };
       if (robot.last) member(owner, { tool, terminal: robot.last.terminal, session: robot.last.session, role: '自动任务' });
       jobs.push(owner);
     }
-    // A previous leader or a member in a different folder may have no `team` field.
     for (const s of sessions) {
       const owner = groups.get(s.team) || bySession.get(s.tool + ':' + s.id);
       if (owner) member(owner, { tool: s.tool, session: s.id, terminal: s.terminal, s });
@@ -1268,7 +1340,6 @@
       const threadId = t.thread_id || (s && s.thread_id) || '';
       const lkey = logicalOf(t.tool, t.session, threadId, t.id);
       const skey = t.session ? (t.tool + ':' + String(t.session).toLowerCase()) : '';
-      // Keep only the active/newest terminal for the same logical conversation (model switch / AI handover).
       if ((lkey && seenLogical.has(lkey)) || (skey && seenLogical.has(skey))) return;
       const phase = phaseOf(t), live = running(t), tool = isAgyShell(t) ? 'agy' : t.tool;
       const chain = (Array.isArray(t.chain) && t.chain.length ? t.chain : (s && Array.isArray(s.chain) ? s.chain : []));
@@ -1277,7 +1348,6 @@
         if (lkey) seenLogical.add(lkey);
         if (skey) seenLogical.add(skey);
       }
-      // an ended terminal whose conversation is listed is found there, to be gone on with: it is not listed twice
       out.push({ t, s, tool, title: t.title, place: t.dir || base(t.folder), project: t.dir, apart: !t.dir, live, phase, rank: PHASE[phase][1], at: t.phase_at || t.created,
         limit: t.limit || s?.limit, source: t.form === 'chat' ? 'app' : 'term', pinned: !!(s && s.pinned), hidden: false, state: live ? 'active' : 'ended',
         threadId, chain, twice });
@@ -1298,7 +1368,7 @@
     for (const x of jobs) {
       x.status = RemoteWork.robot(confirming(x) ? { ...x.robot, state: 'confirm' } : x.robot);
       x.live = ['waiting', 'running'].includes(x.status);
-      if (x.status !== 'scheduled') out.push(x);     // what only waits for its time is listed on its own page
+      out.push(x);
     }
     for (const x of groups.values()) {
       if (x.gone) continue;
@@ -1306,8 +1376,11 @@
       let status = RemoteTeams.statusOf(c, confirming(x));
       if ((c.archived || merged.has(c.id)) && status !== 'waiting' && x.members.some(m => m.t && ['starting', 'busy'].includes(phaseOf(m.t)))) status = 'running';
       const live = ['waiting', 'running', 'paused'].includes(status);
-      Object.assign(x, { status, archived: c.archived || merged.has(c.id), teamTools: tools,
-        tool: tools[0] || '', title: c.title || RemoteWork.title(c.goal), place: c.dir || '', project: c.dir || '', apart: !c.dir,
+      const dirs = window.RemoteTeams ? RemoteTeams.projectsOf(c) : (c.dirs?.length ? c.dirs : c.dir ? [c.dir] : []);
+      const projectPending = !!c.auto_dir && !dirs.length;
+      const place = projectPending ? '项目待定' : dirs.length > 1 ? RemoteTeams.projectLine(c) : (dirs[0] || c.dir || '');
+      Object.assign(x, { status, archived: !!(c.archived || merged.has(c.id)), teamTools: tools,
+        tool: tools[0] || '', title: c.title || RemoteWork.title(c.goal), place, project: dirs[0] || c.dir || '', projectPending, apart: !c.dir && !projectPending,
         live, rank: RemoteWork.STATES.indexOf(status), at: teamUpdatedMs(c.updated), source: 'app', state: live ? 'active' : 'history' });
       out.push(x);
     }
@@ -1319,8 +1392,8 @@
     }
     const owners = new Map(), main = [];
     for (const x of out) {
-      if (!x.team && !x.robot) x.status = chatStatus(x);
       x.child = x.t?.child || x.s?.child || (x.t?.parent || x.t?.task || x.s?.kind === '子任务' ? {} : null);
+      if (!x.team && !x.robot) x.status = chatStatus(x);
       if (x.child) {
         if (!x.twice) children.push(x);
       } else {
@@ -1335,15 +1408,19 @@
       x.belongs = parent.title;
       member(parent, { role: '子任务', tool: x.tool, t: x.t, s: x.s, title: x.title,
         taskId: x.child.task_id || x.t?.task || '', state: x.child.state || x.status || '', result: x.child.said || x.s?.last || x.s?.said || '' });
-
     }
+    const archiveDays = data.device.auto_archive ?? 1;
+    const nowMs = Date.now();
     for (const x of main) {
-      x.subtasks = (x.members || []).filter(isChild).sort((a,b) => childRank(a) - childRank(b));
+      x.subtasks = (x.members || []).filter(isChild).sort((a, b) => childRank(a) - childRank(b));
       if (!x.team && !x.robot && x.subtasks.length) {
         x.workers = x.subtasks.filter(m => childState(m) === 'running').length;
         x.confirmChild = x.subtasks.find(m => childState(m) === 'waiting');
         x.status = chatStatus(x);
       }
+      // collaborations and standing tasks are put away by the computer itself
+      const aged = !x.team && !x.robot && !x.pinned && RemoteWork.aged(x.status, x.at, archiveDays, nowMs);
+      if (aged || x.hidden) x.archived = true;
     }
     return main;
   }
@@ -1352,10 +1429,6 @@
   const byRank = (a, b) => a.rank - b.rank || b.at - a.at, byTime = (a, b) => b.at - a.at;
   const byOpen = (a, b) => (b.pinned - a.pinned) || byRank(a, b);
   const byOpened = (a, b) => (b.pinned - a.pinned) || (Number(!!a.t) - Number(!!b.t)) || byTime(a, b);
-  // by what it runs and where, in the words of the cards
-  // Every card says it the same way: the tool, then where it runs. A terminal of the phone's; for a conversation
-  // that a program has open, that program (a desktop app by its own name, which names the tool too; a command
-  // line; an editor, and whether it is the editor's terminal); for one that is only saved, by what it was started.
   const whereOf = x => {
     if (x.robot) return TOOLS[x.tool] + ' · 自动任务';
     if (x.team) return '协作 · ' + (TEAM_MODES[x.team.mode] || x.team.mode || '协作') + ' · ' + teamWho(x.team);
@@ -1366,7 +1439,6 @@
     const origin = x.s.origin && x.s.origin !== '电脑独立终端' ? x.s.origin : (x.s.transport === 'agy-desktop' ? 'Antigravity 桌面版' : x.s.transport === 'codex-desktop' ? 'Codex 桌面版' : '');
     return !origin ? tool : /桌面版|后台服务/.test(origin) ? origin : tool + ' · ' + origin + (kind === '终端' && origin !== '命令行' ? ' 的终端' : '');
   };
-  // what a search looks through
   const wordsOf = x => {
     if (x.team) {
       const c = x.team, label = RemoteWork.label(x.status, c), models = c.models && typeof c.models === 'object' ? Object.values(c.models).join('\n') : '';
@@ -1375,18 +1447,12 @@
     }
     return [x.title, x.originalTitle, x.child?.said, x.child?.title, x.belongs, x.organize?.summary, ...(x.organize?.tags || []), x.place, TOOLS[x.tool], SOURCE[x.source] || '', x.t && x.live ? (x.t.form === 'chat' ? PHONE_CHAT : PHONE) : '', x.s && x.s.origin || '', x.s && x.s.kind || '', x.apart ? '未加入项目' : '', x.pinned ? '置顶' : '', x.hidden ? '已隐藏' : ''].join('\n').toLowerCase();
   };
-  // what a card shows: it is built again when any of this changes
-  const signed = x => x.robot ? [x.robot] : x.team ? [x.team, x.status, x.members.map(m => [m.role, m.tool, m.terminal, m.session, m.title, childState(m), m.t ? askedBy(m.t) : m.s?.ask])]
-    : x.t ? [x.t.id, x.phase, x.title, x.t.phase_at, askedBy(x.t), x.pinned, x.place, x.apart, x.organize]
-    : [x.s.id, x.phase, x.s.now, x.s.status, x.title, x.s.host, x.s.origin, (x.s.reach || ['-']).join(), canEnd(x.s), endingSessions.has(x.s.id), x.s.ask || null, x.s.last || '', x.pinned, x.hidden, x.place, !!x.apart, x.state, x.source, x.organize];
+  const signed = x => x.robot ? [x.robot, x.status, x.archived] : x.team ? [x.team, x.status, x.archived, x.place, x.members.map(m => [m.role, m.tool, m.terminal, m.session, m.title, childState(m), m.result, m.t ? askedBy(m.t) : m.s?.ask])]
+    : x.t ? [x.t.id, x.phase, x.status, x.archived, x.title, x.t.phase_at, x.t.said, askedBy(x.t), x.pinned, x.place, x.apart, x.organize]
+    : [x.s.id, x.phase, x.status, x.archived, x.s.now, x.s.status, x.title, x.s.host, x.s.origin, (x.s.reach || ['-']).join(), canEnd(x.s), endingSessions.has(x.s.id), x.s.ask || null, x.s.last || '', x.pinned, x.hidden, x.place, !!x.apart, x.state, x.source, x.organize];
 
-  // ---- the filters: by tool, and by where a thing runs. They last as long as the page is kept open.
-  let filter = { tool: '', source: '', follow: false }, resultsShown = 30, recentShown = 2, hiddenShown = false;
-  try { filter = Object.assign(filter, JSON.parse(sessionStorage.getItem('rcli-filter') || '{}')); } catch (error) { /* no storage */ }
-  if (!SOURCE[filter.source]) filter.source = '';
-  const hasTool = (x, tool) => x.team ? (x.teamTools || []).includes(tool) : x.tool === tool;
-  const pass = x => (!filter.tool || hasTool(x, filter.tool)) && (!filter.source || x.source === filter.source);
-  const passTasks = x => pass(x) && (!filter.follow || !!x.organize?.follow_up);
+  // ---- state filter & search
+  let statusFilter = '', searchOpen = false, resultsShown = 30, hiddenShown = false;
   const taskWords = () => $('query').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matchesTask = (x, asked) => asked.every(word => wordsOf(x).includes(word));
   const listKey = x => x.robot ? 'robot:' + x.robot.id : x.team ? 'team:' + x.team.id : (x.threadId ? 'thread:' + x.threadId : (x.s ? 'session:' + x.s.tool + ':' + x.s.id : 'terminal:' + x.t.id));
@@ -1398,8 +1464,8 @@
     const anchors = index < 0 ? [] : [rows[index], rows[index + 1], rows[index - 1]].filter(Boolean)
       .map(row => [row.dataset.listKey, row.getBoundingClientRect().top]);
     try {
-      sessionStorage.setItem(storedPosition(key), JSON.stringify({ tab, project, cameFrom, filter, resultsShown, recentShown, shown, endedShown,
-        hiddenShown, projectFolds, query: $('query').value, search: $('search').value, y: scrollY, anchors }));
+      sessionStorage.setItem(storedPosition(key), JSON.stringify({ tab, project, cameFrom, statusFilter, resultsShown, shown, endedShown,
+        hiddenShown, projectFolds, taskFolds, query: $('query').value, search: $('search').value, y: scrollY, anchors }));
       history.replaceState({ ...history.state, listKey: key }, '');
     } catch (error) { /* Browsing still works without storage. */ }
     return key;
@@ -1409,10 +1475,12 @@
     try { state = JSON.parse(sessionStorage.getItem(storedPosition(key))); } catch (error) { return false; }
     if (!state) return false;
     if (restoreFields) {
-      ({ tab, project, cameFrom, filter, resultsShown, recentShown, shown, endedShown, hiddenShown } = state);
-      Object.assign(projectFolds, state.projectFolds);
-      $('query').value = state.query;
-      $('search').value = state.search;
+      ({ tab, project, cameFrom, statusFilter, resultsShown, shown, endedShown, hiddenShown } = state);
+      if (state.projectFolds) Object.assign(projectFolds, state.projectFolds);
+      if (state.taskFolds) Object.assign(taskFolds, state.taskFolds);
+      $('query').value = state.query || '';
+      $('search').value = state.search || '';
+      searchOpen = !!$('query').value;
       draw();
     }
     requestAnimationFrame(() => {
@@ -1427,112 +1495,279 @@
   }
   function organizeCandidates() {
     const asked = taskWords();
-    return things().filter(x => supportsOrganize(x.s) && !x.twice && !x.hidden && passTasks(x) && matchesTask(x, asked))
+    return things().filter(x => supportsOrganize(x.s) && !x.twice && !x.hidden && matchesTask(x, asked))
       .map(x => ({ session: x.s.id, tool: x.s.tool }));
   }
   const supportsOrganize = s => !!s && ['codex', 'claude', 'agy'].includes(s.tool);
-  // a project is one of a tool or of a kind by what its folder is used for, or by what is in it now
-  const passProject = (folder, inside) => (!filter.tool || (folder.tools || []).includes(filter.tool) || inside.some(x => hasTool(x, filter.tool)))
-    && (!filter.source || (folder.kinds || []).some(kind => sourceOfKind(kind) === filter.source) || inside.some(x => x.source === filter.source));
-  function choose(change) {
-    filter = Object.assign({}, filter, change);
-    try { sessionStorage.setItem('rcli-filter', JSON.stringify(filter)); } catch (error) { /* no storage */ }
-    resultsShown = 30; recentShown = 2; draw();
-  }
-  function drawFilters(all) {
-    // a row is offered only where it tells something apart, or to take back what was chosen
-    const folders = data.device.projects || [];
-    const tools = Object.keys(TOOLS).filter(tool => tool === filter.tool || all.some(x => hasTool(x, tool)) || folders.some(f => (f.tools || []).includes(tool)));
-    const sources = Object.keys(SOURCE).filter(source => source === filter.source || all.some(x => x.source === source) || folders.some(f => (f.kinds || []).some(kind => sourceOfKind(kind) === source)));
-    const offered = (tools.length > 1 ? tools : filter.tool ? [filter.tool] : []), places = (sources.length > 1 ? sources : filter.source ? [filter.source] : []);
-    const canOrganize = tab === 'tasks' && (pageHost.has('organize') || filter.follow);
-    const followCount = canOrganize ? all.filter(x => !x.twice && !x.hidden && pass(x) && !!x.organize?.follow_up).length : 0;
-    const showFollow = canOrganize && (followCount > 0 || filter.follow);
-    const box = $('filters'), signature = JSON.stringify([offered, places, filter, TOOLS.shell, showFollow, followCount]);
-    box.hidden = !offered.length && !places.length && !showFollow;
-    if (box.dataset.signature === signature) return;
-    box.dataset.signature = signature;
-    const MONO = { claude: 'CC', codex: 'CX', agy: 'AG', opencode: 'OC', qoder: 'QD', cline: 'CL', pi: 'PI', omp: 'OM' };
-    const chip = (text, on, act, toolKey) => {
-      const btn = el('button', { type: 'button', className: on ? 'on' : '', ariaPressed: String(on), textContent: text, onclick: act });
-      if (toolKey && MONO[toolKey]) { btn.dataset.tool = toolKey; btn.dataset.mono = MONO[toolKey]; }
-      return btn;
-    };
-    const row = [chip('全部', !filter.tool && !filter.source && (!showFollow || !filter.follow), () => choose({ tool: '', source: '', follow: false }))];
-    if (showFollow) {
-      const followBtn = el('button', {
-        type: 'button', id: 'follow-filter', className: filter.follow ? 'on' : '',
-        ariaPressed: String(!!filter.follow), onclick: () => choose({ follow: !filter.follow })
-      }, el('span', { textContent: '待跟进' }), followCount > 0 ? el('span', { className: 'chip-count', textContent: String(followCount) }) : '');
-      row.push(followBtn);
-    }
-    offered.forEach(tool => row.push(chip(TOOLS[tool], filter.tool === tool, () => choose({ tool: filter.tool === tool ? '' : tool }), tool)));
-    if (offered.length && places.length) row.push(el('i'));
-    places.forEach(source => row.push(chip(SOURCE[source], filter.source === source, () => choose({ source: filter.source === source ? '' : source }))));
-    box.replaceChildren(...row);
+
+  function drawStatusBar(counts) {
+    const bar = $('status-bar');
+    const active = tab === 'tasks' && !project;
+    bar.hidden = !active;
+    if (!active) return;
+    const sig = JSON.stringify([counts, statusFilter]);
+    if (bar.dataset.signature === sig) return;
+    bar.dataset.signature = sig;
+    bar.replaceChildren(...RemoteWork.STATES.map(st => {
+      const n = counts[st] || 0;
+      const on = statusFilter === st;
+      return el('button', {
+        type: 'button',
+        className: 'sf-btn sf-' + st + (on ? ' on' : '') + (n === 0 ? ' zero' : ''),
+        'data-status': st,
+        ariaPressed: String(on),
+        onclick: () => { statusFilter = statusFilter === st ? '' : st; draw(); }
+      }, el('span', { className: 'sf-label', textContent: RemoteWork.label(st) }), el('span', { className: 'sf-n', textContent: String(n) }));
+    }));
   }
 
-  // ---- what is done with a thing besides opening it: asked for by a held press on its card
+  // ---- swipe left to reveal Archive / Delete (one open row at a time)
+  let swipedFront = null;
+  function closeSwipe(except) {
+    if (swipedFront && swipedFront !== except) {
+      swipedFront.style.transform = '';
+      swipedFront.closest('.work-row')?.classList.remove('swiped');
+      swipedFront = null;
+    }
+  }
+  document.addEventListener('pointerdown', event => {
+    if (!swipedFront) return;
+    const row = swipedFront.closest('.work-row');
+    if (row && !row.contains(event.target)) closeSwipe();
+  }, { passive: true });
+  function attachSwipe(row, front) {
+    const MAX = 124;
+    let startX = 0, startY = 0, baseX = 0, dx = 0, tracking = false, horizontal = false, moved = false;
+    const onDown = (x, y) => {
+      if (selectMode.active) return;
+      closeSwipe(front);
+      startX = x; startY = y; dx = 0; horizontal = false; moved = false;
+      baseX = row.classList.contains('swiped') ? -MAX : 0;
+      tracking = true;
+      front.style.transition = 'none';
+    };
+    const onMove = (x, y, event) => {
+      if (!tracking) return;
+      const mx = x - startX, my = y - startY;
+      if (!horizontal) {
+        if (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) { tracking = false; front.style.transition = ''; return; }
+        if (Math.abs(mx) > 8 && Math.abs(mx) > Math.abs(my) * 1.15) { horizontal = true; row.classList.add('swiping'); }
+        else return;
+      }
+      if (event && event.cancelable) event.preventDefault();
+      moved = true;
+      dx = Math.max(-MAX - 16, Math.min(0, baseX + mx));
+      front.style.transform = 'translateX(' + dx + 'px)';
+    };
+    const onUp = () => {
+      if (!tracking) return;
+      tracking = false;
+      front.style.transition = '';
+      row.classList.remove('swiping');
+      if (!horizontal) return;
+      const open = dx < -46;
+      front.style.transform = open ? 'translateX(-' + MAX + 'px)' : '';
+      row.classList.toggle('swiped', open);
+      swipedFront = open ? front : null;
+      if (moved) {
+        front.dataset.justSwiped = '1';
+        setTimeout(() => { delete front.dataset.justSwiped; }, 220);
+      }
+    };
+    front.addEventListener('touchstart', e => { if (e.touches.length === 1) onDown(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+    front.addEventListener('touchmove', e => { if (e.touches.length === 1) onMove(e.touches[0].clientX, e.touches[0].clientY, e); }, { passive: false });
+    front.addEventListener('touchend', onUp, { passive: true });
+    front.addEventListener('touchcancel', onUp, { passive: true });
+    front.addEventListener('mousedown', e => { if (e.button === 0 && !e.target.closest('button, a, input')) onDown(e.clientX, e.clientY); });
+    window.addEventListener('mousemove', e => { if (tracking) onMove(e.clientX, e.clientY, e); });
+    window.addEventListener('mouseup', () => { if (tracking) onUp(); });
+  }
+
+  // ---- multi-select with RemoteTidy (works on both 任务页 and 项目页)
+  const selectMode = (() => {
+    const chosen = new Set();
+    let active = false, bar = null;
+    const pool = () => {
+      const all = things().filter(x => !x.twice && !tidyHides(listKey(x)));
+      if (project) return all.filter(x => x.project === project);
+      return all.filter(x => x.status || x.archived);
+    };
+    const selectedItems = () => pool().filter(x => chosen.has(listKey(x))).map(tidyOf);
+    function drawBar() {
+      if (!active) { if (bar) bar.hidden = true; document.body.classList.remove('selecting'); return; }
+      if (!bar) {
+        bar = el('div', { id: 'select-bar', role: 'toolbar', ariaLabel: '批量操作' });
+        document.body.append(bar);
+      }
+      document.body.classList.add('selecting');
+      bar.hidden = false;
+      const items = selectedItems();
+      const canArchive = items.filter(one => !RemoteTidy.why.archive(one)).length;
+      const canRemove = items.filter(one => !RemoteTidy.why.remove(one)).length;
+      const allDone = project
+        ? pool().filter(x => !x.live && !RemoteTidy.why.archive(tidyOf(x)))
+        : pool().filter(x => visibleWork(x) && x.status === 'done');
+      const doneAllPicked = allDone.length > 0 && allDone.every(x => chosen.has(listKey(x)));
+      bar.replaceChildren(
+        el('button', { type: 'button', className: 'sb-quit', textContent: '取消', onclick: stop }),
+        el('button', { type: 'button', className: 'sb-all', disabled: !allDone.length, textContent: doneAllPicked ? '取消全选' : (project ? '全选历史' : '全选已完成'), onclick: () => {
+          if (doneAllPicked) allDone.forEach(x => chosen.delete(listKey(x)));
+          else allDone.forEach(x => chosen.add(listKey(x)));
+          paint(); drawBar();
+        } }),
+        el('b', { textContent: items.length ? '已选 ' + items.length : '' }),
+        el('button', { type: 'button', id: 'select-archive', textContent: '归档', disabled: !canArchive, onclick: () => {
+          const list = selectedItems();
+          stop();
+          getTidy().archive(list);
+        } }),
+        el('button', { type: 'button', id: 'select-remove', className: 'danger', textContent: '删除', disabled: !canRemove, onclick: async () => {
+          const list = selectedItems();
+          stop();
+          await getTidy().remove(list);
+        } })
+      );
+    }
+    function paint(root = document) {
+      if (!active) return;
+      root.querySelectorAll('.work-row[data-list-key]').forEach(row => {
+        const on = chosen.has(row.dataset.listKey);
+        row.classList.add('choosable');
+        row.classList.toggle('chosen', on);
+        row.setAttribute('aria-selected', String(on));
+      });
+    }
+    function start(x) {
+      closeSwipe();
+      active = true;
+      chosen.clear();
+      if (x) chosen.add(listKey(x));
+      if (!project && !statusFilter && !taskFolds.done) {
+        // Keep folds accessible while selecting; do not force expand unless user chooses.
+      }
+      draw();
+      paint();
+      drawBar();
+    }
+    function stop() {
+      if (!active) return;
+      active = false;
+      chosen.clear();
+      document.querySelectorAll('.work-row.choosable').forEach(row => {
+        row.classList.remove('choosable', 'chosen');
+        row.removeAttribute('aria-selected');
+      });
+      drawBar();
+      draw();
+    }
+    document.addEventListener('click', event => {
+      if (!active) return;
+      if (event.target.closest('#select-bar') || event.target.closest('#multi-select')) return;
+      const row = event.target.closest && event.target.closest('.work-row[data-list-key]');
+      if (!row) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const key = row.dataset.listKey;
+      if (chosen.has(key)) chosen.delete(key); else chosen.add(key);
+      paint();
+      drawBar();
+    }, true);
+    window.addEventListener('keydown', event => { if (active && event.key === 'Escape') stop(); });
+    return { start, stop, paint, drawBar, get active() { return active; } };
+  })();
+  window.RemoteSelect = selectMode;
+
+  // ---- item actions & overflow menu (⋯)
   async function mark(s, change) {
     try { await api('api/conversation', Object.assign({ id: newId(), session: s.id, action: 'mark' }, change)); Object.assign(s, change); draw(); }
     catch (error) { toast(error.message); }
     refresh();
   }
-  async function setFollowUp(s, followUp) {
-    if (!usable()) return toast('电脑离线，暂时无法修改');
-    try {
-      const answer = await api('api/organize', { id: newId(), verb: 'edit', tool: s.tool, session: s.id, follow_up: !!followUp });
-      s.organize = Object.assign({}, s.organize, answer && answer.item ? answer.item : { follow_up: !!followUp });
-      draw();
-      toast(followUp ? '已加入待跟进' : '已移出待跟进');
-    } catch (error) { toast(error.message); }
-    refresh();
-  }
   async function addFolder(path) {
     if (await run({ action: 'project_add', path, name: '', create: false }, '正在添加…')) { toast('已加为项目'); refresh(); }
   }
-  async function manage(x) {
-    if (window.RemoteSelect && window.RemoteSelect.active) return;
-    const s = x.s, choices = [{ label: '多选', value: 'select' }];
-    if (supportsOrganize(s) && pageHost.has('organize')) {
-      choices.push({ label: s.organize?.follow_up ? '移出待跟进' : '加入待跟进', value: 'follow_up' });
-      choices.push({ label: '整理这段对话', value: 'organize' });
+  function openItem(x) {
+    if (x.robot) return RemoteRobots.show(x.robot);
+    if (x.team) return usable() ? RemoteTeams.open(x.team.id, x.team) : toast('电脑离线，暂时无法打开');
+    if (x.t) return open(x.t.id, x.t.form);
+    if (x.s) {
+      if (!usable()) return toast('电脑离线，暂时无法打开');
+      return x.s.live ? takeOver(x.s) : readHistory(x.s);
     }
+  }
+  async function manage(x) {
+    if (selectMode.active) return;
+    closeSwipe();
+    const s = x.s, one = tidyOf(x), whyArch = RemoteTidy.why.archive(one), whyRem = RemoteTidy.why.remove(one);
+    const choices = [{ label: '打开', value: 'open' }];
+    if (x.team && usable() && pageHost.has('teams-v2')) choices.push({ label: '补充', value: 'reply' });
+    else if (x.t && x.t.state === 'running' && x.phase !== 'confirm') choices.push({ label: '回复', value: 'say' });
+    else if (s && s.live && can(s, 'say') && !s.ask) choices.push({ label: '回复', value: 'tell' });
+
+    if (x.team && usable() && pageHost.has('teams-v2')) {
+      if (x.status === 'paused') choices.push({ label: '继续', value: 'continue' });
+      else if (x.status === 'failed') choices.push({ label: '重试', value: 'retry' });
+      else if (['running', 'waiting'].includes(x.status)) choices.push({ label: '停止', value: 'stop', kind: 'danger' });
+    } else if (x.robot && usable()) {
+      if (x.status === 'failed') choices.push({ label: '重试', value: 'retry' });
+      choices.push({ label: x.robot.on ? '停用' : '启用', value: 'flip' });
+    } else {
+      if (x.t && x.live) choices.push({ label: '停止', value: 'end', kind: 'danger' });
+      else if (s && !x.t && canEnd(s) && usable()) choices.push({ label: '停止电脑上的对话', value: 'finish', kind: 'danger' });
+      if (s && !x.t && !s.live && s.dir && chatOk(s.tool) && usable()) choices.push(asChat(s) ? { label: '在手机终端继续', value: 'resume' } : { label: '在手机上继续', value: 'chat' });
+    }
+
     if (s && marks()) choices.push({ label: s.pinned ? '取消置顶' : '置顶', value: 'pin' });
-    if (s && !x.t && marks() && (!s.live || s.hidden || s.now === false)) choices.push({ label: s.hidden ? '取消隐藏' : '从列表隐藏', value: 'hide' });
-    if (s && !x.t && canEnd(s) && usable()) choices.push({ label: '结束电脑上的这段对话', value: 'finish', kind: 'danger' });
-    if (s && !x.t && s.live) ways(s).forEach(way => choices.push(way));
-    if (s && !x.t && !s.live && s.dir && chatOk(s.tool) && usable()) choices.push(asChat(s) ? { label: '在手机终端继续', value: 'resume' } : { label: '在手机上继续', value: 'chat' });
-    const folder = x.apart ? (x.t ? x.t.folder : s.folder) || '' : '';
-    if (folder && usable()) choices.push({ label: '把 ' + base(folder) + ' 加为项目', value: 'add' });
     if (s && views.together && views.together.handoff && usable() && (data.device.features || []).includes('work') && (!views.together.hasTakers || views.together.hasTakers(s.id))) choices.push({ label: '转发给其他对话', value: 'handoff' });
     if (!project && x.project) choices.push({ label: '进入项目 ' + x.project, value: 'enter' });
-    if (x.t && x.live) choices.push({ label: '结束终端', value: 'end', kind: 'danger' });
-    // a saved conversation of a project that nothing has open can be put away (the computer keeps it recoverable)
-    if (s && !x.t && !s.live && s.dir && usable() && (data.device.features || []).includes('delete')) choices.push({ label: '删除对话', value: 'delete', kind: 'danger' });
+    const folder = x.apart ? (x.t ? x.t.folder : s?.folder) || '' : '';
+    if (folder && usable()) choices.push({ label: '把 ' + base(folder) + ' 加为项目', value: 'add' });
+    choices.push({ label: '多选', value: 'select' });
+
+    if (x.archived) {
+      if (x.team || x.s) choices.push({ label: '取消归档', value: 'restore' });
+    } else {
+      choices.push({ label: '归档', value: 'archive', sub: whyArch || '' });
+    }
+    choices.push({ label: '删除…', value: 'remove', kind: 'danger', sub: whyRem || '' });
+
     const choice = await ask(x.title, '', choices);
-    if (choice === 'select') window.RemoteSelect.start(x);
-    else if (choice === 'follow_up') setFollowUp(s, !s.organize?.follow_up);
-    else if (choice === 'organize') window.RemoteOrganize.open({ session: s.id, tool: s.tool });
+    if (!choice) return;
+    if (choice === 'open') openItem(x);
+    else if (choice === 'reply') replyTo(x);
+    else if (choice === 'say') say(x.t);
+    else if (choice === 'tell') tell(s);
+    else if (choice === 'flip') RemoteRobots.flip(x.robot);
+    else if (choice === 'continue' || choice === 'retry') {
+      if (x.team) {
+        try { await api('api/work', { id: newId(), action: 'team_resume', team: x.team.id }); toast(choice === 'retry' ? '已重试' : '已继续'); await RemoteTeams.load(); await refresh(true); }
+        catch (error) { toast(error.message); }
+      } else if (x.robot) {
+        try { await api('api/work', { id: newId(), action: 'robot_run', robot: x.robot.id }); toast('已提交重试'); await refresh(true); }
+        catch (error) { toast(error.message); }
+      }
+    } else if (choice === 'stop') {
+      try { await api('api/work', { id: newId(), action: 'team_stop', team: x.team.id }); toast('已停止'); await RemoteTeams.load(); await refresh(true); }
+      catch (error) { toast(error.message); }
+    } else if (choice === 'select') selectMode.start(x);
     else if (choice === 'pin') mark(s, { pinned: !s.pinned });
-    else if (choice === 'hide') mark(s, s.hidden ? { hidden: false } : { hidden: true, pinned: false });
     else if (choice === 'add') addFolder(folder);
     else if (choice === 'enter') enter(x.project);
     else if (choice === 'handoff') views.together.handoff(s);
     else if (choice === 'end') endTerminal(x.t);
     else if (choice === 'finish') endConversation(s);
-    else if (choice === 'close' || choice === 'copy' || choice === 'chat' || choice === 'chat-close' || choice === 'resume') into(s, choice);
-    else if (choice === 'delete') remove(s);
+    else if (choice === 'chat' || choice === 'resume') into(s, choice);
+    else if (choice === 'archive') {
+      if (whyArch) toast(whyArch, null, true);
+      else getTidy().archive([one]);
+    } else if (choice === 'restore') {
+      try { await getTidy().restore(one); toast('已恢复'); }
+      catch (error) { toast(error.message, null, true); }
+    } else if (choice === 'remove') {
+      if (whyRem) toast(whyRem, null, true);
+      else await getTidy().remove([one]);
+    }
   }
-  async function remove(s) {
-    if (!await ask('删除“' + s.title + '”？', '', [{ label: '删除', value: true, kind: 'danger' }])) return;
-    toast('正在删除…');
-    try { await api('api/conversation', { id: newId(), session: s.id, action: 'delete' }); toast('已删除'); }
-    catch (error) { toast(error.message); }
-    refresh();
-  }
-  // ---- a project besides entering it: renamed, or taken from the list (its folder and what is in it stay)
-  // One the computer keeps in its own settings is changed from here where the computer says it does that.
   async function manageProject(name, folder) {
     if (!usable() || (folder.fixed && !(data.device.features || []).includes('projects'))) return;
     const choice = await ask(name, '', [{ label: '重命名', value: 'rename' }, { label: '移除项目', value: 'remove', kind: 'danger' }]);
@@ -1543,8 +1778,6 @@
       if (await ask('移除“' + name + '”？', '', [{ label: '移除项目', value: true, kind: 'danger' }]) && await run({ action: 'project_remove', name }, '正在移除…')) { toast('已移除'); refresh(); }
     }
   }
-  // A press that is held on a card asks what to do with it. A finger that moves is scrolling; the press that ends a
-  // held one opens nothing. A mouse asks with its other button, and so does a phone that says a held press that way.
   function held(node, action) {
     let timer = 0, fired = false, x = 0, y = 0;
     const clear = () => { clearTimeout(timer); timer = 0; };
@@ -1562,7 +1795,7 @@
     return node;
   }
 
-  // ---- cards
+  // ---- compact rows, decisions, and subtasks
   const endingSessions = new Set();
   async function endConversation(s) {
     if (!usable() || !canEnd(s) || endingSessions.has(s.id)) return;
@@ -1574,112 +1807,20 @@
     catch (error) { toast(error.message); }
     finally { endingSessions.delete(s.id); await refresh(); }
   }
-  function pill(kind, text) { return el('span', { className: 'pill ' + kind, textContent: text }); }
-  const named = x => el('b', null, x.pinned ? el('i', { className: 'pin', html: ICON.pin }) : '', x.title);
-  // where it is: its project, or the folder a conversation is open in when that is no project
-  const SHORT_AI = { claude: 'Claude', codex: 'Codex', agy: 'Agy', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro', copilot: 'Copilot', pi: 'Pi', omp: 'OMP' };
-  function chainLabel(chain) {
-    if (!Array.isArray(chain) || chain.length < 2) return '';
-    const steps = [];
-    for (const item of chain) {
-      if (!item || !item.tool) continue;
-      const base = SHORT_AI[item.tool] || item.tool;
-      const text = item.model ? base + '(' + item.model + ')' : base;
-      if (steps[steps.length - 1] !== text) steps.push(text);
-    }
-    if (steps.length < 2) return '';
-    return steps.length <= 3 ? steps.join(' → ') : steps[0] + ' → … → ' + steps[steps.length - 1];
-  }
-  function placed(meta, x) {
-    if (x.organize?.follow_up) meta.append(pill('waiting', '待跟进'));
-    const chainText = chainLabel(x.chain);
-    if (chainText) meta.append(el('span', { className: 'chip', textContent: chainText, title: '同对话切换链：' + chainText }));
-    if (!x.place) return;
-    meta.append(el('span', { className: 'chip' + (x.apart ? ' apart' : ''), textContent: x.place, title: x.place, ariaLabel: (x.apart ? '文件夹：' : '项目：') + x.place }));
-    if (x.apart) meta.append(el('span', { textContent: '未加入项目' }));
-  }
+  const SHORT_AI = { claude: 'Claude', codex: 'Codex', agy: 'Agy', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', cline: 'Cline', kiro: 'Kiro', copilot: 'Copilot', pi: 'Pi', omp: 'OMP', shell: '终端' };
   const isChild = m => !!(m.taskId || m.task || m.role === '子任务');
   function childState(m) {
-    if ((m.t && phaseOf(m.t) === 'confirm') || (m.s?.live && m.s.ask)) return 'waiting';     // it asks, whatever its task card last said
+    if ((m.t && phaseOf(m.t) === 'confirm') || (m.s?.live && m.s.ask)) return 'waiting';
     if (m.t && ['starting', 'busy'].includes(phaseOf(m.t))) return 'running';
     const state = m.task?.state || m.state || m.s?.child?.state || m.t?.child?.state;
     return ({ completed: 'done', confirm: 'waiting' })[state] || state || (m.t && running(m.t) ? 'running' : 'done');
   }
-  const childRank = m => ({ waiting: 0, failed: 1, running: 2, queued: 3, paused: 4 })[childState(m)] ?? 5;
-  const progress = children => children?.length ? children.filter(m => childState(m) === 'done').length + '/' + children.length + ' 完成' : '';
-  const card = x => {
-    const made = x.robot ? RemoteRobots.card(x.robot) : x.team ? teamCard(x) : x.t ? terminalCard(x) : sessionCard(x);
-    made.dataset.listKey = listKey(x);
-    const children = x.subtasks || [];
-    const otherMembers = (x.members || []).filter(m => !isChild(m));
-    const childStatus = m => ({ waiting: '等回答', queued: '排队中', cancelled: '已停止', interrupted: '已中断' })[childState(m)] || RemoteWork.label(childState(m));
-    const childNote = m => String(m.task?.result || m.task?.said || m.task?.note || m.result || m.s?.last || m.s?.said || m.t?.said || '').split(/\r?\n/)[0];
-    const childRow = m => {
-      const row = el('button', {
-        type: 'button', className: 'child-preview-row',
-        textContent: [m.title || m.task?.title || '子任务', SHORT_AI[m.tool] || m.tool || 'AI', childStatus(m), childNote(m)].filter(Boolean).join(' · '),
-        onclick: () => openMember(m, x.team)
-      });
-      const taskId = m.taskId || m.task?.task_id || m.task_id || '';
-      if (taskId) row.dataset.subtask = taskId;
-      return row;
-    };
-    if (children.length) {
-      made.classList.add('with-members');
-      const shown = Math.min(3, children.length);
-      const moreRows = el('div', { className: 'child-preview-more', hidden: true });
-      children.slice(shown).forEach(m => moreRows.append(childRow(m)));
-      const preview = el('div', { className: 'child-preview' }, ...children.slice(0, shown).map(childRow));
-      if (children.length > shown) {
-        const toggle = el('button', { type: 'button', className: 'child-preview-toggle', textContent: '还有 ' + (children.length - shown) + ' 个',
-          onclick: () => { const open = moreRows.hidden; moreRows.hidden = !open; toggle.textContent = open ? '收起子任务' : '还有 ' + (children.length - shown) + ' 个'; } });
-        preview.append(toggle, moreRows);
-      }
-      made.append(preview);
-    }
-    if (otherMembers.length && !x.robot) {
-      const key = made.dataset.listKey;
-      const toggle = el('button', { type: 'button', className: 'member-toggle', ariaLabel: '成员与前任领队', textContent: '成员与前任领队' });
-      const rows = el('div', { className: 'member-rows' }, ...otherMembers.map(m => el('button', {
-        type: 'button', textContent: [m.role || '成员', TOOLS[m.tool] || m.tool, m.title || m.s?.dir || m.t?.dir].filter(Boolean).join(' · '),
-        onclick: () => openMember(m, x.team)
-      })));
-      function expand(on) {
-        if (on) expanded.add(key); else expanded.delete(key);
-        rows.hidden = !on; toggle.setAttribute('aria-expanded', String(on));
-        toggle.textContent = on ? '收起成员与前任领队' : '成员与前任领队';
-      }
-      toggle.onclick = () => expand(rows.hidden);
-      expand(expanded.has(key)); made.classList.add('with-members'); made.append(toggle, rows);
-    }
-    if (x.team || x.robot) return made;
-    if (x.status === 'paused' && x.limit) {
-      const meta = made.querySelector('.meta');
-      if (meta) meta.textContent = RemoteToolPolicy.limitText(x.limit, t => SHORT_AI[t] || t);
-    }
-    const detail = x.child ? (x.belongs ? '属于：' + x.belongs : '历史子任务') : x.confirmChild ? '子任务等待确认' : progress(children);
-    if (detail) made.querySelector('.open .text')?.append(el('span', { className: 'task-owner', textContent: detail }));
-    if (x.confirmChild) {
-      const c = x.confirmChild;
-      const look = () => c.t ? open(c.t.id, c.t.form) : takeOver(c.s), text = c.t ? askedBy(c.t) : c.s?.ask?.text;
-      made.querySelector('.open').onclick = look;
-      if (text) made.append(el('div', { className: 'ask' }, el('pre', { textContent: text }), el('div', { className: 'answers' }, el('button', { type: 'button', className: 'yes', textContent: '去确认', onclick: look }))));
-    }
-    const summary = x.organize?.summary;
-    const query = taskWords();
-    const matched = x.organize?.tags?.filter(tag => query.some(word => tag.toLowerCase().includes(word))) || [];
-    if (summary || matched.length) made.querySelector('.open .text')?.append(el('span', {
-      className: 'organized-summary',
-      textContent: matched.length ? '主题 · ' + matched.join('、') + (summary ? ' · ' + summary : '') : summary
-    }));
-    if (supportsOrganize(x.s) && pageHost.has('organize')) made.insertBefore(el('button', {
-      type: 'button', className: 'side organize-more', ariaLabel: '对话操作', title: '对话操作', textContent: '⋯',
-      onclick: () => manage(x)
-    }), made.querySelector('.ask'));
-    if (!x.t && canEnd(x.s)) made.insertBefore(el('button', { type: 'button', className: 'side end-session', ariaLabel: '结束电脑上的这段对话', title: '结束对话', html: ICON.stop, disabled: !usable() || endingSessions.has(x.s.id), onclick: () => endConversation(x.s) }), made.querySelector('.ask'));
-    return held(made, () => manage(x));
-  };
-  const expanded = new Set();
+  const childRank = m => ({ failed: 0, waiting: 1, running: 2, queued: 3, paused: 4 })[childState(m)] ?? 5;
+  const childStatusLabel = m => ({ waiting: '等回答', queued: '排队中', cancelled: '已停止', interrupted: '已中断', failed: '失败' })[childState(m)] || RemoteWork.label(childState(m));
+  const childFullText = m => String(m.task?.result || m.task?.said || m.task?.note || m.result || m.s?.last || m.s?.said || m.t?.said || '').trim();
+  const expandedSubtasks = new Set();
+  const expandedQuestions = new Set();
+
   function openMember(m, team) {
     if (!usable()) return toast('电脑离线，暂时无法打开');
     const t = m.t || data.terminals?.find(t => t.id === m.terminal);
@@ -1689,51 +1830,139 @@
     if (t) return open(t.id, t.form);
     if (team) RemoteTeams.open(team.id, team);
   }
-  function teamCard(x) {
-    const c = x.team, time = c.retry_at && new Date(c.retry_at * 1000).toTimeString().slice(0, 5);
-    const what = x.status === 'paused' && time ? time + ' 自动继续' :
-      (x.status === 'running' && RemoteTeams.phaseLabel(c.phase)) || RemoteWork.label(x.status, c);
-    const who = c.mode === 'lead' ? (TOOLS[x.tool] || x.tool || 'AI') + ' 领队' : teamWho(c);
-    const line = [who, progress(x.subtasks), what, x.place].filter(Boolean).join(' · ');
-    const made = el('li', { className: 'card team-card ' + (needsYou(x) ? 'confirm' : working(x) ? 'busy' : 'ended'), 'data-team': c.id },
-      el('button', { type: 'button', className: 'open', onclick: () => usable() ? RemoteTeams.open(c.id, c) : toast('电脑离线，暂时无法打开') },
-        el('span', { className: 'tool team', html: RemoteTeams.TEAM }),
-        el('span', { className: 'text' }, named(x), el('span', { className: 'work-line', textContent: line }))));
-    const last = RemoteTeams.outcome(c);
-    if (x.status === 'done' && last) made.querySelector('.text').append(el('span', { className: 'work-result', textContent: last.split(/(?<=[。！？])|\n/)[0] }));
-    if (needsYou(x)) made.append(decisionBody(x));
-    else if (usable() && !x.archived && pageHost.has('teams-v2') && ['running', 'paused'].includes(x.status)) {
-      const acts = el('div', { className: 'card-acts' });
-      if (x.status === 'paused') {
-        const go = el('button', { type: 'button', textContent: '继续', onclick: async () => {
-          go.disabled = true;
-          try { await api('api/work', { id: newId(), action: 'team_resume', team: c.id }); toast('已继续'); await RemoteTeams.load(); await refresh(); }
-          catch (error) { toast(error.message); go.disabled = false; }
-        } });
-        acts.append(go);
-      }
-      acts.append(el('button', { type: 'button', textContent: '补充', onclick: () => replyTo(x) }));
-      made.append(acts);
-    }
-    return made;
+  function showSubtaskConclusion(m, parent) {
+    const full = childFullText(m);
+    if (!full) return openMember(m, parent.team);
+    const title = m.title || m.task?.title || '子任务';
+    const ai = TOOLS[m.tool] || SHORT_AI[m.tool] || m.tool || 'AI';
+    const st = childStatusLabel(m);
+    const kit = window.RemoteSheet.ui;
+    window.RemoteSheet.open({ title, build(p) {
+      p.body.append(kit.note(ai + ' · ' + st, childState(m) === 'failed' ? 'bad' : ''));
+      const box = el('div', { className: 'sub-full-body' });
+      box.append(markdownNode(full));
+      loadMarkdown().then(() => { if (box.isConnected) box.replaceChildren(markdownNode(full)); });
+      p.body.append(box);
+      p.foot.append(...kit.go('打开对话', async () => { p.sheet.close(); openMember(m, parent.team); }).nodes);
+    } }, title);
   }
+  async function retrySubtask(parent, m, tool) {
+    if (!usable()) return toast('电脑离线，暂时无法重试');
+    if (parent.team) {
+      const task = m.task || { task_id: m.taskId, tool: m.tool, session: m.session };
+      try {
+        await getTidy().retry(parent.team.id, task, tool);
+        toast(tool ? '已换 ' + (SHORT_AI[tool] || tool) + ' 重试' : '已重试');
+      } catch (error) { toast(error.message, null, true); }
+      return;
+    }
+    // Ordinary conversation's failed subtask retries via page.sayTo with RemoteTidy.AGAIN.
+    try {
+      if ((m.t && running(m.t)) || (m.s && wayOf(m.s, 'say'))) {
+        await pageHost.sayTo({ t: m.t && running(m.t) ? m.t : null, s: m.s, id: m.s?.id || m.session }, RemoteTidy.AGAIN);
+        toast('已重试');
+        refresh(true);
+      } else if (m.s && chatOk(m.tool)) {
+        await chat(m.tool, m.s.dir || parent.project, m.s.id, false, null, { text: RemoteTidy.AGAIN });
+      } else {
+        toast('无法直接重试，请打开子任务查看', null, true);
+      }
+    } catch (error) { toast(error.message, null, true); }
+  }
+  async function swapSubtaskAI(parent, m) {
+    if (!usable() || !parent.team) return;
+    const tools = (window.RemoteTeams ? RemoteTeams.able() : []).filter(t => t !== m.tool);
+    if (!tools.length) return toast('没有其他可用的 AI');
+    const picked = await ask('换 AI 重试', m.title || m.task?.title || '子任务',
+      tools.map(t => ({ label: TOOLS[t] || t, value: t })));
+    if (picked) await retrySubtask(parent, m, picked);
+  }
+
+  function questionBlock(key, text) {
+    const clean = String(text || '').trim();
+    if (!clean) return null;
+    const isExpanded = expandedQuestions.has(key);
+    const para = el('p', { className: 'ask-copy' + (isExpanded ? ' expanded' : ''), textContent: clean });
+    const wrap = el('div', { className: 'ask-text-wrap' }, para);
+    if (clean.length > 68 || clean.includes('\n')) {
+      const btn = el('button', { type: 'button', className: 'ask-more', textContent: isExpanded ? '收起' : '展开全文', onclick: e => {
+        e.stopPropagation();
+        if (expandedQuestions.has(key)) expandedQuestions.delete(key); else expandedQuestions.add(key);
+        const on = expandedQuestions.has(key);
+        para.classList.toggle('expanded', on);
+        btn.textContent = on ? '收起' : '展开全文';
+      } });
+      wrap.append(btn);
+    }
+    return wrap;
+  }
+
   function decisionBody(x) {
-    const c = x.team, questions = RemoteTeams.questions(c);
-    const box = el('div', { className: 'ask' });
-    for (const task of questions) box.append(el('pre', { textContent: task.question }), RemoteTeams.answers(c, task, draw));
-    for (const m of x.members || []) {
-      if (m.s?.ask?.text && m.s.live) box.append(el('pre', { textContent: m.s.ask.text }), approvalActions(m.s));
-      else if (m.t && askedBy(m.t) && phaseOf(m.t) === 'confirm') box.append(el('pre', { textContent: askedBy(m.t) }), el('button', { type: 'button', textContent: '去确认', onclick: () => openMember(m, c) }));
+    const key = listKey(x);
+    const box = el('div', { className: 'row-ask' });
+    if (x.team) {
+      const c = x.team, questions = RemoteTeams.questions(c);
+      for (const task of questions) {
+        const qb = questionBlock(key + ':' + task.task_id, task.question);
+        if (qb) box.append(qb);
+        const ans = RemoteTeams.answers(c, task, draw);
+        if (ans) box.append(ans);
+      }
+      for (const m of x.members || []) {
+        if (m.s?.ask?.text && m.s.live) {
+          const qb = questionBlock(key + ':s:' + m.s.id, m.s.ask.text);
+          if (qb) box.append(qb);
+          box.append(approvalActions(m.s));
+        } else if (m.t && askedBy(m.t) && phaseOf(m.t) === 'confirm') {
+          const qb = questionBlock(key + ':t:' + m.t.id, askedBy(m.t));
+          if (qb) box.append(qb);
+          box.append(el('div', { className: 'answers' }, el('button', { type: 'button', className: 'yes', textContent: '去确认', onclick: () => openMember(m, c) })));
+        }
+      }
+      if (!box.childElementCount || c.phase === 'decision') {
+        const text = (c.phase === 'decision' && RemoteWork.asked(RemoteTeams.outcome(c))) || c.note || (typeof c.confirm === 'string' && c.confirm);
+        const qb = questionBlock(key + ':lead', text);
+        if (qb) box.append(qb);
+      }
+      const approvals = RemoteTeams.approvals(c);
+      if (approvals) {
+        if (pageHost.has('teams-v2')) approvals.append(el('button', { type: 'button', className: 'see', textContent: '补充', onclick: () => replyTo(x) }));
+        box.append(approvals);
+      } else if (pageHost.has('teams-v2')) {
+        box.append(el('div', { className: 'answers' }, el('button', { type: 'button', className: 'see', textContent: '补充回复', onclick: () => replyTo(x) })));
+      }
+      return box;
     }
-    if (!box.childElementCount || c.phase === 'decision') {
-      const text = (c.phase === 'decision' && RemoteWork.asked(RemoteTeams.outcome(c))) || c.note || (typeof c.confirm === 'string' && c.confirm);
-      if (text) box.append(el('pre', { textContent: text }));
+    if (x.confirmChild) {
+      const c = x.confirmChild, text = c.t ? askedBy(c.t) : c.s?.ask?.text;
+      const look = () => c.t ? open(c.t.id, c.t.form) : takeOver(c.s);
+      const qb = questionBlock(key + ':cc', text || '子任务等待确认');
+      if (qb) box.append(qb);
+      box.append(el('div', { className: 'answers' }, el('button', { type: 'button', className: 'yes', textContent: '去确认', onclick: look })));
+      return box;
     }
-    const approvals = RemoteTeams.approvals(c);
-    if (approvals) box.append(approvals);
-    if (pageHost.has('teams-v2')) box.append(el('button', { type: 'button', textContent: '补充回复', onclick: () => replyTo(x) }));
+    if (x.t && x.phase === 'confirm') {
+      const qb = questionBlock(key + ':tc', askedBy(x.t) || x.t.said);
+      if (qb) box.append(qb);
+      box.append(el('div', { className: 'answers compact' }, el('button', { type: 'button', className: 'yes', textContent: x.t.form === 'chat' ? '去确认' : '去选择授权', onclick: () => open(x.t.id, x.t.form) })));
+      return box;
+    }
+    if (x.s && x.phase === 'confirm' && x.s.ask) {
+      const qb = questionBlock(key + ':sc', x.s.ask.text);
+      if (qb) box.append(qb);
+      box.append(approvalActions(x.s));
+      return box;
+    }
+    // Ordinary open conversation waiting for the owner's reply.
+    const lastLine = (x.t && x.t.said) || (x.s && x.s.last) || '';
+    const qb = questionBlock(key + ':turn', lastLine);
+    if (qb) box.append(qb);
+    box.append(el('div', { className: 'answers compact' },
+      el('button', { type: 'button', className: 'yes', textContent: '回复', onclick: () => x.t ? say(x.t) : x.s && can(x.s, 'say') ? tell(x.s) : openItem(x) }),
+      el('button', { type: 'button', className: 'see', textContent: '打开', onclick: () => openItem(x) })));
     return box;
   }
+
   function replyTo(x) {
     const c = x.team;
     RemoteSheet.open({ title: x.title, build(p) {
@@ -1749,34 +1978,9 @@
       p.foot.append(...send.nodes);
     } });
   }
-  // A terminal opened from the phone.
-  function terminalCard(x) {
-    const t = x.t, phase = x.phase, meta = el('span', { className: 'meta' }, pill(phase, PHASE[phase][0]));
-    placed(meta, x);
-    meta.append(el('span', { textContent: whereOf(x) + (t.phase_at ? ' · ' + ago(t.phase_at) : '') }));
-    // What the program last said. It changes far more often than the card, so peeks() writes it without a rebuild.
-    const peek = el('span', { className: 'peek', hidden: true });
-    peek.dataset.peek = t.id;
-    const made = el('li', { className: 'card ' + phase }, el('button', { type: 'button', className: 'open', onclick: () => open(t.id, t.form) },
-      el('span', { className: 'tool ' + x.tool, html: ICON[x.tool] || ICON.shell }), el('span', { className: 'text' }, named(x), meta, peek)));
-    // A terminal that waits on a question is answered below, where the question is read: Enter would say yes to it.
-    if (t.state === 'running' && phase !== 'confirm') made.append(el('button', { type: 'button', className: 'side say', ariaLabel: '给这个终端发消息', html: ICON.say, onclick: () => say(t) }));
-    if (running(t)) made.append(el('button', { type: 'button', className: 'side', ariaLabel: '结束这个终端', html: ICON.stop, onclick: () => endTerminal(t) }));
-    // A question the program waits on is answered here, under what it asks: the question is on the card, so nothing
-    // is allowed unseen. The two keys are the ones Claude Code and Codex take for "yes" and "no".
-    if (phase === 'confirm' && askedBy(t)) {
-      made.classList.add('asking');
-      // (a conversation answers with its own buttons, on its page)
-      made.append(el('div', { className: 'ask' }, el('pre', { textContent: askedBy(t) }), el('div', { className: 'answers' },
-        el('button', { type: 'button', className: 'yes', textContent: t.form === 'chat' ? '去确认' : '选择授权范围', onclick: () => open(t.id, t.form) }),
-        t.form === 'chat' ? '' : el('span', { className: 'there', textContent: '在原终端选择一次、会话内或长期允许' }))));
-    }
-    return made;
-  }
-  // A writer lock means the conversation is held, not that a computer window is showing it.
+
   function sessionHost(s) {
     if (s.host) return s.host;
-    // Older agents did not report host; never infer a visible window from a lock.
     return 'unknown';
   }
   function sessionActivity(s) {
@@ -1784,63 +1988,204 @@
     if (!s.live) return 'history';
     return sessionHost(s) === 'cli' ? 'active' : 'locked';
   }
-  const hostLabel = { cli: '电脑上打开着', shared: '被电脑上的应用占用', remote: '被另一个远程终端占用', unknown: '被电脑上的程序占用' };
-  function sessionCard(x) {
-    const s = x.s, meta = el('span', { className: 'meta' }), phase = x.phase;
-    if (phase) {
-      // told of by its tool: a card like a terminal's, with where it runs in place of "from the phone"
-      const see = () => { if (!usable()) return toast('电脑离线，暂时无法打开'); takeOver(s); };
-      meta.append(pill(phase, PHASE[phase][0]));
-      placed(meta, x);
-      // it is open on the computer and stays there: said so, not as something a program holds
-      meta.append(el('span', { textContent: whereOf(x) }));
-      const made = el('li', { className: 'card ' + (phase === 'waiting' ? 'done' : phase) }, el('button', { type: 'button', className: 'open', onclick: see },
-        el('span', { className: 'tool ' + s.tool, html: ICON[s.tool] }), el('span', { className: 'text' }, named(x), meta, el('span', { className: 'peek', hidden: !s.last || phase === 'confirm', textContent: s.last || '' }))));
-      if (can(s, 'say') && phase !== 'confirm') made.append(el('button', { type: 'button', className: 'side say', ariaLabel: '给这段对话发消息', html: ICON.say, onclick: () => tell(s) }));
-      if (phase === 'confirm' && s.ask) {
-        made.classList.add('asking');
-        const answers = approvalActions(s);
-        answers.append(el('button', { type: 'button', className: 'see', textContent: '看对话', onclick: see }));
-        made.append(el('div', { className: 'ask' }, el('pre', { textContent: s.ask.text }), answers));
-      }
-      return made;
+
+  function buildSubtasks(x, key) {
+    const children = x.subtasks || [];
+    if (!children.length) return null;
+    const failed = children.filter(m => childState(m) === 'failed');
+    const rest = children.filter(m => childState(m) !== 'failed');
+    const doneCount = children.filter(m => childState(m) === 'done').length;
+    const wrap = el('div', { className: 'row-subs' });
+
+    for (const m of failed) {
+      const note = childFullText(m).split(/\r?\n/)[0];
+      const ai = SHORT_AI[m.tool] || m.tool || 'AI';
+      const title = m.title || m.task?.title || '子任务';
+      const info = el('button', { type: 'button', className: 'sub-fail-info', onclick: () => showSubtaskConclusion(m, x) },
+        el('div', { className: 'sub-fail-head' }, el('span', { className: 'sub-title', textContent: title }), el('span', { className: 'sub-ai', textContent: ai }), el('span', { className: 'sub-bad', textContent: '失败' })),
+        note ? el('div', { className: 'sub-note', textContent: note }) : '');
+      const acts = el('div', { className: 'sub-fail-acts' },
+        el('button', { type: 'button', className: 'sub-btn retry', textContent: '重试', onclick: e => { e.stopPropagation(); retrySubtask(x, m); } }),
+        x.team ? el('button', { type: 'button', className: 'sub-btn swap', textContent: '换 AI', onclick: e => { e.stopPropagation(); swapSubtaskAI(x, m); } }) : '');
+      const frow = el('div', { className: 'sub-row is-failed' }, info, acts);
+      const taskId = m.taskId || m.task?.task_id || m.task_id || '';
+      if (taskId) frow.dataset.subtask = taskId;
+      wrap.append(frow);
     }
-    // one that a program holds without using it (a desktop app keeps what it has loaded) is said to be idle there
-    if (s.live) meta.append(pill(x.state === 'active' && s.status === 'busy' ? 'busy' : x.state === 'active' ? 'pc' : 'locked', s.now === false ? '电脑上闲置' : hostLabel[sessionHost(s)] || hostLabel.unknown));
-    else if (x.hidden) meta.append(pill('locked', '已隐藏'));
-    placed(meta, x);
-    meta.append(el('span', { textContent: whereOf(x) + ' · ' + ago(s.updated) }));
-    return el('li', { className: 'card' }, el('button', { type: 'button', className: 'open', onclick: () => { if (!usable()) return toast('电脑离线，暂时无法打开'); if (s.live) takeOver(s); else readHistory(s); } },
-      el('span', { className: 'tool ' + s.tool, html: ICON[s.tool] }), el('span', { className: 'text' }, named(x), meta), el('span', { className: 'chev', html: ICON.chev })));
+
+    if (rest.length) {
+      const isOpen = expandedSubtasks.has(key);
+      const list = el('div', { className: 'sub-list', hidden: !isOpen }, ...rest.map(m => {
+        const st = childState(m);
+        const ai = SHORT_AI[m.tool] || m.tool || 'AI';
+        const title = m.title || m.task?.title || '子任务';
+        const note = childFullText(m).split(/\r?\n/)[0];
+        const btn = el('button', { type: 'button', className: 'sub-item', onclick: () => showSubtaskConclusion(m, x) },
+          el('span', { className: 's-dot sm is-' + st, ariaHidden: 'true' }),
+          el('span', { className: 'sub-item-body' },
+            el('span', { className: 'sub-item-top' },
+              el('span', { className: 'sub-title', textContent: title }),
+              el('span', { className: 'sub-meta', textContent: ai + ' · ' + childStatusLabel(m) })),
+            note ? el('span', { className: 'sub-note', textContent: note }) : ''));
+        const taskId = m.taskId || m.task?.task_id || m.task_id || '';
+        if (taskId) btn.dataset.subtask = taskId;
+        return btn;
+      }));
+      const toggle = el('button', { type: 'button', className: 'sub-fold' + (isOpen ? ' open' : ''), ariaExpanded: String(isOpen), onclick: () => {
+        const next = list.hidden;
+        if (next) expandedSubtasks.add(key); else expandedSubtasks.delete(key);
+        list.hidden = !next;
+        toggle.classList.toggle('open', next);
+        toggle.setAttribute('aria-expanded', String(next));
+      } }, el('span', { textContent: '子任务 ' + doneCount + '/' + children.length }), el('span', { className: 'sub-chev', textContent: '›', ariaHidden: 'true' }));
+      wrap.append(toggle, list);
+    }
+    return wrap;
   }
-  // Lists are rebuilt only when what they show has changed, so a press or a scroll is not interrupted every few seconds.
-  function fill(list, cards, signature) {
+
+  function rowSubtitle(x, hideProject) {
+    const parts = [];
+    if (!hideProject && x.place) parts.push(x.place);
+    if (x.subtasks?.length) {
+      const done = x.subtasks.filter(m => childState(m) === 'done').length;
+      parts.push('进度 ' + done + '/' + x.subtasks.length);
+    }
+    const aiLabel = x.team
+      ? [...new Set(x.teamTools || [x.tool])].filter(Boolean).map(t => SHORT_AI[t] || t).join('+')
+      : (SHORT_AI[x.tool] || TOOLS[x.tool] || x.tool || '');
+    if (aiLabel) parts.push(aiLabel);
+
+    let note = '', noteClass = '';
+    if (x.status === 'failed') {
+      note = x.team?.note || (x.t ? '异常退出' : '失败');
+      noteClass = 'is-bad';
+    } else if (x.status === 'paused') {
+      const retry = x.team?.retry_at ? new Date(x.team.retry_at * 1000).toTimeString().slice(0, 5) + ' 自动继续' : '';
+      const limitNote = !x.team && x.limit ? RemoteToolPolicy.limitText(x.limit, t => SHORT_AI[t] || t) : '';
+      note = [retry, x.team?.note || limitNote || (!x.robot?.on && x.robot ? '已停用' : '暂停')].filter(Boolean).join(' · ');
+    } else if (x.status === 'running') {
+      if (x.t) {
+        note = x.t.said || '运行中';
+      } else if (x.team) {
+        const activeSub = (x.subtasks || []).find(m => childState(m) === 'running');
+        note = (activeSub && (activeSub.task?.said || activeSub.title)) || RemoteTeams.phaseLabel(x.team.phase) || '运行中';
+      } else {
+        note = x.s?.last || '运行中';
+      }
+      noteClass = 'is-busy';
+    } else if (x.status === 'scheduled' && x.robot) {
+      const r = x.robot;
+      note = [r.on && r.next > 0 ? '下次 ' + RemoteTiming.when(r.next) : '已停用', r.kind !== 'once' ? RemoteTiming.howOften(r) : ''].filter(Boolean).join(' · ');
+    } else if (x.status === 'done') {
+      const out = x.team ? RemoteTeams.outcome(x.team) : (x.t?.said || x.s?.last || '');
+      note = out ? out.split(/\r?\n/)[0] : '已完成';
+    } else if (!x.status) {
+      if (x.s?.live) note = (x.s.origin || x.s.kind || '电脑端') + (x.s.last ? ' · ' + x.s.last : '');
+      else note = x.s?.last || whereOf(x);
+      if (x.hidden) note = '已隐藏' + (note ? ' · ' + note : '');
+    }
+
+    const line = el('div', { className: 'row-sub' });
+    if (parts.length) line.append(el('span', { className: 'row-meta-prefix', textContent: parts.join(' · ') }));
+    if (note) {
+      if (parts.length) line.append(el('span', { className: 'row-sep', textContent: ' · ' }));
+      const noteNode = el('span', { className: 'row-note' + (noteClass ? ' ' + noteClass : ''), textContent: note });
+      if (x.t && x.status === 'running') noteNode.dataset.peek = x.t.id;
+      line.append(noteNode);
+    }
+    return line;
+  }
+
+  function workRow(x, opts = {}) {
+    const key = listKey(x), one = tidyOf(x);
+    const whyArch = RemoteTidy.why.archive(one), whyRem = RemoteTidy.why.remove(one);
+    const statusClass = x.status || (x.s?.live ? 'live' : 'history');
+
+    const titleEl = el('span', { className: 'row-title' },
+      x.pinned ? el('i', { className: 'pin', html: ICON.pin }) : '',
+      document.createTextNode(x.title || '未命名'));
+    const timeStr = x.at ? ago(x.at) : '';
+    const head = el('div', { className: 'row-head' },
+      el('span', { className: 'row-check', ariaHidden: 'true' }),
+      el('span', { className: 's-dot is-' + statusClass, ariaHidden: 'true' }),
+      titleEl,
+      timeStr ? el('span', { className: 'row-time', textContent: timeStr }) : '',
+      el('button', { type: 'button', className: 'row-more', ariaLabel: '更多操作', textContent: '⋯', onclick: e => {
+        e.stopPropagation();
+        manage(x);
+      } }));
+
+    const mainBtn = el('div', { className: 'row-main', role: 'button', tabindex: 0, onclick: e => {
+      if (e.target.closest('button')) return;
+      if (front.dataset.justSwiped) return;
+      if (row.classList.contains('swiped')) { closeSwipe(); return; }
+      openItem(x);
+    }, onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openItem(x); } } },
+      head,
+      rowSubtitle(x, !!opts.hideProject));
+
+    const front = el('div', { className: 'row-front' }, mainBtn);
+    if (needsYou(x)) front.append(decisionBody(x));
+    const subs = buildSubtasks(x, key);
+    if (subs) front.append(subs);
+
+    const archBtn = el('button', { type: 'button', className: 'sw-act sw-archive' + (!x.archived && whyArch ? ' is-blocked' : ''), textContent: x.archived ? '恢复' : '归档', onclick: async e => {
+      e.stopPropagation();
+      closeSwipe();
+      if (x.archived) {
+        try { await getTidy().restore(one); toast('已恢复'); }
+        catch (error) { toast(error.message, null, true); }
+      } else if (whyArch) {
+        toast(whyArch, null, true);
+      } else {
+        getTidy().archive([one]);
+      }
+    } });
+    const remBtn = el('button', { type: 'button', className: 'sw-act sw-remove' + (whyRem ? ' is-blocked' : ''), textContent: '删除', onclick: async e => {
+      e.stopPropagation();
+      closeSwipe();
+      if (whyRem) toast(whyRem, null, true);
+      else await getTidy().remove([one]);
+    } });
+    const behind = el('div', { className: 'row-behind' }, archBtn, remBtn);
+    const swipe = el('div', { className: 'row-swipe' }, behind, front);
+    const row = el('li', { className: 'work-row st-' + statusClass + (x.team ? ' is-team' : '') + (x.robot ? ' is-robot' : '') }, swipe);
+    row.dataset.listKey = key;
+    if (x.team) row.dataset.team = x.team.id;
+    if (x.robot) row.dataset.robot = x.robot.id;
+    attachSwipe(row, front);
+    return held(row, () => manage(x));
+  }
+
+  function fill(list, rows, signature) {
     if (list.dataset.signature === signature) return;
     list.dataset.signature = signature;
-    list.replaceChildren(...cards);
-    if (window.RemoteSelect) window.RemoteSelect.paint(list);      // (cards made anew are marked again while choosing)
+    list.replaceChildren(...rows);
+    selectMode.paint(list);
   }
   function applyProjectFold(key) {
     const head = document.querySelector('#project .section-head[data-fold="' + key + '"]');
     if (!head) return;
     const open = projectFolds[key];
-    // A folded head hides the rest of its section by style (app.css), so what draw() shows or hides there, the
-    // search box and the "more" buttons, stays its own; the way back to hidden conversations stays in reach.
     head.classList.toggle('folded', !open);
     head.setAttribute('aria-expanded', String(open));
   }
   function toggleProjectFold(key) { projectFolds[key] = !projectFolds[key]; applyProjectFold(key); }
-  // one list of things: its cards, and what they are known by
-  const show = (list, shown, more) => fill(list, shown.map(card), JSON.stringify([shown.map(x => [signed(x), x.limit, x.subtasks, x.belongs, x.workers, x.confirmChild?.t?.id, x.confirmChild?.t?.ask, x.confirmChild?.s?.id, x.confirmChild?.s?.ask]), more, data.device.features, usable()]));
+  const show = (list, items, more, opts) => fill(list, items.map(x => workRow(x, opts)), JSON.stringify([items.map(x => [signed(x), x.limit, x.subtasks, x.belongs, x.workers, x.confirmChild?.t?.id, x.confirmChild?.t?.ask, x.confirmChild?.s?.id, x.confirmChild?.s?.ask, expandedSubtasks.has(listKey(x)), expandedQuestions.has(listKey(x))]), more, data.device.features, usable(), !!opts?.hideProject]));
   const stamp = minutes => Math.floor(Date.now() / (minutes * 60000));
   function peeks() {
     const said = {};
     (data.terminals || []).forEach(t => { if (running(t)) said[t.id] = t.said || ''; });
     document.querySelectorAll('[data-peek]').forEach(node => {
-      const text = said[node.dataset.peek] || '';
+      const text = said[node.dataset.peek] || '运行中';
       if (node.textContent !== text) node.textContent = text;
-      if (node.hidden !== !text) node.hidden = !text;
     });
+  }
+
+  function applyTaskFold(name, listEl, btnEl, open) {
+    listEl.hidden = !open;
+    btnEl.classList.toggle('open', open);
+    btnEl.setAttribute('aria-expanded', String(open));
   }
 
   function draw() {
@@ -1852,179 +2197,211 @@
     if (!ready) offline.replaceChildren(el('b', { textContent: device.online ? '电脑端暂停了手机访问' : '电脑离线' }),
       el('span', { textContent: device.online ? '在电脑上的 Remote AI“设置”里打开“允许手机访问”。' : '请确认电脑已开机且 Remote AI 正在运行。使用公网隧道时，退出程序或重启电脑后地址会变更，需要重新扫码。' }));
     if (project && !names.includes(project)) { project = ''; }
-    const children = [], everything = things(children), mine = everything.filter(x => visibleWork(x) && !x.twice && (x.live || needsYou(x) || working(x))), lists = tab === 'tasks' || tab === 'projects';
+    const children = [], rawAll = things(children);
+    const everything = rawAll.filter(x => !tidyHides(listKey(x)));
+    const lists = tab === 'tasks' || tab === 'projects';
     $('overview').hidden = !!project || !lists; $('project').hidden = !project;
     $('together').hidden = tab !== 'together'; $('me').hidden = tab !== 'me';
     $('home').dataset.tab = tab;
-    // In the app the arrow on the first page leads to the workbench, where every computer is listed.
-    $('back').hidden = !project && !(native && native.home);
+    $('back').hidden = !project && !(native && native.home && tab !== 'together');
     $('back').setAttribute('aria-label', project ? '返回全部项目' : '返回全部电脑');
     $('heading').textContent = project || TABS[tab];
-    document.querySelector('#home .top').classList.toggle('large', !project);
-    $('new-task').hidden = !lists || !!project; $('settings').hidden = tab !== 'me';
-    $('organize').hidden = tab !== 'tasks' || !pageHost.has('organize');
+    $('device-text').textContent = (computerName ? computerName + ' · ' : '') + (!ready ? (device.online ? '已暂停' : '离线') : '在线');
+
+    const counts = totals(everything);
+    $('tab-count').hidden = !counts.waiting;
+    $('tab-count').textContent = counts.waiting;
+
+    const canSelectHere = (tab === 'tasks' && !project && everything.some(x => x.status || x.archived)) || (!!project && everything.some(x => x.project === project));
+    $('multi-select').hidden = !canSelectHere;
+    $('multi-select').textContent = selectMode.active ? '完成' : '多选';
+    $('multi-select').classList.toggle('active', selectMode.active);
+    $('search-toggle').hidden = selectMode.active || !!project || !lists || (tab === 'projects' && names.length < 2);
+    $('search-toggle').setAttribute('aria-expanded', String(searchOpen));
+    $('search-toggle').classList.toggle('active', searchOpen);
+    $('organize').hidden = selectMode.active || tab !== 'tasks' || !!project || !pageHost.has('organize');
     $('organize').disabled = !ready;
-    document.querySelectorAll('#tabs button').forEach(button => { if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
-    // conversations open on the computer are counted with the terminals, by how they stand
-    const { waiting, running: busy, paused } = totals(everything);
-    // (inside the app, which lists several computers, the line says first which one this is)
-    $('device-text').textContent = (computerName ? computerName + ' · ' : '') + (!ready ? (device.online ? '已暂停访问' : '电脑离线')
-      : '电脑在线');
-    $('monitor').hidden = !!project || tab !== 'tasks';
-    $('metric-needs').textContent = waiting;
-    $('metric-active').textContent = busy;
-    $('metric-paused').textContent = paused;
-    $('metric-needs').toggleAttribute('data-active', ready && waiting > 0);
-    $('metric-active').toggleAttribute('data-active', ready && busy > 0);
-    const external = $('external-agy'), starts = ready ? device.agy_external || [] : [];
+    $('new-task').hidden = selectMode.active || !lists || !!project;
+    $('settings').hidden = tab !== 'me';
+
+    document.querySelectorAll('#tabs button').forEach(button => {
+      if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    });
+
+    const external = $('external-agy'), starts = ready && tab === 'tasks' && !project ? device.agy_external || [] : [];
     external.hidden = !starts.length;
     if (external.dataset.starts !== starts.join(',')) {
       external.dataset.starts = starts.join(',');
       external.querySelector('summary').textContent = '电脑上的 Antigravity CLI · ' + starts.length + ' 个进程';
       external.querySelector('ul').replaceChildren(...starts.map(at => el('li', { textContent: new Date(at).toLocaleString() + ' 启动' })));
     }
-    // what waits for an answer is counted on its tab, whichever tab is open
-    $('tab-count').hidden = !waiting; $('tab-count').textContent = waiting;
-    if (!lists) { if (views[tab]) views[tab].draw(); return; }
 
-    if (!project) {
-      const tasks = tab === 'tasks', all = everything.filter(x => visibleWork(x) && (tasks ? passTasks(x) : pass(x))), asked = taskWords();
-      const searching = asked.length > 0 || tasks && filter.follow, tick = [stamp(1), ready];
-      $('find').hidden = tasks ? !everything.length && !children.length : names.length < 2;
-      $('query').placeholder = tasks && pageHost.has('organize') ? '搜索标题、主题或项目' : tasks ? '搜索对话、终端和项目' : '搜索项目';
-      drawFilters(everything);
-      $('results').hidden = !searching || !tasks; $('sections').hidden = searching || !tasks;
-      $('tasks-empty').hidden = everything.length + children.length > 0; $('first-task').hidden = !ready;
-      if (!tasks) { /* the projects only */ } else if (searching) {
-        // everything is looked through, what is hidden too; what is open comes first
-        const titleMatch = x => asked.every(word => [x.title, x.originalTitle].join('\n').toLowerCase().includes(word));
-        const found = all.concat(children.filter(passTasks)).filter(x => !x.twice && matchesTask(x, asked)).sort((a, b) => (titleMatch(b) - titleMatch(a)) || (b.live - a.live) || (b.pinned - a.pinned) || (a.live ? byRank(a, b) : byTime(a, b)));
-        $('results').querySelector('h2').textContent = !asked.length && filter.follow ? '待跟进' : '搜索结果';
-        show($('results-list'), found.slice(0, resultsShown), tick.concat(asked));
-        $('results-summary').textContent = found.length ? found.length + ' 个' : '没有找到';
-        $('more-results').hidden = found.length <= resultsShown;
-      } else {
-        const listed = all.filter(x => !x.twice && !x.hidden), counts = totals(listed);
-        const groups = { waiting: 'needs', running: 'active', paused: 'paused', failed: 'failed', done: 'unseen' };
-        for (const status of RemoteWork.STATES) {
-          const section = $(groups[status]), rows = listed.filter(x => x.status === status).sort(byOpen);
-          section.hidden = !rows.length;
-          section.querySelector('p').textContent = counts[status] + ' 个';
-          show(section.querySelector('ul'), rows, tick);
-        }
-        const unread = listed.filter(x => x.t && x.status === 'done');
-        $('unseen-clear').hidden = !unread.length;
-        $('unseen-clear').onclick = () => { markTerminalsSeen(unread.map(x => x.t)); draw(); };
-        const archived = everything.filter(x => RemoteWork.shelved(x) && passTasks(x));
-        $('archived').hidden = !archived.length;
-        $('archived').querySelector('summary').textContent = '已归档 ' + totals(archived).archived;
-        show($('archived').querySelector('ul'), archived, tick);
-        const rest = listed.filter(x => !x.status);
-        const replies = rest.filter(x => x.live && x.phase === 'waiting').sort(byOpen);
-        const opened = rest.filter(x => x.live && x.phase !== 'waiting').sort(byOpened);
-        const pinned = rest.filter(x => !x.live && x.pinned).sort(byTime);
-        const recent = rest.filter(x => !x.live && !x.pinned && ['history', 'ended'].includes(x.state))
-          .sort((a, b) => (Number(!!b.organize?.follow_up) - Number(!!a.organize?.follow_up)) || byTime(a, b));
-        $('replies').hidden = !replies.length;
-        show($('replies').querySelector('ul'), replies, tick);
-        $('pinned').hidden = !pinned.length;
-        show($('pinned-list'), pinned, tick);
-        $('pinned-summary').textContent = pinned.length + ' 个';
-        $('opened').hidden = !opened.length;
-        show($('opened-list'), opened, tick);
-        $('opened-summary').textContent = opened.length + ' 个';
-        const orphans = children.filter(x => !x.belongs && !x.hidden && passTasks(x)).sort(byRank);
-        $('orphan-tasks').hidden = !orphans.length;
-        $('orphan-label').textContent = '历史子任务（' + orphans.length + '）' + (orphans.some(needsYou) ? ' · 有待确认' : '');
-        show($('orphan-list'), orphans, tick);
-        $('recent').hidden = !recent.length;
-        show($('recent-list'), recent.slice(0, recentShown), [stamp(5), ready]);
-        $('recent-summary').textContent = recent.length + ' 个';
-        $('more-recent').hidden = recent.length <= recentShown;
-        $('nothing').hidden = !(filter.tool || filter.source) || listed.length > 0;
-      }
-      // the projects: all of them, or those the search names
-      // (with a filter chosen, those of that tool or kind)
-      const sessions = everything.filter(x => !x.t), folderOf = name => (device.projects || []).find(p => p.name === name) || {};
-      const wanted = (searching ? names.filter(name => asked.every(word => name.toLowerCase().includes(word))) : names)
-        .filter(name => passProject(folderOf(name), everything.filter(x => x.project === name)));
-      const list = wanted.map(name => {
-        const folder = folderOf(name);
-        const own = mine.filter(x => x.project === name), count = sessions.filter(x => x.project === name).length;
-        // a project says by what it is used, in the words of the filters: by what its folder is used for, and by what is in it now
-        const uses = new Set((folder.kinds || []).map(sourceOfKind).concat(everything.filter(x => x.project === name).map(x => x.source)).filter(Boolean));
-        const source = Object.keys(SOURCE).filter(key => uses.has(key)).map(key => SOURCE[key]).join(' · ');
-        const { waiting: need, running: work } = totals(own), opened = own.filter(x => !x.status).length;
-        const meta = el('span', { className: 'meta' });
-        if (need) { const c = el('span', { className: 'count count-confirm', textContent: need + ' 个等我拍板' }); c.prepend(el('i')); c.style.setProperty('--c', 'var(--bad)'); c.style.color = 'var(--bad)'; meta.append(c); }
-        if (work) { const c = el('span', { className: 'count count-busy', textContent: work + ' 个运行中' }); c.prepend(el('i')); c.style.setProperty('--c', 'var(--busy-dot, var(--busy))'); c.style.color = 'var(--busy-ink, var(--busy))'; meta.append(c); }
-        if (opened) meta.append(el('span', { textContent: opened + ' 个已打开' }));
-        meta.append(el('span', { textContent: (source ? source + ' · ' : '') + (count ? count + ' 段对话' : '还没有对话') }));
-        const folderTone = need ? ' confirm' : work ? ' busy' : opened ? ' active' : '';
-        const made = held(el('li', { className: 'card' }, el('button', { type: 'button', className: 'open', onclick: () => enter(name) },
-          el('span', { className: 'tool folder' + folderTone, html: ICON.folder }), el('span', { className: 'text' }, el('b', { textContent: name }), meta), el('span', { className: 'chev', html: ICON.chev }))),
-          () => manageProject(name, folder));
-        if (ready) made.append(el('button', { type: 'button', className: 'side', ariaLabel: '新任务', html: ICON.plus, onclick: () => pageHost.begin.anywhere(name) }));
-        return { name, card: made, sign: [name, need, opened, work, own.length, count, folder.path, source] };
-      });
-      const cardsP = list.map(x => x.card);
-      if (ready && !searching) cardsP.push(el('li', { className: 'card add' }, el('button', { type: 'button', className: 'open', onclick: addProject, html: ICON.plus + '<span>添加项目</span>' })));
-      // 项目 lists them; 任务 shows the ones a search names, under what it found (app.css, by `data-finding`)
-      $('projects').hidden = searching && !list.length;
-      $('home').dataset.finding = searching ? 'yes' : 'no';
-      fill($('project-list'), cardsP, JSON.stringify([list.map(x => x.sign), ready, searching]));
-      $('project-summary').textContent = searching || filter.tool || filter.source ? list.length + ' 个' : names.length ? names.length + ' 个' : '还没有项目';
+    if (!lists) {
+      drawStatusBar(counts);
+      if (views[tab]) views[tab].draw();
       return;
     }
 
+    if (!project) {
+      const tasks = tab === 'tasks', asked = taskWords(), searching = asked.length > 0;
+      const tick = [stamp(1), ready];
+      drawStatusBar(counts);
+      $('find').hidden = !searchOpen && !searching;
+      $('query').placeholder = tasks ? '搜索任务或项目' : '搜索项目';
+      $('results').hidden = !searching || !tasks;
+      $('sections').hidden = searching || !tasks;
+
+      if (tasks) {
+        const taskPool = everything.filter(x => !x.twice && (x.status || x.archived));
+        $('tasks-empty').hidden = taskPool.length + children.length > 0;
+        $('first-task').hidden = !ready;
+
+        if (searching) {
+          const titleMatch = x => asked.every(word => [x.title, x.originalTitle].join('\n').toLowerCase().includes(word));
+          const found = everything.concat(children).filter(x => !x.twice && matchesTask(x, asked))
+            .sort((a, b) => (titleMatch(b) - titleMatch(a)) || (b.live - a.live) || (b.pinned - a.pinned) || (a.live ? byRank(a, b) : byTime(a, b)));
+          show($('results-list'), found.slice(0, resultsShown), tick.concat(asked));
+          $('results-summary').textContent = found.length ? found.length + ' 项' : '没有找到';
+          $('more-results').hidden = found.length <= resultsShown;
+        } else {
+          const activeItems = taskPool.filter(x => visibleWork(x) && x.status);
+          const groupOrder = [['waiting', 'needs'], ['running', 'active'], ['failed', 'failed'], ['paused', 'paused']];
+          let shownGroups = 0;
+          for (const [st, id] of groupOrder) {
+            const section = $(id);
+            const rows = (!statusFilter || statusFilter === st) ? activeItems.filter(x => x.status === st).sort(byOpen) : [];
+            section.hidden = !rows.length;
+            if (rows.length) {
+              shownGroups++;
+              show(section.querySelector('ul'), rows, tick);
+            }
+          }
+
+          const doneItems = activeItems.filter(x => x.status === 'done').sort(byTime);
+          const showDoneSection = (!statusFilter || statusFilter === 'done') && doneItems.length > 0;
+          $('done-fold').hidden = !showDoneSection;
+          if (showDoneSection) {
+            shownGroups++;
+            $('done-label').textContent = '已完成 ' + doneItems.length;
+            const archivableDone = doneItems.map(tidyOf).filter(one => !RemoteTidy.why.archive(one));
+            $('done-archive-all').hidden = !archivableDone.length;
+            const open = statusFilter === 'done' || taskFolds.done;
+            applyTaskFold('done', $('done-list'), $('done-toggle'), open);
+            if (open) show($('done-list'), doneItems, tick);
+          }
+
+          const scheduledItems = activeItems.filter(x => x.status === 'scheduled').sort(byTime);
+          const showScheduled = !statusFilter && scheduledItems.length > 0;
+          $('scheduled-fold').hidden = !showScheduled;
+          if (showScheduled) {
+            $('scheduled-label').textContent = '已安排 ' + scheduledItems.length;
+            applyTaskFold('scheduled', $('scheduled-list'), $('scheduled-toggle'), taskFolds.scheduled);
+            if (taskFolds.scheduled) show($('scheduled-list'), scheduledItems, tick);
+          }
+
+          const archivedItems = taskPool.filter(x => RemoteWork.shelved(x)).sort(byTime);
+          const showArchived = !statusFilter && archivedItems.length > 0;
+          $('archived-fold').hidden = !showArchived;
+          if (showArchived) {
+            $('archived-label').textContent = '已归档 ' + archivedItems.length;
+            applyTaskFold('archived', $('archived-list'), $('archived-toggle'), taskFolds.archived);
+            if (taskFolds.archived) show($('archived-list'), archivedItems, tick);
+          }
+
+          const orphans = !statusFilter ? children.filter(x => !x.belongs && !x.hidden).sort(byRank) : [];
+          $('orphan-tasks').hidden = !orphans.length;
+          if (orphans.length) {
+            $('orphan-label').textContent = '历史子任务 ' + orphans.length + (orphans.some(needsYou) ? ' · 有待确认' : '');
+            show($('orphan-list'), orphans, tick);
+          }
+
+          $('nothing').hidden = !(statusFilter && shownGroups === 0);
+        }
+      }
+
+      // Projects list
+      const sessions = everything.filter(x => !x.t);
+      const folderOf = name => (device.projects || []).find(p => p.name === name) || {};
+      const wanted = searching ? names.filter(name => asked.every(word => name.toLowerCase().includes(word))) : names;
+      const list = wanted.map(name => {
+        const folder = folderOf(name);
+        const own = everything.filter(x => visibleWork(x) && !x.twice && x.project === name);
+        const { waiting: need, running: work } = totals(own);
+        const count = sessions.filter(x => x.project === name).length;
+        const metaParts = [];
+        if (need) metaParts.push(el('span', { className: 'p-bad', textContent: need + ' 等我拍板' }));
+        if (work) metaParts.push(el('span', { className: 'p-busy', textContent: work + ' 运行中' }));
+        metaParts.push(el('span', { textContent: count ? count + ' 段对话' : '暂无对话' }));
+        const sub = el('div', { className: 'row-sub' });
+        metaParts.forEach((node, i) => { if (i) sub.append(el('span', { className: 'row-sep', textContent: ' · ' })); sub.append(node); });
+        const tone = need ? ' is-waiting' : work ? ' is-running' : '';
+        const made = held(el('li', { className: 'proj-row' },
+          el('button', { type: 'button', className: 'proj-open', onclick: () => enter(name) },
+            el('span', { className: 'proj-ico' + tone, html: ICON.folder }),
+            el('span', { className: 'proj-body' }, el('span', { className: 'row-title', textContent: name }), sub),
+            el('span', { className: 'proj-chev', html: ICON.chev })),
+          ready ? el('button', { type: 'button', className: 'proj-add', ariaLabel: '在 ' + name + ' 新建对话', html: ICON.plus, onclick: () => pageHost.begin.anywhere(name) }) : ''),
+          () => manageProject(name, folder));
+        return { name, card: made, sign: [name, need, work, count, folder.path] };
+      });
+      const cardsP = list.map(x => x.card);
+      if (ready && !searching) cardsP.push(el('li', { className: 'proj-row add' }, el('button', { type: 'button', className: 'proj-open add', onclick: addProject, html: ICON.plus + '<span>添加项目</span>' })));
+      $('projects').hidden = searching && !list.length;
+      $('home').dataset.finding = searching ? 'yes' : 'no';
+      fill($('project-list'), cardsP, JSON.stringify([list.map(x => x.sign), ready, searching]));
+      $('project-summary').textContent = searching ? list.length + ' 个' : names.length ? names.length + ' 个' : '';
+      if (selectMode.active) selectMode.drawBar();
+      return;
+    }
+
+    // One project detail
+    drawStatusBar(counts);
     const folder = (device.projects || []).find(p => p.name === project);
-    $('project-path').textContent = folder ? '\u200e' + folder.path : '';      // read from the left although it is cut at the left
+    $('project-path').textContent = folder ? '\u200e' + folder.path : '';
     window.RemoteCliPage.begin.draw(project);
-    const inside = everything.filter(x => visibleWork(x) && x.project === project), tick = [stamp(1), ready];
-    const own = inside.filter(working).sort(byOpen), confirms = inside.filter(needsYou).sort(byOpen);
+    const inside = everything.filter(x => !x.twice && x.project === project && x.status !== 'scheduled'), tick = [stamp(1), ready];
+    const confirms = inside.filter(x => visibleWork(x) && needsYou(x)).sort(byOpen);
+    const own = inside.filter(x => visibleWork(x) && working(x)).sort(byOpen);
     $('p-needs').hidden = !confirms.length;
-    show($('p-needs').querySelector('ul'), confirms, tick);
+    show($('p-needs').querySelector('ul'), confirms, tick, { hideProject: true });
     $('p-active').hidden = !own.length;
-    $('p-active').querySelector('p').textContent = totals(own).running + ' 个';
+    $('p-active').querySelector('p').textContent = own.length ? String(own.length) : '';
     applyProjectFold('active');
-    show($('p-active').querySelector('ul'), own, tick);
-    const here = inside.filter(x => !x.t), open2 = inside.filter(x => x.live && !working(x) && !needsYou(x)).sort(byOpened);
+    show($('p-active').querySelector('ul'), own, tick, { hideProject: true });
+    const open2 = inside.filter(x => visibleWork(x) && x.live && !working(x) && !needsYou(x)).sort(byOpened);
     $('p-live').hidden = !open2.length;
-    $('p-live').querySelector('p').textContent = open2.length + ' 个';
+    $('p-live').querySelector('p').textContent = open2.length ? String(open2.length) : '';
     applyProjectFold('live');
-    show($('p-live').querySelector('ul'), open2, tick);
-    // what was pinned comes first; what was hidden is left out until it is asked for
-    const saved = here.filter(x => !x.live && !working(x) && !needsYou(x) && x.state === 'history').sort((a, b) => (b.pinned - a.pinned) || byTime(a, b)), put = saved.filter(x => x.hidden).length;
+    show($('p-live').querySelector('ul'), open2, tick, { hideProject: true });
+    const saved = inside.filter(x => !x.t && !x.live && !working(x) && !needsYou(x) && x.state === 'history').sort((a, b) => (b.pinned - a.pinned) || byTime(a, b));
+    const put = saved.filter(x => x.hidden).length;
     const all = saved.filter(x => hiddenShown || !x.hidden), wanted = $('search').value.trim().toLowerCase();
     const found = wanted ? all.filter(x => matchesTask(x, wanted.split(/\s+/))) : all;
     $('p-history').hidden = !saved.length;
     $('search').hidden = all.length <= 8;
-    $('history-count').textContent = wanted ? found.length + ' / ' + all.length + ' 段' : all.length + ' 段';
-    show($('p-history').querySelector('ul'), found.slice(0, shown), [stamp(5), ready]);
+    $('history-count').textContent = wanted ? found.length + ' / ' + all.length : String(all.length);
+    show($('p-history').querySelector('ul'), found.slice(0, shown), [stamp(5), ready], { hideProject: true });
     $('more-history').hidden = found.length <= shown;
     $('hidden-history').hidden = !put;
-    $('hidden-history').textContent = hiddenShown ? '不显示已隐藏的 ' + put + ' 段' : '已隐藏 ' + put + ' 段 · 显示';
+    $('hidden-history').textContent = hiddenShown ? '隐藏已归档的 ' + put + ' 段' : '显示已归档的 ' + put + ' 段';
     applyProjectFold('history');
-    // Kept terminal screens and saved conversations have different actions: view a screen or resume a conversation.
     const ended = inside.filter(x => x.t && !x.live).sort(byTime);
     $('p-ended').hidden = !ended.length;
-    show($('p-ended').querySelector('ul'), ended.slice(0, endedShown), [stamp(5), ready]);
+    show($('p-ended').querySelector('ul'), ended.slice(0, endedShown), [stamp(5), ready], { hideProject: true });
     $('more-ended').hidden = ended.length <= endedShown;
     applyProjectFold('ended');
     $('empty').hidden = inside.length > 0;
+    if (selectMode.active) selectMode.drawBar();
   }
 
-  // ---- moving between the overview and one project; the phone's back key goes back to the overview
-  // To another tab. A project in detail is left with its tab; pressing 项目 while in one leads back to the list.
-  // Inside the app the tabs are the app's own, the same on every screen: each leads to its list over all the
-  // computers, and this page is one computer's part of the tab it was opened for. (An app of an earlier version
-  // has 协作 and 我的 only.)
+  // ---- navigation
   const computerName = native && native.computer ? String(native.computer() || '') : '';
   const appTabs = !native || !native.appPage ? [] : native.appTabs ? String(native.appTabs()).split(',') : ['together', 'me'];
-  // (`own`: this page's part of the tab is meant, whoever has the tabs)
   function go(name, own) {
     if (!TABS[name]) return;
-    if (window.RemoteSelect) window.RemoteSelect.stop();
+    selectMode.stop();
+    closeSwipe();
     if (!own && appTabs.includes(name)) { native.appPage(name); return; }
     if (window.RemoteSheet.current) return;
     const left = project;
@@ -2032,33 +2409,57 @@
     if (name !== tab || left) scrollTo(0, 0);
     tab = name;
     try { sessionStorage.setItem('rcli-tab', tab); } catch (error) { /* no storage */ }
-    if ($('query').value && name !== 'tasks' && name !== 'projects') $('query').value = '';
+    if ($('query').value && name !== 'tasks' && name !== 'projects') { $('query').value = ''; searchOpen = false; }
     if (!data) return;
     if (views[tab] && views[tab].open) views[tab].open();
     draw();
   }
-  // A project is entered from the list of projects, or from a card on 任务: the way back leads to where one came from.
   let cameFrom = 'projects';
-  function enter(name) { cameFrom = tab; tab = 'projects'; project = name; shown = 16; endedShown = 8; hiddenShown = false; Object.keys(projectFolds).forEach(key => { projectFolds[key] = false; }); $('search').value = ''; history.pushState({ project: name }, ''); scrollTo(0, 0); draw(); }
+  function enter(name) {
+    selectMode.stop();
+    closeSwipe();
+    cameFrom = tab; tab = 'projects'; project = name; shown = 16; endedShown = 8; hiddenShown = false;
+    Object.assign(projectFolds, { active: true, live: true, history: true, ended: false });
+    $('search').value = ''; history.pushState({ project: name }, ''); scrollTo(0, 0); draw();
+  }
   window.addEventListener('popstate', event => {
     if (event.state?.rs || window.RemoteSheet.current) return;
+    selectMode.stop();
+    closeSwipe();
     const left = project;
     project = event.state && event.state.project || '';
     if (project) tab = 'projects'; else if (left && tab === 'projects') { tab = cameFrom; cameFrom = 'projects'; }
     if (data) draw();
   });
-  // A project opened by a link (the workbench does that) has no overview behind it in the history.
   $('back').addEventListener('click', () => {
     if (project && history.state && history.state.project) return history.back();
     if (native && native.home) return native.home();
     project = ''; tab = cameFrom; cameFrom = 'projects'; history.replaceState(null, '', location.pathname); draw();
   });
-  $('new-task').addEventListener('click', () => beginAnywhere());
-  $('first-task').addEventListener('click', () => beginAnywhere());
+  $('new-task').addEventListener('click', () => pageHost.begin.anywhere());
+  $('first-task').addEventListener('click', () => pageHost.begin.anywhere());
+  $('multi-select').addEventListener('click', () => { if (selectMode.active) selectMode.stop(); else selectMode.start(); });
+  $('search-toggle').addEventListener('click', () => {
+    searchOpen = !searchOpen;
+    if (!searchOpen && $('query').value) $('query').value = '';
+    draw();
+    if (searchOpen) $('query').focus();
+  });
   $('organize').addEventListener('click', () => window.RemoteOrganize.open({
-    targets: organizeCandidates(), filtered: !!($('query').value.trim() || filter.tool || filter.source || filter.follow)
+    targets: organizeCandidates(), filtered: !!$('query').value.trim()
   }));
-  // While something is typed the tabs make room: the keyboard takes the foot of the screen.
+  $('done-toggle').addEventListener('click', () => {
+    if (statusFilter === 'done') { statusFilter = ''; taskFolds.done = false; }
+    else taskFolds.done = !taskFolds.done;
+    draw();
+  });
+  $('done-archive-all').addEventListener('click', () => {
+    const doneItems = things().filter(x => !x.twice && !tidyHides(listKey(x)) && visibleWork(x) && x.status === 'done').map(tidyOf);
+    getTidy().archive(doneItems);
+  });
+  $('scheduled-toggle').addEventListener('click', () => { taskFolds.scheduled = !taskFolds.scheduled; draw(); });
+  $('archived-toggle').addEventListener('click', () => { taskFolds.archived = !taskFolds.archived; draw(); });
+
   document.addEventListener('focusin', event => { if (event.target.matches && event.target.matches('#home input, #home textarea')) document.body.classList.add('typing'); });
   document.addEventListener('focusout', () => document.body.classList.remove('typing'));
   $('search').addEventListener('input', () => { shown = 16; draw(); });
@@ -2067,7 +2468,6 @@
   $('hidden-history').addEventListener('click', () => { hiddenShown = !hiddenShown; if (hiddenShown) { shown = Math.max(shown, 30); projectFolds.history = true; } draw(); });
   $('query').addEventListener('input', () => { resultsShown = 30; draw(); });
   $('more-results').addEventListener('click', () => { resultsShown += 30; draw(); });
-  $('more-recent').addEventListener('click', () => { recentShown += 20; draw(); });
   document.querySelectorAll('#project .section-head[data-fold]').forEach(head => {
     const key = head.dataset.fold;
     head.addEventListener('click', () => toggleProjectFold(key));
@@ -2124,9 +2524,10 @@
           window.RemoteTeams.open(id, card || undefined);
         }
       }
+      // (the app's own list asks for a new conversation)
       if (anew) {
-        anew = false; history.replaceState(history.state, '', location.pathname + (project ? '?project=' + encodeURIComponent(project) : ''));
-        beginAnywhere().then(leave);
+        anew = false; history.replaceState(history.state, '', location.pathname);
+        pageHost.begin.anywhere().then(leave);
       }
       if (take) {
         const wanted = (data.sessions || []).find(s => s.id === take && !s.terminal);
@@ -2171,10 +2572,9 @@
     refresh(true);
   });
 
-  // What the views of their own work with: the page's helpers, what the computer last said, and the ways into a
-  // conversation. A view names its tab and says how it is opened (asked for what it shows) and drawn.
   const pageHost = window.RemoteCliPage = {
-    WorkActions: window.RemoteWork, redraw: draw, totals, openMember, decisionBody, card,
+    WorkActions: window.RemoteWork, redraw: draw, totals, openMember, decisionBody, card: workRow,
+    get tidy() { return getTidy(); },
     $, el, svg, ICON, TOOLS, api, newId, toast, openSheet, closeReader, ask, ago, base, things, whereOf, wayOf, usable, running, phaseOf, go, takeOver, open, start, chat, chatOk, canEnd, held, saved, keep, loadMarkdown, markdownNode,
     openSession: s => { if (!usable()) return toast('电脑离线，暂时无法打开'); return s.live ? takeOver(s) : readHistory(s); },
     get data() { return data; },
@@ -2189,8 +2589,6 @@
 
   (async () => {
     try {
-      // The app hands the password over once, after the "#"; it never travels in a request line. The program on the
-      // computer opens its own window with a ticket instead: good once, for a minute, and of no use afterwards.
       const handed = new URLSearchParams(location.hash.slice(1)), given = handed.get('p'), ticket = handed.get('t');
       const wanted = new URLSearchParams(location.search).get('open') || '';
       if (given || ticket) {
@@ -2202,9 +2600,7 @@
       const session = await (await fetch('api/session', { credentials: 'same-origin' })).json();
       relayVersion = session.version || '';
       if (!session.signed_in) return showLogin();
-      // ?open=<terminal> goes straight to that terminal: the computer's own window opens the one that was picked.
       if (/^[a-f0-9]{32}$/.test(wanted)) return location.replace('terminal/?id=' + wanted);
-      // ?project=<name> opens one project directly, for a link or a picture of that page.
       project = history.state && history.state.project || new URLSearchParams(location.search).get('project') || '';
       if (project) tab = 'projects';
       else { const requested = new URLSearchParams(location.search).get('tab'); if (['tasks', 'projects', 'together', 'me'].includes(requested)) tab = requested; }

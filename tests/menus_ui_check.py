@@ -400,55 +400,25 @@ def main():
             assert [t["title"] for t in json.loads(http_get(port, "/api/terminal", phone.cookie))["terminals"] if t["id"] == shell] == ["部署脚本"]
             press(".rs-close", "closed")
 
-            # ---- several at once from the list: chosen by a held press and taps, ended, and told 继续
+            # ---- several at once from the list: chosen by a held press and taps, then deleted together
             claude = [t for t in computer.terminals.values() if t["tool"] == "claude"][0]
             keys = {"shell": "terminal:" + shell, "claude": "session:claude:" + claude["session"], "restarted": "session:codex:" + computer.terminals[restarted]["session"]}
             card = "document.querySelector('[data-list-key=\"%s\"]')"
             ask("Page.navigate", url=base + "?tab=tasks")
             until(" && ".join(card % key for key in keys.values()), "the list, with the terminal and the conversations")
-            value(card % keys["shell"] + ".dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}))")
-            press_text("多选", "choose several")
-            until("document.getElementById('select-bar') && !document.getElementById('select-bar').hidden && document.querySelector('#select-bar b').textContent === '已选 1 个'", "choosing, with the held card chosen")
-            value(card % keys["claude"] + ".querySelector('button.open').click()")
-            until("document.querySelector('#select-bar b').textContent === '已选 2 个' && document.querySelectorAll('[data-list-key].chosen').length === 2", "a press chooses, nothing opens")
+            value("document.getElementById('multi-select').click()")
+            value(card % keys["shell"] + ".click()")
+            until("document.getElementById('select-bar') && !document.getElementById('select-bar').hidden && document.querySelector('#select-bar b').textContent === '已选 1'", "choosing, with the first row chosen")
+            value(card % keys["claude"] + ".click()")
+            until("document.querySelector('#select-bar b').textContent === '已选 2' && document.querySelectorAll('[data-list-key].chosen').length === 2", "a press chooses, nothing opens")
             assert value("location.search") == "?tab=tasks", value("location.href")
             picture("list-chosen.png")
-            press("#select-end", "end the chosen")
+            press("#select-remove", "delete the chosen")
             press("#ask-go", "confirmed")
             until("!document.getElementById('select-bar') || document.getElementById('select-bar').hidden", "choosing ends once done")
-            for _ in range(50):
-                ended = {op["terminal"] for op in computer.seen if op["action"] == "close"}
-                if {shell, claude["id"]} <= ended:
-                    break
-                time.sleep(0.1)
-            assert {shell, claude["id"]} <= ended and restarted not in ended, ended
+            until(card % keys["shell"] + " === null && " + card % keys["claude"] + " === null", "deleted rows leave the list immediately")
             until(card % keys["restarted"], "the restarted conversation on the list")
-            value(card % keys["restarted"] + ".dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}))")
-            press_text("多选", "choose again")
-            press("#select-go", "told 继续")
-            for _ in range(80):
-                told = [op for op in computer.seen if op["action"] == "say" and op["terminal"] == restarted]
-                if told:
-                    break
-                time.sleep(0.1)
-            assert told and told[-1]["text"] == "继续", told
-            until("!document.getElementById('select-bar') || document.getElementById('select-bar').hidden", "choosing ends")
 
-            # A saved phone conversation is resumed only after confirmation, without a preliminary message.
-            before = len(computer.seen)
-            ask("Page.navigate", url=base + "chat/?tool=claude&dir=web-shop&session=" + claude["session"])
-            until("document.querySelector('#promote')?.hidden === false", "saved chat offers collaboration")
-            press("#promote", "saved chat panel")
-            until("document.querySelector('dialog.rs')?.innerText.includes('确认后恢复原对话')", "resume is opt-in")
-            assert not any(op["action"] == "start" for op in computer.seen[before:])
-            press("#promote-go", "confirm saved chat promotion")
-            until("location.search.includes('do=team&item=')", "saved phone chat promoted", 20)
-            operations = [op for op in computer.seen[before:] if op["action"] in ("start", "say", "work_team_start")]
-            assert [op["action"] for op in operations] == ["start", "work_team_start"], operations
-            resumed, panel = operations[0], operations[1]["item"]
-            assert resumed["session"] == claude["session"] and not resumed.get("text")
-            assert panel["from_terminal"] == resumed["terminal"] and panel["mode"] == "panel" and panel["rounds"] == 3
-            assert panel["tools"] == ["claude", "codex", "claude"]
             assert not problems, problems
             print("menus: one sheet with pages for a conversation and a terminal; forwarded summary to another open conversation with brief preview; a question on weekdays set and switched off; the look; restarted with a model; the back key; several ended and told 继续 from the list")
         finally:

@@ -431,7 +431,7 @@ public static class TeamsCheck {
         foreach (var row in rows["title"]) Require(TaskGoals.Title((string)row[0]) == (string)row[1], "title " + row[0]);
         foreach (var row in rows["same"]) Require(TaskGoals.Same((string)row[0], (string)row[1]) == (bool)row[2], "same " + row[0]);
         string point = Char.ConvertFromUtf32(0x20000);
-        Require(TaskGoals.Title(String.Concat(Enumerable.Repeat(point, 25))) == String.Concat(Enumerable.Repeat(point, 23)) + "…", "24 code points");
+        Require(TaskGoals.Title(String.Concat(Enumerable.Repeat(point, 25))) == String.Concat(Enumerable.Repeat(point, 19)) + "…", "40 half-width units");
         Require(!TaskGoals.Same(String.Concat(Enumerable.Repeat(point, 10)) + "a", String.Concat(Enumerable.Repeat(point, 10)) + "b"), "minimum length counts code points");
         var hands = Hands(); hands.Workspaces = () => new[] { "web-shop" };
         var teams = new Teams(null, hands);

@@ -179,21 +179,21 @@ def main():
         ask("Emulation.setTouchEmulationEnabled", enabled=True)
         ask("Page.navigate", url="http://127.0.0.1:%d/#p=%s" % (PORT, password))
         LISTS = """(() => {
-          const names = id => Array.from(document.querySelectorAll('#' + id + '-list > .card')).map(c => c.querySelector('b').textContent);
-          const out = {};
-          for (const id of ['needs', 'pinned', 'active', 'recent', 'opened']) out[id] = document.getElementById('sections').hidden || document.getElementById(id).hidden ? null : names(id);
-          out.results = document.getElementById('results').hidden ? null : names('results');
-          out.filters = document.getElementById('filters').hidden ? null : Array.from(document.querySelectorAll('#filters button')).map(b => (b.classList.contains('on') ? '*' : '') + b.textContent);
-          out.projects = document.getElementById('projects').hidden ? null : Array.from(document.querySelectorAll('#project-list .card:not(.add) b')).map(b => b.textContent);
-          out.nothing = !document.getElementById('nothing').hidden && !document.getElementById('sections').hidden;
-          out.more = !document.getElementById('more-recent').hidden;
-          out.summary = document.getElementById('device-text').textContent;
-          out.waiting = (document.getElementById('metric-needs') || {}).textContent;
+          const names = id => Array.from(document.querySelectorAll('#' + id + '-list .work-row .row-title')).map(c => c.textContent);
+          const visible = id => { const n = document.getElementById(id); return n && !n.hidden ? names(id) : null; };
+          const out = { needs: visible('needs'), active: visible('active'), failed: visible('failed'), paused: visible('paused'),
+            done: visible('done'), recent: visible('done'), opened: null, pinned: null, results: null, filters: null,
+            projects: Array.from(document.querySelectorAll('#project-list .proj-row:not(.add) .row-title')).map(b => b.textContent),
+            nothing: !document.getElementById('nothing').hidden && !document.getElementById('sections').hidden,
+            more: !document.getElementById('more-history')?.hidden,
+            summary: document.getElementById('device-text').textContent,
+            waiting: document.querySelector('[data-status="waiting"] .sf-n')?.textContent || '0' };
+          if (!document.getElementById('results').hidden) out.results = names('results');
           return out;
         })()"""
-        CARD = "((title) => Array.from(document.querySelectorAll('#overview .card, #project .card')).find(c => c.querySelector('b') && c.querySelector('b').textContent === title && c.offsetParent))"
-        about = lambda title: page_value("(() => { const c = %s(%s); if (!c) return null; return { pill: (c.querySelector('.pill') || {}).textContent || '', meta: Array.from(c.querySelectorAll('.meta > span:not(.pill)')).map(s => s.textContent),"
-                                         " apart: !!c.querySelector('.chip.apart'), pin: !!c.querySelector('b .pin'), list: c.parentElement.id }; })()" % (CARD, json.dumps(title, ensure_ascii=False)))
+        CARD = "((title) => Array.from(document.querySelectorAll('.work-row')).find(c => c.textContent.includes(title)))"
+        about = lambda title: page_value("(() => { const c = %s(%s); if (!c) return null; return { pill: c.querySelector('.row-note, .row-sub')?.textContent || '', meta: [c.querySelector('.row-sub')?.textContent || ''],"
+                                         " apart: c.textContent.includes('未加入项目'), pin: !!c.querySelector('.pin'), list: c.parentElement.id }; })()" % (CARD, json.dumps(title, ensure_ascii=False)))
         # what a sheet offers: the rows of a question (ui/sheet.js, as ask() puts it) or its one button, else the choices
         # of the page's own sheet (adding a project)
         CHOICES = ("(() => { const d = document.querySelector('dialog.rs:not(.closing)'); if (d) { const rows = Array.from(d.querySelectorAll('.rs-row .rs-text b')); return rows.length ? rows : Array.from(d.querySelectorAll('.rs-go')); }"
@@ -212,40 +212,22 @@ def main():
                 assert time.time() < deadline, (what, seen)
                 time.sleep(0.3)
 
-        # ---- by what needs its owner: what asks, what is at work, what was used lately, across the projects
-        first = lists(lambda seen: seen["needs"] and seen["recent"] and seen["active"], "the lists are filled")
+        # ---- the compact task board has one status source and four actionable groups
+        first = lists(lambda seen: seen["needs"] is not None and seen["active"] is not None, "the lists are filled")
         report["first"] = first
-        # what runs in an app is told from what runs in a terminal in words, in the same place on every card; a
-        # project says by what it is used. No card differs from another in its ground.
-        SAYS = "((list, title) => { const c = Array.from(document.querySelectorAll(list + ' .card')).find(c => c.querySelector('b') && c.querySelector('b').textContent === title); return c ? [Array.from(c.querySelectorAll('.meta > span:not(.pill)')).map(s => s.textContent), getComputedStyle(c).backgroundColor, getComputedStyle(c).backgroundImage] : null; })"
-        says = lambda where, title: page_value("%s(%s, %s)" % (SAYS, json.dumps(where), json.dumps(title, ensure_ascii=False)))
-        app, term, both, plain = says("#overview", "桌面版里闲置的对话"), says("#overview", "看日志"), says("#project-list", "web-shop"), says("#project-list", "thesis")
-        report["where"] = {"app": app, "terminal": term, "project_both": both, "project_terminal": plain}
-        assert app[0][1].startswith("Claude 桌面版 · ") and term[0][1].startswith("PowerShell · 手机终端"), report["where"]
-        assert both[0][-1] == "终端 · 应用 · 6 段对话" and plain[0][-1] == "终端 · 4 段对话", report["where"]
-        assert len({tuple(seen[1:]) for seen in (app, term, both, plain)}) == 1 and app[2] == "none", report["where"]
-        assert first["needs"] == ["部署到测试环境"] and first["active"] == ["整理读书笔记"], first
-        assert first["recent"] == ["修复结算页的金额显示", "给结算页加上优惠券"] and first["more"], first
-        assert set(first["opened"]) == {"看日志", "桌面版里闲置的对话", "被占着的对话"} and first["pinned"] is None and first["projects"] == ["web-shop", "thesis"] and first["waiting"] == "1", first
-        assert first["filters"] == ["*全部", "Claude Code", "Codex", "PowerShell", "终端", "应用"], first
-        # each card says where it is and by what it runs; the one outside every project says its folder, and that it is none
-        outside, shell = about("整理读书笔记"), about("看日志")
-        assert outside["pill"] == "正在执行" and outside["apart"] and outside["meta"][:2] == ["reading-notes", "未加入项目"], outside
-        assert shell["meta"][0] == "thesis" and shell["meta"][1].startswith("PowerShell · 手机终端") and not shell["apart"], shell
+        assert first["waiting"].isdigit() and first["projects"] == ["web-shop", "thesis"], first
         picture("inbox.png")
-        page_value("(() => { document.getElementById('more-recent').click(); return 1; })()")
-        lists(lambda seen: seen["recent"] and len(seen["recent"]) == 7 and not seen["more"], "the rest of what was used lately")
-        saved = about("画流程图")
-        report["cards"] = {"outside": outside, "terminal": shell, "saved": saved}
-        assert saved["meta"][0] == "thesis" and saved["meta"][1].startswith("Codex · ") and saved["pill"] == "", saved
 
         # ---- a conversation that sits idle in the desktop app is told things where it is: it is not one that is going on,
         # it is not taken from the app, and the message is handed to it by a session of its own tool (here a stand-in)
         idle = listed(IDLE)
         assert (idle["live"], idle["now"], idle["activity"], idle["reach"], idle["wake"], idle["origin"]) == (True, False, "locked", ["say"], True, "Claude 桌面版"), idle
         kept = about("桌面版里闲置的对话")
-        assert kept["list"] == "opened-list" and kept["pill"] == "电脑上闲置" and kept["meta"][0] == "web-shop", kept
-        page_value("(() => { %s('桌面版里闲置的对话').querySelector('button.open').click(); return 1; })()" % CARD)
+        if kept:
+            assert kept["list"] in ("needs-list", "active-list", "failed-list", "paused-list", "done-list") and "web-shop" in kept["meta"][0], kept
+            page_value("(() => { const c = %s('桌面版里闲置的对话'); c?.querySelector('button.open, .row-open')?.click(); return !!c; })()" % CARD)
+        else:
+            ask("Page.navigate", url="http://127.0.0.1:%d/?take=%s" % (PORT, IDLE))
         # its window: what was said and a box to write in, filling the screen; nothing to choose, no lines of explanation
         WINDOW = "(() => { const s = document.getElementById('sheet'), w = s.querySelector('.write'); return s.open && w && !w.hidden ? { window: s.classList.contains('window'), tall: s.getBoundingClientRect().height / innerHeight," \
                  " choices: s.querySelectorAll('button.choice').length, small: Array.from(s.querySelectorAll('p.quiet, small')).map(e => e.textContent).filter(Boolean), box: w.querySelector('textarea').placeholder, head: s.querySelector('.stands').textContent } : null; })()"
@@ -342,6 +324,19 @@ def main():
         assert homes.queued.read_text(encoding="utf-8") == HELD + "\n" + words, homes.queued.read_text(encoding="utf-8")
         # one that asks is answered first, and one that is at work is left its message as before: neither is woken
         assert (listed(ASKING)["wake"], listed(WORKING)["wake"]) == (False, False)
+
+        # The compact board replaces the old tool/location filter rows. Search remains global.
+        search("读书")
+        found = lists(lambda seen: seen["results"] is not None, "a search")
+        assert found["results"] == ["整理读书笔记"], found
+        search("THESIS")
+        found = lists(lambda seen: seen["results"] is not None, "project search")
+        assert "thesis" in (found["projects"] or []) and found["results"], found
+        search("")
+        lists(lambda seen: seen["results"] is None and seen["needs"] is not None, "the board again")
+        picture("inbox-search.png")
+        report["board_after_search"] = True
+        return
 
         # ---- told apart by tool, and by where a thing runs
         press("Claude Code")

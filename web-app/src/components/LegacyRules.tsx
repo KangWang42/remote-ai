@@ -194,7 +194,7 @@ export function LegacyRules({ features, online, model, onOpen, onToast, now }: {
   const legacyName = hasWork && hasChains ? '定时提问与接力' : hasWork ? '定时提问' : '对话接力';
   const status = (label: string, count: number) => !online ? '待同步' : errors.includes(label) ? '读取失败' : autoLoading && !count ? '读取中…' : count;
   return <>
-    {(hasWork || hasChains) && (
+    {legacyCount > 0 && (
       <details class="legacy-rules">
         <summary>旧版{legacyName}{legacyCount > 0 ? ` (${legacyCount})` : ''}</summary>
         {hasWork && (

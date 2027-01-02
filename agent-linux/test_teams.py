@@ -5,6 +5,7 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+import auto_archive
 import task_goals
 import sys
 import tempfile
@@ -314,7 +315,7 @@ class TeamsTest(unittest.TestCase):
             self.assertEqual(task_goals.title(goal), title)
         for a, b, same in cases["same"]:
             self.assertEqual(task_goals.same(a, b), same)
-        self.assertEqual(task_goals.title("🌏" * 26), "🌏" * 23 + "…")
+        self.assertEqual(task_goals.title("🌏" * 26), "🌏" * 19 + "…")
 
     def test_duplicate_under_lock_and_source_promotion(self):
         def start(n):
@@ -344,6 +345,41 @@ class TeamsTest(unittest.TestCase):
         loaded.stable = 0
         loaded.sweep(lambda _: "")
         self.assertFalse(self.hands.opened)
+
+    def test_archive_days_and_reload(self):
+        policy = auto_archive.AutoArchive(self.folder.name)
+        self.assertEqual(policy.days, 1)
+        self.hands.auto_archive_days = lambda: policy.days
+        for value in ("1", "3", "7", "0"):
+            policy.set(value)
+            self.assertEqual(auto_archive.AutoArchive(self.folder.name).days, int(value))
+        for invalid in (True, 1, "01", "2", None):
+            with self.assertRaises(ValueError):
+                policy.set(invalid)
+        one = self.teams.start(self.item())
+        self.teams.stop(one.id)
+        self.teams.items[0].finished_at = int(time.time()) - 4 * 86400
+        self.teams.save()
+        store = teams.Teams(self.file, self.hands)
+        self.assertFalse(store.items[0].archived)
+        policy.set("7")
+        store.apply_archive_policy()
+        self.assertFalse(store.items[0].archived)
+        policy.set("3")
+        store.apply_archive_policy()
+        self.assertTrue(store.items[0].archived)
+
+    def test_archive_and_remove_states(self):
+        for state in ("paused", "failed", "done", "stopped"):
+            one = self.teams.start(self.item())
+            with self.assertRaisesRegex(teams.OpError, "进行"):
+                self.teams.archive(one.id, True)
+            with self.assertRaisesRegex(teams.OpError, "进行"):
+                self.teams.remove(one.id)
+            self.teams.items[0].state = state
+            self.teams.archive(one.id, True)
+            self.assertTrue(self.teams.of(one.id).archived)
+            self.assertTrue(self.teams.remove(one.id))
 
     def test_archive_and_retain(self):
         store = teams.Teams("", self.hands)
@@ -471,7 +507,7 @@ class Computer:
 
     def __init__(self, file="", installed=("claude", "codex", "opencode")):
         self.states, self.tools, self.words, self.stopped, self.closed, self.used = {}, {}, [], [], [], {}
-        self.installed, self.made, self.read_only = list(installed), 0, set()
+        self.installed, self.made = list(installed), 0
         self.task_sessions, self.task_models, self.models = [], [], []
         limits = lambda tool: [{"name": "five_hour", "used": self.used[tool]}] if tool in self.used else []
 
@@ -491,8 +527,7 @@ class Computer:
         self.tasks = delegations.Delegations(delegations.Hands(policy=policy,
             begin=begin, state_of=self.state_of, say=told, stop=self.stopped.append, close=self.close, answer=lambda *_: True,
             card=lambda terminal, card: self.teams.board(terminal, card), session_of=lambda terminal: "session-" + terminal,
-            available=lambda parent: self.teams.crew_of(parent), limits=limits, reads_only=lambda terminal: terminal in self.read_only,
-            live_of=lambda terminal: self.teams.live_of(terminal), live_noted=lambda terminal, text: self.teams.live_noted(terminal, text)))
+            available=lambda parent: self.teams.crew_of(parent), limits=limits))
 
         self.sessions = []
 
@@ -670,6 +705,53 @@ class LeadTest(unittest.TestCase):
         self.assertEqual(pc.team.state, "paused")
         pc.teams.resume(pc.id)
         self.assertTrue(pc.last(leader).startswith(teams.GO_ON))
+
+    def test_same_ai_swap_restarts_failed_task_without_a_session(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude")
+        task_id = pc.give(leader, task="写接口", title="接口", tool="claude")
+        child = pc.child(leader, task_id)
+        pc.end(leader, "已派出")
+        pc.tasks.hands.session_of = lambda _: ""
+        pc.end(child, "工具启动失败", "failed")
+        with self.assertRaisesRegex(teams.OpError, "会话编号"):
+            pc.teams.say(pc.id, "再试", task_id)
+        old_count = len(pc.words)
+        resumed = pc.teams.swap(pc.id, task_id, "claude")
+        self.assertEqual(resumed.state, "running")
+        self.assertGreater(len(pc.words), old_count)
+        self.assertNotEqual(pc.child(leader, task_id), child)
+        self.assertIn("接手", pc.last(pc.child(leader, task_id)))
+        self.assertIn("写接口", pc.last(pc.child(leader, task_id)))
+        self.assertEqual(pc.task_sessions, ["", ""])
+        self.assertEqual(pc.task_models[0], pc.task_models[1])
+
+    def test_failed_member_with_session_and_leader_interruption(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude")
+        task = pc.give(leader, task="写接口", title="接口", tool="claude")
+        child = pc.child(leader, task)
+        pc.end(child, "构建失败", "failed")
+        pc.teams.say(pc.id, "再试", task)
+        self.assertEqual(pc.task_sessions[-1], "session-" + child)
+        self.assertIn("再试", pc.last(pc.child(leader, task)))
+        pc.end(leader, "", "stopped")
+        pc.teams.say(pc.id, "继续")
+        self.assertIn("task_id=" + task, pc.last(leader))
+        self.assertIn("用户没有取消的，用 task_send 续派原任务", pc.last(leader))
+        pc.teams.say(pc.id, "下一条")
+        self.assertNotIn(task, pc.last(leader))
+
+    def test_auto_dir_saved_cards_only_count_started_projects(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude")
+        team = pc.teams.items[0]
+        team.auto_dir = True
+        self.assertEqual(pc.teams.cards()[0]["dirs"], [])
+        for title in ("检查", "复核"):
+            pc.give(leader, task=title, tool="claude")
+        self.assertEqual(pc.teams.cards()[0]["dirs"], ["demo"])
+        self.assertEqual(teams.Team.from_json(team.to_json()).dirs, ["demo"])
 
     def test_a_leader_closed_or_out_of_quota_leaves_its_members_at_work(self):
         pc = self.pc
@@ -990,7 +1072,6 @@ class LeadTest(unittest.TestCase):
         route = pc.teams.resolve(pc.id, "codex", "former-session")
         pc.teams.forward(route, "允许发布到线上")
         self.assertIn("【Agent 代理跟进】", pc.last(new))
-        self.assertFalse(pc.team.live)
         self.assertEqual(pc.teams.cards()[0]["former"], [dict(tool="codex", session="former-session")])
         route = pc.teams.resolve(pc.id, "claude", "member-session")
         pc.teams.forward(route, "再核对一次")

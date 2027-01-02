@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="robots" content="noindex">
-  <meta name="theme-color" content="#fbfbfc">
+  <meta name="theme-color" content="#f2f3f7">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Remote AI">
@@ -31,7 +31,7 @@
   <script defer src="ui/attach.js"></script>
   <script defer src="app.js"></script>
   <script defer src="ui/work-state.js"></script>
-  <script defer src="select.js"></script>
+  <script defer src="ui/tidy.js"></script>
   <script defer src="organize.js"></script>
   <script defer src="begin.js"></script>
   <script defer src="team-defaults.js"></script>
@@ -60,104 +60,117 @@
   </main>
 
   <main id="home" hidden>
-    <header class="top large">
+    <header class="top">
       <button type="button" class="icon" id="back" aria-label="返回全部项目" hidden></button>
       <div class="who">
-        <h1 id="heading">任务</h1>
-        <p id="device" role="status" aria-live="polite"><span id="dot" aria-hidden="true"></span><span id="device-text">正在连接…</span></p>
+        <div class="title-line">
+          <h1 id="heading">任务</h1>
+          <span id="device" role="status" aria-live="polite"><span id="dot" aria-hidden="true"></span><span id="device-text">正在连接…</span></span>
+        </div>
       </div>
-      <button type="button" class="organize-entry" id="organize" hidden></button>
-      <button type="button" class="icon" id="new-task" aria-label="新任务" hidden></button>
-      <button type="button" class="icon" id="settings" aria-label="设置" hidden></button>
+      <div class="top-acts">
+        <button type="button" class="head-btn icon-only" id="search-toggle" aria-label="搜索" aria-expanded="false" hidden></button>
+        <button type="button" class="head-btn" id="multi-select" hidden>多选</button>
+        <button type="button" class="head-btn icon-only" id="organize" aria-label="整理" hidden></button>
+        <button type="button" class="head-btn primary icon-only" id="new-task" aria-label="新建对话" hidden></button>
+        <button type="button" class="head-btn icon-only" id="settings" aria-label="设置" hidden></button>
+      </div>
     </header>
 
     <div id="loading" aria-hidden="true"><i></i><i></i><i></i></div>
     <section id="offline" class="notice" hidden></section>
 
-    <!-- what there is to work with (任务), and the projects it is in (项目): one search and one row of filters for both -->
+    <!-- Tasks and Projects overview -->
     <div id="overview" hidden>
-      <section id="monitor" aria-label="本机任务概览" hidden>
-        <div class="metrics">
-          <div><span>等我拍板</span><strong id="metric-needs">—</strong></div>
-          <div><span>运行中</span><strong id="metric-active">—</strong></div>
-          <div><span>暂停</span><strong id="metric-paused">—</strong></div>
-        </div>
-        <details id="external-agy" hidden><summary>电脑上的 Antigravity CLI</summary><ul></ul><p>独立启动的进程仅显示启动时间。要在手机上输入，请从项目新建 Antigravity 终端。</p></details>
-      </section>
-      <!-- one search over every terminal and conversation, and what to tell them apart by -->
+      <div id="status-bar" class="status-bar" role="group" aria-label="按状态筛选" hidden></div>
+      <details id="external-agy" hidden><summary>电脑上的 Antigravity CLI</summary><ul></ul><p>独立启动的进程仅显示启动时间。要在手机上输入，请从项目新建 Antigravity 终端。</p></details>
       <div id="find" hidden>
-        <input id="query" type="search" placeholder="搜索对话、终端和项目" aria-label="搜索全部对话、终端和项目" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
-        <div id="filters" class="filters" role="group" aria-label="筛选" hidden></div>
+        <input id="query" type="search" placeholder="搜索任务或项目" aria-label="搜索任务或项目" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
       </div>
       <section id="results" hidden>
         <div class="section-head"><h2>搜索结果</h2><p id="results-summary"></p></div>
-        <ul class="cards" id="results-list"></ul>
+        <ul class="work-list" id="results-list"></ul>
         <button type="button" id="more-results" class="quiet wide" hidden>显示更多</button>
       </section>
-      <!-- Open conversations precede saved records. -->
       <div id="sections">
-        <section id="needs" hidden>
-          <div class="section-head"><h2>等我拍板</h2><p id="needs-summary"></p></div>
-          <ul class="cards" id="needs-list"></ul>
+        <section id="needs" class="work-group" hidden>
+          <div class="section-head"><h2>等我拍板</h2></div>
+          <ul class="work-list" id="needs-list"></ul>
         </section>
-        <section id="active" hidden>
-          <div class="section-head"><h2>运行中</h2><p id="active-summary"></p></div>
-          <ul class="cards" id="active-list"></ul>
+        <section id="active" class="work-group" hidden>
+          <div class="section-head"><h2>运行中</h2></div>
+          <ul class="work-list" id="active-list"></ul>
         </section>
-        <section id="paused" hidden><div class="section-head"><h2>暂停</h2><p></p></div><ul class="cards"></ul></section>
-        <section id="failed" hidden><div class="section-head"><h2>失败</h2><p></p></div><ul class="cards"></ul></section>
-        <section id="unseen" hidden>
-          <div class="section-head"><h2>已完成</h2><p></p><button type="button" id="unseen-clear" class="section-act" hidden>全部已读</button></div>
-          <ul class="cards"></ul>
+        <section id="failed" class="work-group" hidden>
+          <div class="section-head"><h2>失败</h2></div>
+          <ul class="work-list" id="failed-list"></ul>
         </section>
-        <section id="replies" hidden><div class="section-head"><h2>等你回复</h2></div><ul class="cards"></ul></section>
-        <section id="opened" hidden>
-          <div class="section-head"><h2>已打开</h2><p id="opened-summary"></p></div>
-          <ul class="cards" id="opened-list"></ul>
+        <section id="paused" class="work-group" hidden>
+          <div class="section-head"><h2>暂停</h2></div>
+          <ul class="work-list" id="paused-list"></ul>
         </section>
-        <section id="pinned" hidden>
-          <div class="section-head"><h2>置顶记录</h2><p id="pinned-summary"></p></div>
-          <ul class="cards" id="pinned-list"></ul>
+        <section id="done-fold" class="fold-group" hidden>
+          <div class="fold-bar">
+            <button type="button" class="fold-toggle" id="done-toggle" aria-expanded="false">
+              <span class="fold-label" id="done-label">已完成</span>
+              <span class="fold-chev" aria-hidden="true">›</span>
+            </button>
+            <button type="button" class="fold-act" id="done-archive-all" hidden>全部归档</button>
+          </div>
+          <ul class="work-list" id="done-list" hidden></ul>
         </section>
-        <section id="recent" hidden>
-          <div class="section-head"><h2>最近</h2><p id="recent-summary"></p></div>
-          <ul class="cards" id="recent-list"></ul>
-          <button type="button" id="more-recent" class="quiet wide" hidden>显示更多</button>
+        <section id="scheduled-fold" class="fold-group" hidden>
+          <div class="fold-bar">
+            <button type="button" class="fold-toggle" id="scheduled-toggle" aria-expanded="false">
+              <span class="fold-label" id="scheduled-label">已安排</span>
+              <span class="fold-chev" aria-hidden="true">›</span>
+            </button>
+          </div>
+          <ul class="work-list" id="scheduled-list" hidden></ul>
         </section>
-        <details id="orphan-tasks" hidden>
+        <section id="archived-fold" class="fold-group" hidden>
+          <div class="fold-bar">
+            <button type="button" class="fold-toggle" id="archived-toggle" aria-expanded="false">
+              <span class="fold-label" id="archived-label">已归档</span>
+              <span class="fold-chev" aria-hidden="true">›</span>
+            </button>
+          </div>
+          <ul class="work-list" id="archived-list" hidden></ul>
+        </section>
+        <details id="orphan-tasks" class="fold-details" hidden>
           <summary id="orphan-label">历史子任务</summary>
-          <ul class="cards" id="orphan-list"></ul>
+          <ul class="work-list" id="orphan-list"></ul>
         </details>
-        <details id="archived" hidden><summary></summary><ul class="cards"></ul></details>
-        <p id="nothing" hidden>没有符合筛选的对话或终端。</p>
-        <div id="tasks-empty" class="blank" hidden><p>还没有对话</p><button type="button" class="solid" id="first-task">新任务</button></div>
+        <p id="nothing" hidden>暂无符合条件的任务。</p>
+        <div id="tasks-empty" class="blank" hidden><p>还没有任务</p><button type="button" class="solid" id="first-task">新建对话</button></div>
       </div>
       <section id="projects">
         <div class="section-head"><h2>项目</h2><p id="project-summary"></p></div>
-        <ul class="cards" id="project-list"></ul>
+        <ul class="work-list" id="project-list"></ul>
       </section>
     </div>
 
-    <!-- one project -->
+    <!-- One project -->
     <div id="project" hidden>
-      <button type="button" id="project-files" aria-label="浏览这个项目的文件"><span class="tool folder" id="project-files-icon"></span><span class="text"><b>文件</b><span id="project-path"></span></span><span class="chev" id="project-files-chev"></span></button>
-      <!-- a new conversation in this project, in an application or in a terminal (begin.js) -->
+      <div class="project-bar">
+        <button type="button" id="project-files" aria-label="浏览这个项目的文件"><span class="tool folder" id="project-files-icon"></span><span class="text"><b>文件</b><span id="project-path"></span></span><span class="chev" id="project-files-chev"></span></button>
+      </div>
       <section id="begin"></section>
-      <section id="p-needs" hidden><div class="section-head"><h2>等我拍板</h2></div><ul class="cards"></ul></section>
-      <section id="p-active" hidden><div class="section-head" data-fold="active" role="button" tabindex="0" aria-expanded="false"><h2>运行中</h2><p></p></div><ul class="cards"></ul></section>
-      <section id="p-live" hidden><div class="section-head" data-fold="live" role="button" tabindex="0" aria-expanded="false"><h2>已打开</h2><p></p></div><ul class="cards"></ul></section>
-      <section id="p-history" hidden>
-        <div class="section-head" data-fold="history" role="button" tabindex="0" aria-expanded="false"><h2>历史对话</h2><p id="history-count"></p></div>
+      <section id="p-needs" class="work-group" hidden><div class="section-head"><h2>等我拍板</h2></div><ul class="work-list"></ul></section>
+      <section id="p-active" class="work-group" hidden><div class="section-head" data-fold="active" role="button" tabindex="0" aria-expanded="true"><h2>运行中</h2><p></p></div><ul class="work-list"></ul></section>
+      <section id="p-live" class="work-group" hidden><div class="section-head" data-fold="live" role="button" tabindex="0" aria-expanded="true"><h2>已打开</h2><p></p></div><ul class="work-list"></ul></section>
+      <section id="p-history" class="work-group" hidden>
+        <div class="section-head" data-fold="history" role="button" tabindex="0" aria-expanded="true"><h2>历史对话</h2><p id="history-count"></p></div>
         <input id="search" type="search" placeholder="搜索对话标题" aria-label="搜索历史对话" autocomplete="off" autocapitalize="off" spellcheck="false" hidden>
-        <ul class="cards"></ul>
+        <ul class="work-list"></ul>
         <button type="button" id="more-history" class="quiet wide" hidden>显示更多</button>
         <button type="button" id="hidden-history" class="quiet wide" hidden></button>
       </section>
-      <section id="p-ended" hidden><div class="section-head" data-fold="ended" role="button" tabindex="0" aria-expanded="false"><h2>历史终端</h2></div><ul class="cards"></ul><button type="button" id="more-ended" class="quiet wide" hidden>显示更多终端</button></section>
+      <section id="p-ended" class="work-group" hidden><div class="section-head" data-fold="ended" role="button" tabindex="0" aria-expanded="false"><h2>历史终端</h2></div><ul class="work-list"></ul><button type="button" id="more-ended" class="quiet wide" hidden>显示更多终端</button></section>
       <p id="empty" hidden>这个项目还没有对话</p>
     </div>
 
-    <!-- conversations working together (together.js), and the owner's work in numbers (me.js) -->
+    <!-- Dispatch (together.js) and Me (me.js) -->
     <div id="together" hidden></div>
     <div id="me" hidden></div>
   </main>
@@ -165,7 +178,7 @@
   <nav id="tabs" aria-label="栏目" hidden><div class="inner">
     <button type="button" data-tab="tasks"><span class="glyph"></span><span>任务</span><i id="tab-count" hidden></i></button>
     <button type="button" data-tab="projects"><span class="glyph"></span><span>项目</span></button>
-    <button type="button" data-tab="together"><span class="glyph"></span><span>派任务</span></button>
+    <button type="button" data-tab="together"><span class="glyph"></span><span>协作</span></button>
     <button type="button" data-tab="me"><span class="glyph"></span><span>我的</span></button>
   </div></nav>
 

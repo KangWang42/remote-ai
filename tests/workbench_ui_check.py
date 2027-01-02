@@ -3,6 +3,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 workbench = (ROOT / "android/src/io/github/kangwang42/remotecli/Workbench.java").read_text(encoding="utf-8")
+tasks = (ROOT / "android/src/io/github/kangwang42/remotecli/TaskList.java").read_text(encoding="utf-8")
+tidy = (ROOT / "android/src/io/github/kangwang42/remotecli/Tidy.java").read_text(encoding="utf-8")
 kit = (ROOT / "android/src/io/github/kangwang42/remotecli/Kit.java").read_text(encoding="utf-8")
 web = (ROOT / "web/app.js").read_text(encoding="utf-8")
 index_html = (ROOT / "web/index.html").read_text(encoding="utf-8")
@@ -10,20 +12,20 @@ css = (ROOT / "web/app.css").read_text(encoding="utf-8")
 activity = (ROOT / "android/src/io/github/kangwang42/remotecli/MainActivity.java").read_text(encoding="utf-8")
 app_pages = (ROOT / "android/src/io/github/kangwang42/remotecli/AppPages.java").read_text(encoding="utf-8")
 
-assert "RECENT = 2" in workbench, "the aggregate recent list must start with two conversations"
-assert 'getBoolean("fold-" + section, !"active".equals(section))' in workbench, "running section starts expanded while opened and recent start folded"
-for label in ('"等我拍板"', '"运行中"', '"暂停"', '"失败"', '"已完成"'):
-    assert label in workbench, f"workbench must render the {label} group"
-assert workbench.index('"等我拍板"') < workbench.index('"运行中"') < workbench.index('"暂停"') < \
-    workbench.index('"失败"') < workbench.index('"已完成"'), "task groups must follow the shared status order"
-assert "kit.title(entry.shownTitle()" in workbench and "kit.title(project.name" in workbench, "aggregate titles must use the multi-line view"
+for name, label in (("waiting", "等我拍板"), ("running", "运行中"), ("failed", "失败"), ("paused", "暂停")):
+    assert f'section("{label}", board.{name})' in tasks, f"the list must render the {label} group"
+assert tasks.index('section("等我拍板"') < tasks.index('section("运行中"') < tasks.index('section("失败"') < tasks.index('section("暂停"') < \
+    tasks.index('fold(folds, "done"'), "what needs the owner comes first; what is finished is folded at the foot"
+assert all(f'fold(folds, "{name}"' in tasks for name in ("done", "scheduled", "quiet", "archived")) and "unfolded = new HashSet" in tasks, \
+    "finished, scheduled, quiet and archived work starts folded"
+assert "kit.title(project.name" in workbench, "project names may take two lines"
 assert "view.setMaxLines(2)" in kit, "the title view must retain two lines before ellipsis"
 assert "TALKS = 16" in workbench, "project drawer must show 16 conversations by default"
-assert "shown = 16" in web and "projectFolds = { active: false, live: false, history: false, ended: false }" in web, "project pages must start with 16 history entries and folded sections"
+assert "shown = 16" in web and "projectFolds = { active: true, live: true, history: true, ended: false }" in web, "project pages must start with 16 history entries and keep only historical terminal folded"
 assert 'id="p-ended"' in index_html and 'data-fold="ended"' in index_html and 'aria-expanded="false"' in index_html, "历史终端 folds away like 历史对话"
 assert "applyProjectFold('ended')" in web, "the ended fold is applied when the project page is drawn"
 assert ".section-head[data-fold].folded ~ :not(#hidden-history) { display: none; }" in css and "child.hidden = !open" not in web, "folding hides a section's body by style and leaves what draw() shows, the more buttons too, to draw()"
-print("Workbench UI checks passed: compact sections, two recent conversations, and two-line titles")
+print("Workbench UI checks passed: groups in order, finished work folded, and two-line titles")
 assert 'if (list.length() == 1) open(' not in activity, "a single computer must not bypass the app workbench"
 assert 'shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1))' in activity, "app navigation must stay outside the scrolling content"
 assert 'if (!project.name.isEmpty() && project.passes(' not in workbench, "unregistered conversations must be accessible in each computer group"
@@ -65,9 +67,8 @@ assert 'optJSONArray("team_cards")' in workbench and 'optString("team")' in work
 assert 'activity.together(task.url, "team", entry.id)' in workbench and 'activity.together(url, "team", entry.id)' in workbench, \
     "Workbench team cards must open existing team detail via activity.together"
 java_states = (ROOT / "android/src/io/github/kangwang42/remotecli/AggregateSessions.java").read_text(encoding="utf-8")
-assert 'WorkState.label(status)' in app_pages and 'case "team-verify": return "领队验收"' in java_states, \
-    "AppPages rows must use the shared WorkState label while retaining legacy team labels"
-assert "data.device.team_cards" in web and "teamCard(" in web, "Web lists must collapse team members into parent team cards"
+assert 'case "team-verify": return "领队验收"' in java_states, \
+    "legacy team phases retain their user-facing labels"
 assert "teams-models" in teams_js and "team_models" in teams_js and "teams-effort" in teams_js and "成员在做" in teams_js and "member_sessions" in teams_js and "分工协作" in teams_js and "tasksOf(" in teams_js, \
     "Teams UI must support teams-models, teams-effort, the pieces of work a leader gave out and member_sessions history fallback"
 assert "do=team&item=" in bridge_js, "Member chat back button must return to the parent team detail"
@@ -91,89 +92,25 @@ assert "StatsStore" in app_pages and "StatsCharts.DailyBarsView" in app_pages an
 assert "rcli:stats:v2:" in me_js and "token-card" in me_js and "avg-line" in me_js, "Embedded me.js must cache stats and render token breakdown and stacked daily bars"
 print("Remaining quota, native motion, visual parameter, soft-keyboard viewport, and continuous stats guards passed")
 
-# The bottom tab is native. Changes to the embedded together.js alone cannot replace it.
-assert 'activity.appPage("together")' in workbench and all(
-    f"{method}(String url)" in workbench for method in ("workspacesOf", "featuresOf", "chatToolsOf")
-), "quick dispatch must be reachable from tasks and use the selected computer's capabilities"
-together = app_pages.split("private void buildTogether(", 1)[1]
-assert together.index("page.addView(dispatchCard()") < together.index("page.addView(decisions") < \
-    together.index("page.addView(running") < together.index("page.addView(legacy"), \
-    "native dispatch and decisions precede running tasks and folded legacy rules"
-assert "heroCollabCard(" not in together and "robotAction(" not in together and "dp(44)" not in together
-assert "if (!legacyOpen) return;" in together and "count == 0 && !errors ? View.GONE" in together, \
-    "hide absent legacy rules and do not render their rows before expansion"
-assert 'if (draftOpId.isEmpty())' in together and 'postWork(url, "team_start"' in together and \
-    'put("auto_roster", true)' in together and 'put("tools", new JSONArray()' in together, \
-    "retry with the draft ID and keep both roster and two-tool lead requests"
-assert 'board.counts.waiting' in app_pages and 'AggregateSessions.board' in app_pages and \
-    'WorkState.robot' in app_pages and 'WorkState.shelved' in app_pages, \
-    "native task counts and statuses must come from the shared WorkState rules"
-assert 'acting.add(key)' in app_pages and 'revision != device.revision' in app_pages and \
-    'draftOpId.isEmpty()' in app_pages, \
-    "native actions must be idempotent and ignore stale refreshes"
-print("Native collaboration guards passed: dispatch, decisions, retries and folded legacy rules")
+# 协作 is one page, the computer's (web/together.js): every way in opens it, and the app has no page of its own for it.
+assert 'if ("together".equals(tab)) { dispatch(); return; }' in activity and 'together(on.contains(last) ? last : on.get(0))' in activity and \
+    'void together(String address) { openPage(address, "", "/?tab=together"); }' in activity, "the tab opens the computer's page"
+assert 'void startNew(String address) { openPage(address, "", "/?tab=tasks&new=1"); }' in activity and "activity.startNew(url)" in workbench, "a new conversation has a way of its own"
+assert "buildTogether" not in app_pages and "dispatchCard" not in app_pages and '"team_start"' not in app_pages, "no second page of 协作"
+assert '"任务", "项目", "协作", "我的"' in tabs, "the tab is called as its page"
+print("One dispatch page guards passed")
 
-work = together.split("private JSONObject work(", 1)[1].split("private void postWork(", 1)[0]
-assert "String originOf(String savedUrl)" in workbench and "activity.activeOrigin(savedUrl)" in workbench
-assert work.index("bench.originOf(url)") < work.index("getCookie(origin)") < work.index('bench.post(origin + "/api/work", cookie, op)') \
-    and app_pages.count('"/api/work"') == 1, "all work requests must resolve the active route and scope the cookie to it"
-assert 'put("id", newId())' in work and 'String itemId = draftOpId;' in together and \
-    'new JSONObject().put("id", itemId).put("mode", "lead")' in together, \
-    "retry with a fresh operation receipt ID but keep the same team item ID"
-resume = together.split("void refresh(String tab)", 1)[1].split("statsLive.clear()", 1)[0]
-assert 'showSending();' in resume and 'send.setEnabled(!sending)' in together and 'goal.setEnabled(!sending)' in together, \
-    "returning from the background must restore both dispatch controls"
 aggregate = (ROOT / "android/src/io/github/kangwang42/remotecli/AggregateSessions.java").read_text(encoding="utf-8")
-assert 'AggregateSessions.signature(snapshot.projects' in workbench and \
-    'entry.teamPhase' in aggregate and 'entry.teamConfirm' in aggregate and \
-    'AggregateSessions.board(items' in app_pages, \
-    "refresh signatures and board aggregation must include team state without duplicating work requests"
-assert '"任务", "项目", "派任务", "我的"' in tabs and 'kit.bold("派任务", 26, kit.INK)' in app_pages, "the tab and its page use the dispatch name"
-assert 'item.put("dirs", new JSONArray(folders))' in together and 'put("dir", folders.get(0))' in together and \
-    'folders.size() > 1 && !can.contains("teams-multi-dir")' in together and "MOST_PROJECTS = 8" in app_pages, \
-    "several projects go out together only to a computer that takes them, with the first as the main one"
-assert 'optJSONArray("dirs")' in together and 'item.optString("dir")' in together, "a task without dirs still names its project"
-choose = together.split("private void choose(", 1)[1].split("private void pickProjects(", 1)[0]
-assert "if (dirs.equals(chosen)) return;" in choose and 'draftOpId = "";' in choose, "other projects make another task, not a retry"
-dispatch_card = together.split("private LinearLayout dispatchCard(", 1)[1].split("private TextView quiet(", 1)[0]
-assert dispatch_card.count("kit.solidInk()") == 1 and "accentSoft" not in dispatch_card and "定时自动" not in dispatch_card and \
-    "goal.setBackground(null)" in dispatch_card, "the card has one solid button, a frameless input and no rare tools"
-print("Agent task page guards passed: name, several projects and one main action")
-
-def method(name, source=together):
-    """The text of one method, up to the brace that closes it."""
-    return source.split(name, 1)[1].split("\n    }\n", 1)[0]
-settle, shown, named = method("private void settleProjects("), method("private void showProject("), method("static List<String> mentioned(")
-switch, pick, send = method("private void useAuto("), method("private void pickProjects("), method("private void dispatch(")
-assert 'contains("teams-auto-dir")' in together and "if (!picked && draftOpId.isEmpty()) useAuto(true);" in settle and \
-    "useAuto(false);" in settle and "kept.add(folders.get(0))" in settle, \
-    "a computer that finds projects does so by default; an older one still gets its first project"
-assert 'if (auto) item.put("auto_dir", true); else item.put("dir", folders.get(0));' in send and \
-    'autoDir && can.contains("teams-auto-dir")' in send and "mentioned(" not in send, \
-    "automatic tasks carry no dir, and the local match is never sent as a choice"
-assert "if (autoDir == on) return;" in switch and "dirs.clear();" in switch and 'draftOpId = "";' in switch and \
-    "autoDir = false;" in choose, "automatic and chosen projects are different tasks; the same mode keeps the retry ID"
-assert "dirs.isEmpty() && !autoDir)" in together and "autoDir = picked = false;" in method("private void selectComputer("), \
-    "an automatic draft stays on its computer, and another computer starts from its own default"
-assert "showProject();" in method("private LinearLayout dispatchCard(") and '"自动选项目"' in shown and '"自动 · " + some' in shown and \
-    "kit.accentInk()" in shown and "b.length() - a.length()" in named and "toLowerCase(Locale.ROOT)" in named, \
-    "the pill follows the names in the goal while it is written"
-assert "可单选，也可一次勾选多个项目" in pick and "按任务内容自动匹配一个或多个项目" in pick and "kit.press(row, automatic);" in pick and \
-    pick.index("if (finds)") < pick.index("for (String folder : folders)") and '"清空" : "全选"' in pick and '" 个项目" : "确认"' in pick, \
-    "the sheet starts with the automatic choice and takes several projects at any time"
-assert '"多项目并行", this::manyTemplate' in dispatch_card and "夜间" not in together and "今晚" not in together and \
-    "if (!autoDir && many) pickProjects(dirs);" in method("private void manyTemplate("), "several projects are not a matter of night work"
-assert 'size == 0 && item.optBoolean("auto_dir")) return "自动选项目";' in method("private static String projectsOf("), \
-    "an automatic task without projects yet does not show the folder it starts from"
-print("Automatic project guards passed: default mode, live hint, several at any time and task rows")
-
-assert all(part in workbench for part in (
-    'board.needs', 'board.active', 'board.paused', 'board.failed', 'board.unseen',
-    'entry.children()', 'Math.min(3, children.size())', '还有 " + (children.size() - shown) + " 个'
-)), "native task cards must share status ordering and expose the first three child tasks"
-assert 'WorkState.Counts scheduled' in app_pages and 'WorkState.shelved' in app_pages and \
-    'WorkState.robot' in app_pages and 'AggregateSessions.board(items' in app_pages, \
-    "native scheduled, shelved, robot and task counts must use shared aggregation"
+assert "String originOf(String savedUrl)" in workbench and "activity.activeOrigin(savedUrl)" in workbench
+assert 'AggregateSessions.signature(snapshot.projects' in workbench and 'entry.teamPhase' in aggregate and 'entry.teamConfirm' in aggregate, \
+    "refresh signatures must include how a collaboration stands"
+assert all(f"board.counts.{name}" in tasks for name in ("waiting", "running", "paused", "failed", "done")) and "new AggregateSessions.BoardIndex(left)" in tasks, \
+    "the numbers are counted once, from the lists that are shown"
 assert 'taskId' in aggregate and 'childStatus()' in aggregate and 'seenChildren' in aggregate, \
     "native child rows must remain unique by task id and keep their status"
-print("Whole view guards passed: shared task buckets, child previews and deduplicated native rows")
+assert '"failed".equals(child.childStatus())' in tasks and 'small("重试"' in tasks and 'small("换 AI 接手"' in tasks, \
+    "a failed piece is in sight and can be tried again or given to another AI"
+assert all(word in tidy for word in ("UNDO_MS = 6000", '"team_archive"', '"team_remove"', '"delete"', '"hidden", true', "confirmSheet(")) and \
+    "new SwipeRow(" in tasks and "bench.tasks.tidy.flush()" in activity, \
+    "anything can be put away or deleted, asked before, undone after, and sent when the app is left"
+print("Native task list guards passed: one count, failed pieces, archive, delete and undo")

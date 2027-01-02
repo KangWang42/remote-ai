@@ -141,6 +141,45 @@ class ClosingTest(unittest.TestCase):
                      "阻塞：无。已完成", "未验证：真实手机"):
             self.assertFalse(delegations.undecided(said), said)
 
+    def test_sweep_during_freed_or_after_automatic_close(self):
+        for closed in (False, True):
+            task = self.give()
+            old = self.end(task, "done" if closed else "failed", "已结束")
+            freed = self.tasks._freed
+            def interleave(one):
+                held = freed(one)
+                self.tasks.sweep()
+                return held
+            with mock.patch.object(self.tasks, "_freed", side_effect=interleave):
+                self.assertTrue(self.tasks.send("parent", task, "补个测试")["ok"])
+            self.assertEqual(self.of(task)["state"], "running")
+            self.assertIn("补个测试", self.stand.last["words"])
+            self.assertEqual(self.stand.last["session"], "s-" + old)
+
+    def test_cancel_during_launch_never_begins(self):
+        task = self.give()
+        self.end(task, "failed", "构建失败")
+        with mock.patch.object(self.tasks, "_freed", side_effect=lambda _: self.tasks.cancel("parent", task) and None):
+            self.assertFalse(self.tasks.send("parent", task, "补个测试")["ok"])
+        self.assertEqual((self.of(task)["state"], len(self.stand.children)), ("cancelled", 1))
+
+    def test_empty_dispatch_and_send_make_no_turn(self):
+        self.assertFalse(self.tasks.start("parent", "codex", {"tool": "claude", "task": " \t\n"})["ok"])
+        self.assertFalse(self.stand.children)
+        task = self.give()
+        self.assertFalse(self.tasks.send("parent", task, "  \t")["ok"])
+        self.assertEqual((len(self.stand.children), self.stand.said), (1, []))
+
+    def test_transient_retry_without_session_and_permission_refusal(self):
+        self.hands.session_of = lambda _: ""
+        task = self.give("保留原要求")
+        self.end(task, "failed", "Empty prompt")
+        self.assertEqual(self.stand.last["session"], "")
+        self.assertIn("保留原要求", self.stand.last["words"])
+        self.assertIn("先看已有改动", self.stand.last["words"])
+        self.end(task, "failed", "permission denied")
+        self.assertEqual((self.of(task)["state"], len(self.stand.children)), ("failed", 2))
+
     def test_closed_once_told_and_gone_on_with(self):
         task = self.give()
         first = self.end(task)
@@ -353,9 +392,24 @@ class DelegationsTest(unittest.TestCase):
         self.assertEqual(self.tasks.status("parent", s)["state"], "cancelled")
         x = self.start(tool="claude", task="取消我")
         self.assertEqual(self.tasks.cancel("parent", x, "不需要了")["state"], "cancelled")
+        notice = self.tasks.interrupted_notice("parent")
+        self.assertIn(s, notice)
+        self.assertIn("会被停", notice)
+        self.assertIn("用 task_send 续派原任务", notice)
+        self.assertNotIn(x, notice)
+        self.assertFalse(self.tasks.interrupted_notice("parent"))
         y = self.start(tool="claude", task="会意外结束")
         self.stand.states[self.child(y)] = ""
         self.stand.states["parent"] = "idle"
+        for _ in range(2):
+            old = self.child(y)
+            self.tasks.sweep()
+            self.assertEqual(self.tasks.status("parent", y)["state"], "running")
+            self.assertFalse(self.stand.said)
+            self.assertIn("【自动续接】", self.stand.last["words"])
+            self.assertIn("会意外结束", self.stand.last["words"])
+            self.assertEqual(self.stand.last["session"], "s-" + old)
+            self.stand.states[self.child(y)] = ""
         self.tasks.sweep()
         self.assertEqual(self.tasks.status("parent", y)["state"], "failed")
         self.assertIn("子任务的对话已经结束", self.stand.said[-1][1])

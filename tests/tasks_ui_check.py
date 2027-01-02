@@ -139,7 +139,7 @@ def main():
             # the list: the conversation that gave the task out, not the task's
             ask("Page.navigate", url=base)
             until("document.body.innerText.includes('检查结算页')", "the giver in the list", 20)
-            assert value("![...document.querySelectorAll('.card .open b')].some(n => n.textContent.includes('核对条文')) && document.querySelectorAll('.child-preview-row').length === 1 && document.querySelector('.child-preview-row').textContent.includes('核对条文')"), "the task is a line of its giver's card"
+            assert value("(() => { const row = [...document.querySelectorAll('.work-row')].find(n => n.querySelector('.row-title')?.textContent.includes('检查结算页')); return !!row && !!row.querySelector('.row-subs [data-subtask]') && row.querySelector('.row-subs').textContent.includes('核对条文'); })()"), "the task is a subtask row under its giver"
             picture("tasks-list.png")
 
             # the card, running

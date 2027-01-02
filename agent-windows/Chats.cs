@@ -273,13 +273,18 @@ public abstract class Chat : IRunning {
     // A driver with a background stdin writer returns its write completion to the relay.
     // An operation queued behind a stop retains its existing acceptance semantics.
     protected Task<bool> pendingWrite;
+    internal static void RequireMessage(string text, IList<Attachment> attachments = null) {
+        if (String.IsNullOrWhiteSpace(text) && (attachments == null || attachments.Count == 0))
+            throw new ArgumentException("要说的话是空的，没有发出");
+    }
     internal Task<bool> Submit(string text, string id, IList<Attachment> attachments) {
+        RequireMessage(text, attachments);
         lock (gate) {
             pendingWrite = null;
             SayCore(text, id, attachments);
             IsEmpty = false;
             string files = attachments == null ? "" : String.Join("\n", attachments.Select(a => a.RelativePath));
-            string request = (files + "\n" + text).Trim();
+            string request = (files + "\n" + Delegations.WithoutNotice(text)).Trim();
             LastRequest = ProcessText.FoldHeadTail(request, 1400);
             RequestNumber++;
             LimitFailure = false;
@@ -435,7 +440,7 @@ public abstract class Chat : IRunning {
         int? processExit = null;
         try { process.WaitForExit(5000); processExit = process.ExitCode; } catch { }
         Action<string, string> notify = null;
-        string crashNote = "";
+        string crashNote = "", outcome = "failed";
         var droppedReplies = new List<Action<string>>();
         lock (gate) {
             exit = closingProcess ? 0 : processExit;
@@ -446,17 +451,20 @@ public abstract class Chat : IRunning {
             }
             asks.Clear();
             bool midTurn = !disposed && (Status == "busy" || Status == "confirm");
-            if (!disposed && exit.HasValue && exit.Value != 0) {
+            if (stopping || closingProcess) outcome = "stopped";
+            if (!disposed && outcome == "failed" && exit.HasValue && exit.Value != 0) {
                 string err = TurnFailures.FormatTurnError(lastErrors, exit.Value);
                 if (String.IsNullOrEmpty(err)) err = "工具已退出（代码 " + exit.Value + "）";
                 LastError = err;
-                Note(err);
+                var note = new Dictionary<string, object> { { "t", "note" }, { "text", err }, { "at", Now() } };
+                if (!String.IsNullOrWhiteSpace(lastErrors)) note["error_detail"] = TurnFailures.Redact(lastErrors, 400);
+                Event(note);
             }
             if (midTurn) {
                 notify = Turned;
                 var observed = TurnObserved;
                 if (observed != null) notify += (how, said) => observed(how, said, RequestNumber, false);
-                crashNote = !String.IsNullOrEmpty(LastError) ? LastError : !String.IsNullOrEmpty(lastErrors) ? lastErrors : "工具进程意外退出";
+                crashNote = "工具进程意外退出 " + TurnFailures.Redact(lastErrors, 400);
                 string partial = words.ToString().Trim();
                 if (partial.Length > 0 && partial.IndexOf(crashNote, StringComparison.OrdinalIgnoreCase) < 0) crashNote = partial + "\n" + crashNote;
             }
@@ -468,7 +476,7 @@ public abstract class Chat : IRunning {
         var seat = Interlocked.Exchange(ref mcp, null);
         if (seat != null) seat.Dispose();
         foreach (var cb in droppedReplies) try { cb("gone"); } catch (Exception) { }
-        if (notify != null) ThreadPool.QueueUserWorkItem(_ => { try { notify("failed", crashNote); } catch (Exception) { } });
+        if (notify != null) ThreadPool.QueueUserWorkItem(_ => { try { notify(outcome, outcome == "stopped" ? "" : crashNote); } catch (Exception) { } });
     }
     public void Write(string text) { throw new InvalidOperationException("对话不接受终端输入"); }
     public void Resize(int cols, int rows) { }
@@ -532,7 +540,7 @@ public abstract class Chat : IRunning {
             Progress(thoughtPrefix);
         }
         if (kind == "text") { wordsId = id; words.Clear().Append(text ?? ""); }
-        else if (kind == "user") { wordsId = ""; words.Clear(); }
+        else if (kind == "user") { text = Delegations.WithoutNotice(text); wordsId = ""; words.Clear(); }
         var item = new Dictionary<string, object> { { "t", "item" }, { "id", id }, { "kind", kind }, { "text", text ?? "" }, { "at", Now() } };
         if (more != null) foreach (var pair in more) item[pair.Key] = pair.Value;
         Event(item);
@@ -601,6 +609,7 @@ public abstract class Chat : IRunning {
         LastOutcome = how ?? "";
         var turn = new Dictionary<string, object> { { "t", "turn" }, { "end", how }, { "at", Now() } };
         if (!String.IsNullOrEmpty(shownError)) turn["error"] = shownError;
+        if (how == "failed" && shownError != error && !String.IsNullOrWhiteSpace(error)) turn["error_detail"] = TurnFailures.Redact(error, 400);
         if (!String.IsNullOrEmpty(failureKind) && failureKind != "unknown") turn["failure_kind"] = failureKind;
         Event(turn);
         stopping = false;

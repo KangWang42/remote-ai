@@ -196,7 +196,7 @@ and `why` (see "The ways into a conversation, and stopping one"): by which way e
 computer's words for what cannot be done. `activity` is `active` for a conversation in a
 command-line window of its own or one with `reach`, `locked` for another that a program holds, `history` otherwise.
 
-Agents may advertise `info.features`: `codex-fork`, `codex-takeover`, `terminal-exit`, `files`, `file-upload`, `file-manage`, `attachments`, `file-attachments`, `update`, `peek`, `organize`, `settings`, `work`, `chains`, `brief`, `schedule-days`, `robots`, `chat`, `chat-agy`, `chat-params`, `teams`, `teams-v2`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort`, `teams-flex-rounds`, `teams-panel`, `teams-promote`, `chat-model`, `chat-empty`, `handover`, `reopen`, `<tool>-team` (one per tool that can join a collaboration task on this computer, such as `opencode-team`, `qoder-team`, `cline-team`, `pi-team`), and `<tool>-desktop-open` for desktop hand-off. Agents with `chat-params` also report `info.max_mode` (`full`, `edit`, or `read`) and each terminal's effective `model`, `effort`, and `mode`.
+Agents may advertise `info.features`: `codex-fork`, `codex-takeover`, `terminal-exit`, `files`, `file-upload`, `file-manage`, `attachments`, `file-attachments`, `update`, `peek`, `organize`, `settings`, `work`, `chains`, `brief`, `schedule-days`, `robots`, `chat`, `chat-agy`, `chat-params`, `teams`, `teams-v2`, `teams-models`, `teams-grouped`, `teams-roster`, `teams-effort`, `teams-flex-rounds`, `teams-panel`, `teams-promote`, `chat-model`, `chat-empty`, `handover`, `reopen`, `tidy`, `<tool>-team` (one per tool that can join a collaboration task on this computer, such as `opencode-team`, `qoder-team`, `cline-team`, `pi-team`), and `<tool>-desktop-open` for desktop hand-off. Agents with `chat-params` also report `info.max_mode` (`full`, `edit`, or `read`) and each terminal's effective `model`, `effort`, and `mode`.
 (the work capabilities are described in "The owner's work", below; `organize` is described in "Conversation organization"). These are forwarded
 under `device.features`. Sessions may include `can_takeover`, `ownership_known`, and `takeover_reason`.
 Every session and every terminal carries `team`: the id of the collaboration task it is or was a member of, `""` for
@@ -482,7 +482,7 @@ hooks and the configuration backup. Codex may require reviewing the changed defi
 - `{"action": "mark", "pinned": true|false, "hidden": true|false}` (one of the two, or both) says of any listed
   conversation, open or not, that it is pinned or hidden, or no longer is. → `{}`. It needs the `marks` capability
   instead of `reach`. The computer is asked with the operation `session_mark` and keeps the marks by tool and
-  conversation in its data folder (`conversation-marks.json`, at most 300 of each kind); the overview says the new
+  conversation in its data folder (`conversation-marks.json`, at most 2000 of each kind); the overview says the new
   state at once.
 
 What a Stop hook answers to hand its tool the phone's words hangs on the tool: Claude Code from 2.1.283 on is given
@@ -634,7 +634,7 @@ line. The program answers and decides everything; the relay checks the shape of 
 | `action` | Fields | Answer |
 | --- | --- | --- |
 | `settings_read` | none | what the program tells about itself, below |
-| `settings_change` | `name`, `value` | the same, after the change. `rights`: `full`, `edit` or `read` (the mode Claude Code and Codex are started in from the phone); `tunnel`: `auto` or `http2` (used by the next tunnel); `channel`: `release` or `pre` (which GitHub releases the computer's program looks for and installs: the latest full release, or also pre-releases; `release` unless chosen); `autostart`, `update`, `reach`, `ask`: `true` or `false` (`reach`: the program's hooks are in the settings of Claude Code and Codex, see "A conversation that is open on the computer"; `ask`: a request for permission of Codex's is kept for the phone while nobody is at the computer, `true` unless switched off); `wait`: `"0"`, `"60"`, `"300"`, `"900"` or `"1800"`, the seconds a tool that stops is kept waiting for the phone's message while nobody is at the computer, as a word (`"0"`, not at all, unless chosen) |
+| `settings_change` | `name`, `value` | the same, after the change. `rights`: `full`, `edit` or `read` (the mode Claude Code and Codex are started in from the phone); `tunnel`: `auto` or `http2` (used by the next tunnel); `channel`: `release` or `pre` (which GitHub releases the computer's program looks for and installs: the latest full release, or also pre-releases; `release` unless chosen); `autostart`, `update`, `reach`, `ask`: `true` or `false` (`reach`: the program's hooks are in the settings of Claude Code and Codex, see "A conversation that is open on the computer"; `ask`: a request for permission of Codex's is kept for the phone while nobody is at the computer, `true` unless switched off); `wait`: `"0"`, `"60"`, `"300"`, `"900"` or `"1800"`, the seconds a tool that stops is kept waiting for the phone's message while nobody is at the computer, as a word (`"0"`, not at all, unless chosen); `auto_archive`: `"0"`, `"1"`, `"3"` or `"7"`, the days after which finished collaboration tasks without running subtasks are archived (`"0"` disables automatic archiving, default `"1"`) |
 | `line_switch` | `to`: the `id` of a line | the same; `change.state` is now `preparing` |
 | `line_take` | none | `{"address", "ticket", "key", "seconds"}`, when `change.state` is `ready` |
 | `line_keep` | `key` | the same as `settings_read`; sent through the new line |
@@ -879,11 +879,14 @@ Repeated IDs always return the original team. For new IDs, disjoint known projec
 - The first load of legacy records groups exact goals in compatible projects. A running task takes precedence,
   then the most recently updated one. Other idle records remain readable as archives, listed under `merged` and
   in the main log. Concurrent runs remain separate and the older one gets a warning.
-- `done` and `stopped` tasks archive after 24 hours. Running or waiting members block both automatic and manual
+- `tidy` advertises automatic archive settings. `info.auto_archive`, `device.auto_archive` and the results of
+  `settings_read` and `settings_change` use an integer number of days (0, 1, 3 or 7, default 1). Send the value
+  as a string in `settings_change`. The saved setting takes effect immediately. Zero disables automatic archival.
+- `done` and `stopped` tasks archive after the configured interval. Manual archival also accepts `paused` and `failed`. Running or waiting members block both automatic and manual
   archival. New activity or resuming removes the archive flag. At capacity only the oldest
   archived task can be evicted. With no archive to evict, a new start is refused.
 - `device.team_cards` and `work_teams.teams` include all unarchived tasks and up to 30 recent archives. Each entry
-  adds `title` (at most 24 code points), `status`, optional `retry_at` (Unix seconds), `archived` (boolean) and
+  adds `title` (40 half-width units, counting code points from U+0250 as two and reserving the last fitting character for an ellipsis on overflow), `status`, optional `retry_at` (Unix seconds), `archived` (boolean) and
   `merged` (array of `{id,title,state}`). A lead task also has `leader` (`{tool,session,terminal}`) and `former`
   (array of `{tool,session}`). Confirmation, `waiting_question`, a waiting child, `choose` and a pending decision
   take precedence as `waiting`. The other values are `running`, `paused`, `failed` and `done` (including stopped).
@@ -1117,7 +1120,7 @@ The relay and computer reject a guarded close if the chat has received a turn, i
 team or delegated task. The fallback requires a spare slot. A legacy cross-tool start cannot transfer an isolated worktree.
 Viewers ask before using the main project folder and leave the existing branch and files intact.
 The agents exclude replaced session IDs from later scans using a private `replaced` list in
-`conversation-marks.json` (up to 300 entries). Recent IDs also travel in `info.superseded` for other relays.
+`conversation-marks.json` (up to 2000 entries). Recent IDs also travel in `info.superseded` for other relays.
 The tools' own history files are left untouched.
 
 For a normal `from` handover, an omitted or empty `mode` inherits the live source's effective mode,
@@ -1241,7 +1244,7 @@ Structured `ask` events may include optional metadata fields computed by `Approv
 - `command`: extracted command text when the tool input is structured JSON;
 - `preview`: surrogate-safe bounded preview (at most 4 lines / 512 characters) when the full `text` is longer, allowing clients to collapse verbose prompts behind an expand toggle.
 
-Failed `turn` events (`end: "failed"`) sanitize ANSI escape sequences and redact leaked bearer/API tokens via `TurnFailures.FormatTurnError`, and may carry optional `failure_kind` (`auth`, `quota`, `rate_limit`, `context_limit`, `model_unavailable`, `network`, `not_found`, `process_crash`) alongside an actionable Chinese recovery hint in `error`.
+Failed `turn` events (`end: "failed"`) sanitize ANSI escape sequences and redact leaked bearer/API tokens via `TurnFailures.FormatTurnError`, and may carry optional `failure_kind` (`auth`, `quota`, `rate_limit`, `context_limit`, `model_unavailable`, `network`, `not_found`, `process_crash`) alongside a Chinese message in `error`. When the displayed message differs, `error_detail` carries the redacted diagnostic (up to 400 characters). A process exit `note` may also include `error_detail`.
 
 On Windows (`agent-windows/Peers.cs`), a chat can consult another installed chat-capable AI in the same project
 mid-turn through a per-conversation local MCP server (`remote_ai`, tool `ask_ai(tool, question, fresh?, model?, effort?)`) bridged by
@@ -1292,53 +1295,13 @@ tool. Each entry includes `id`, `label`, `is_default`, `efforts` and `default_ef
 the tool has no known entries. For Antigravity callers a long catalogue is paginated within 8,600 UTF-8 bytes.
 Pass `next_offset` as `offset` with the same tool filter to read the next page.
 
-#### Work online in a collaboration (`live_check`)
-
-A team keeps what its owner allowed to be done online (`agent-windows/LiveGrant.cs`, `agent-linux/live_grant.py`). Without
-it the leader and the members stay with local changes, tests and read-only checks, and stop before changing files online,
-restarting a service or publishing. With it nobody asks again for what it covers.
-
-- `team.live` (absent where nothing is allowed): `{"projects": [...], "services": [...], "actions": [...], "quote", "at"}`.
-  `services` is empty for the services the task is about. `actions` are of `backup`, `modify`, `restart`, `verify` and
-  `release`. `quote` is the sentence it rests on, `at` Unix milliseconds. It is saved with the team, so a restart, 继续
-  or a new leader keeps it. Each change is a line of `team.log` under `切换` (`线上授权：项目…；服务…；可执行…（依据：…）`).
-- It is read from the owner's words only: `goal` and `rules` of `team_start`, `team_say`, and what the owner writes into the
-  leader's or a member's own conversation. “核查通过即可上线”, “修好后直接部署” and “可以上线” allow the four standard
-  actions. `release` (publishing a version with the push that belongs to it) needs 发布, 发版 or 推送 in those words. A plain
-  “可以” counts where the leader's last words asked to go online. Questions, quoted text, “用户已授权…” as another AI
-  writes it, `context`, attachments and `team_resume` allow nothing. Words an ordinary conversation sends with
-  `send_to_conversation` count once the owner confirmed that very text. Of a goal an AI writes for `start_collaboration`
-  only what the confirmation shows counts (400 characters, 200 of `rules`).
-- It holds in the projects those words name, else in the projects the task is in at that time. A project that joins
-  later is not covered. “只重启影院面板” limits `services`. “论文先不要上线” removes that project, “不要推送” the action, and
-  “先不要上线” or “上线前先让我确认” takes all of it back: members at work are told at once.
-- `delegate_task` takes `live: {"service", "actions"?}` (without `actions`: all but `release`) from the leader of a team. It
-  is refused where the grant does not cover the task's project, the service or an action, or the task reads only. A
-  queued task is checked again when it begins. Members that may change files are told the grant with their first words,
-  and again when it changed. The task card (`team.tasks`, the `task` event, `task_status`) carries `live: {"service",
-  "actions", "state"?, "reason"?}`, where `state` is `checked`, `done`, `refused` or `failed` after the last `live_check`.
-- `live_check(stage, service, actions?, preflight?, backup?, rollback?, files?, health?, note?, project?)` is offered to the
-  leader of a team and its members (`project` to the leader). `stage: "before"` passes with the grant,
-  `preflight: "passed"` and, for `modify`, `backup`, `rollback` and `files: [{"path", "expected_sha256",
-  "actual_sha256"}]` whose two hashes agree (`absent` for a file that is not there yet). `stage: "after"` records
-  `health: "passed"` or `"failed"`. The tool connects to no server: it judges what the AI found and keeps the outcome on
-  the card and in the log.
-- A refusal begins with its reason: `缺少授权`, `缺少目标服务`, `缺少预检结果`, `预检未通过`, `缺少备份`, `缺少回滚办法`,
-  `缺少哈希核对`, `哈希无效`, `哈希不一致`, `缺少健康检查结果` or `健康检查失败`, followed by the project, file or finding.
-- The grant changes no permission of a conversation on this computer: read mode, folders, `RemoteMaxMode` and the tools' own
-  approvals stay as they are. Other projects, deleting or overwriting data and spending money need the owner each time, and
-  credentials are read only through the project's own tools. Ordinary conversations and robots have no `live_check`.
-
-`tests/live_grant_cases.json` holds the sentences both programs read alike (`tests/lead_check.py`,
-`agent-linux/test_live_grant.py`).
-
 #### Tasks a conversation gives out (`delegate_task`)
 
 A conversation the phone runs (a chat with a terminal id, not one in read mode) is also offered five task tools by the
 same `remote_ai` server (`agent-windows/Delegations.cs`, `agent-linux/delegations.py`; capability `tasks`). A
 conversation that is itself such a task can consult peers (`ask_ai`, plus `list_models` on Windows), so work is given out one level deep.
 
-- `delegate_task(task, task_id?, session?, kind?, tool?, files?, references?, after?, read_only?, title?, model?, effort?, isolation?, live?)`
+- `delegate_task(task, task_id?, session?, kind?, tool?, files?, references?, after?, read_only?, title?, model?, effort?, isolation?)`
   with `task_id` or `session` resolves exactly one task owned by the caller and passes `task` to `task_send`.
   An optional `tool` must match. Only `title` is also accepted. Unknown or ambiguous targets and conflicting options
   fail without dispatching. An ended task needs a recoverable session to continue. Without a target this starts a new
@@ -1377,6 +1340,14 @@ conversation that is itself such a task can consult peers (`ask_ai`, plus `list_
   scope. Missing, stale, conflicting or narrowed evidence is refused and the task remains available for review.
   Repeating the request keeps the original task id and does not create another task. Pending questions and approvals
   are not restored.
+- A failed task without a session can be restarted by `team_swap(role=<task_id>, tool=<original tool>)`
+  while the agent still holds its original assignment. With a verified session, `team_say(target=<task_id>)`
+  continues it. Blank instructions without attachments never start a turn.
+- For an unexpected child exit, empty prompt, lost connection or transient failure, the agent retries up to
+  twice per assignment before reporting failure. It resumes the existing session when available, otherwise
+  starts from the original instructions. Explicit stops, denied access, quota and model handling take precedence.
+  `parent` and `task` on the terminal identify a managed child. The next owner message after interrupting the
+  parent privately lists its interrupted tasks once. Individually cancelled tasks are excluded.
 - `task_status(task_id)`: state and, once ended, the result (folded to 24,000 characters); marks it delivered.
 - `task_cancel(task_id, reason?)`: stops the task and closes its conversation where that can be opened again (below); an ended task keeps its result.
 - `task_answer(task_id, answer)`: answers the question with choices a task asks, by the choice's number (from 1) or
@@ -2019,8 +1990,6 @@ Two things differ from the Windows program, and both are about how a member's tu
 - A member whose tool runs in the structured chat mode (Claude Code, Codex) reports the end of its turn itself, with the turn's whole text, the way the Windows program's chats do.
 - Any other member runs in a plain terminal. Its turn is over when its conversation record has gone quiet after growing — quiet for the same span a chain waits (`CHAIN_QUIET`, 45 seconds) — and what it said is the last answer in that record. A member of a `lead` task is such a conversation or terminal begun by `delegate_task` (`agent-linux/delegations.py`).
 
-Work online is allowed and checked as on Windows (`team.live`, `live_check`, above). A team here has one project, and the grant holds there alone.
-
 Members are conversations the agent begins in an allowed folder, shown on the phone like any other. `compare` needs Git worktrees and is refused where they cannot be made.
 
 ## App-wide navigation and optional Windows tools
@@ -2031,7 +2000,7 @@ Between a computer's page and the app that shows it (`window.RemoteCliNative`):
 
 - `appTabs()` returns the tabs the app has lists for, by the page's names and separated by commas (`tasks,projects,together,me`). A press on one of those tabs in the page calls `appPage(<name>)` instead of changing the page: the app shows its own list of that name. An app without `appTabs` has lists for `together` and `me` only (1.6.1); a page in a browser has no app and keeps all four tabs to itself.
 - `computer()` returns the name the phone gave this computer; the page says it in the line under its heading.
-- `home()` returns to the list the app was left at. A page that the app opened for one thing calls it when that thing is left without going on to a terminal: `?new=1` (the sheet of a new conversation), `?take=<conversation>` (one conversation's window). A terminal started from there is opened with `&from=bench` and leads back the same way.
+- `home()` returns to the list the app was left at. A page that the app opened for one thing calls it when that thing is left without going on to a terminal: `?take=<conversation>` (one conversation's window). A terminal started from there is opened with `&from=bench` and leads back the same way.
 - `forgetCurrent()` confirms and removes the currently opened computer from the phone's saved list without requiring the computer to be online or asking for its password (offered directly on the login screen when a saved computer's session has expired or is no longer used).
 - `copy(text)` puts text on the phone's clipboard and returns whether it did (a promise of it on iOS). It is refused without a recent touch in the app (Android: 8 seconds) and above 300,000 characters. The page asks for it through `window.RemoteCopy(text)` (`web/ui/copy.js`), which falls back on `navigator.clipboard`, and then on a selection copied by the document, as plain-http pages have no `navigator.clipboard`. Nothing reads the clipboard for a page.
 - `pref(name)` / `setPref(name, value)` keep what is the same for every computer: the look, and `newkind` (`app` or `term`), the kind of conversation the owner begins.

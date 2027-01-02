@@ -4,13 +4,14 @@ import { useAutomations } from '../runtime/useAutomations';
 import { buildWork } from '../runtime/work';
 import type { ThreadModel } from '../runtime/threads';
 import { workAction } from '../runtime/api';
+import type { Tidy } from '../runtime/tidy';
 import type { DeviceInfo, Team } from '../runtime/types';
 
-const WorkContext = createContext<(ReturnType<typeof buildWork> & ReturnType<typeof useAutomations>) | null>(null);
+const WorkContext = createContext<(ReturnType<typeof buildWork> & ReturnType<typeof useAutomations> & { tidy: Tidy }) | null>(null);
 export const useWork = () => useContext(WorkContext)!;
 
-export function WorkProvider({ device, online, model, home, children }: {
-  device: DeviceInfo | null; online: boolean; model: ThreadModel; home: boolean; children: ComponentChildren;
+export function WorkProvider({ device, online, model, home, tidy, tidied, children }: {
+  device: DeviceInfo | null; online: boolean; model: ThreadModel; home: boolean; tidy: Tidy; tidied: number; children: ComponentChildren;
 }) {
   const tasks = useAutomations(device, online);
   const { robots, reload, loading } = tasks;
@@ -45,6 +46,6 @@ export function WorkProvider({ device, online, model, home, children }: {
     const changed = full.state !== card.state || full.phase !== card.phase;
     return { ...full, ...card, goal:full.goal || card.goal, log: changed ? undefined : full.log,
       tasks: changed ? undefined : full.tasks };
-  }), robots, model), [cards, details, robots, model]);
-  return <WorkContext.Provider value={{ ...tasks, ...work }}>{children}</WorkContext.Provider>;
+  }), robots, model, device?.auto_archive ?? 1, tidy), [cards, details, robots, model, device?.auto_archive, tidied]);
+  return <WorkContext.Provider value={{ ...tasks, ...work, tidy }}>{children}</WorkContext.Provider>;
 }

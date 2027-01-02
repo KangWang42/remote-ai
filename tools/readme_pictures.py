@@ -103,7 +103,7 @@ class Played:
         self.relay = Relay(str(Path(temporary) / "relay.json"))
         self.now = int(time.time() * 1000)
         self.info = {"instance": "d" * 32, "enabled": True, "tools": ["claude", "codex", "shell"], "workspaces": ["web-shop", "thesis", "data-tools"], "name": "办公室的电脑", "version": "1.6.0", "shell": "PowerShell",
-                     "features": ["peek", "reach", "end", "outbox", "marks", "files", "projects", "work", "chains", "brief", "schedule-days", "robots", "codex-desktop-control", "codex-desktop-open", "claude-desktop-open"]}
+                     "features": ["peek", "reach", "end", "outbox", "marks", "files", "projects", "work", "chains", "brief", "schedule-days", "robots", "chat", "chat-agy", "teams", "teams-v2", "teams-auto-dir", "codex-desktop-control", "codex-desktop-open", "claude-desktop-open"]}
         self.sessions, self.said = story(self.now)
         self.teams = []          # several AIs at one piece of work (Teams.cs)
         self.team_models = {}    # optional model catalog per tool for work_team_models
@@ -395,9 +395,9 @@ def shots(browser, played):
     """The phone's pages as they are: the first page, a conversation at work, and the sheet for a new task."""
     browser.open(played.origin + "/", "document.querySelectorAll('.card, .task, article').length > 3 || document.body.innerText.includes('部署到测试环境')", "the first page")
     browser.picture(OUT / "overview.png")
-    browser.open(played.origin + "/?project=web-shop", "!document.getElementById('project').hidden && document.querySelectorAll('#launch button').length === 2", "one project")
+    browser.open(played.origin + "/?project=web-shop", "document.getElementById('heading').textContent === 'web-shop'", "one project")
     browser.picture(OUT / "project.png")
-    browser.open(played.origin + "/?tab=together", "document.querySelectorAll('#chains .card, #schedules .card').length >= 4", "the tab of conversations working together")
+    browser.open(played.origin + "/?tab=together", "!!document.getElementById('more-tools') && !!document.querySelector('.task-go')", "the tab of conversations working together")
     browser.picture(OUT / "together.png")
     # (a taller screen for this one, so that the days are in the picture with today's figures)
     browser.open(played.origin + "/?tab=me&stats=1", "document.querySelectorAll('#me .day').length === 7 && !!document.querySelector('#computer')", "the tab of the owner's work", **dict(PHONE, height=940))
@@ -406,8 +406,6 @@ def shots(browser, played):
     browser.value("(() => { const said = document.querySelector('#sheet .said'); said.scrollTop = said.scrollHeight; })()")
     time.sleep(0.4)
     browser.picture(OUT / "look.png")
-    browser.open(played.origin + "/?tab=tasks&new=1", "document.querySelector('#sheet[open] h3')?.textContent === '新建对话'", "the sheet of a new conversation")
-    browser.picture(OUT / "new-task.png")
     # the first page in a dark look; the look is kept by the browser, so the light one is put back after the picture
     browser.open(played.origin + "/?tab=tasks&skin=night", "document.body.innerText.includes('部署到测试环境')", "the first page, dark")
     browser.picture(OUT / "list-dark.png")

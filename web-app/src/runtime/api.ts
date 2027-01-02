@@ -223,6 +223,14 @@ export async function setLimitAuto(value: boolean) {
   if (result.limit_auto !== value) throw new Error('设置未保存，请更新电脑端和中转');
 }
 
+/** After how many days finished work is put away by itself; 0: never. */
+export async function setAutoArchive(days: number) {
+  const result = await requestJson<{ auto_archive?: number }>('/api/computer', {
+    method: 'POST', body: JSON.stringify({ id: opId(), action: 'settings_change', name: 'auto_archive', value: String(days) }),
+  });
+  if (result.auto_archive !== days) throw new Error('设置未保存，请更新电脑端和中转');
+}
+
 export async function setToolMode(tool: string, value: ToolMode) {
   const result = await requestJson<{ tool_policy?: ToolPolicy }>('/api/computer', {
     method: 'POST',

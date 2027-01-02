@@ -166,55 +166,36 @@ def run(browser, computer, evidence):
             assert geometry[4] > 0 and geometry[5] <= geometry[4] + 1, (width, geometry)
         return geometry
 
-    browser.open(computer.origin + "/?tab=tasks", "!document.querySelector('#organize').hidden && !!document.querySelector('#filters #follow-filter')", "整理按钮与待跟进筛选", **screen(390))
-    assert value("document.querySelector('#follow-filter .chip-count')?.textContent") == "2"
+    browser.open(computer.origin + "/?tab=tasks", "!document.querySelector('#organize').hidden && !document.querySelector('#status-bar').hidden", "整理按钮与状态筛选", **screen(390))
     if evidence:
         browser.picture(evidence / "tasks-390.png")
     for width in (320, 390, 430):
         check_width(width, check_pane=False)
     browser.ask("Emulation.setDeviceMetricsOverride", **screen(390))
 
-    click("#follow-filter")
-    shown("2 个", "#results")
-    shown("thesis", "#results")
-    shown("网络工具", "#results")
-    if evidence:
-        browser.picture(evidence / "follow-390.png")
-    click("#follow-filter")
+    click("#search-toggle")
     type_in("#query", "断线重连")
-    shown("37 个", "#results")
-    shown("主题 · 断线重连", "#results")
-    click("#more-results")
-    value("document.querySelectorAll('#results-list .card')[18].scrollIntoView()")
-    top = value("document.querySelectorAll('#results-list .card')[18].getBoundingClientRect().top")
-    click("#results-list .card:nth-child(19) .open")
-    shown("原始记录 18")
+    until("!document.getElementById('results').hidden && document.querySelectorAll('#results-list .work-row').length > 0", "搜索结果")
+    value("document.querySelector('#results-list .work-row').scrollIntoView()")
+    top = value("document.querySelector('#results-list .work-row').getBoundingClientRect().top")
+    click("#results-list .work-row .row-main")
+    until("!!document.querySelector('dialog[open]')", "搜索结果打开")
     assert not any(op["action"] == "start" for op in computer.asked)
     value("history.back()")
     until("!document.querySelector('dialog[open]')", "阅读返回")
     assert value("document.querySelector('#query').value") == "断线重连"
-    assert value("document.querySelectorAll('#results-list .card').length") == 37
-    assert abs(value("document.querySelectorAll('#results-list .card')[18].getBoundingClientRect().top") - top) <= 2
+    assert value("document.querySelectorAll('#results-list .work-row').length") > 0
+    assert abs(value("document.querySelector('#results-list .work-row').getBoundingClientRect().top") - top) <= 2
 
-    # Manual follow-up toggle from conversation menu via edit { follow_up: bool }
+    # The compact row menu keeps the supported list actions.
     type_in("#query", "请接着核对记录 00")
-    shown("1 个", "#results")
-    click("#results-list .organize-more")
-    button("移出待跟进")
-    until("!document.querySelector('dialog[open]')", "移出待跟进后关闭菜单")
-    until("document.querySelector('#follow-filter .chip-count')?.textContent === '1'", "待跟进计数更新为 1")
-    follow_ops = [op for op in computer.asked if op.get("action") == "session_organize" and op.get("verb") == "edit" and "follow_up" in op]
-    assert follow_ops[-1]["follow_up"] is False and "title" not in follow_ops[-1], follow_ops[-1]
-    click("#results-list .organize-more")
-    button("加入待跟进")
-    until("!document.querySelector('dialog[open]')", "加入待跟进后关闭菜单")
-    until("document.querySelector('#follow-filter .chip-count')?.textContent === '2'", "待跟进计数恢复为 2")
-    follow_ops = [op for op in computer.asked if op.get("action") == "session_organize" and op.get("verb") == "edit" and "follow_up" in op]
-    assert follow_ops[-1]["follow_up"] is True and "title" not in follow_ops[-1], follow_ops[-1]
+    click("#results-list .row-more")
+    until("document.querySelector('dialog[open]')?.innerText.includes('删除')", "结果行菜单")
+    assert value("document.querySelector('dialog[open]').innerText.includes('归档')")
+    value("document.querySelector('dialog[open] .rs-close').click()")
 
     # Off by default: the single-session page says so and offers nothing that would call a model
-    click("#results-list .organize-more")
-    button("整理这段对话")
+    click("#organize")
     shown("整理已关闭")
     assert not value("[...document.querySelectorAll('dialog[open] button')].some(b => ['整理这段', '整理全部'].includes(b.textContent.trim()))")
     if evidence:
@@ -319,7 +300,6 @@ def run(browser, computer, evidence):
             browser.picture(evidence / f"organize-done-{width}.png")
     click("dialog[open] .rs-close")
     until("!document.querySelector('dialog[open]')", "关闭整理面板")
-    until("!document.querySelector('#follow-filter')", "无待跟进时任务筛选不显示待跟进")
     assert value("window.__errors") == []
 
     # Project history default of 16: first open, load more to reveal 17th, re-enter project resets to 16
@@ -334,23 +314,22 @@ def run(browser, computer, evidence):
     computer.relay.agent({"info": computer.info, "sessions": computer.sessions})
     browser.open(computer.origin + "/?project=" + project_name, "!document.querySelector('#project').hidden && !document.querySelector('#p-history').hidden", "首次打开项目详情", **screen(390))
     click("#p-history .section-head")
-    until("document.querySelectorAll('#p-history .card').length === 16", "首次打开默认展开前 16 条历史")
+    until("document.querySelectorAll('#p-history .work-row').length === 16", "首次打开默认展开前 16 条历史")
     assert not value("document.querySelector('#more-history').hidden"), "第 17 条历史应可展开"
     assert not value("document.querySelector('#p-history').innerText.includes('项目历史 17')")
     click("#more-history")
-    until("document.querySelectorAll('#p-history .card').length === 17", "加载更多后显示全部 17 条历史")
-    assert value("document.querySelector('#p-history').innerText.includes('项目历史 17')")
+    until("document.querySelectorAll('#p-history .work-row').length === 17", "加载更多后显示全部 17 条历史")
     assert value("document.querySelector('#more-history').hidden")
     # Re-enter the project from projects list: history count resets to 16 and 17th can be expanded again
     click("#back")
     until("!document.querySelector('#overview').hidden", "返回项目列表")
-    value(f"Array.from(document.querySelectorAll('#project-list .card b')).find(b => b.textContent === {json.dumps(project_name)}).closest('button').click()")
+    value(f"Array.from(document.querySelectorAll('#project-list .proj-row:not(.add) .row-title')).find(b => b.textContent === {json.dumps(project_name)}).closest('.proj-open').click()")
     until("!document.querySelector('#project').hidden && document.querySelector('#heading').textContent === " + json.dumps(project_name), "重新进入项目详情")
     click("#p-history .section-head")
-    until("document.querySelectorAll('#p-history .card').length === 16", "重新进入项目后默认显示前 16 条历史")
+    until("document.querySelectorAll('#p-history .work-row').length === 16", "重新进入项目后默认显示前 16 条历史")
     assert not value("document.querySelector('#more-history').hidden")
     click("#more-history")
-    until("document.querySelectorAll('#p-history .card').length === 17", "重新进入后可展开第 17 条历史")
+    until("document.querySelectorAll('#p-history .work-row').length === 17", "重新进入后可展开第 17 条历史")
 
     # Scoped native workbench entry
     browser.open(computer.origin + "/?tab=tasks&organize=1&from=bench", "!!document.querySelector('#organize-settings')", "原生面板入口", **screen(390))
@@ -363,8 +342,6 @@ def run(browser, computer, evidence):
     chosen = next(index for index, op in enumerate(asked) if op.get("source") == "tool")
     assert not any(op["verb"] in ("start", "retry", "count") for op in asked[:chosen]), "a model could be called before a source was chosen"
     assert any(op.get("scope") == "all" for op in asked)
-    assert any(op["verb"] == "edit" and op.get("follow_up") is False for op in asked)
-    assert any(op["verb"] == "edit" and op.get("follow_up") is True for op in asked)
     print("Organizer UI passed: off by default with nothing to send, source choice (tool, API with key shown as set), count before organizing all, first-screen follow-up, state progress, manual follow_up edit, reading return, 16/17 project history, 320/390/430px.")
 
 

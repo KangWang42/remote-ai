@@ -17,6 +17,31 @@ using System.Web.Script.Serialization;
 using Microsoft.Win32.SafeHandles;
 
 namespace RemoteCli {
+public sealed class AutoArchive {
+    static readonly string[] Allowed = { "0", "1", "3", "7" };
+    readonly string file;
+    readonly object gate = new object();
+    int days = 1;
+    public AutoArchive(string directory) {
+        file = Path.Combine(directory, "auto-archive.json");
+        try {
+            var row = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(file, Encoding.UTF8));
+            object value;
+            if (row != null && row.TryGetValue("days", out value) && Allowed.Contains(value as string)) days = Int32.Parse((string)value);
+        } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (ArgumentException) { } catch (InvalidOperationException) { }
+    }
+    public int Days { get { lock (gate) return days; } }
+    public void Set(string value) {
+        if (!Allowed.Contains(value))
+            throw new ArgumentException("自动归档天数只能是 0、1、3 或 7");
+        lock (gate) {
+            string temporary = file + ".tmp";
+            File.WriteAllText(temporary, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "days", value } }), new UTF8Encoding(false));
+            if (File.Exists(file)) File.Replace(temporary, file, null); else File.Move(temporary, file);
+            days = Int32.Parse(value);
+        }
+    }
+}
 // A real Windows terminal, with cursor movement, interactive menus and UTF-8.
 public sealed class PseudoTerminal : IRunning {
     [StructLayout(LayoutKind.Sequential)] public struct Coord { public short X, Y; public Coord(int x, int y) { X = (short)x; Y = (short)y; } }
@@ -255,6 +280,7 @@ public sealed partial class TerminalAgent {
     public Func<List<RouteInfo>> RoutesProvider;
     public readonly SharedServerPool SharedServers = new SharedServerPool(120000);
     public readonly LimitRecovery LimitRecovery;
+    public readonly AutoArchive AutoArchive;
     public readonly BotMemory BotMemory;
     public TerminalAgent(string dataFolder = null, Func<IDesktopConversation> desktopConversation = null, AntigravityDesktopClient agyDesktopClient = null) {
         dataDir = dataFolder ?? DefaultData;
@@ -270,6 +296,7 @@ public sealed partial class TerminalAgent {
         NativeDesktop = new CodexDesktopSessions(OpenDesktopConversation);
         NativeDesktop.Changed += () => { sessionsDirty = true; Wake(); };
         LimitRecovery = new LimitRecovery(dataDir);
+        AutoArchive = new AutoArchive(dataDir);
         Policy = new ToolPolicy(dataDir, FindTool);
         Quotas = new Quotas(dataDir, Policy);
         Quotas.Changed = Wake;
@@ -287,11 +314,10 @@ public sealed partial class TerminalAgent {
             ClaimRetry = (terminal, id, due) => Teams.ClaimMemberRetry(terminal, id, due),
             Say = (terminal, words) => { SayToMember(terminal, words); Teams.Told(terminal); },
             Card = (terminal, card) => { TrackTask(terminal, card); CardIn(terminal, card); Teams.Board(terminal, card); },
-            DirsOf = terminal => Teams.DirsOf(terminal) ?? Robots.DirsOf(terminal),
+            DirsOf = terminal => Teams.DirsOf(terminal) ?? Robots.DirsOf(terminal) ?? HomeOf(terminal),
             AutoDirOf = terminal => Teams.AutoDirOf(terminal) ?? Robots.AutoDirOf(terminal),
             Workspaces = () => ProjectFolders().Keys,
-            CrewOf = terminal => Teams.CrewOf(terminal) ?? Robots.CrewOf(terminal), Available = AutomaticChatTools, Limits = Quotas.Of,
-            LiveOf = terminal => Teams.LiveOf(terminal), LiveNoted = (terminal, text) => Teams.LiveNoted(terminal, text), ReadsOnly = ReadsOnly });
+            CrewOf = terminal => Teams.CrewOf(terminal) ?? Robots.CrewOf(terminal), Available = AutomaticChatTools, Limits = Quotas.Of });
         Delegations.Changed += () => { soon = true; Wake(); };
         Peers = new Peers(RemoteCli.Peers.PipeName(dataDir), Policy, Quotas, Path.Combine(dataDir, "mcp"), null, RemoteCli.Peers.DefaultTimeoutSeconds, new Peers.CollabHooks {
             ConsultationCard = CardIn, CanPromote = CanPromoteTerminal,
@@ -312,7 +338,8 @@ public sealed partial class TerminalAgent {
             Workspaces = () => ProjectFolders().Keys, ProjectPaths = ProjectFolders, ProjectTitles = ProjectTitles,
             StateOf = StateOf, Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, Tasks = Delegations,
             Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, DefaultModel = Models.Default, Available = () => Policy.Chats(false),
-            MakeWorktree = MakeTeamWorktree, WorktreeDiff = Worktrees.Diff, WorktreeStat = Worktrees.Stat, ApplyWorktree = ApplyTeamWorktree, CleanWorktrees = CleanTeamWorktrees });
+            MakeWorktree = MakeTeamWorktree, WorktreeDiff = Worktrees.Diff, WorktreeStat = Worktrees.Stat, ApplyWorktree = ApplyTeamWorktree,
+            CleanWorktrees = CleanTeamWorktrees, AutoArchiveDays = () => AutoArchive.Days });
         Teams.Changed += Wake;
         Reach.Finished += (tool, session) => { lock (rested) rested.Enqueue(new[] { tool, session }); Wake(); };
         Marks = new Marks(Path.Combine(dataDir, "conversation-marks.json"));
@@ -1055,18 +1082,21 @@ public sealed partial class TerminalAgent {
         return live;
     }
 
-    /// Recheck the grant at launch because a task may have waited in the queue or been reopened.
+    /// The project is looked up again: a task may have waited in the queue or been reopened.
     Delegations.Began BeginTask(Delegations.Opening one) {
+        Chat.RequireMessage(one.Words);
         var prefs = Preferences(); var dirs = AllDirs(prefs);
         if (one.Dir.Length > 0) {
             var allowed = Delegations.DirsOf(one.Parent);
-            if (allowed == null || !allowed.Contains(one.Dir)) throw new ArgumentException("只允许派往本次代理任务授权的项目");
+            if (!allowed.Contains(one.Dir)) throw new ArgumentException("这台电脑上已没有项目「" + one.Dir + "」");
         }
         Tool kind = Tool.Of(one.Tool);
         if (kind == null || !kind.Chats) throw new ArgumentException("不能派给 " + one.Tool + "：它不在可派的 AI 里");
         string launcher = Policy.Require(one.Tool);
         lock (work) {
             LiveTerminal parent;
+            var current = Delegations.Of(one.Terminal);
+            if (current == null || current.State != "running") throw new InvalidOperationException("子任务已停止");
             if (!terminals.TryGetValue(one.Parent, out parent) || parent.Pty.Closed || parent.Chat == null) throw new InvalidOperationException("原对话已结束");
             RequireTerminalSlot();
             string mode = one.Read ? "read" : ClampMode(parent.Mode, Get(prefs, "RemoteMaxMode"));
@@ -1105,6 +1135,10 @@ public sealed partial class TerminalAgent {
         return task == null ? "" : which == "parent" ? task.Parent : task.Id;
     }
     /// The number a conversation the phone runs has in its tool; "" where it is not known yet.
+    /// The project of an ordinary conversation, as the list `DirsOf` gives.
+    string[] HomeOf(string terminal) {
+        lock (work) { LiveTerminal live; return terminals.TryGetValue(terminal ?? "", out live) && !String.IsNullOrEmpty(live.Dir) ? new[] { live.Dir } : null; }
+    }
     string SessionOf(string terminal) {
         lock (work) {
             LiveTerminal live;
@@ -1147,6 +1181,8 @@ public sealed partial class TerminalAgent {
     }
     // ---- the members of a team: conversations the phone runs, begun and told by this program
     string BeginMember(Teams.Opening one) {
+        // Restarting a member can reattach an existing session without sending a turn.
+        if (!one.AttachOnly) Chat.RequireMessage(one.Words, one.Attachments);
         var prefs = Preferences(); var dirs = AllDirs(prefs);
         if (!dirs.ContainsKey(one.Project)) throw new ArgumentException("目录未获允许");
         Tool kind = Tool.Named(one.Tool);
@@ -1285,6 +1321,7 @@ public sealed partial class TerminalAgent {
     }
     void SayToMember(string terminal, string words) { SayToMember(terminal, words, null); }
     void SayToMember(string terminal, string words, IList<Attachment> attachments) {
+        Chat.RequireMessage(words, attachments);
         lock (work) {
             var chat = Member(terminal);
             RequireFreeFolder(chat.Folder);
@@ -1718,7 +1755,7 @@ public sealed partial class TerminalAgent {
                     string note;
                     if (route == null) note = FollowConversation(target, "【Agent 代理跟进】\n" + text, prefs);
                     else {
-                        var sent = Teams.Say(route.Team, text, route.Target, null, route, level == "personal" && approved);
+                        var sent = Teams.Say(route.Team, text, route.Target, null, route);
                         note = "已转送到任务「" + TaskGoals.Title(sent.Goal) + "」的 " + route.Name;
                     }
                     if (leader) Teams.Sent(terminal, tool + "「" + target.Title + "」(" + target.Session + ")", text);
@@ -1755,11 +1792,6 @@ public sealed partial class TerminalAgent {
     }
 
     // The same checked start/resume operation as the console. No takeover, fork or fresh fallback.
-    /// Whether a conversation may only read, by its own mode or by what this computer allows at most.
-    bool ReadsOnly(string terminal) {
-        string most = Get(Preferences(), "RemoteMaxMode");
-        lock (work) { LiveTerminal live; return terminals.TryGetValue(terminal ?? "", out live) && ClampMode(live.Mode, most) == "read"; }
-    }
     string FollowConversation(ConversationView target, string text, Dictionary<string, object> prefs) {
         var live = target.Terminal;
         if (!target.Live) {
@@ -3361,10 +3393,14 @@ public sealed partial class TerminalAgent {
             }
             else if (computer) {
                 string name = Get(op, "name");
-                bool policyChange = action == "settings_change" && (name == "limit_auto" || name.StartsWith("tool_", StringComparison.Ordinal));
+                bool policyChange = action == "settings_change" && (name == "limit_auto" || name == "auto_archive" || name.StartsWith("tool_", StringComparison.Ordinal));
                 if (policyChange && name == "limit_auto") {
                     if (!op.ContainsKey("value") || !(op["value"] is bool)) throw new ArgumentException("请选择是否自动转交");
                     LimitRecovery.Automatic = (bool)op["value"];
+                    soon = true;
+                } else if (policyChange && name == "auto_archive") {
+                    AutoArchive.Set(op.ContainsKey("value") ? op["value"] as string : null);
+                    Teams.ApplyArchivePolicy();
                     soon = true;
                 } else if (policyChange) {
                     Policy.Change(name.Substring(5), Get(op, "value"));
@@ -3377,6 +3413,7 @@ public sealed partial class TerminalAgent {
                 if (action == "settings_read" || action == "settings_change") {
                     result["tool_policy"] = Policy.Report();
                     result["limit_auto"] = LimitRecovery.Automatic;
+                    result["auto_archive"] = AutoArchive.Days;
                 }
             }
             else if (desktop) {
@@ -3868,10 +3905,9 @@ public sealed partial class TerminalAgent {
                         if ((text.Length == 0 && (attachments == null || attachments.Count == 0)) || text.Length > 8000)
                             throw new ArgumentException("请输入文字或添加图片，文字最多 8000 字");
                         string reports = Teams.ReplyReports(live.Id, out reportsSent);
-                        written = live.Chat.Submit(text + reports, id, attachments);
+                        written = live.Chat.Submit(text + reports + Delegations.InterruptedNotice(live.Id), id, attachments);
                         live.AutomaticHop = false;
                         LimitRecovery.Clear(live.Id);
-                        Teams.OwnerSaid(live.Id, text);
                         Teams.OwnerSpoke(live.Id);
                         Delegations.OwnerSpoke(live.Id);
                         Robots.OwnerSpoke(live.Id);
@@ -3880,7 +3916,11 @@ public sealed partial class TerminalAgent {
                         bool parked = live.Chat.Status == "idle" && (LimitRecovery.Get(live.Id) != null || live.SavingLimit == live.Chat.RequestNumber);
                         live.StoppedRequest = live.Chat.RequestNumber;
                         LimitRecovery.Clear(live.Id);
-                        if (!parked) live.Chat.Stop();
+                        if (!parked) {
+                            live.Chat.Stop();
+                            // A new message can be queued before the driver acknowledges the interrupt.
+                            Delegations.StopAll(live.Id, "原对话被停止");
+                        }
                     }
                     else if (action == "answer") live.Chat.Answer(Get(op, "ask"), Get(op, "decision"));
                     else if (action == "close" && op.ContainsKey("if_empty")) {
@@ -3890,7 +3930,11 @@ public sealed partial class TerminalAgent {
                         RetireDraft(live);
                         Task.Run(() => live.Pty.Dispose());
                     }
-                    else if (action == "close") { LimitRecovery.Clear(live.Id); live.Pty.Dispose(); Teams.Closed(live.Id); Robots.Closed(live.Id); }
+                    else if (action == "close") {
+                        LimitRecovery.Clear(live.Id);
+                        if (Delegations.Of(live.Id) != null) Delegations.Turned(live.Id, "stopped", "");
+                        live.Pty.Dispose(); Teams.Closed(live.Id); Robots.Closed(live.Id);
+                    }
                     else throw new ArgumentException("对话不接受这个操作");
                 }
                 else if (action == "input") { RequireFreeFolder(Place(live, AllDirs(prefs))); lastInput = DateTime.UtcNow; string text = TuiAdaptation.SanitizeInput(live.Tool, Get(op, "data")); if (text.Length == 0 || text.Length > 16000) throw new ArgumentException("输入无效"); live.Pty.Write(text); }
@@ -4107,7 +4151,9 @@ public sealed partial class TerminalAgent {
             foreach (var t in terminals.Values.Where(t => t.Pty.Closed && t.ClosedSeen == DateTime.MinValue)) t.ClosedSeen = DateTime.UtcNow;
             string[] finished; lock (gate) finished = terminals.Where(t => t.Value.Pty.Closed && (t.Value.Pty.Drained || DateTime.UtcNow - t.Value.ClosedSeen > TimeSpan.FromSeconds(15)) && t.Value.Output.Count == 0 && t.Value.Pending.Length == 0).Select(t => t.Key).ToArray();
             foreach (string key in finished) {
-                var over = terminals[key]; over.Pty.Dispose(); terminals.Remove(key);
+                var over = terminals[key];
+                Delegations.RememberSession(key, CurrentSession(over));
+                over.Pty.Dispose(); terminals.Remove(key);
                 ended.RemoveAll(e => e.Session.Length > 0 && e.Tool == over.Tool && e.Session == over.Session);
                 if (over.Session.Length > 0 && Handovers.GoneOn(over.Tool, over.Session)) {
                     foreach (var link in currentLinks) link.ForgetTerminal(over.Id);
@@ -4235,11 +4281,11 @@ public sealed partial class TerminalAgent {
             var teamCards = enabled ? Teams.Cards(term => StateOf(term) == "confirm") : new Dictionary<string, object>[0];
             teamsRunning = teamCards.Any(card => Equals(card["state"], "running"));
             info = new {
-                instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools, tool_policy = toolPolicy, limit_auto = LimitRecovery.Automatic,
+                instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools, tool_policy = toolPolicy, limit_auto = LimitRecovery.Automatic, auto_archive = AutoArchive.Days,
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "robots", "robots-v2", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-autonomy", "teams-status", "teams-answer", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "robots", "robots-v2", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-autonomy", "teams-status", "teams-answer", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover", "tidy" }
                     .Concat(Tool.All.Where(t => t.Chats && tools.Contains(t.Name)).Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Where(t => Policy.Mode(t) != "off").Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])

@@ -186,7 +186,8 @@ button.rs-row:active, label.rs-row:active { background: var(--raised); }
 .rs-go { width: 100%; min-height: 50px; padding: 0 18px; border-radius: 14px; background: var(--accent); color: var(--on-accent); font-weight: 650; font-size: 1rem; display: flex; align-items: center; justify-content: center; gap: 9px; transition: opacity .15s, transform .1s; }
 .rs-go:active { transform: scale(.985); }
 .rs-go:disabled { opacity: .55; transform: none; }
-.rs-go.danger { background: color-mix(in srgb, var(--bad) 12%, var(--bg)); color: var(--bad); }
+.rs-go.danger { background: var(--bad); color: #fff; }
+html[data-theme="dark"] .rs-go.danger { color: var(--on-accent); }
 .rs-go.quiet { background: var(--panel); color: var(--ink); }
 .rs-go .rs-spin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: rs-turn .7s linear infinite; }
 @keyframes rs-turn { to { transform: rotate(360deg); } }

@@ -100,8 +100,8 @@ def check(browser, origin, out):
 
     regressions(browser, origin)
     console()
-    until("document.querySelector('.home-quota-strip')?.innerText.includes('建议改用 Codex')", 'visible quota fallback')
-    assert value("document.querySelector('.home-quota-strip').innerText.includes('不足 1%')"), 'fallback quota rounded up'
+    until("document.querySelectorAll('.home-quota-strip .hq-item').length >= 2", 'visible quota summary')
+    assert value("Array.from(document.querySelectorAll('.home-quota-strip .hq-item')).some(n => /剩|已用完|等待更新|额度未知/.test(n.innerText))"), 'quota summary has current status'
     value("document.querySelector('.foot-btn').click()")
     until("document.querySelectorAll('.settings-tool-policy select').length===5", 'policy settings')
     shot('console-settings', '.settings-tool-policy')
@@ -115,19 +115,14 @@ def check(browser, origin, out):
     until(f"{select}.value==='off' && document.body.innerText.includes('设置未保存')", 'old relay rollback')
     console()
     value("document.querySelector('.new-btn').click()")
-    until("document.querySelectorAll('.new-page .cselect-trigger').length >= 2", 'new conversation')
-    value("document.querySelectorAll('.new-page .cselect-trigger')[1].click()")
-    until("document.querySelectorAll('.cselect-item').length===3", 'off hidden in new conversation')
-    assert not value("requests.some(o=>o.tool)")
-    value("[...document.querySelectorAll('.cselect-item')].find(b=>b.innerText.includes('OpenCode · 未登录 · 仅手动')).click()")
-    until("requests.some(o=>o.tool==='opencode')", 'new manual catalog')
-    value("[...document.querySelectorAll('.new-field .seg button')].find(b=>b.innerText.includes('多个')).click()")
-    until("!!document.querySelector('.team-row .chip')", 'console team')
-    assert value("[...document.querySelectorAll('.team-row .chip')].some(b=>b.innerText.includes('OpenCode · 未登录 · 仅手动') && !b.classList.contains('on'))")
-    assert not value("[...document.querySelectorAll('.team-row .chip.on')].some(b=>b.innerText.includes('OpenCode'))")
-    browser.open(origin+'/?project=proj-01', "!!document.querySelector('#launch button')", 'project')
-    assert value("document.querySelector('#launch').innerText.includes('OpenCode · 未登录 · 仅手动') && !document.querySelector('#launch').innerText.includes('Antigravity')")
-    browser.open(origin+'/?tab=tasks&new=1', "!!document.querySelector('#sheet-form .tools button')", 'phone new')
+    until("!!document.querySelector('.new-page textarea, .new-box textarea, textarea[placeholder]')", 'new conversation')
+    assert value("(document.querySelectorAll('.new-page .cselect-trigger')[1].click(), true)")
+    until("document.querySelector('.cselect-menu')?.innerText.includes('OpenCode')", 'the AIs to choose from')
+    value("document.querySelector('.new-back, .new-close, [aria-label=\"关闭\"]')?.click()")
+    browser.open(origin+'/?project=proj-01', "!!document.querySelector('#begin button')", 'project')
+    assert value("document.querySelector('#begin h2').textContent === '新建对话'")
+    browser.open(origin+'/?tab=tasks&new=1', "!!document.querySelector('#sheet-form .tools button')", 'phone new conversation')
+    until("!!document.querySelector('#sheet-form .tools button')", 'phone new')
     assert not value("requests.some(o=>o.tool)")
     value("document.querySelector('.begin-params-toggle').click()")
     value("[...document.querySelectorAll('#sheet-form .tools button')].find(b=>b.innerText.includes('OpenCode · 未登录 · 仅手动')).click()")
@@ -135,7 +130,9 @@ def check(browser, origin, out):
     value("[...document.querySelectorAll('.begin-chip')].find(b=>b.innerText==='刷新模型').click()")
     until("requests.some(o=>o.tool==='opencode' && o.refresh)", 'phone new refresh')
     assert not value('__ux.errors')
-    browser.open(origin+'/?tab=together&do=team', "!!document.querySelector('#team-goal')", 'phone team')
+    browser.open(origin+'/?tab=together&do=team', "!!document.getElementById('new-dispatch') && !!document.getElementById('new-more')", 'phone team dispatch')
+    value("document.getElementById('new-more').click()")
+    until("!!document.querySelector('#team-goal')", 'phone team')
     assert not value("requests.some(o=>o.tool)")
     assert value("""[...document.querySelectorAll('dialog[open] .rs-chip')].some(b=>
                   b.innerText.includes('OpenCode · 未登录 · 仅手动 · 剩 <1%'))"""), 'team quota after reset'
@@ -221,8 +218,6 @@ def regressions(browser, origin):
 
     browser.open(origin+'/?tab=together&do=team&case=roster', "!!document.querySelector('#new-more')", 'new task')
     value("document.querySelector('#new-more').click()")
-    until("!!document.querySelector('#add-team')", 'more choices')
-    value("document.querySelector('#add-team').click()")
     until("!!document.querySelector('#team-goal')", 'team form')
     for label in ('分工协作', '指定成员'):
         value(f"[...document.querySelectorAll('dialog[open] button')].find(e=>e.innerText.trim()==='{label}').click()")

@@ -35,8 +35,14 @@ final class AggregateSessions {
         final Map<String, String> roles = new LinkedHashMap<>();
         String work(String kind) {
             if (team) return robot ? (teamConfirm ? "waiting" : workStatus) : WorkState.team(state, teamPhase, workStatus, teamConfirm, false, teamWaiting);
-            return WorkState.chat(kind, "busy".equals(kind) || "starting".equals(kind) || "pc-busy".equals(kind), workers, limitState);
+            return WorkState.chat("waiting".equals(kind) ? null : kind, "busy".equals(kind) || "starting".equals(kind) || "pc-busy".equals(kind), workers, limitState, turnOver(),
+                recent(this) <= 0 ? 0 : Math.max(0, System.currentTimeMillis() - millis(recent(this))) / 3600000.0);
         }
+        /** Open for its owner to go on with: here, or in a program of the computer's that waits for a message. */
+        private boolean turnOver() {
+            return terminal ? !"shell".equals(tool) && "running".equals(state) : live && now && reached && "waiting".equals(status) && !"codex-desktop".equals(transport);
+        }
+        String transport = "";
         boolean child;
         String taskId = "", childState = "", childTitle = "";
         String childStatus() {
@@ -78,11 +84,6 @@ final class AggregateSessions {
         int teamWaiting;
         final List<String> teamTools = new ArrayList<>(), teamAwaited = new ArrayList<>();
         final Map<String, String> teamModels = new LinkedHashMap<>();
-        /** Whether this entry matches a tool filter ("" for any). */
-        boolean matchesTool(String filterTool) {
-            if (filterTool == null || filterTool.isEmpty()) return true;
-            return team ? teamTools.contains(filterTool) : filterTool.equals(displayTool());
-        }
         static Entry teamCard(String id, String dir, String goal, String mode, String state, String phase,
                               String note, long updated, boolean confirm, List<String> tools,
                               Map<String, String> models, List<String> awaited) {
@@ -217,7 +218,7 @@ final class AggregateSessions {
             return tool;
         }
         String toolName() { String shown = displayTool(); return "shell".equals(shown) ? (shell.isEmpty() ? "PowerShell" : shell) : AggregateSessions.toolName(shown); }
-        String shownTitle() { return team ? shortTitle : !organizedTitle.isEmpty() ? organizedTitle : title.isEmpty() ? (team ? "协作任务" : toolName()) : title; }
+        String shownTitle() { return team ? shortTitle : !organizedTitle.isEmpty() ? organizedTitle : title.isEmpty() ? toolName() : terminal && "shell".equals(tool) ? title : WorkState.title(title); }
     }
     static String teamModeLabel(String mode) {
         if ("lead".equals(mode)) return "分工协作";
@@ -256,6 +257,7 @@ final class AggregateSessions {
             case "paused": return "team-paused";
             case "stopped": return "team-stopped";
             case "failed": return "team-failed";
+            case "scheduled": return "team-scheduled";
             case "running":
                 if ("decision".equals(phase)) return "team-decision";
                 if ("verify".equals(phase)) return "team-verify";
@@ -274,6 +276,7 @@ final class AggregateSessions {
             case "team-running": return "进行中";
             case "team-paused": return "已暂停";
             case "team-done": return "已完成";
+            case "team-scheduled": return "已安排";
             case "team-stopped": return "已停止";
             case "team-failed": return "没有开始";
             case "done": return "已完成";
@@ -341,7 +344,16 @@ final class AggregateSessions {
         final Entry entry;
         Thing(String url, String computer, Entry entry, String kind) { this.url = url; this.computer = computer; this.entry = entry; this.kind = kind; }
         boolean offline;
-        String work() { return offline && "running".equals(entry.work(kind)) ? null : entry.work(kind); }
+        int days;               // finished conversations older than this stand under 已归档 (the computer's auto_archive; 0: never)
+        String work() {
+            String status = entry.work(kind);
+            return offline && "running".equals(status) ? null : put() && !"waiting".equals(status) && !"running".equals(status) ? "done" : status;
+        }
+        /** Put away by its owner. */
+        boolean put() { return entry.team ? entry.archived : entry.hidden && !entry.live && !entry.running(); }
+        /** Under 已归档 for its age alone: nothing on the computer to undo. */
+        boolean aged() { return !entry.team && !entry.pinned && !put() && WorkState.aged(entry.work(kind), millis(recent(entry)), days, System.currentTimeMillis()); }
+        boolean archived() { return put() || aged(); }
         boolean running() { return !offline && entry.running(); }
         /** The title is indexed separately so title matches can be listed first. */
         String searchDetails() {
@@ -352,7 +364,7 @@ final class AggregateSessions {
                 for (String t : entry.teamTools) sb.append('\n').append(toolName(t)).append('\n').append(t);
                 for (String m : entry.teamModels.values()) sb.append('\n').append(m);
             } else {
-                sb.append(entry.taskDetail()).append('\n').append(entry.result).append('\n').append(entry.project).append('\n').append(entry.folder).append('\n').append(entry.said)
+                sb.append(entry.title).append('\n').append(entry.taskDetail()).append('\n').append(entry.result).append('\n').append(entry.project).append('\n').append(entry.folder).append('\n').append(entry.said)
                   .append('\n').append(entry.toolName()).append('\n').append(entry.origin).append('\n').append(entry.kind)
                   .append('\n').append(entry.organizeSummary);
                 for (String tag : entry.organizeTags) sb.append('\n').append(tag);
@@ -370,99 +382,44 @@ final class AggregateSessions {
         return "team-running".equals(kind) || "team-decision".equals(kind) || "team-verify".equals(kind) || "team-discuss".equals(kind);
     }
     static boolean working(String kind) { return "busy".equals(kind) || "starting".equals(kind) || "pc-busy".equals(kind) || activeTeam(kind); }
-    static boolean isPast(String kind) { return "ended".equals(kind) || "history".equals(kind) || "team-done".equals(kind) || "team-stopped".equals(kind) || "team-failed".equals(kind); }
+    static boolean isPast(String kind) { return "ended".equals(kind) || "history".equals(kind) || "team-done".equals(kind) || "team-scheduled".equals(kind) || "team-stopped".equals(kind) || "team-failed".equals(kind); }
     static int compareOpened(Entry a, Entry b) {
         return a.pinned != b.pinned ? (a.pinned ? -1 : 1)
             : a.terminal != b.terminal ? (a.terminal ? 1 : -1) : Long.compare(recent(b), recent(a));
     }
     /**
-     * The workbench's lists, by what needs the owner: what waits for an answer, what is pinned, what is at work, what
-     * was used lately. A conversation that is open but waiting for input belongs in opened; with words to search for there is one list instead (found): everything that has all of them,
-     * what is hidden too. tool and source narrow every list ("" for any).
+     * The lists of 任务, by how things stand (WorkState); with words to search for there is one list instead (found):
+     * everything that has all of them, what is put away too. `quiet`: conversations with nothing to tell.
      */
     static final class Board {
-        final List<Thing> needs = new ArrayList<>(), replies = new ArrayList<>(), unseen = new ArrayList<>(), pinned = new ArrayList<>(), active = new ArrayList<>(), opened = new ArrayList<>(), recent = new ArrayList<>(), found = new ArrayList<>();
-        private final String[] words;
-        boolean searched;
-        final List<Thing> orphans = new ArrayList<>(), archived = new ArrayList<>(), paused = new ArrayList<>(), failed = new ArrayList<>(), offline = new ArrayList<>();
+        final List<Thing> waiting = new ArrayList<>(), running = new ArrayList<>(), failed = new ArrayList<>(), paused = new ArrayList<>(),
+            offline = new ArrayList<>(), done = new ArrayList<>(), scheduled = new ArrayList<>(), quiet = new ArrayList<>(), archived = new ArrayList<>(), found = new ArrayList<>();
         final WorkState.Counts counts = new WorkState.Counts();
-        // Saved history still indexes finished teams. The phone presents them once in 已完成.
-        void groupHistory() {
-            for (java.util.Iterator<Thing> it = recent.iterator(); it.hasNext();) {
-                Thing t = it.next();
-                if ("done".equals(t.work())) { unseen.add(t); it.remove(); }
-            }
-        }
-        Board(String[] words) { this.words = words; searched = words.length > 0; }
+        final boolean searched;
         int followCount;
-        final Set<String> tools = new java.util.LinkedHashSet<>(), sources = new java.util.LinkedHashSet<>();     // what there is to tell apart by, before narrowing
+        Board(boolean searched) { this.searched = searched; }
 
-        int pendingCount() { return needs.size() + replies.size() + unseen.size(); }
-
-        Thing nextPending() {
-            if (!needs.isEmpty()) return needs.get(0);
-            if (!replies.isEmpty()) return replies.get(0);
-            return unseen.isEmpty() ? null : unseen.get(0);
-        }
-
-        int lastPage(int size) { return Math.max(0, found.size() - 1) / size; }
-        List<Thing> page(int page, int size) {
-            int start = Math.max(0, Math.min(page, lastPage(size))) * size;
-            return found.subList(start, Math.min(start + size, found.size()));
-        }
-
-        /** Explain a match in a secondary field. Live cards already show their latest message. */
-        String preview(Entry entry) {
-            if (words.length == 0) return entry.organizeSummary;
-            List<String> topics = new ArrayList<>();
-            for (String tag : entry.organizeTags) if (mentions(tag)) topics.add(tag);
-            if (!topics.isEmpty()) return "主题 · " + String.join("、", topics);
-            if (mentions(entry.organizeSummary)) return entry.organizeSummary;
-            if (!entry.team && !entry.terminal && !entry.reached && mentions(entry.said)) return entry.said;
-            if (mentions(entry.originalTitle) && !entry.originalTitle.equals(entry.shownTitle())) return "原标题 · " + entry.originalTitle;
-            if (mentions(entry.folder)) return entry.folder;
-            return entry.organizeSummary;
-        }
-
-        private boolean mentions(String text) {
-            if (text.isEmpty()) return false;
-            String lower = text.toLowerCase(java.util.Locale.ROOT);
-            for (String word : words) if (lower.contains(word)) return true;
-            return false;
-        }
     }
-    static Board board(List<Thing> things, String query, String tool, String source) {
-        return board(things, query, tool, source, false);
-    }
-    static Board board(List<Thing> things, String query, String tool, String source, boolean followOnly) {
-        return new BoardIndex(things).filter(query, tool, source, followOnly);
-    }
+    static Board board(List<Thing> things, String query, boolean followOnly) { return new BoardIndex(things).filter(query, followOnly); }
 
-    /** One index per inventory. Typing and changing filters reuse it until the next computer update. */
+    /** One index per inventory. Typing reuses it until the next computer update. */
     static final class BoardIndex {
         private final List<Thing> entries = new ArrayList<>();
-        private final List<String> tools = new ArrayList<>(), sources = new ArrayList<>();
         private final Comparator<Thing> lately = (a, b) -> Long.compare(recent(b.entry), recent(a.entry));
         private final Comparator<Thing> standing = Comparator.comparingInt((Thing t) -> rank(t.kind)).thenComparing(lately);
         private final Comparator<Thing> open = (a, b) -> a.entry.open() != b.entry.open()
             ? (a.entry.open() ? -1 : 1) : a.entry.open() ? standing.compare(a, b) : lately.compare(a, b);
-        private final Comparator<Thing> pinnedFirst = Comparator.comparing((Thing t) -> !t.entry.pinned).thenComparing(standing);
+        private final Comparator<Thing> pinnedFirst = Comparator.comparing((Thing t) -> !t.entry.pinned).thenComparing(lately);
         private List<Thing> ordered;
         private String[] titles, details;
 
         BoardIndex(List<Thing> things) {
-            Set<String> ended = new HashSet<>(), available = new HashSet<>(), origins = new HashSet<>();
+            Set<String> ended = new HashSet<>();
             for (Thing thing : things) {
                 Entry entry = thing.entry;
                 if (entry.terminal && !entry.running() && !entry.session.isEmpty())
                     ended.add(thing.url + '\n' + entry.tool + '\n' + entry.session);
-                if (entry.team) available.addAll(entry.teamTools);
-                else available.add(entry.displayTool());
-                origins.add(entry.source());
             }
-            for (String name : new String[]{"claude", "codex", "agy", "opencode", "qoder", "cline", "pi", "omp", "shell"})
-                if (available.contains(name)) tools.add(name);
-            for (String name : new String[]{"term", "app"}) if (origins.contains(name)) sources.add(name);
             Set<String> unique = new HashSet<>();
             // Only a saved conversation on this same computer can replace its ended terminal.
             for (Thing thing : things) {
@@ -478,13 +435,10 @@ final class AggregateSessions {
             }
         }
 
-        Board filter(String query, String tool, String source, boolean followOnly) {
+        Board filter(String query, boolean followOnly) {
             String text = query.trim().toLowerCase(java.util.Locale.ROOT);
             String[] words = text.isEmpty() ? new String[0] : text.split("\\s+");
-            Board board = new Board(words);
-            board.tools.addAll(tools);
-            board.sources.addAll(sources);
-            if (followOnly) board.searched = true;
+            Board board = new Board(words.length > 0 || followOnly);
             if (board.searched && ordered == null) {
                 ordered = new ArrayList<>(entries);
                 ordered.sort(open);
@@ -496,21 +450,14 @@ final class AggregateSessions {
             for (int i = 0; i < items.size(); ++i) {
                 Thing thing = items.get(i);
                 Entry entry = thing.entry;
-                if (!entry.matchesTool(tool) || !source.isEmpty() && !source.equals(entry.source())) continue;
-                if (entry.child && words.length == 0) {
-                    if (entry.ownerTitle.isEmpty() && !entry.hidden) board.orphans.add(thing);
-                    continue;
-                }
+                if (entry.child && words.length == 0) continue;
                 String work = thing.work();
-                if (!entry.child && !entry.hidden) board.counts.add(work, entry.archived);
-                if (WorkState.shelved(work, entry.archived)) { board.archived.add(thing); continue; }
+                boolean archived = thing.archived();
+                if (!entry.child) board.counts.add(work, archived);
                 if (entry.followUp) board.followCount++;
                 else if (followOnly) continue;
                 if (board.searched) {
-                    if (words.length == 0) {
-                        board.found.add(thing);
-                        continue;
-                    }
+                    if (words.length == 0) { board.found.add(thing); continue; }
                     if (titles[i] == null) {
                         String title = entry.shownTitle();
                         if (!entry.originalTitle.isEmpty()) title += '\n' + entry.originalTitle;
@@ -524,32 +471,26 @@ final class AggregateSessions {
                         if (!details[i].contains(word)) { match = false; break; }
                     }
                     if (match) (titleOnly ? board.found : secondary).add(thing);
-                } else if ("waiting".equals(thing.work())) board.needs.add(thing);
-                else if (thing.offline) board.offline.add(thing);
-                else if ("paused".equals(thing.work())) board.paused.add(thing);
-                else if ("failed".equals(thing.work())) board.failed.add(thing);
-                else if ("running".equals(thing.work())) board.active.add(thing);
-                else if (entry.open() && "waiting".equals(thing.kind)) board.replies.add(thing);
-                else if (entry.open() && "done".equals(thing.work())) board.unseen.add(thing);
-                else if (entry.open()) board.opened.add(thing);
-                else if (entry.pinned && isPast(thing.kind)) board.pinned.add(thing);
-                else if (!entry.hidden && isPast(thing.kind)) board.recent.add(thing);
+                } else if (WorkState.shelved(work, archived)) board.archived.add(thing);
+                else if (work == null) (thing.offline && entry.running() ? board.offline : board.quiet).add(thing);
+                else switch (work) {
+                    case "waiting": board.waiting.add(thing); break;
+                    case "running": board.running.add(thing); break;
+                    case "failed": board.failed.add(thing); break;
+                    case "paused": board.paused.add(thing); break;
+                    case "scheduled": board.scheduled.add(thing); break;
+                    default: board.done.add(thing);
+                }
             }
-            if (board.searched) {
-                board.found.addAll(secondary);
-                return board;
-            }
-            board.needs.sort(pinnedFirst);
-            board.replies.sort(pinnedFirst);
-            board.unseen.sort(pinnedFirst);
-            board.active.sort(pinnedFirst);
-            board.opened.sort((a, b) -> compareOpened(a.entry, b.entry));
-            board.pinned.sort(open);
-            board.recent.sort(lately);
+            if (board.searched) { board.found.addAll(secondary); return board; }
+            for (List<Thing> list : Arrays.asList(board.running, board.failed, board.paused, board.offline, board.done, board.scheduled, board.quiet, board.archived)) list.sort(pinnedFirst);
+            // what asks something comes before a conversation whose turn is merely over
+            board.waiting.sort(Comparator.comparing((Thing t) -> !asks(t)).thenComparing(pinnedFirst));
             return board;
         }
-
     }
+    /** Waits for an answer of its owner's, not just for the next message. */
+    static boolean asks(Thing thing) { return thing.entry.team || needs(thing.kind); }
 
     static final class Project {
         final String name;
@@ -643,7 +584,6 @@ final class AggregateSessions {
         for (Entry entry : entries) {
             if (entry.child || nested.contains(entry)) continue;
             if (entry.team) {
-                if (entry.robot && "scheduled".equals(entry.work(null))) continue;
                 if (entry.id.isEmpty() || !addedTeams.add(entry.id)) continue;
                 Project group = entry.project.isEmpty() ? apart : groups.computeIfAbsent(entry.project, Project::new);
                 group.tools.addAll(entry.teamTools);
@@ -675,6 +615,8 @@ final class AggregateSessions {
         }
         return new ArrayList<>(groups.values());
     }
+    /** Some computers say a time in seconds. */
+    static long millis(long at) { return at > 0 && at < 10_000_000_000L ? at * 1000L : at; }
     static long recent(Entry entry) { return entry.used > 0 ? entry.used : entry.at; }
     /** How many open tasks need confirmation, are waiting, are executing, and are open in all. */
     static int[] counts(List<Project> projects, Map<String, Long> seen) {

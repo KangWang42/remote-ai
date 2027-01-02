@@ -7,7 +7,9 @@ using System.Text.RegularExpressions;
 namespace RemoteCli {
 // Keep in step with title and sameGoal in web/ui/work-state.js.
 internal static class TaskGoals {
-    static readonly Regex Prefix = new Regex(@"^(?:【[^】]{0,20}】|目标\s*[:：]|任务\s*[:：]|请你?|麻烦|帮我|帮忙|我想要?|现在|目前)\s*");
+    static readonly Regex Prefix = new Regex(@"^(?:【[^】]{0,20}】|目标\s*[:：]|任务\s*[:：]|请你?|麻烦|帮我|帮忙|我想要?|现在|目前|看一?下|看看)\s*");
+    static readonly Regex Listing = new Regex(@"\s*(?:存在|有)(?:着)?(?:以下|如下|下面|这些|一些|几个|很多)(?:的)?(?:几个)?(问题|需求|情况).*$", RegexOptions.CultureInvariant);
+    static readonly Regex Aside = new Regex(@"\s+(?=(?:比如|例如|为什么|就是|然后|还有|另外|顺便|\d{1,2}\s*[.、．)）]?\s*[^\d\s.%a-z])).*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static IEnumerable<string> Signs(string text, bool plain) {
         for (int i = 0; i < text.Length;) {
@@ -28,10 +30,16 @@ internal static class TaskGoals {
             if (next == text || next.Length == 0) break;
             text = next;
         }
+        foreach (var rest in new[] { Listing, Aside }) {
+            string next = rest.Replace(text, m => m.Groups[1].Value);
+            if (Signs(next, true).Sum(c => c.Length) >= 4) text = next;
+        }
         var clause = Regex.Split(text, @"[。！？!?；;\n]|[，,:：](?=.{6})").Select(p => p.Trim())
             .FirstOrDefault(p => Signs(p, true).Sum(c => c.Length) >= 4) ?? text;
-        var signs = Signs(clause, false).Take(25).ToArray();
-        return signs.Length > 24 ? String.Concat(signs.Take(23)) + "…" : clause.Length == 0 ? "未命名任务" : clause;
+        var signs = Signs(clause, false).ToArray();
+        int room = 40, end = 0;
+        while (end < signs.Length && (room -= Char.ConvertToUtf32(signs[end], 0) < 0x250 ? 1 : 2) >= 0) end++;
+        return end < signs.Length ? String.Concat(signs.Take(end - 1)).TrimEnd() + "…" : clause.Length == 0 ? "未命名任务" : clause;
     }
 
     internal static bool Same(string one, string other) {

@@ -4,13 +4,13 @@
 
 ## 界面结构
 
-底部是四个栏目：任务、项目、派任务、我的。App 自己有这四页，汇总所有电脑（原生代码）；一台电脑的页面 `web/index.html` 底部画的是同样的四个栏目。在 App 里，电脑页面上的栏目属于 App：点任何一个都回到 App 的那一页，电脑页面只是从某一栏点进去的那台电脑的部分。在电脑端窗口或浏览器里没有 App，四个栏目都由页面自己显示。
+底部是四个栏目：任务、项目、协作、我的。App 自己有这四页，汇总所有电脑（原生代码）；一台电脑的页面 `web/index.html` 底部画的是同样的四个栏目。在 App 里，电脑页面上的栏目属于 App：点任何一个都回到 App 的那一页，电脑页面只是从某一栏点进去的那台电脑的部分。在电脑端窗口或浏览器里没有 App，四个栏目都由页面自己显示。
 
 | 栏目 | App 里（所有电脑） | 一台电脑的页面 |
 | --- | --- | --- |
 | 任务 | `Workbench.java`：等我拍板、运行中、暂停、失败、已完成，其后是置顶、已打开、最近；搜索和筛选；右上角新建对话 | `web/app.js`：同样的排法 |
 | 项目 | `Workbench.java`：每台电脑和它的项目，添加电脑 | `web/app.js`：项目列表、进入项目、添加项目；`web/begin.js`：新建对话 |
-| 派任务 | `AppPages.java`：输入框、等我拍板、已安排的自动任务 | `web/together.js` 与 `web/begin.js`：同样的内容，转发、同时提问、定时提问和接力在“更多”里 |
+| 协作 | `AppPages.java`：输入框、等我拍板、已安排的自动任务 | `web/together.js` 与 `web/begin.js`：同样的内容，转发、同时提问、定时提问和接力在“更多”里 |
 | 我的 | `AppPages.java`：统计合计、外观、更新、任务提醒 | `web/me.js`：工作统计、电脑端版本和工具；右上角进入设置 |
 
 原生底栏在 `Tabs.java`，图标、尺寸和颜色照 `web/app.css` 的 `#tabs` 做；页面和 App 之间的约定见 `docs/PROTOCOL.md` 的 “App-wide navigation”。
@@ -38,7 +38,7 @@
 | 项目 | 做法与文件 | 检查 |
 | --- | --- | --- |
 | 同一条底栏 | `android/.../Tabs.java`：四个栏目，图标和尺寸与页面一致，“任务”上显示等确认的数量，键盘弹出时收起；`Workbench.java` 把原来的一页分成“任务”和“项目”；`web/app.js` 的 `go`：在 App 里四个栏目都交给 App | `tests/begin_ui_check.py`（页面一侧，App 由替身扮演）；原生一侧只做了编译 |
-| App 打开的页面回到 App | `?new=1` 的表单和 `?take=` 的对话窗口离开后回到 App 的列表（`web/app.js` 的 `leave`） | `tests/begin_ui_check.py` |
+| App 打开的页面回到 App | `?take=` 的对话窗口离开后回到 App 的列表（`web/app.js` 的 `leave`） | `tests/begin_ui_check.py` |
 | 协作的四个入口 | App 的“协作”页：交接对话、同时提问、添加接力、添加定时提问，打开那台电脑页面上的对应表单（`?tab=together&do=…`，`web/together.js`） | `tests/begin_ui_check.py` |
 | 新建对话：一个列表 | `web/begin.js`：项目页和“任务”的表单列出电脑上的 AI 和终端，能以对话方式运行的以对话开始，其余以终端开始；上次选的记在 App 里，对所有电脑生效；不支持对话的电脑列出桌面版和各工具的终端，桌面版的对话在电脑上发出后自动进入（2026-11-25 起取代“应用 / 终端”两个标签） | `tests/begin_ui_check.py`、`tests/desktop_ui_check.py`、`tests/ways_ui_check.py` |
 | 添加项目后进入该项目 | `web/app.js` 的 `addProject` | `tests/begin_ui_check.py` |
@@ -105,6 +105,16 @@
 | 归档、合并重复、前任领队、拍板期间的结果、到点继续 | `agent-windows/TaskGoals.cs`、`Teams.cs`、`Delegations.cs`；`agent-linux/task_goals.py`、`teams.py`、`delegations.py` | `tests/teams_check.py`、`tests/delegations_check.py`、`agent-linux/test_teams.py` |
 | 新任务、任务页、子任务栏 | `web-app/src/components/QuickDispatch.tsx`、`Home.tsx`、`ThreadView.tsx`；`web/begin.js`、`web/app.js` | `tests/console_ux_check.py`、`tests/console_scale_check.py`、`tests/task_rows_ui_check.py` |
 | 从派任务到验收的整条旅程 | 真实中转和 Windows 电脑端，AI 用替身 | `tests/journey_check.py` |
+
+## 已完成（2.13.0）：任务页重做与清理
+
+| 项目 | 位置 | 检查 |
+| --- | --- | --- |
+| 三端同一种任务行和状态条 | `web-app/src/components/Home.tsx`、`web/app.js`、Android `TaskList.java`，状态口径仍在 `web/ui/work-state.js` | `tests/work_state_check.mjs`、`tests/android_aggregate_check.py`、`tests/console_ui_check.py` |
+| 归档、删除、撤销、批量和恢复 | `web/ui/tidy.js`（手机网页和总控台共用），Android `Tidy.java`、`SwipeRow.java` | `tests/tasks_ui_check.py`、`tests/workbench_ui_check.py` |
+| 已完成自动归档，天数可设 | 电脑端设置 `auto_archive`；`agent-windows/Marks.cs`、`agent-linux/auto_archive.py` | `tests/work_state_check.mjs`、`agent-linux/test_teams.py` |
+| 唯一的协作页 | `web/begin.js` 的 `composer`、`web/together.js` | `tests/together_ui_check.py` |
+| 空轮次、错误文字和子任务自动续接 | `agent-windows/Delegations.cs`、`agent-linux/delegations.py`；`web/ui/trouble.js` | `tests/delegations_check.py`、`tests/chat_ui_check.py` |
 
 后续：手机底部合并为三栏；电脑重启时逐个续跑普通子任务。
 

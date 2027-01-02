@@ -539,7 +539,7 @@
     page.redraw();
   }
 
-  function begin(seed = {}, parent) {
+  function begin(seed = {}) {
     if (!page.usable()) return toast('电脑离线，暂时不能开始');
     if (!page.has('teams')) return toast('这台电脑的电脑端不支持 任务，请更新电脑端');
     const tools = able(), projects = (page.data.device.workspaces || []);
@@ -1075,7 +1075,7 @@
       }, { busy: '正在开始…', id: 'team-start' });
       p.foot.append(...go.nodes);
     } };
-    beginSheet = parent ? parent.push(advanced) : window.RemoteSheet.open(advanced);
+    beginSheet = window.RemoteSheet.open(advanced);
     return beginSheet;
   }
 

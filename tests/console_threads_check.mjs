@@ -322,8 +322,9 @@ const device = {
   const appJs = fs.readFileSync(path.join(root, 'web/app.js'), 'utf8');
   const chatJs = fs.readFileSync(path.join(root, 'web/chat/chat.js'), 'utf8');
   const companionJs = fs.readFileSync(path.join(root, 'web/terminal/companion.js'), 'utf8');
-  assert.ok(html.indexOf('id="active"') < html.indexOf('id="unseen"'), 'classic web places #active above #unseen');
-  assert.ok(html.indexOf('id="active"') < html.indexOf('id="replies"'), 'classic web places #active above #replies');
+  const groups = [...html.matchAll(/<section id="([^"]+)" class="(?:work|fold)-group"/g)].map(match => match[1]);
+  assert.deepEqual(groups.slice(0, 7), ['needs', 'active', 'failed', 'paused', 'done-fold', 'scheduled-fold', 'archived-fold'],
+    'phone tasks show decisions first, then running, failed and paused work before the folded lists');
   assert.match(appJs, /markTerminalsSeen\(/, 'classic web marks terminals seen on open and clear-all');
   assert.doesNotMatch(appJs, /seen\(\)\[t\.id\] !== t\.phase_at/, 'classic web must not use strict != timestamp check');
   assert.match(chatJs, /function markSeen\(\)/, 'web/chat/chat.js must mark opened chat terminals seen');

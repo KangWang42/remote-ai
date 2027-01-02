@@ -15,7 +15,7 @@ public sealed class Marks {
     public static readonly string[] Kinds = { "pinned", "hidden" };
     // Internal exclusions for tools which write session metadata even for an abandoned draft.
     static readonly string[] StoredKinds = Kinds.Concat(new[] { "replaced" }).ToArray();
-    public const int Most = 300;        // of each kind; with more, the ones marked longest ago give way
+    public const int Most = 2000;       // of each kind; with more, the ones marked longest ago give way
     readonly string file;
     readonly object gate = new object();
     readonly Dictionary<string, List<string>> kept = new Dictionary<string, List<string>>();

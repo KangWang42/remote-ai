@@ -393,7 +393,7 @@
   /* A question before something that cannot be undone, as a page: what it is, a few words why, and the button. */
   function confirm({ title, text, label, kind, busy, act }) {
     return { title, build(p) {
-      p.body.append(ui.summary(text, kind === 'danger' ? 'bad' : '', kind === 'danger' ? 'stop' : 'spark'));
+      p.body.append(kind === 'danger' ? ui.note(text) : ui.summary(text, '', 'spark'));
       const go = ui.go(label, async () => { await act(p.sheet); }, { kind, busy, id: 'rs-confirm' });
       p.foot.append(...go.nodes);
     } };

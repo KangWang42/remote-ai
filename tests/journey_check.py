@@ -30,25 +30,27 @@ class Console:
     """Where things are on the console (web-app)."""
     screen, start = WIDE, "/console/"
     ready = "!!document.querySelector('.home h1') && !document.querySelector('.home-offline')"
-    card = ".work-card"
-    begin = "[...document.querySelectorAll('button')].find(b => b.innerText.includes('新任务'))"
+    card = ".work-row"
+    begin = "[...document.querySelectorAll('button')].find(b => b.innerText.trim() === '协作')"
     words = "document.querySelector('dialog[open] textarea, [role=dialog] textarea')"
-    go = "[...document.querySelectorAll('dialog[open] button, [role=dialog] button')].find(b => b.innerText.trim() === '开始')"
-    subtasks = ".work-subtasks button:not(.work-subtasks-more)"
-    waiting = "Number(document.querySelector('.kpi-cell[data-status=waiting] .kpi-val')?.innerText)"
-    running = "Number(document.querySelector('.kpi-cell[data-status=running] .kpi-val')?.innerText)"
+    go = "[...document.querySelectorAll('dialog[open] button, [role=dialog] button, #together button')].find(b => b.innerText.trim() === '开始')"
+    unfold, subtasks, whole = ".sub-toggle", ".sub-row", "[...document.querySelectorAll('.sub-row')].find(r => r.innerText.includes('核对播放连续性')).querySelector('.mini-btn.quiet')"
+    figure = "Number(document.querySelector('.state-strip [data-status=%s] b')?.innerText)"
+    done = "document.querySelector('.state-strip [data-status=done]').click()"
 
 
 class Phone:
     """Where things are on the phone's pages (web/)."""
     screen, start = SMALL, "/?tab=tasks"
     ready = "!!document.querySelector('#sections') && !document.getElementById('login')?.offsetParent"
-    card = "#sections .team-card"
-    begin = "[...document.querySelectorAll('button')].find(b => b.offsetParent && /新任务|新建/.test(b.innerText + b.ariaLabel))"
-    words = "document.querySelector('dialog[open] #new-goal')"
-    go = "document.querySelector('dialog[open] #new-send')"
-    subtasks = "[data-subtask], .team-subtask, .subtask"
-    waiting = running = None
+    card = "#sections .work-row"
+    begin = "[...document.querySelectorAll('button')].find(b => b.offsetParent && b.dataset.tab === 'together')"
+    words = "document.querySelector('#together #new-goal')"
+    go = "document.querySelector('#together #new-send')"
+    unfold, subtasks = ".sub-fold", "[data-subtask]"
+    whole = "[...document.querySelectorAll('dialog[open] button')].find(b => b.innerText.trim() === '打开对话')"
+    figure = "Number([...document.querySelectorAll('#status-bar button')].find(b => b.innerText.includes({waiting: '等我拍板', running: '运行中', done: '已完成'}['%s']))?.querySelector('.sf-n').innerText)"
+    done = "document.getElementById('done-toggle').click()"
 
 
 def main():
@@ -130,7 +132,7 @@ def main():
         page("!!" + where.words, "the box for it")
         write(where.words, GOAL)
         page("%s && !%s.disabled" % (where.go, where.go), "ready without choosing anything")
-        seen("派任务")
+        seen("协作")
         pressed = time.time()
         browser.value(where.go + ".click()")
         page("document.body.innerText.includes('观影线路')", "the new card at once", 6)
@@ -147,14 +149,20 @@ def main():
 
         # 2 and 3 one card; its subtasks by name, and figures that agree
         page(mine + ".length === 1", "exactly one card of it")
+        assert browser.value(mine + "[0].innerText.includes('1/2')"), "how many of its subtasks are done"
+        browser.value("%s[0].querySelector(%s).click()" % (mine, json.dumps(where.unfold)))
         page("[...%s[0].querySelectorAll(%s)].length === 2" % (mine, json.dumps(where.subtasks)), "both subtasks on the card")
         said = browser.value(mine + "[0].innerText")
         assert all(words in said for words in ("核对播放连续性", "测试备用线路", "1/2")), said
-        if where.running:
-            assert browser.value(where.running) == 1 and browser.value(where.waiting) == 0, "the figures"
+        assert browser.value(where.figure % "running") == 1 and browser.value(where.figure % "waiting") == 0, "the figures"
         seen("扫一眼")
         browser.value("[...%s[0].querySelectorAll(%s)].find(b => b.innerText.includes('核对播放连续性')).click()" % (mine, json.dumps(where.subtasks)))
-        page("document.body.innerText.includes('核对切换线路时播放是否连续')", "the subtask's own conversation")
+        # (one with nothing to read yet opens at once on the phone)
+        talk = "document.body.innerText.includes('核对切换线路时播放是否连续')"
+        page("%s || !!(%s)" % (talk, where.whole), "its result, and the way into its conversation")
+        if not browser.value(talk):
+            browser.value(where.whole + ".click()")
+        page(talk, "the subtask's own conversation")
         assert "【协作任务" not in browser.value("document.body.innerText"), "the way back is named as the task is"
         seen("子任务")
 
@@ -164,12 +172,12 @@ def main():
         browser.value(where.begin + ".click()")
         page("!!" + where.words, "the box for it")
         write(where.words, "刚才那个观影线路的任务，顺便把切换提示改短")
-        page("[...document.querySelectorAll('dialog[open] button, [role=dialog] button')].some(b => b.innerText.includes('观影线路'))", "the earlier work offered")
+        page("[...document.querySelectorAll('dialog[open] button, [role=dialog] button, #together button')].some(b => b.innerText.includes('观影线路'))", "the earlier work offered")
         assert browser.value("!%s || %s.disabled" % (where.go, where.go)), "nothing may be sent before one is picked"
         seen("随口补充")
-        browser.value("[...document.querySelectorAll('dialog[open] button, [role=dialog] button')].find(b => b.innerText.includes('观影线路')).click()")
+        browser.value("[...document.querySelectorAll('dialog[open] button, [role=dialog] button, #together button')].find(b => b.innerText.includes('观影线路')).click()")
         time.sleep(.3)
-        browser.value("[...document.querySelectorAll('dialog[open] button, [role=dialog] button')].filter(b => !b.disabled && b.offsetParent).find(b => /补充到原任务|^开始$/.test(b.innerText.trim())).click()")
+        browser.value("[...document.querySelectorAll('dialog[open] button, [role=dialog] button, #together button')].filter(b => !b.disabled && b.offsetParent).find(b => /补充到原任务|^开始$/.test(b.innerText.trim())).click()")
         until(lambda: any("切换提示改短" in json.dumps(t, ensure_ascii=False) for t in teams()), "told to the same work")
         assert len(teams()) == 1, "no second card"
 
@@ -178,8 +186,7 @@ def main():
         until(lambda: teams()[0]["phase"] == "decision", "the leader asks")
         browser.open(origin + where.start, where.ready, "the list", **where.screen)
         page("document.body.innerText.includes('git push origin main')", "the whole request on the card, its command too")
-        if where.waiting:
-            assert browser.value(where.waiting) == 1 and browser.value(where.running) == 0, "the figures"
+        assert browser.value(where.figure % "waiting") == 1 and browser.value(where.figure % "running") == 0, "the figures"
         seen("等我拍板")
         assert "TEAM:" not in browser.value("document.body.innerText"), "words meant for the program"
         answers = browser.value("[...%s[0].querySelectorAll('button')].map(b => b.innerText.trim())" % mine)
@@ -189,11 +196,13 @@ def main():
 
         # 7 the result first
         browser.open(origin + where.start, where.ready, "the list", **where.screen)
-        page("document.body.innerText.includes('已切换到 CF 线路')", "the result on the card, nothing to open first")
-        if where.waiting:
-            assert browser.value(where.waiting) == 0 and browser.value(where.running) == 0, "the figures"
+        page(where.figure % "done" + " === 1", "counted as done")
+        assert browser.value(where.figure % "waiting") == 0 and browser.value(where.figure % "running") == 0, "the figures"
+        assert not browser.value("document.body.innerText.includes('已切换到 CF 线路')"), "what is done takes no room on the first screen"
+        browser.value(where.done)
+        page("document.body.innerText.includes('已切换到 CF 线路')", "the result on the row, nothing to open first")
         seen("已完成")
-        browser.value("(%s[0].querySelector('.work-open') || %s[0].querySelector('button') || %s[0]).click()" % (mine, mine, mine))
+        browser.value("(%s[0].querySelector('.work-open, .row-main') || %s[0].querySelector('button') || %s[0]).click()" % (mine, mine, mine))
         page("document.body.innerText.includes('未验证：真机播放')", "what was done and what was not checked")
         seen("验收")
         print("journey on the %s: all steps passed, %d pictures" % (sys.argv[3], step[0]))

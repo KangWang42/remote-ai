@@ -25,14 +25,18 @@ final class WorkState {
     }
 
     static String chat(String needs, boolean busy, int activeTasks) {
-        return chat(needs, busy, activeTasks, null);
+        return chat(needs, busy, activeTasks, null, false, 0);
     }
     static String chat(String needs, boolean busy, int activeTasks, String limit) {
+        return chat(needs, busy, activeTasks, limit, false, 0);
+    }
+    static String chat(String needs, boolean busy, int activeTasks, String limit, boolean open, double idleHours) {
         if ("confirm".equals(needs)) return "waiting";
         if (busy || activeTasks > 0) return "running";
         if ("switching".equals(limit)) return "running";
         if ("waiting".equals(limit) || "paused".equals(limit)) return "paused";
         if ("failed".equals(limit) || "failed".equals(needs)) return "failed";
+        if (open) return idleHours < 24 ? "waiting" : "done";
         return "done".equals(needs) ? "done" : null;
     }
 
@@ -49,23 +53,46 @@ final class WorkState {
         }
     }
 
-    private static final Pattern PREFIX = Pattern.compile("^(?:【[^】]{0,20}】|目标\\s*[:：]|任务\\s*[:：]|请你?|麻烦|帮我|帮忙|我想要?|现在|目前)\\s*");
+    private static final Pattern PREFIX = Pattern.compile("^(?:【[^】]{0,20}】|目标\\s*[:：]|任务\\s*[:：]|请你?|麻烦|帮我|帮忙|我想要?|现在|目前|看一?下|看看)\\s*");
+    private static final Pattern LISTING = Pattern.compile("\\s*(?:存在|有)(?:着)?(?:以下|如下|下面|这些|一些|几个|很多)(?:的)?(?:几个)?(问题|需求|情况).*$");
+    private static final Pattern ASIDE = Pattern.compile("\\s+(?=(?:比如|例如|为什么|就是|然后|还有|另外|顺便|\\d{1,2}\\s*[.、．)）]?\\s*[^\\d\\s.%a-z])).*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern NON_WORD = Pattern.compile("[^\\p{L}\\p{N}]+");
     private static String plain(String text) {
         return text == null ? "" : NON_WORD.matcher(text.toLowerCase(Locale.ROOT)).replaceAll("");
     }
     static String title(String goal) {
-        String text = (goal == null ? "" : goal).replaceAll("(?s)```.*?```", " ").replaceAll("https?://\\S+", " ").replaceAll("[\\s\\p{Z}]+", " ").trim();
+        String text = (goal == null ? "" : goal).replaceAll("(?s)```.*?```", " ").replaceAll("https?://\\S+", " ").replaceAll("[\\s\\p{Z}\\uFEFF]+", " ").trim();
         while (true) {
             String next = PREFIX.matcher(text).replaceFirst("");
             if (next.isEmpty() || next.equals(text)) break;
             text = next;
         }
+        for (Pattern rest : new Pattern[] { LISTING, ASIDE }) {
+            String next = rest.matcher(text).replaceFirst(rest == LISTING ? "$1" : "");
+            if (plain(next).length() >= 4) text = next;
+        }
         for (String clause : text.split("[。！？!?；;\\n]|[，,:：](?=.{6})")) {
             if (plain(clause).length() >= 4) { text = clause.trim(); break; }
         }
         if (text.isEmpty()) return "未命名任务";
-        return text.codePointCount(0, text.length()) > 24 ? text.substring(0, text.offsetByCodePoints(0, 23)) + "…" : text;
+        int room = 40, previous = 0;
+        for (int end = 0; end < text.length();) {
+            int cp = text.codePointAt(end);
+            room -= cp < 0x250 ? 1 : 2;
+            if (room < 0) return text.substring(0, previous).trim() + "…";
+            previous = end;
+            end += Character.charCount(cp);
+        }
+        return text;
+    }
+
+    /** The leader's words without the line meant for the program. */
+    static String asked(String text) {
+        return (text == null ? "" : text).replaceFirst("(?i)^[\\s*_`#>]*TEAM\\s*[:：]\\s*(?:WAIT|CONTINUE)[ \\t*_`]*\\r?\\n", "").trim();
+    }
+
+    static boolean aged(String status, long atMs, int days, long nowMs) {
+        return "done".equals(status) && days > 0 && atMs > 0 && nowMs - atMs >= days * 86400000L;
     }
 
     private static final class Pairs {

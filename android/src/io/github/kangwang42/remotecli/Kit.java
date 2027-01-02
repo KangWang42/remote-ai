@@ -78,8 +78,6 @@ final class Kit {
     int solidInk() { return ACCENT; }
     int onSolidInk() { return ON_ACCENT; }
     int heroBg() { return PANEL; }
-    int heroTintBg() { return mix(ACCENT, PANEL, light(BG) ? .06f : .07f); }
-    int heroBorder() { return mix(ACCENT, CARD_BORDER, light(BG) ? .20f : .24f); }
     int heroFg() { return INK; }
     int heroMuted() { return MUTED; }
     int heroChipBg() { return RAISED; }
@@ -241,7 +239,6 @@ final class Kit {
         LinearLayout card = column();
         card.setBackground(shape(PANEL, cardBorder(), radius));
         card.setClipToOutline(true);
-        elevate(card, 1.5f);
         return card;
     }
     View insetDivider(int leftDp) {
@@ -255,7 +252,7 @@ final class Kit {
     EditText field(String hint, int type) {
         EditText box = new EditText(activity);
         box.setHint(hint); box.setHintTextColor(MUTED); box.setTextColor(INK); box.setTextSize(15.5f); box.setSingleLine(true);
-        box.setInputType(type); box.setBackground(shape(PANEL, cardBorder(), 16)); box.setPadding(dp(16), 0, dp(16), 0); box.setMinHeight(dp(50));
+        box.setInputType(type); box.setBackground(shape(PANEL, cardBorder(), 8)); box.setPadding(dp(16), 0, dp(16), 0); box.setMinHeight(dp(50));
         return box;
     }
     /** A button: 0 the main action, 1 an ordinary one, 2 only text, 3 soft danger. */
@@ -263,9 +260,9 @@ final class Kit {
         int ink = kind == 0 ? onSolidInk() : kind == 3 ? BAD : kind == 1 ? INK : MUTED;
         TextView view = semibold(label, 15, ink);
         view.setGravity(Gravity.CENTER); view.setMinHeight(dp(kind == 0 ? 50 : 48)); view.setPadding(dp(16), dp(6), dp(16), dp(6));
-        if (kind == 0) view.setBackground(shape(solidInk(), 0, 14));
-        else if (kind == 1) view.setBackground(shape(PANEL, cardBorder(), 14));
-        else if (kind == 3) view.setBackground(shape(badSoft(), 0, 14));
+        if (kind == 0) view.setBackground(shape(solidInk(), 0, 8));
+        else if (kind == 1) view.setBackground(shape(PANEL, cardBorder(), 8));
+        else if (kind == 3) view.setBackground(shape(badSoft(), 0, 8));
         press(view, action);
         Motion.springPress(view, 0.97f);
         return view;
@@ -309,7 +306,7 @@ final class Kit {
             heading.setPadding(dp(4), 0, dp(4), 0);
             page.addView(heading, below(20));
         }
-        LinearLayout group = cardBox(22);
+        LinearLayout group = cardBox(10);
         page.addView(group, below(label != null && !label.isEmpty() ? 10 : 16));
         return group;
     }
@@ -429,8 +426,7 @@ final class Kit {
     /** Circular 42dp visual action button inside a 48dp touch target, solid dark or outlined white. */
     View circleAction(int drawable, String says, boolean solid, Runnable action) {
         FrameLayout box = new FrameLayout(activity), disc = new FrameLayout(activity);
-        disc.setBackground(shape(solid ? solidInk() : PANEL, solid ? 0 : cardBorder(), 21));
-        if (solid) elevate(disc, 4f);
+        disc.setBackground(shape(solid ? solidInk() : PANEL, solid ? 0 : cardBorder(), 8));
         disc.addView(icon(drawable, solid ? onSolidInk() : INK, 20), new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
         box.addView(disc, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
         box.setContentDescription(says);
@@ -446,7 +442,7 @@ final class Kit {
     LinearLayout head(String title, View under, View... actions) {
         LinearLayout head = row();
         LinearLayout titles = column();
-        TextView name = bold(title, 31, INK);
+        TextView name = semibold(title, 20, INK);
         decorateHeading(name);
         name.setIncludeFontPadding(false); name.setLineSpacing(0, 1f); name.setLetterSpacing(-0.02f);
         titles.addView(name);
@@ -496,16 +492,6 @@ final class Kit {
         dot.setBackground(shape(color, 0, size));
         dot.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
         return dot;
-    }
-    /** A glowing status dot inside a soft halo ring (online green / live amber). */
-    View haloDot(int coreColor, int haloColor) {
-        FrameLayout wrap = new FrameLayout(activity);
-        wrap.setBackground(shape(haloColor, 0, 7));
-        View core = new View(activity);
-        core.setBackground(shape(coreColor, 0, 4));
-        wrap.addView(core, new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.CENTER));
-        wrap.setLayoutParams(new LinearLayout.LayoutParams(dp(14), dp(14)));
-        return wrap;
     }
     /** Status pill with explicit text, fill, and optional dot colour (0 omits dot). */
     TextView statusPill(String label, int fg, int bg, int dotColor) {
@@ -579,7 +565,7 @@ final class Kit {
         LinearLayout box = sheetBox(title, note, 3);
         final EditText field = field(hint, android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         field.setSingleLine(false); field.setMinLines(2); field.setMaxLines(6); field.setGravity(Gravity.TOP | Gravity.START);
-        field.setBackground(shape(PANEL, cardBorder(), 16)); field.setPadding(dp(16), dp(13), dp(16), dp(13));
+        field.setBackground(shape(PANEL, cardBorder(), 8)); field.setPadding(dp(16), dp(13), dp(16), dp(13));
         box.addView(field, below(14));
         box.addView(button(yes, 0, () -> {
             String text = field.getText().toString().trim();
@@ -594,7 +580,7 @@ final class Kit {
         final Dialog dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout box = sheetBox(title, note, 0);
-        LinearLayout group = cardBox(20), apart = cardBox(20);
+        LinearLayout group = cardBox(10), apart = cardBox(10);
         for (int i = 0; i < labels.length; i++) {
             String said = notes != null && notes[i] != null ? notes[i] : "";
             boolean current = said.startsWith("当前使用");
@@ -627,13 +613,13 @@ final class Kit {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout box = sheetBox(title, null, 0);
         if (note != null && !note.isEmpty()) {
-            LinearLayout card = column();
-            card.setPadding(dp(14), dp(12), dp(14), dp(12));
-            card.setBackground(shape(danger ? badSoft() : accentSoft(), 0, 14));
-            card.addView(text(note, 13.5f, INK));
-            box.addView(card, below(12));
+            TextView said = text(note, 14, MUTED);
+            said.setGravity(Gravity.CENTER); said.setPadding(dp(8), 0, dp(8), 0);
+            box.addView(said, below(8));
         }
-        box.addView(button(yesLabel, danger ? 3 : 0, () -> { dialog.dismiss(); onYes.run(); }), below(14));
+        TextView yes = button(yesLabel, 0, () -> { dialog.dismiss(); onYes.run(); });
+        if (danger) { yes.setBackground(shape(BAD, 0, 8)); yes.setTextColor(0xffffffff); }
+        box.addView(yes, below(18));
         box.addView(button("取消", 1, dialog::dismiss), below(8));
         raise(dialog, box, false);
     }
@@ -645,7 +631,7 @@ final class Kit {
         final EditText field = field(hint, android.text.InputType.TYPE_CLASS_TEXT);
         field.setText(initial);
         field.setSelection(initial == null ? 0 : initial.length());
-        field.setBackground(shape(PANEL, cardBorder(), 16));
+        field.setBackground(shape(PANEL, cardBorder(), 8));
         box.addView(field, below(14));
         box.addView(button(yesLabel, 0, () -> {
             String value = field.getText().toString().trim();

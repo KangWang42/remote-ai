@@ -78,10 +78,34 @@ public static class TurnFailures {
         return Make("unknown", "", "", detail);
     }
 
-    /// Formats a turn error into a concise, redacted message that combines structured classification with provider detail.
+    static string Transient(string lower) {
+        if (Regex.IsMatch(lower, @"empty prompt")) return "内容是空的，没有发出";
+        if (Regex.IsMatch(lower, @"tim(?:ed?[ -]?)out|deadline exceeded|超时")) return "等了太久，工具没有回应";
+        if (Regex.IsMatch(lower, @"econn|disconnected|connection (?:lost|closed|reset|aborted|refused|dropped|terminated)|socket|stream (?:closed|ended|disconnected)|fetch failed|unexpected eof|broken pipe|连接断开|连接中断")) return "和工具的连接断开了";
+        if (Regex.IsMatch(lower, @"process .{0,30}exit|exited|crash|进程退出|意外退出|工具已退出|子任务的对话已经结束")) return "工具意外退出了";
+        if (Regex.IsMatch(lower, @"temporar(?:y|ily)|transient|service unavailable|try again|overloaded|\b5\d\d\b|临时错误|暂时不可用")) return "工具的服务暂时繁忙";
+        return "";
+    }
+    public static bool Interrupted(string raw) {
+        string lower = (raw ?? "").ToLowerInvariant();
+        if (Regex.IsMatch(lower, @"permission|denied|forbidden|unauthori[sz]ed|not logged in|access rejected|\b40[13]\b|cancelled|canceled|interrupted by user|model.{0,30}(?:unavailable|invalid|not found|not supported)|权限|拒绝|用户停止|已停止|模型不可用|登录|额度|配额")) return false;
+        string kind = Classify(raw).Kind;
+        return kind == "network" || kind == "rate_limit" || kind == "unknown" && Transient(lower).Length > 0;
+    }
+    /// Keep provider details separate from the message shown on a failed turn.
     public static string FormatTurnError(string rawError, int? exitCode = null) {
         var info = Classify(rawError, exitCode);
-        if (String.IsNullOrEmpty(info.Summary)) return info.Detail;
+        if (info.Kind != "quota" && info.Kind != "rate_limit") {
+            string lower = info.Detail.ToLowerInvariant();
+            if (Regex.IsMatch(lower, @"(?:session|conversation|thread).{0,30}(?:not found|does not exist|missing)|no (?:saved )?(?:session|conversation|thread) found")) return "找不到原来的对话";
+            if (info.Kind == "network" || info.Kind == "unknown") {
+                if (Regex.IsMatch(lower, @"[\u3400-\u9fff]")) return info.Detail;
+                string temporary = Transient(lower);
+                if (temporary.Length > 0) return temporary;
+                if (info.Kind == "unknown") return "工具出错，没有完成这一轮";
+            }
+            return info.Summary + (String.IsNullOrEmpty(info.Hint) ? "" : "（" + info.Hint + "）");
+        }
         if (String.IsNullOrEmpty(info.Detail)) return info.Summary + (String.IsNullOrEmpty(info.Hint) ? "" : "（" + info.Hint + "）");
         // Avoid duplicating the summary when the detail already contains it verbatim.
         bool duplicate = info.Detail.IndexOf(info.Summary, StringComparison.OrdinalIgnoreCase) >= 0;

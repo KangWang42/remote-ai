@@ -226,27 +226,15 @@
   const parts = {};
   const act = (id, label, icon, run, name = label) => el('button', { type: 'button', id, className: 'act', ariaLabel: name, onclick: run },
     el('span', { className: 'tool', html: icon }), el('small', { textContent: label }));
-  function drawDecisions() {
-    const work = page.things().filter(x => x.status === 'waiting' && !x.twice && !x.hidden);
-    const cards = work.map(page.card);
-    const count = page.totals(work).waiting;
-    parts.decisions.hidden = !count;
-    parts.decisionCount.textContent = count + ' 项';
-    fill(parts.pending, cards, JSON.stringify([work.map(x => [x.title, x.team, x.robot, x.t?.id, x.s?.id, x.confirmChild?.title]), page.has('teams-answer'), cards.map(c => c.textContent)]));
-  }
 
   function build() {
-    parts.quick = page.begin.composer('', false, 'quick');
-    parts.pending = el('ul');
-    parts.decisionCount = el('p');
-    parts.decisions = el('section', { id: 'needs-decision', hidden: true },
-      el('div', { className: 'section-head' }, el('h2', { textContent: '等我拍板' }), parts.decisionCount), parts.pending);
+    parts.quick = page.begin.composer();
     parts.notice = el('section', { className: 'notice plain', hidden: true });
-    parts.chains = el('ul', { className: 'cards' }); parts.schedules = el('ul', { className: 'cards' });
+    parts.chains = el('ul', { className: 'cards rule-list' }); parts.schedules = el('ul', { className: 'cards rule-list' });
     parts.chainCount = el('p'); parts.scheduleCount = el('p');
     parts.chainStatus = el('p', { className: 'hint', role: 'status' }); parts.scheduleStatus = el('p', { className: 'hint', role: 'status' });
     parts.passing = el('section', { id: 'chains' }, el('div', { className: 'section-head' }, el('h2', { textContent: '自动接力' }), parts.chainCount), parts.chainStatus, parts.chains);
-    parts.robots = el('ul', { className: 'cards' }); parts.robotCount = el('p'); parts.robotStatus = el('p', { className: 'hint', role: 'status' });
+    parts.robots = el('ul', { className: 'cards rule-list' }); parts.robotCount = el('p'); parts.robotStatus = el('p', { className: 'hint', role: 'status' });
     parts.standing = el('section', { id: 'robots' }, el('div', { className: 'section-head' }, el('h2', { textContent: '已安排的自动任务' }), parts.robotCount), parts.robotStatus, parts.robots);
     const more = el('details', { id: 'more-tools' },
       el('summary', { textContent: '更多' }),
@@ -257,7 +245,7 @@
         act('add-chain', '自动接力', ICON.together, () => editChain())));
     parts.asking = el('section', { id: 'schedules' }, el('div', { className: 'section-head' }, el('h2', { textContent: '定时提问' }), parts.scheduleCount), parts.scheduleStatus, parts.schedules);
     more.append(parts.asking, parts.passing);
-    parts.lists = el('div', null, parts.decisions, parts.standing, more);
+    parts.lists = el('div', null, parts.standing, more);
     box.append(parts.quick.form, parts.notice, parts.lists);
   }
   function fill(list, cards, signature) {
@@ -279,7 +267,6 @@
     parts.passing.hidden = !page.has('chains') || !(chains?.length || failures.chains);
     parts.asking.hidden = !(schedules?.length || failures.schedules);
     parts.quick.update();
-    drawDecisions();
     // (the minute is part of what a card is known by: "3 分钟前" and "下次 今天 14:30" move on)
     const tick = Math.floor(Date.now() / 60000), names = (page.data.sessions || []).map(s => s.id + s.title).join();
     fill(parts.chains, (chains || []).map(chainCard).concat(adding('添加接力', () => editChain(), 'chain-new')), JSON.stringify([chains, tick, names]));
@@ -300,7 +287,7 @@
 
   // ?do=<name> comes from the app's own 代理任务, which lists every computer: what was pressed there is begun here at
   // once, on this computer. (?newchain=1 is how the app of an earlier version asks for a new rule.)
-  const DO = { handoff: () => handoff(), many: askMany, chain: () => editChain(), schedule: () => editSchedule(), team: () => page.begin.anywhere(), robot: () => page.begin.anywhere('', true) };
+  const DO = { handoff: () => handoff(), many: askMany, chain: () => editChain(), schedule: () => editSchedule(), team: () => page.begin.together(), robot: () => page.begin.together(true) };
   const asks = new URLSearchParams(location.search);
   let wanted = asks.get('do') || (asks.get('newchain') === '1' ? 'chain' : '');
   const wantedItem = asks.get('item');

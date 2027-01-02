@@ -24,7 +24,9 @@ def state_check(root, output):
     for item, result in cases['robot']:
         check('robot', result, item['state'], (item.get('last') or {}).get('state'), item['on'])
     for item, result in cases['chat']:
-        check('chat', result, item.get('needs'), item['busy'], item.get('activeTasks', 0), (item.get('limit') or {}).get('state'))
+        check('chat', result, item.get('needs'), item['busy'], item.get('activeTasks', 0), (item.get('limit') or {}).get('state'), bool(item.get('open')), float(item.get('idle_hours', 0)))
+    for status, at, days, now, result in cases['aged']:
+        code.append('if (WorkState.aged(%s, %dL, %d, %dL) != %s) throw new AssertionError("aged %s");' % (json.dumps(status), at, days, now, str(result).lower(), status))
     for text, result in cases['title']:
         check('title', result, text)
     for one, other, result in cases['same']:
@@ -40,8 +42,8 @@ def state_check(root, output):
         if (task.members.size() != 5 || projects.get(0).active.size() != 1 || !projects.get(1).active.isEmpty()) throw new AssertionError("fold");
         AggregateSessions.Thing a = new AggregateSessions.Thing("a", "", task, task.kind(null));
         AggregateSessions.Thing b = new AggregateSessions.Thing("b", "", task, task.kind(null));
-        AggregateSessions.Board board = AggregateSessions.board(Arrays.asList(a, a, b), "", "", "");
-        if (board.counts.running != 2 || board.active.size() != 2) throw new AssertionError("computer + id");
+        AggregateSessions.Board board = AggregateSessions.board(Arrays.asList(a, a, b), "", false);
+        if (board.counts.running != 2 || board.running.size() != 2) throw new AssertionError("computer + id");
         b.offline = true;
         if (WorkState.counts(Arrays.asList(a, b)).running != 1) throw new AssertionError("offline");
         task.teamConfirm = true;

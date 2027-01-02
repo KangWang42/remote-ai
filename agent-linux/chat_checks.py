@@ -176,13 +176,45 @@ def classify(raw, exit_code=None):
     return _make("unknown", "", "", detail)
 
 
+_TRANSIENT = (
+    (re.compile(r"empty prompt"), "内容是空的，没有发出"),
+    (re.compile(r"tim(?:ed?[ -]?)out|deadline exceeded|超时"), "等了太久，工具没有回应"),
+    (re.compile(r"econn|disconnected|connection (?:lost|closed|reset|aborted|refused|dropped|terminated)|socket|stream (?:closed|ended|disconnected)|fetch failed|unexpected eof|broken pipe|连接断开|连接中断"), "和工具的连接断开了"),
+    (re.compile(r"process .{0,30}exit|exited|crash|进程退出|意外退出|工具已退出|子任务的对话已经结束"), "工具意外退出了"),
+    (re.compile(r"temporar(?:y|ily)|transient|service unavailable|try again|overloaded|\b5\d\d\b|临时错误|暂时不可用"), "工具的服务暂时繁忙"),
+)
+
+
+def _temporary(lower):
+    return next((message for pattern, message in _TRANSIENT if pattern.search(lower)), "")
+
+
+def interrupted(raw):
+    lower = (raw or "").lower()
+    if re.search(r"permission|denied|forbidden|unauthori[sz]ed|not logged in|access rejected|\b40[13]\b|cancelled|canceled|interrupted by user|model.{0,30}(?:unavailable|invalid|not found|not supported)|权限|拒绝|用户停止|已停止|模型不可用|登录|额度|配额", lower):
+        return False
+    kind = classify(raw)["kind"]
+    return kind in ("network", "rate_limit") or kind == "unknown" and bool(_temporary(lower))
+
+
 def format_error(raw, exit_code=None):
     """A failed turn's error as the phone should see it: the summary, the redacted detail and
     the recovery hint, without any credential or terminal escape, at most 560 characters."""
     info = classify(raw, exit_code)
     summary, hint, detail = info["summary"], info["hint"], info["detail"]
-    if not summary:
-        return detail
+    if info["kind"] not in ("quota", "rate_limit"):
+        lower = detail.lower()
+        if re.search(r"(?:session|conversation|thread).{0,30}(?:not found|does not exist|missing)|no (?:saved )?(?:session|conversation|thread) found", lower):
+            return "找不到原来的对话"
+        if info["kind"] in ("network", "unknown"):
+            if re.search(r"[\u3400-\u9fff]", lower):
+                return detail
+            temporary = _temporary(lower)
+            if temporary:
+                return temporary
+            if not summary:
+                return "工具出错，没有完成这一轮"
+        return summary + ("（%s）" % hint if hint else "")
     if not detail:
         return summary + ("（%s）" % hint if hint else "")
     head = detail if summary.lower() in detail.lower() else summary + "：" + detail

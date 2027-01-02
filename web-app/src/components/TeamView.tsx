@@ -4,11 +4,11 @@ import { teamToolsFor } from '../runtime/threads';
 import { formatExactTime, formatRelativeTime } from '../runtime/time';
 import { autonomyLabels, projectsOf, taskProject, teamAnswerFields, toolBadgeStyle, toolLabel, toolMeta, type Team, type TeamTask } from '../runtime/types';
 import { taskLabels, taskText, firstLine } from '../runtime/taskMessages';
-import { leaderMessage, workSubtasks, workTitle } from '../runtime/work';
+import { leaderMessage, workSubtasks, workTitle, type WorkItem } from '../runtime/work';
 import { useWork } from './WorkProvider';
 import { Approval, RequestText } from './Approval';
 import { Composer } from './Composer';
-import { ContextMenu, type MenuState } from './ContextMenu';
+import { ContextMenu, type MenuItem, type MenuState } from './ContextMenu';
 import { Dialog } from './Dialog';
 import { MarkdownView } from './MarkdownView';
 import { ProjectTags } from './NewThread';
@@ -19,7 +19,8 @@ interface Props {
   features: string[];
   onOpenMember: (tool: string, session: string, terminal: string) => void;
   onGone: () => void;
-  onToast: (text: string) => void;
+  onToast: (text: string, bad?: boolean) => void;
+  tidyMenu: (item: WorkItem) => MenuItem[];
   onChanged: () => void;
 }
 
@@ -96,8 +97,8 @@ export function TeamView(props: Props) {
   return <TeamDetail key={props.id} {...props} />;
 }
 
-function TeamDetail({ id, online, features, onOpenMember, onGone, onChanged, onToast }: Props) {
-  const { items } = useWork();
+function TeamDetail({ id, online, features, onOpenMember, onGone, onChanged, onToast, tidyMenu }: Props) {
+  const { items, tidy } = useWork();
   const item = items.find(i => i.team?.id === id);
   const [team, setTeam] = useState<Team | null>(null);
   const [problem, setProblem] = useState('');
@@ -253,17 +254,7 @@ function TeamDetail({ id, online, features, onOpenMember, onGone, onChanged, onT
                       if (window.confirm(`用 ${toolLabel(leader)} 重新启动领队对话？`)) void doWork('team_swap', { role: 'leader', tool: leader });
                     } },
                   ] : []),
-                  ...(features.includes('teams-status') ? [{
-                    label: team.archived ? '取消归档' : '归档',
-                    disabled: running || tasks.some(isOpen) ? '先停止' : undefined,
-                    run: () => doWork('team_archive', { on: !team.archived }),
-                  }] : []),
-                  {
-                    label: '删除',
-                    danger: true,
-                    disabled: running ? '先停止' : false,
-                    run: () => window.confirm('删除这个任务？成员的对话记录会保留。') && doWork('team_remove'),
-                  },
+                  ...(item ? tidyMenu(item) : []),
                 ],
               })
             }}>更多</button>
@@ -389,7 +380,8 @@ function TeamDetail({ id, online, features, onOpenMember, onGone, onChanged, onT
                     const {left:x,bottom:y} = e.currentTarget.getBoundingClientRect();
                     setMenu({x,y,items:[
                       {label:'定向发消息', run:() => direct(task)},
-                      ...(isOpen(task) ? [{label:'换 AI 接手', run:() => setSwap({role: task.task_id, tool: task.tool, title: task.title})}] : []),
+                      ...(task.state === 'failed' ? [{label:'重试', run:() => void tidy.retry(team.id, task).then(() => (onToast('已重试'), load()), (err: any) => onToast(err?.message || '没有完成', true))}] : []),
+                      ...(isOpen(task) || task.state === 'failed' ? [{label:'换 AI 接手', run:() => setSwap({role: task.task_id, tool: task.tool, title: task.title})}] : []),
                     ]});
                   }}>更多</button>
                 )}

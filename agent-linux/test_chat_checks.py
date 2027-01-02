@@ -137,7 +137,7 @@ class ClassifyTests(unittest.TestCase):
         shown = checks.format_error("invalid api key for Bearer sk-abcdefghijklmnop1234")
         self.assertIn("登录凭据已失效或未认证", shown)
         self.assertIn("请在电脑端重新登录该工具后再试", shown)
-        self.assertIn("[REDACTED]", shown)
+        self.assertNotIn("invalid api key", shown)
         self.assertNotIn("sk-abcdefghijklmnop1234", shown)
         self.assertNotIn("\x1b", checks.format_error("\x1b[31minvalid api key\x1b[0m"))
 
@@ -151,8 +151,14 @@ class ClassifyTests(unittest.TestCase):
         self.assertIn("网络连接异常", shown)
         self.assertLessEqual(len(shown), 560)
 
-    def test_an_unknown_failure_is_only_its_redacted_detail(self):
-        self.assertEqual(checks.format_error("something odd"), "something odd")
+    def test_transient_and_permanent_errors(self):
+        for raw in ("Empty prompt", "connection lost", "process exited", "timeout", "temporarily unavailable"):
+            self.assertTrue(checks.interrupted(raw), raw)
+            self.assertNotIn(raw, checks.format_error(raw))
+        for raw in ("permission denied", "unauthorized", "model not found", "quota exceeded", "session not found", "unknown failure"):
+            self.assertFalse(checks.interrupted(raw), raw)
+        self.assertEqual(checks.format_error("session not found"), "找不到原来的对话")
+        self.assertEqual(checks.format_error("something odd"), "工具出错，没有完成这一轮")
 
 
 if __name__ == "__main__":

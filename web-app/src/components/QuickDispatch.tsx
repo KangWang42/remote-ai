@@ -11,13 +11,7 @@ import { manyProjects, RobotDialog, robotItem } from './Robots';
 import { TimingFields, beginTiming, timingProblem } from './TimingFields';
 import { useWork } from './WorkProvider';
 
-const templates = [
-  { name: '全局跟进', mode: 'lead', autonomy: 'auto', prefix: '查看本机所有正在进行的对话和任务进展，汇总卡点并帮我接着推进。重点：' },
-  { name: '多项目并行', mode: 'lead', autonomy: 'auto', prefix: '同时跟进多个项目，按项目拆分推进并分别汇总结果：\n' },
-  { name: '多线开发', mode: 'lead', autonomy: 'auto', prefix: '请并行开发以下功能，补齐测试并汇总改动、证据、回滚点和未验证项。\n' },
-  { name: '文档审查', mode: 'lead', autonomy: 'semi', prefix: '请分别审查内容、证据和表述，列出原文位置与修改建议，等我确认后再改。\n' },
-  { name: '好价巡检', mode: 'robot', autonomy: 'auto', prefix: '请定时巡检以下目标，发现好价或状态变化时附来源和时间提醒我。\n' },
-] as const;
+const templates = RemoteRobotWords.briefs;
 
 /** Keep failed drafts and uncertain operation ids between openings. */
 export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onStarted, onSaved, onMore }: {
@@ -39,7 +33,6 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
   const robotId = useRef('');
   const [timing, setTiming] = useState(() => beginTiming());
   const [scheduled, setScheduled] = useState(false);
-  const [alone, setAlone] = useState(false);
   const [autonomy, setAutonomy] = useState<Autonomy>('auto');
   const [text, setText] = useState('');
   const { startTeam, duplicate, setDuplicate } = useTeamStart(text, device);
@@ -59,7 +52,8 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
   ];
   const canLead = features.includes('teams') && teamTools.length >= (features.includes('teams-roster') ? 1 : 2);
   const canSchedule = features.includes('robots') && chats.length > 0;
-  const single = !scheduled && (alone || !canLead);
+  // (a computer without 协作 gives the work to one AI)
+  const single = !scheduled && !canLead;
   const showAutonomy = !single && features.includes(scheduled ? 'robots-v2' : 'teams-autonomy');
   const tool = chats.includes(selected) ? selected : chats.find((t) => toolPolicy.automatic(device, t)) || '';
 
@@ -94,7 +88,7 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
     else if (!goal) { setPicked(undefined); setPinned(''); }
     setProblem('');
   }, [dialog.open, dialog.project]);
-  useLayoutEffect(() => { setDuplicate(undefined); setAboutChoice(undefined); }, [scheduled, alone, leader, dirs.join('\n')]);
+  useLayoutEffect(() => { setDuplicate(undefined); setAboutChoice(undefined); }, [scheduled, leader, dirs.join('\n')]);
   useLayoutEffect(() => {
     if (!auto && !picked && !pinned && fallback && text) setPinned(fallback);
     if (projectMissing && scheduling) setScheduling(false);
@@ -112,7 +106,6 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
     setPicked(undefined);
     setPinned('');
     setLeader('');
-    setAlone(false);
     setScheduled(false);
     setScheduling(false);
     setAutonomy('auto');
@@ -165,12 +158,12 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
     }
   };
   const fill = (template: (typeof templates)[number]) => {
-    const old = templates.find((item) => text.startsWith(item.prefix));
-    const next = template.prefix + text.slice(old?.prefix.length || 0);
+    const old = templates.find((item) => text.startsWith(item.text));
+    const next = template.text + text.slice(old?.text.length || 0);
     if (next.length > 4000) return setProblem('添加模板后超过 4000 字，请精简任务内容');
     setProblem('');
     setText(next);
-    setScheduled(scheduled || template.mode === 'robot');
+    setScheduled(scheduled || !!template.later);
     setAutonomy(template.autonomy);
     input.current?.focus();
   };
@@ -178,12 +171,12 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
   if (scheduling && !projectMissing) return <RobotDialog device={device} editing={null} initial={robot()} initialTiming={timing}
     onClose={() => setScheduling(false)} onSaved={(message) => { finish(); void reload(); onSaved(message); }} />;
   const more = () => {
-    onMore({ ...(text && { text, together: !single, leader: chosenLeader, autonomy, ...(single && { tool }) }),
+    onMore({ ...(text && { text, leader: chosenLeader, autonomy }),
       ...(picked?.length && { dirs, dir: dirs[0], autoDir: false }) });
     finish();
   };
-  return <Dialog title="新任务" wide onClose={dialog.close}>
-    <section class="quick-dispatch" aria-label="新任务" data-console-idle={busy ? 'busy' : text ? 'keep' : undefined}
+  return <Dialog title="协作" wide onClose={dialog.close}>
+    <section class="quick-dispatch" aria-label="协作" data-console-idle={busy ? 'busy' : text ? 'keep' : undefined}
       onKeyDown={(e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
           e.preventDefault();
@@ -210,13 +203,10 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
         <fieldset class="dispatch-options" disabled={busy || idle}>
           <ProjectPicker multi={multi} auto={canAuto ? autoProjectLabel(text, projects) : undefined} value={dirs} projects={projects} disabled={busy || idle}
             onChange={(next) => { setPicked(canAuto && !next.length ? undefined : next); setProblem(''); }} />
-          <select class="tool-select" aria-label="执行方式" value={single ? 'single' : chosenLeader} onChange={e => {
-            setAlone(e.currentTarget.value === 'single');
-            setLeader(e.currentTarget.value === 'single' ? '' : e.currentTarget.value);
-          }}>
+          <select class="tool-select" aria-label="执行方式" value={single ? 'single' : chosenLeader} onChange={e => setLeader(e.currentTarget.value)}>
             <option value="" disabled={!scheduled && !canLead}>自动安排</option>
             <optgroup label="指定领队">{(scheduled ? chats : available).map(t => <option key={t} value={t}>{toolLabel(t)} 领队</option>)}</optgroup>
-            {!scheduled && <option value="single">只开一个对话</option>}
+            {single && <option value="single">一个 AI</option>}
           </select>
           {showAutonomy && (
             <select class="tool-select" aria-label="自治档位" value={autonomy} onChange={(e) => setAutonomy(e.currentTarget.value as Autonomy)}>
@@ -242,11 +232,11 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
         <span class="dispatch-note" role="status">{address.kind === 'invalid' ? '请核对目标编号或标题引号' : `跟进「${address.value}」，沿用原项目和执行方式`}</span> : blocked ?
         <span class="dispatch-note" role="status">{blocked}</span> : null}
       <div class="dispatch-footer">
-        <button type="button" class="link-btn dispatch-more" disabled={busy} onClick={more}>更多选项 ›</button>
+        {canLead && <button type="button" class="link-btn dispatch-more" disabled={busy} onClick={more}>更多选项 ›</button>}
         {scheduled && <button class="link-btn" disabled={busy || !!blocked || projectMissing} onClick={() => setScheduling(true)}>自动任务设置</button>}
         {(!goal || scheduled) && <div class="dispatch-templates" role="group" aria-label="常用模板">
           {templates.filter((t) => t.name !== '多项目并行' || features.includes('teams-multi-dir') || autoProjects(features)).map((t) => (
-            <button type="button" class="dispatch-template" key={t.name} disabled={busy || idle || (t.mode === 'robot' && !canSchedule)}
+            <button type="button" class="dispatch-template" key={t.name} disabled={busy || idle || (t.later && !canSchedule)}
               onClick={() => fill(t)}>{t.name}</button>
           ))}
         </div>}

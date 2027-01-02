@@ -34,14 +34,12 @@ with tempfile.TemporaryDirectory(prefix='release-167-ui-', ignore_cleanup_errors
         played.relay.agent({'info': played.info, 'sessions': played.sessions})
         browser.ask('Page.addScriptToEvaluateOnNewDocument', source="window.__errors=[];addEventListener('error',e=>__errors.push(e.message));addEventListener('unhandledrejection',e=>__errors.push(String(e.reason)));")
         def more():
-            browser.until("!!document.getElementById('new-more')", 'new task')
-            browser.value("document.getElementById('new-more').click()")
             browser.until("!!document.querySelector('#sheet-form .tools')", 'conversations and terminals')
         report = []
         for width in (390, 1440, 320, 430):
             screen = dict(width=width, height=900, deviceScaleFactor=1, mobile=width < 500)
             browser.open(played.origin + '/?tab=tasks', "document.body.innerText.includes('部署到测试环境')", 'tasks', **screen)
-            browser.until("!document.querySelector('#monitor').hidden && !document.querySelector('#external-agy').hidden", 'task monitor')
+            browser.until("!document.querySelector('#status-bar').hidden && !document.querySelector('#external-agy').hidden", 'task status bar')
             browser.value("document.querySelector('#external-agy summary').click()")
             assert browser.value("document.querySelector('#external-agy li').innerText.includes('启动')")
             browser.picture(out / ('tasks-%d.png' % width))
@@ -54,18 +52,16 @@ with tempfile.TemporaryDirectory(prefix='release-167-ui-', ignore_cleanup_errors
             browser.value("Promise.all(document.getElementById('sheet').getAnimations().filter(a=>a.effect.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))).then(()=>true)")
             browser.picture(out / ('dialog-%d.png' % width))
             browser.open(played.origin + '/?project=web-shop', "!!document.querySelector('#begin button')", 'project tools', **screen)
-            browser.value("document.querySelector('#begin button').click()"); more()
-            browser.until("document.querySelectorAll('#sheet-form .tools button').length===9", 'nine tool buttons')
-            assert browser.value("Array.from(document.querySelectorAll('#sheet-form .tools button')).map(b=>b.textContent)") == ['Codex 桌面版', 'Claude 桌面版', 'Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'Qoder', 'Cline', 'PowerShell']
+            browser.until("document.querySelectorAll('#begin .tools button').length===9", 'nine tool buttons')
+            assert browser.value("Array.from(document.querySelectorAll('#begin .tools button')).map(b=>b.textContent)") == ['Codex 桌面版', 'Claude 桌面版', 'Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'Qoder', 'Cline', 'PowerShell']
             if width < 500:
-                assert browser.value("new Set(Array.from(document.querySelectorAll('#sheet-form .tools button'),b=>b.offsetTop)).size >= 2")
+                assert browser.value("new Set(Array.from(document.querySelectorAll('#begin .tools button'),b=>b.offsetTop)).size >= 2")
             geometry = browser.value("({inner:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,body:document.body.scrollWidth,errors:__errors})")
             assert geometry['inner'] == width and max(geometry['scroll'], geometry['body']) <= width and not geometry['errors'], geometry
             browser.picture(out / ('tools-%d.png' % width))
             tool, name = ('opencode', 'OpenCode') if width == 430 else ('agy', 'Antigravity CLI')
             label = 'Antigravity' if tool == 'agy' else name
-            browser.value(f"Array.from(document.querySelectorAll('#sheet-form .tools button')).find(b=>b.textContent==={json.dumps(label)}).click()")
-            browser.value("Array.from(document.querySelectorAll('#sheet-form .anywhere button.choice')).find(b=>b.textContent.includes('web-shop')).click()")
+            browser.value(f"Array.from(document.querySelectorAll('#begin .tools button')).find(b=>b.textContent==={json.dumps(label)}).click()")
             browser.until("location.pathname.endsWith('/terminal/')", name + ' terminal')
             terminal = next(op['terminal'] for op in reversed(played.asked) if op['action'] == 'start')
             assert next(op for op in reversed(played.asked) if op['action'] == 'start')['tool'] == tool
@@ -88,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix='release-167-ui-', ignore_cleanup_errors
         server.VERSION = '1.7.2'
         played.info['tools'].remove('agy')
         played.relay.agent({'info': played.info, 'sessions': played.sessions})
-        browser.open(played.origin + '/?tab=tasks&new=1', "!!document.getElementById('new-more')", 'old relay new task', **screen)
+        browser.open(played.origin + '/?tab=tasks&new=1', "!!document.querySelector('#sheet-form .tools')", 'a new conversation through an old relay', **screen)
         more()
         browser.value("Array.from(document.querySelectorAll('#sheet-form .tools button')).find(b=>b.textContent==='Antigravity').click()")
         browser.value("Array.from(document.querySelectorAll('#sheet-form .folders button')).find(b=>b.textContent==='thesis').click()")

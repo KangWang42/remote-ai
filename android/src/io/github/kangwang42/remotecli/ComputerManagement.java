@@ -68,12 +68,12 @@ final class ComputerManagement {
         boolean ready = state.online && state.enabled;
         LinearLayout hero = kit.column();
         hero.setPadding(kit.dp(16), kit.dp(16), kit.dp(16), kit.dp(16));
-        hero.setBackground(kit.shape(kit.heroBg(), kit.heroBorder(), 22));
+        hero.setBackground(kit.shape(kit.PANEL, kit.cardBorder(), 10));
         kit.elevate(hero, 1.5f);
 
         LinearLayout top = kit.row();
         FrameLayout iconWrap = new FrameLayout(activity);
-        iconWrap.setBackground(kit.shape(kit.accentSoft(), 0, 14));
+        iconWrap.setBackground(kit.shape(kit.accentSoft(), 0, 10));
         iconWrap.addView(kit.icon(R.drawable.ic_computer, kit.accentInk(), 22), new FrameLayout.LayoutParams(kit.dp(22), kit.dp(22), Gravity.CENTER));
         View dot = new View(activity);
         GradientDrawable dotShape = kit.shape(ready ? kit.goodDot() : state.online ? kit.busyDot() : kit.BAD, 0, 6);
@@ -118,7 +118,7 @@ final class ComputerManagement {
             TextView cta = kit.semibold(loading.contains(url) ? "正在读取版本…" : actionLabel, 14, kit.onSolidInk());
             cta.setGravity(Gravity.CENTER);
             cta.setMinHeight(kit.dp(48));
-            cta.setBackground(kit.shape(kit.solidInk(), 0, 14));
+            cta.setBackground(kit.shape(kit.solidInk(), 0, 8));
             kit.press(cta, () -> { if (state.canUpdate()) confirm(url); });
             hero.addView(cta, kit.below(14));
         }

@@ -3,8 +3,9 @@
    one, and can be shown on its tool's own screen later from the conversation's menu; on a computer that runs none,
    the desktop app of Codex or of Claude, which opens with the first words in its box. The other tools, and the
    shell, begin as terminals. A held press on a conversation's tool on a project's page opens its desktop app on the
-   computer instead, where the computer offers that. A project's page offers them for that project (`draw`); 任务, and
-   the app's own lists, for every project (`anywhere`). */
+   computer instead, where the computer offers that. A project's page offers them for that project (`draw`); 任务, the
+   list of projects and the app's own lists ask in a sheet (`anywhere`). Work for several AIs is another thing with a
+   page of its own, 协作 (together.js), which holds the one `composer`; neither page offers the other's. */
 (() => {
   'use strict';
   const page = window.RemoteCliPage, { $, el, ICON, TOOLS, api, newId, toast, openSheet } = page;
@@ -33,9 +34,11 @@
     if (tool === 'agy' || tool === viaShell) return kind === 'app' && !page.chatOk('agy') && desktop('agy') ? APPS.agy + ' 桌面版' : APPS.agy;
     return kind !== 'app' ? TOOLS[tool] : page.chatOk(tool) ? APPS[tool] : APPS[tool] + ' 桌面版';
   }
-  const tile = (kind, tool, props) => {
+  // (the tile of a conversation opens the tool's desktop app on a held press, where both are offered)
+  const tile = (kind, tool, props, project) => {
     const icon = tool === viaShell ? 'agy' : tool;
-    return el('button', Object.assign({ type: 'button' }, props), el('span', { className: 'tool ' + icon, html: ICON[icon] || ICON.mark }), el('span', { textContent: [named(kind, tool), policy.summary(page.data.device, tool)].filter(Boolean).join(' · ') }));
+    const made = el('button', Object.assign({ type: 'button' }, props), el('span', { className: 'tool ' + icon, html: ICON[icon] || ICON.mark }), el('span', { textContent: [named(kind, tool), policy.summary(page.data.device, tool)].filter(Boolean).join(' · ') }));
+    return kind === 'app' && project && page.chatOk(tool) && desktop(tool) ? page.held(made, () => inApp(tool, project)) : made;
   };
   // Resolves with whether the page goes on with what began (a conversation's or a terminal's page), as everything
   // here does: where it does not, a page that the app opened for this is left for the app's list again.
@@ -59,34 +62,51 @@
   }
   const keyOf = one => one.kind + ':' + one.tool;
 
+  // ---- for one project: a button for each tool, a press begins
+  const tiles = (project, chosen) => choices(offered()).filter(one => one.kind !== 'desk')
+    .map(one => tile(one.kind, one.tool, { disabled: !page.usable(), onclick: () => chosen(one) }, project));
   function draw(project) {
-    const box = $('begin');
-    box.replaceChildren(el('button', { type: 'button', className: 'solid wide', disabled: !page.usable(), textContent: '新任务',
-      onclick: () => anywhere(project) }));
+    const box = $('begin'), signature = JSON.stringify([project, offered(), page.usable(), TOOLS.shell, page.data.device.tool_policy]);
+    if (box.dataset.signature === signature) return;
+    box.dataset.signature = signature;
+    const list = tiles(project, one => begin(one.kind, one.tool, project));
+    box.replaceChildren(el('div', { className: 'section-head' }, el('h2', { textContent: '新建对话' })),
+      list.length ? el('div', { className: 'tools' }, ...list) : el('p', { className: 'none', textContent: '电脑上没有找到 Claude Code、Codex 或命令行终端' }));
   }
 
-  async function anywhere(project = page.project, timed = false) {
+  /** 新建对话 in a sheet: in `project`, or in the one pressed there. */
+  async function anywhere(project) {
+    if (!project) return chooseChat();
     if (!page.usable()) { toast('电脑离线，暂时不能新建'); return false; }
-    const editor = composer(project, timed, 'new');
-    const sheet = RemoteSheet.open({ title: '新任务', build(p) { editor.update(p.sheet); p.body.append(editor.form); } });
-    return !!(await sheet.result) || !!RemoteSheet.current;
+    const picked = await openSheet((form, finish) => form.append(el('div', { className: 'head' }, el('h3', { textContent: '新建对话 · ' + project })),
+      el('div', { className: 'tools', role: 'group', ariaLabel: '工具' }, ...tiles('', finish))));
+    return picked ? begin(picked.kind, picked.tool, project) : false;
   }
 
-  // One draft per open sheet or dispatch tab. Subpages reuse the form, including the receipt for retries.
-  function composer(project = '', timed = false, prefix = 'new') {
-    const teams = RemoteTeams, robots = RemoteRobots, timing = RemoteTiming;
-    const id = name => prefix + '-' + name;
+  /** The page of 协作, ready to write in. */
+  function together(timed = false) {
+    if (!page.usable()) return toast('电脑离线，暂时不能新建');
+    page.go('together');
+    only?.seed(timed);
+  }
+
+  // The one draft, with the receipt for retries.
+  let only = null;
+  function composer() {
+    const teams = RemoteTeams, robots = RemoteRobots, timing = RemoteTiming, native = window.RemoteCliNative;
+    const id = name => 'new-' + name;
     const button = (name, textContent, onclick) => el('button', { id: id(name), type: 'button', textContent, onclick });
     const select = (name, label, values) => el('select', { id: id(name), ariaLabel: label, onchange: () => { duplicate = selectedFollow = null; update(); } },
       ...values.map(([value, textContent]) => el('option', { value, textContent })));
     const projects = () => page.data.device.workspaces || [];
     const chatTools = () => offered().app.filter(page.chatOk);
-    let sheet, duplicate, last, busy = false, picked = project ? [project] : [], selectedFollow = null;
+    let duplicate, last, busy = false, picked = [], selectedFollow = null;
     const method = select('method', '安排方式', []);
     let offers = '';
     // what the computer can do is read after the page is drawn, and changes when it is updated
     function offer() {
-      const list = [...(page.has('teams') ? [['', '自动安排'], ...teams.able().map(t => [t, (TOOLS[t] || t) + ' 领队'])] : []), ['chat', '只开一个对话']];
+      // (a computer without 协作 gives the work to one AI)
+      const list = page.has('teams') ? [['', '自动安排'], ...teams.able().map(t => [t, (TOOLS[t] || t) + ' 领队'])] : [['chat', '一个 AI']];
       const now = JSON.stringify(list);
       if (now === offers) return;
       const kept = method.options.length > 1 && method.value;
@@ -96,22 +116,23 @@
     }
     const level = select('autonomy', '自治档位', Object.entries(teams.autonomy));
     const when = select('when', '执行时间', [['now', '现在'], ['later', '定时']]);
-    if (timed) when.value = 'later';
     const goal = el('textarea', { id: id('goal'), rows: 3, maxLength: 4000, placeholder: '一句话说清要做什么', ariaLabel: '任务内容',
       oninput: () => { duplicate = null; selectedFollow = null; update(); } });
-    const examples = el('div', { className: 'task-examples' }, ...RemoteRobotWords.examples.map((ex, n) => button('example-' + n, ex.name, () => {
+    const examples = el('div', { className: 'task-examples' }, ...RemoteRobotWords.briefs.map((ex, n) => button('example-' + n, ex.name, () => {
+      level.value = ex.autonomy; if (ex.later && robots.supported()) when.value = 'later';
       goal.value = ex.text; goal.dispatchEvent(new Event('input')); goal.focus();
     })));
     const chat = () => method.value === 'chat';
     const later = () => when.value === 'later';
     const auto = () => later() ? robots.autoProjects() : chat() || teams.autoProjects();
     const dirs = () => picked.length || auto() ? picked : projects().slice(0, 1);
-    const choose = button('project', '', () => {
+    const chooseLabel = el('span', { className: 'task-opt-text' });
+    const choose = el('button', { id: id('project'), type: 'button', className: 'task-project-btn', onclick: () => {
       if (!projects().length) return toast('请先添加一个项目');
       const picker = teams.projectsPage({ value: dirs(), multi: !chat() && teams.manyProjects(), auto: auto(),
         changed: value => { picked = value; duplicate = selectedFollow = null; update(); } });
-      if (sheet) sheet.push(picker); else RemoteSheet.open(picker);
-    });
+      RemoteSheet.open(picker);
+    } }, chooseLabel);
     const time = timing.begin(), fields = el('div', { className: 'task-timing' });
     function showTime() {
       fields.replaceChildren(...timing.fields({ refresh: showTime }, time, { id: id('time'), next: '下次执行', days: page.has('schedule-days'), toast }));
@@ -127,20 +148,24 @@
     const hint = el('p', { className: 'task-match', role: 'status' });
     const choices = el('div', { className: 'task-match-choices', hidden: true });
     const send = button('send', '开始', () => submit(false));
+    send.className = 'task-go';
     const supplement = button('supplement', '补充到原任务', () => submit(false, 'supplement'));
+    supplement.className = 'task-alt';
     const separate = button('separate', '仍然新建', () => submit(true));
-    const more = button('more', '更多选项 ›', async () => {
-      try {
-        if (later()) return robots.begin(draft(), sheet);
-        const seed = draft();
-        await advancedChat(seed, sheet);
-      } catch (error) { toast(error.message); }
+    separate.className = 'task-alt';
+    const more = button('more', '更多选项 ›', () => {
+      try { later() ? robots.begin(draft()) : teams.begin(draft()); } catch (error) { toast(error.message); }
     });
-    const form = el('form', { className: 'task-compose', id: id('dispatch'), ariaLabel: '新任务', onsubmit: e => { e.preventDefault(); submit(false); } },
-      goal, examples, hint, choices, el('div', { className: 'task-options' }, choose, method, level, when), fields,
-      el('div', { className: 'task-submit' }, more, supplement, separate, send));
-    function update(parent) {
-      if (parent) sheet = parent;
+    more.className = 'task-more-link';
+    // (the app's other computers: each has a page of its own, and what is written goes along)
+    const machine = native?.computers?.() > 1 ? button('computer', (native.computer() || '电脑') + ' ▾', () => native.dispatchElsewhere(goal.value)) : '';
+    if (machine) machine.className = 'task-computer';
+    goal.value = native?.dispatchWords?.() || '';
+    const optionsRow = el('div', { className: 'task-options' }, machine, choose, method, level, when);
+    const form = el('form', { className: 'task-compose', id: id('dispatch'), ariaLabel: '协作', onsubmit: e => { e.preventDefault(); submit(false); } },
+      goal, examples, hint, choices, optionsRow, fields,
+      el('div', { className: 'task-submit' }, send, el('div', { className: 'task-submit-sub' }, supplement, separate, more)));
+    function update() {
       offer();
       const found = match(), item = found?.items?.[0], status = RemoteWork.label(item?.status);
       hint.hidden = !found;
@@ -152,9 +177,12 @@
         choices.append(el('button', { type: 'button', className: 'choice', ariaPressed: String(picked), textContent: (candidate.title || '原任务') + (candidate.status ? ' · ' + RemoteWork.label(candidate.status) : ''), onclick: () => { selectedFollow = candidateKey(candidate); update(); } }));
       });
       examples.hidden = !!goal.value;
-      choose.textContent = (dirs().length > 1 ? dirs().length + ' 个项目' : dirs()[0] || teams.autoLabel(goal.value)) + ' ▾';
-      when.hidden = !robots.supported();
+      chooseLabel.textContent = dirs().length > 1 ? dirs().length + ' 个项目' : dirs()[0] || teams.autoLabel(goal.value);
+      examples.lastChild.hidden = when.hidden = !robots.supported();
+      more.hidden = chat() && !later();
       level.hidden = chat() || !page.has(later() ? 'robots-v2' : 'teams-autonomy');
+      const visibleOpts = [choose, method, level, when].filter(node => !node.hidden);
+      visibleOpts.forEach((node, idx) => node.classList.toggle('span-full', visibleOpts.length % 2 === 1 && idx === visibleOpts.length - 1));
       fields.hidden = !later();
       if (later() && !fields.childElementCount) showTime();
       const selected = targetOf(found);
@@ -193,16 +221,16 @@
         } else if (!later() && RemoteFollowUp.address(text)) {
           await teams.dispatch(data);
         } else {
-          if (!projects().length) { sheet?.close('projects'); page.go('projects', true); return toast('请先添加一个项目'); }
+          if (!projects().length) { page.go('projects', true); return toast('请先添加一个项目'); }
           if (data.dirs.some(dir => !projects().includes(dir))) throw new Error('原项目已不可用，请重新选择项目');
           if (chat() && data.dirs.length > 1) throw new Error('请选择一个项目');
           if (later()) await robots.schedule(data);
           else if (chat()) {
-            if (!chatTools().length) return advancedChat(data);
+            if (!chatTools().length) return chooseChat(data);
             const tool = chatTools().find(t => 'app:' + t === page.saved('newtool', '')) || chatTools()[0];
             const dir = data.dirs[0] || teams.matchProjects(text)[0] || projects()[0];
             if (!await page.chat(tool, dir, null, false, null, { text, operation: last.receipt })) return;
-          } else if (!page.has('teams-roster')) return teams.begin(data, sheet);
+          } else if (!page.has('teams-roster')) return teams.begin(data);
           else {
             duplicate = await teams.dispatch({ ...data, separate: force });
             if (duplicate) return;
@@ -210,9 +238,7 @@
         }
         const started = !target && !later() && !chat() && !RemoteFollowUp.address(text);
         goal.value = ''; picked = []; duplicate = last = selectedFollow = null;
-        sheet?.close('sent', chat() && !later() || !!target?.s && !target.live);
         if (started) {
-          if (sheet) await sheet.result;
           page.go('tasks');
           document.querySelector(`[data-team="${data.id}"]`)?.scrollIntoView({ block: 'nearest' });
         }
@@ -221,7 +247,12 @@
     }
     goal.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); submit(false); } };
     update();
-    return { form, update };
+    function seed(timed) {
+      if (timed) when.value = 'later';
+      duplicate = selectedFollow = null;
+      update(); scrollTo(0, 0); goal.focus();
+    }
+    return only = { form, update, seed };
   }
 
   // ---- model catalog cache for the visual parameter bar inside 新建对话
@@ -248,7 +279,7 @@
 
   // ---- for every project: the kinds, the tools of the one that stands open, optional visual parameters, and the projects.
   // The tool used last stays chosen, so that a press on a project begins.
-  async function advancedChat(seed, sheet) {
+  async function chooseChat(seed) {
     if (!page.usable()) { toast('电脑离线，暂时不能新建'); return false; }
     const data = page.data, has = offered(), d = window.RemoteTeamDefaults;
     const latest = name => Math.max(0, ...(data.terminals || []).filter(t => t.dir === name).map(t => t.created || 0), ...(data.sessions || []).filter(s => s.dir === name).map(s => s.updated || 0));
@@ -354,10 +385,9 @@
       // Older computers rely on a forced refresh when reopening a cached catalog.
       if (page.has('teams-models')) loadModels(!page.has('tool-policy') && !!modelCatalog)
         .then(() => { if ($('sheet').open) drawParams(); });
-      form.append(el('div', { className: 'head' }, el('h3', { textContent: '对话与终端' })), tools, paramBox,
-        page.has('teams') ? el('button', { type: 'button', className: 'choice', id: 'add-team', textContent: '分工协作、写审与比稿 ›', onclick: () => finish({ team: true }) }) : '',
+      form.append(el('div', { className: 'head' }, el('h3', { textContent: '新建对话' })), tools, paramBox,
         el('p', { className: 'quiet', textContent: '选择项目后创建' }),
-        el('div', { className: 'anywhere folders' }, ...names.sort((a,b) => Number(seed.dirs.includes(b)) - Number(seed.dirs.includes(a))).map(name => el('button', { type: 'button', className: 'choice', onclick: () => {
+        el('div', { className: 'anywhere folders' }, ...names.map(name => el('button', { type: 'button', className: 'choice', onclick: () => {
           const st = configurable(tool) ? stateFor(tool) : null;
           const params = st ? Object.assign({}, st.model ? { model: st.model } : {}, st.effort ? { effort: st.effort } : {}, st.mode && tool !== 'agy' ? { mode: st.mode } : {}) : undefined;
           finish({ kind, tool, name, params });
@@ -365,9 +395,7 @@
           el('span', { className: 'tool folder', html: ICON.folder }), el('span', { textContent: name }), el('span', { className: 'chev', html: ICON.chev })))));
     });
     if (!picked) return false;
-    if (picked.team) { RemoteTeams.begin(seed, sheet); return false; }
-    if (seed.goal && picked.kind === 'term') { toast('请用对话发送任务内容'); return false; }
-    return begin(picked.kind, picked.tool, picked.name, { ...picked.params, text: seed.goal, operation: seed.id });
+    return begin(picked.kind, picked.tool, picked.name, seed ? { ...picked.params, text: seed.goal, operation: seed.id } : picked.params);
   }
 
   // ---- in an application
@@ -451,5 +479,5 @@
     return entered && entered.session ? page.takeOver(entered.session) : false;
   }
 
-  page.begin = { draw, anywhere, composer };
+  page.begin = { draw, anywhere, together, composer };
 })();

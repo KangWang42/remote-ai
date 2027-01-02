@@ -8,7 +8,7 @@ interface Props<T> {
   onReturn: () => void;
 }
 
-const ROW_HEIGHT = 60;
+const ROW_HEIGHT = 48;
 const OVERSCAN = 4;
 
 /** Scroll only the visible two-line rows. Selection and search still use every result. */

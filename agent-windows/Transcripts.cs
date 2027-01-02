@@ -160,6 +160,7 @@ public static class Transcripts {
         public long Began;
 
         public void Add(string role, string text) {
+            if (role == "user") text = Delegations.WithoutNotice(text);
             text = role == "tool" ? Regex.Replace(text ?? "", @"\s+", " ").Trim() : (text ?? "").Trim();
             if (text.Length == 0) return;
             int room = role == "tool" ? 1500 : Chars;

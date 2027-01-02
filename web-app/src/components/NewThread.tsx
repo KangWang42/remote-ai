@@ -266,7 +266,7 @@ export function leadPlan(features: string[], tools: string[], automatic: boolean
 /**
  * Begins a conversation: what to do is the main thing on the page; where (project), with which AI and how widely
  * it may work sit on one line above it. An AI that has a chat mode is begun as a chat (it can be shown on its own
- * screen later); one that has none runs on its screen. "Agent 代理任务" gives the work to several AIs instead.
+ * screen later); one that has none runs on its screen. `draft.together`: the full settings of 协作 instead, work for several AIs.
  */
 export function NewThread({ draft, onBack, device, dir: initialDir, onAddProject, onStarted, onTeamStarted }: Props) {
   const features = device?.features || [];
@@ -300,7 +300,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, onAddProject
   const [worktree, setWorktree] = useState(saved?.worktree || false);
   const [branch, setBranch] = useState(saved?.branch || '');
   const [catalog, setCatalog] = useState<Record<string, ToolModelOption[]>>({});
-  const [wantTeam, setTogether] = useState(saved?.together || false);
+  const wantTeam = !!saved?.together;
   const together = wantTeam && teams;
   const automatic = teamTools.filter((t) => toolPolicy.automatic(device, t));
   const [advanced, setAdvanced] = useState(saved?.advanced ?? false);
@@ -515,7 +515,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, onAddProject
             ← 返回任务
           </button>
         </div>
-        <h1 class="new-title">新任务</h1>
+        <h1 class="new-title">{together ? '协作' : '新建对话'}</h1>
         <div class="new-line">
           <div class="new-field">
             <span>项目</span>
@@ -544,19 +544,6 @@ export function NewThread({ draft, onBack, device, dir: initialDir, onAddProject
               <span>AI</span>
               <SelectPopover label="AI 工具" value={tool} options={toolOptions} onChange={chooseTool} />
             </label>
-          )}
-          {teams && (
-            <div class="new-field">
-              <span>方式</span>
-              <div class="seg">
-                <button type="button" class={!together ? 'on' : ''} onClick={() => setTogether(false)}>
-                  一个 AI
-                </button>
-                <button type="button" class={together ? 'on' : ''} onClick={() => setTogether(true)}>
-                  多个 AI
-                </button>
-              </div>
-            </div>
           )}
           {together && teamMode === 'lead' && features.includes('teams-autonomy') && (
             <div class="new-field">

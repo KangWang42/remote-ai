@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as act from './runtime/actions';
-import { API_BASE, bootstrapAuthFromHash, checkSession, fetchOverview, loginWithPassword, markTerminalsSeen, postDesktopMessage, terminalOp } from './runtime/api';
+import { API_BASE, bootstrapAuthFromHash, checkSession, fetchOverview, loginWithPassword, markTerminalsSeen, postDesktopMessage, terminalOp, workAction } from './runtime/api';
 import { getConsoleRpcHub } from './runtime/rpcTransport';
 import { chatOutbox } from './runtime/chatOutbox';
 import { normalizeMs } from './runtime/time';
 import { isEditing, modalOpen, useModal } from './runtime/useModal';
 import {
   buildThreads,
-  canArchive,
   canEnd,
   canHandOff,
   canReopen,
@@ -35,7 +34,9 @@ import { WorkProvider } from './components/WorkProvider';
 import { Inspector, type InspectorTab } from './components/Inspector';
 import { NewThread, type NewThreadDraft } from './components/NewThread';
 import { SettingsDialog } from './components/SettingsDialog';
-import { Sidebar, type SideGroupMode } from './components/Sidebar';
+import { makeTidy, threadSubject, workSubject, type TidyHost, type TidySubject } from './runtime/tidy';
+import type { WorkItem } from './runtime/work';
+import { Sidebar } from './components/Sidebar';
 import { SharedTooltipHost } from './components/SharedTooltip';
 import { TeamView } from './components/TeamView';
 import { TerminalPanel } from './components/TerminalPanel';
@@ -70,20 +71,11 @@ export function App() {
 
   const newDraft = useRef<Partial<NewThreadDraft> | null>(null);
   const [center, setCenter] = useState<Center>({ kind: 'home' });
+  const [newKey, setNewKey] = useState(0);
   const [dispatchProject, setDispatchProject] = useState<string>();
-  const [groupMode, setGroupMode] = useState<SideGroupMode>(() => {
-    try {
-      return localStorage.getItem('rcli-console-group-v1') === 'status' ? 'status' : 'project';
-    } catch {
-      return 'project';
-    }
-  });
   // the conversation in view: by its key, and by its terminal while its tool has not named it yet
   const [sel, setSel] = useState<{ key: string; terminal: string }>({ key: '', terminal: '' });
   const [split, setSplit] = useState('');
-  const [sideSelect, setSideSelect] = useState(false);
-  const [picked, setPicked] = useState<Record<string, boolean>>({});
-  const [lastPick, setLastPick] = useState('');
   const [endConfirm, setEndConfirm] = useState<{ title: string; threads: Thread[]; skipped: number } | null>(null);
   const [endingBatch, setEndingBatch] = useState(false);
 
@@ -101,13 +93,13 @@ export function App() {
   const [settings, setSettings] = useState(false);
   const [palette, setPalette] = useState(false);
   const [adding, setAdding] = useState(false);
-  const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null);
-  const [narrowList, setNarrowList] = useState(true);
-  const [sideWidth, setSideWidth] = useState(() => Number(localStorage.getItem('rcli-side-w')) || 284);
+  const [toast, setToast] = useState<{ text: string; bad?: boolean; undo?: (() => void) | null } | null>(null);
+  const [asking, setAsking] = useState<{ title: string; text: string; yes: string; settle: (yes: boolean) => void } | null>(null);
+  const [narrowList, setNarrowList] = useState(false);
+  const [sideWidth, setSideWidth] = useState(() => Number(localStorage.getItem('rcli-side-w')) || 232);
   const [inspWidth, setInspWidth] = useState(() => Number(localStorage.getItem('rcli-insp-w')) || 380);
   const [skin, setSkin] = useState(initialSkin);
   const [changesRefreshNonce, setChangesRefreshNonce] = useState(0);
-  const [dismissedTabs, setDismissedTabs] = useState<Record<string, boolean>>({});
   const [syncHealth, setSyncHealth] = useState<{ lastSyncAt: number; reconnectCount: number; lastError: string }>({
     lastSyncAt: 0,
     reconnectCount: 0,
@@ -448,26 +440,33 @@ export function App() {
     return () => document.removeEventListener('visibilitychange', ackVisible);
   }, [center.kind, narrowList, current, splitThread, markSeen]);
 
-  const say = (text: string, bad = false) => {
-    const message = { text, bad };
+  const say = (text: string, bad = false, undo: (() => void) | null = null, ms = 3200) => {
+    const message = { text, bad, undo };
     setToast(message);
-    window.setTimeout(() => setToast((t) => (t === message ? null : t)), 3200);
+    window.setTimeout(() => setToast((t) => (t === message ? null : t)), ms);
   };
+
+  // ---- putting work away (web/ui/tidy.js)
+  const [tidied, setTidied] = useState(0);
+  const tidyHost = useRef<TidyHost>(null!);
+  tidyHost.current = {
+    ask: (title, text, yes) => new Promise((done) => setAsking({ title, text, yes, settle: (ok) => (setAsking(null), done(ok)) })),
+    toast: (text, undo, bad, ms) => say(text, !!bad, undo && (() => (setToast(null), undo())), ms),
+    changed: () => setTidied((n) => n + 1),
+    reload: refresh,
+  };
+  const [tidy] = useState(() => makeTidy({
+    ask: (...a) => tidyHost.current.ask(...a), toast: (...a) => tidyHost.current.toast(...a),
+    changed: () => tidyHost.current.changed(), reload: () => tidyHost.current.reload(),
+  }));
 
   // ---- going places
   const open = (t: Thread) => {
     markSeen([t]);
-    setDismissedTabs((prev) => {
-      if (!prev[t.key]) return prev;
-      const next = { ...prev };
-      delete next[t.key];
-      return next;
-    });
     setSel({ key: t.key, terminal: t.terminal?.id || '' });
     if (split === t.key) setSplit('');
     setCenter({ kind: 'thread' });
     setBrowse('');
-    setPicked({});
     setNarrowList(false);
   };
   const openTerminal = (terminal: string) => {
@@ -477,23 +476,17 @@ export function App() {
     setNarrowList(false);
     refresh();
   };
-  const changeGroupMode = (mode: SideGroupMode) => {
-    setGroupMode(mode);
-    try {
-      localStorage.setItem('rcli-console-group-v1', mode);
-    } catch {
-      // kept for this page only
-    }
-  };
-
   const goHome = () => {
     setBrowse('');
     setCenter({ kind: 'home' });
     setSplit('');
     setNarrowList(false);
   };
-  const newTask = (dir = '') => setDispatchProject(dir);
-  const moreOptions = (seed: Partial<NewThreadDraft>) => {
+  const newTeam = (dir = '') => setDispatchProject(dir);
+  /** One AI, one conversation. Work for several is begun by `newTeam`; each has a page of its own. */
+  const newChat = (dir = '', text = '') => showNew({ together: false, ...(dir && { dir, dirs: [dir] }), ...(text && { text }) });
+  const showNew = (seed: Partial<NewThreadDraft>) => {
+    if (center.kind === 'new' && (seed.text || newDraft.current?.together !== seed.together)) setNewKey((n) => n + 1);
     newDraft.current = { ...newDraft.current, ...seed };
     setBrowse('');
     setCenter({ kind: 'new', dir: seed.dir || newDraft.current.dir || current?.project || '' });
@@ -537,15 +530,38 @@ export function App() {
     refresh();
   };
 
+  /** Archiving, bringing back and deleting, the same in every menu. Leaves the page of what is gone. */
+  const tidyItems = (one: TidySubject, archived: boolean, aged = false): MenuItem[] => {
+    const leave = () => { if (tidy.hides(one.key) && (current?.key === one.key || (center.kind === 'team' && center.id === one.team))) goHome(); };
+    const no = RemoteTidy.why.remove(one);
+    return [
+      ...(aged ? [] : [archived
+        ? { label: '取消归档', run: () => attempt(() => tidy.restore(one), '已取消归档') }
+        : { label: '归档', disabled: RemoteTidy.why.archive(one), run: () => (tidy.archive([one]), leave()) }]),
+      { label: '删除…', danger: true, disabled: no, run: () => void tidy.remove([one]).then(leave) },
+    ];
+  };
+  const workMenu = (item: WorkItem): MenuItem[] => {
+    const { thread, team, robot } = item;
+    if (thread) return item.aged ? [{ label: '打开', run: () => open(thread) }, SEP, ...tidyItems(workSubject(item), true, true)] : threadMenu(thread);
+    if (!team) return item.status === 'running' ? [{ label: '停止', run: () => attempt(() => workAction('robot_stop', { robot: robot!.id }), '已停止') }]
+      : [{ label: '立即执行', run: () => attempt(() => workAction('robot_run', { robot: robot!.id }), '已开始执行') }];
+    const go = (action: string, done: string) => attempt(() => workAction(action, { team: team.id }), done);
+    return [
+      { label: '打开', run: () => openTeam(team) },
+      ...(team.state === 'running' ? [{ label: '停止', run: () => go('team_stop', '已停止') }]
+        : team.state === 'paused' && team.phase !== 'decision' ? [{ label: '继续', run: () => go('team_resume', '已继续') }] : []),
+      SEP, ...tidyItems(workSubject(item), item.archived),
+    ];
+  };
+
   const threadMenu = (t: Thread): MenuItem[] => {
-    const many = model.all.filter((x) => picked[x.key]);
-    if (many.length > 1 && picked[t.key]) return manyMenu(many);
     const reopen = canReopen(t, features);
     const restart = canRestart(t, features);
     const stop = canStop(t);
     const end = canEnd(t);
     const handOff = canHandOff(t, features, model.all);
-    const archive = canArchive(t);
+    const put = !!t.record?.hidden && !t.terminal;
     const items: MenuItem[] = [{ label: '打开', run: () => open(t) }];
     if (current && current.key !== t.key) items.push({ label: '在右侧分屏打开', run: () => setSplit(t.key) });
     const team = t.team;
@@ -585,19 +601,10 @@ export function App() {
       disabled: end.ok ? false : end.why,
       run: () => quickEndThread(t),
     });
-    const otherEndable = model.all.filter((x) => x.key !== t.key && canEnd(x).ok);
-    if (otherEndable.length > 0) {
-      items.push({
-        label: `结束其它运行对话 (${otherEndable.length})`,
-        hint: '保留当前，记录均保留',
-        danger: true,
-        run: () => requestBatchEnd(otherEndable, '结束其它运行对话'),
-      });
-    }
     items.push(SEP);
-    if (t.record) items.push({ label: t.pinned ? '取消置顶' : '置顶', run: () => attempt(() => act.mark(t, { pinned: !t.pinned })) });
+    if (t.record && !put) items.push({ label: t.pinned ? '取消置顶' : '置顶', run: () => attempt(() => act.mark(t, { pinned: !t.pinned })) });
     if (t.needs === 'done' || t.needs === 'failed') items.push({ label: '标为已读', run: () => markSeen([t]) });
-    items.push({ label: '归档', disabled: archive.ok ? false : archive.why, run: () => attempt(() => act.mark(t, { hidden: true, pinned: false }), '已归档') });
+    items.push(SEP, ...tidyItems(threadSubject(t), put));
     if (t.session) items.push(SEP, { label: '复制会话编号', run: () => window.RemoteCopy(t.session).then((done) => say(done ? '已复制' : '没能复制', !done)) });
     return items;
   };
@@ -620,7 +627,7 @@ export function App() {
   const navigateAwayFrom = (closingKeys: Set<string>) => {
     if (split && closingKeys.has(split)) setSplit('');
     if (!current || !closingKeys.has(current.key)) return;
-    const remaining = activePool.filter((x) => !closingKeys.has(x.key) && !dismissedTabs[x.key]);
+    const remaining = activePool.filter((x) => !closingKeys.has(x.key));
     if (remaining.length > 0) {
       open(remaining[0]);
     } else {
@@ -647,8 +654,6 @@ export function App() {
         navigateAwayFrom(new Set(succeeded));
       }
       if (failed.length === 0) {
-        setPicked({});
-        setSideSelect(false);
         const allIdle = targets.every((t) => !t.busy && t.needs !== 'confirm');
         say(
           targets.length === 1
@@ -656,7 +661,6 @@ export function App() {
             : `${allIdle ? '已关闭' : '已结束'} ${targets.length} 个对话，记录已保留`,
         );
       } else {
-        setPicked(Object.fromEntries(failed.map((t) => [t.key, true])));
         say(`${succeeded.length} 个已结束，${failed.length} 个未能结束`, true);
       }
       refresh();
@@ -671,88 +675,10 @@ export function App() {
       attempt(async () => {
         await act.end(t);
         navigateAwayFrom(new Set([t.key]));
-        setPicked((prev) => {
-          if (!prev[t.key]) return prev;
-          const next = { ...prev };
-          delete next[t.key];
-          return next;
-        });
       }, `已关闭“${t.title}”，记录已保留`);
       return;
     }
     requestBatchEnd([t], '结束运行中的对话');
-  };
-
-  const closeTopTab = (t: Thread) => {
-    if (canEnd(t).ok) {
-      quickEndThread(t);
-      return;
-    }
-    if (t.needs === 'done' || t.needs === 'failed') {
-      markSeen([t]);
-      navigateAwayFrom(new Set([t.key]));
-      return;
-    }
-    setDismissedTabs((prev) => ({ ...prev, [t.key]: true }));
-    navigateAwayFrom(new Set([t.key]));
-    say('已从顶部标签栏关闭（原窗口仍在电脑上运行）');
-  };
-
-  const runBatchAction = (action: 'stop' | 'read' | 'archive' | 'end', many: Thread[]) => {
-    if (many.length === 0) return;
-    if (action === 'read') {
-      markSeen(many);
-      setPicked({});
-      setSideSelect(false);
-      say(`已将 ${many.length} 个对话标为已读`);
-      return;
-    }
-    if (action === 'end') {
-      requestBatchEnd(many);
-      return;
-    }
-    const all = (list: Thread[], work: (t: Thread) => Promise<unknown>, done: string) =>
-      attempt(async () => {
-        let failed = 0;
-        await runPool(list, 5, async (t) => {
-          try {
-            await work(t);
-          } catch {
-            failed++;
-          }
-        });
-        setPicked({});
-        setSideSelect(false);
-        if (failed) throw new Error(`${list.length - failed} 个完成，${failed} 个没有完成`);
-      }, done);
-    if (action === 'stop') {
-      const stoppable = many.filter((t) => canStop(t).ok);
-      if (stoppable.length) all(stoppable, act.stop, '已请求停止');
-    } else if (action === 'archive') {
-      const archivable = many.filter((t) => canArchive(t).ok);
-      if (archivable.length) all(archivable, (t) => act.mark(t, { hidden: true, pinned: false }), '已归档');
-    }
-  };
-
-  const manyMenu = (many: Thread[]): MenuItem[] => {
-    const stoppable = many.filter((t) => canStop(t).ok);
-    const endable = many.filter((t) => canEnd(t).ok);
-    const archivable = many.filter((t) => canArchive(t).ok);
-    return [
-      { label: `已选 ${many.length} 个对话`, disabled: ' ' },
-      SEP,
-      { label: `停止 ${stoppable.length} 个`, disabled: stoppable.length ? false : '没有在执行的', run: () => runBatchAction('stop', many) },
-      {
-        label: `结束 ${endable.length} 个`,
-        danger: true,
-        disabled: endable.length ? false : '没有可以结束的',
-        run: () => runBatchAction('end', many),
-      },
-      { label: '标为已读', run: () => runBatchAction('read', many) },
-      { label: `归档 ${archivable.length} 个`, disabled: archivable.length ? false : '只能归档没有运行的', run: () => runBatchAction('archive', many) },
-      SEP,
-      { label: '取消选择', run: () => setPicked({}) },
-    ];
   };
 
   const projectMenu = (name: string): MenuItem[] => {
@@ -761,7 +687,8 @@ export function App() {
     const projEndable = projThreads.filter((t) => canEnd(t).ok);
     const projIdleEndable = projEndable.filter((t) => !t.busy && t.needs !== 'confirm');
     const items: MenuItem[] = [
-      { label: '新任务', run: () => newTask(name) },
+      { label: '新建对话', run: () => newChat(name) },
+      { label: '发起协作', run: () => newTeam(name) },
       { label: '打开终端', run: () => attempt(async () => {
           const id = await act.openShell(name);
           setTermFocus(id);
@@ -814,44 +741,11 @@ export function App() {
 
   const showMenu = (items: MenuItem[], e: MouseEvent) => setMenu({ x: e.clientX, y: e.clientY, items });
 
-  const pick = (t: Thread, range: boolean, visibleOrder?: string[]) => {
-    if (range && lastPick) {
-      const order = visibleOrder && visibleOrder.length > 0 ? visibleOrder : model.all.map((x) => x.key);
-      const [a, b] = [order.indexOf(lastPick), order.indexOf(t.key)].sort((x, y) => x - y);
-      if (a >= 0 && b >= 0) {
-        setPicked((prev) => ({ ...prev, ...Object.fromEntries(order.slice(a, b + 1).map((k) => [k, true])) }));
-        return;
-      }
-    }
-    setLastPick(t.key);
-    setPicked((prev) => {
-      const next = { ...prev };
-      if (next[t.key]) delete next[t.key];
-      else next[t.key] = true;
-      return next;
-    });
-  };
-
-  const pickMany = (keys: string[], mode: 'replace' | 'add' | 'remove' = 'replace') => {
-    if (mode === 'replace') {
-      setPicked(Object.fromEntries(keys.map((k) => [k, true])));
-      return;
-    }
-    setPicked((prev) => {
-      const next = { ...prev };
-      for (const k of keys) {
-        if (mode === 'add') next[k] = true;
-        else delete next[k];
-      }
-      return next;
-    });
-  };
-
   // ---- the desktop window's own requests: open a terminal, show a tab
   useEffect(() => {
     const navigate = (openId?: string | null, tab?: string | null) => {
       if (openId && /^[a-f0-9]{32}$/.test(openId)) openTerminal(openId);
-      else if (tab === 'together') newTask();
+      else if (tab === 'together') newTeam();
     };
     const qs = new URLSearchParams(window.location.search);
     navigate(qs.get('open'), qs.get('tab'));
@@ -875,7 +769,7 @@ export function App() {
       if (!signedIn || !connected || adding || endingBatch || document.querySelector('[data-console-idle="busy"]') ||
           chatOutbox.items.some((item) => item.state === 'waiting' || item.state === 'sending')) return 'busy';
       if (newDraft.current || chatOutbox.items.length || split || termOpen || drawer || browse || inspectorTab !== 'changes' ||
-          menu || sideSelect || Object.keys(picked).length || modalOpen() ||
+          menu || modalOpen() ||
           document.querySelector('iframe, [data-console-idle="keep"]')) return 'keep';
       if (center.kind === 'home') return 'home';
       const id = current?.terminal?.id;
@@ -896,8 +790,8 @@ export function App() {
 
   // ---- keys & F6 workspace focus cycling + detached focus self-healing
   const activePool = useMemo(
-    () => [...model.urgent, ...model.running, ...model.done, ...model.open],
-    [model.urgent, model.running, model.done, model.open],
+    () => [...model.urgent, ...model.running, ...model.done, ...model.open].filter((t) => !tidy.hides(t.key)),
+    [model.urgent, model.running, model.done, model.open, tidied],
   );
 
   const stepActiveThread = (delta: number) => {
@@ -912,7 +806,7 @@ export function App() {
     if (!signedIn || e.defaultPrevented || e.isComposing || menu || modalOpen()) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && ['n', '0'].includes(e.key.toLowerCase())) {
       e.preventDefault();
-      if (e.key === '0') goHome(); else newTask();
+      if (e.key === '0') goHome(); else if (e.shiftKey) newTeam(); else newChat();
       return;
     }
     if (e.key === 'F6') {
@@ -930,14 +824,6 @@ export function App() {
       return;
     }
     if (isEditing(e.target) && !((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) return;
-    if (e.key === 'Escape') {
-      if (sideSelect || Object.keys(picked).length > 0) {
-        e.preventDefault();
-        setSideSelect(false);
-        setPicked({});
-        return;
-      }
-    }
     if (e.altKey && !e.ctrlKey && !e.metaKey) {
       if (e.key === '[') {
         e.preventDefault();
@@ -1103,6 +989,7 @@ export function App() {
   if (center.kind === 'new') {
     middle = (
       <NewThread
+        key={newKey}
         draft={newDraft}
         onBack={goHome}
         device={device}
@@ -1114,7 +1001,7 @@ export function App() {
     );
   } else if (center.kind === 'team') {
     middle = (
-      <TeamView onToast={say} online={connected && !!device?.online}
+      <TeamView onToast={say} tidyMenu={(item) => tidyItems(workSubject(item), item.archived)} online={connected && !!device?.online}
         id={center.id}
         features={features}
         onGone={goHome}
@@ -1173,6 +1060,7 @@ export function App() {
         device={device}
         connected={connected}
         model={model}
+        menuOf={workMenu}
         onOpen={open}
         onOpenTeam={openTeam}
         onAddProject={addProject}
@@ -1185,10 +1073,6 @@ export function App() {
 
   const activeNav = center.kind === 'home' || center.kind === 'team';
 
-  const pendingConfirmOther = current
-    ? model.attention.find((t) => t.needs === 'confirm' && t.key !== current.key) || null
-    : null;
-
   const shell = (
     <div class={`shell${narrowList ? ' show-list' : ' show-main'}`}>
       <div class="col-side" style={{ width: sideWidth }}>
@@ -1198,29 +1082,16 @@ export function App() {
           selectedKey={center.kind === 'thread' ? current?.key || '' : ''}
           teamOpen={center.kind === 'team' ? center.id : ''}
           activeNav={activeNav}
-          groupMode={groupMode}
-          selectMode={sideSelect}
-          picked={picked}
           connected={connected}
           route={routeName(device)}
-          onGroupMode={changeGroupMode}
-          onSelectMode={(on) => {
-            setSideSelect(on);
-            if (!on) setPicked({});
-          }}
           onOpen={open}
-          onPick={pick}
-          onPickMany={pickMany}
-          onClearPicked={() => setPicked({})}
-          onQuickEnd={quickEndThread}
-          onRequestBatchEnd={requestBatchEnd}
-          onBatchAction={runBatchAction}
+          onWorkMenu={(item, e) => showMenu(workMenu(item), e)}
           onThreadMenu={(t, e) => showMenu(threadMenu(t), e)}
           onProjectMenu={(name, e) => showMenu(projectMenu(name), e)}
           onOpenTeam={openTeam}
-          onNew={newTask}
+          onNew={newChat}
+          onTeam={() => newTeam()}
           onAddProject={addProject}
-          onSeenAll={() => markSeen([...model.done, ...model.urgent.filter((t) => t.needs === 'failed')])}
           onSettings={() => setSettings(true)}
           onHome={goHome}
           onPalette={() => setPalette(true)}
@@ -1230,106 +1101,10 @@ export function App() {
 
       <div class="col-main">
         <div class="compact-actions">
-          {!current && <button type="button" class="back-to-list" onClick={() => setNarrowList(true)}>← 对话列表</button>}
-          <button type="button" class="btn primary" aria-haspopup="dialog" onClick={() => newTask()}>新任务</button>
+          {!current && <button type="button" class="back-to-list" onClick={() => setNarrowList(true)}>← 项目与对话</button>}
+          <button type="button" class="btn" aria-haspopup="dialog" onClick={() => newTeam()}>协作</button>
+          <button type="button" class="btn primary" onClick={() => newChat()}>新建对话</button>
         </div>
-        {(() => {
-          if (center.kind !== 'thread' || activePool.length < 1) return null;
-          const visibleTopTabs = activePool.filter((t) => !dismissedTabs[t.key] || current?.key === t.key);
-          if (!visibleTopTabs.length) return null;
-          return (
-            <div class="active-strip" role="navigation" aria-label="活跃对话快速切换">
-              <div class="active-strip-tabs">
-                {visibleTopTabs.map((t) => {
-                  const isCur = current?.key === t.key;
-                  const st = t.needs || (t.busy ? 'busy' : 'open');
-                  const closeLabel = canEnd(t).ok
-                    ? t.busy || t.needs === 'confirm'
-                      ? '结束运行中的对话（记录会保留）'
-                      : '关闭此对话标签（记录会保留）'
-                    : t.needs === 'done' || t.needs === 'failed'
-                      ? '标记已读并关闭此标签'
-                      : '从顶部标签栏关闭';
-                  return (
-                    <div
-                      key={t.key}
-                      class={`as-tab${isCur ? ' on' : ''}${t.needs === 'confirm' ? ' is-alert' : ''}`}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        showMenu(threadMenu(t), e as unknown as MouseEvent);
-                      }}
-                    >
-                      <button
-                        type="button"
-                        class="as-tab-btn"
-                        onClick={() => open(model.byKey.get(t.waitingTask || '') || t)}
-                        onAuxClick={(e) => {
-                          if ((e as MouseEvent).button === 1) {
-                            e.preventDefault();
-                            closeTopTab(t);
-                          }
-                        }}
-                        title={`${t.title} · ${t.project || '未归项目'}（中键关闭，右键更多操作）`}
-                      >
-                        <span class={`th-dot st-${st}`} aria-hidden="true" />
-                        <span class="tool-mark tiny" style={toolBadgeStyle(t.tool)}>
-                          {toolMeta(t.tool).mono}
-                        </span>
-                        <span class="as-tab-title">{t.title}</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="as-tab-x"
-                        title={closeLabel}
-                        aria-label={`关闭标签：${t.title}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          closeTopTab(t);
-                        }}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-              <div class="active-strip-acts">
-                {pendingConfirmOther && (
-                  <button
-                    type="button"
-                    class="as-jump-alert"
-                    onClick={() => open(pendingConfirmOther)}
-                    title={`跳到等待确认的对话：${pendingConfirmOther.title}`}
-                  >
-                    待确认 · {pendingConfirmOther.title}
-                  </button>
-                )}
-                {visibleTopTabs.length >= 2 && (
-                  <>
-                    <button
-                      type="button"
-                      class="as-arrow"
-                      onClick={() => stepActiveThread(-1)}
-                      title="上一个活跃对话 (Alt+[)"
-                      aria-label="上一个活跃对话"
-                    >
-                      ‹
-                    </button>
-                    <button
-                      type="button"
-                      class="as-arrow"
-                      onClick={() => stepActiveThread(1)}
-                      title="下一个活跃对话 (Alt+])"
-                      aria-label="下一个活跃对话"
-                    >
-                      ›
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          );
-        })()}
         <div class="main-area">{middle}</div>
         {termOpen && (
           <TerminalPanel
@@ -1391,7 +1166,7 @@ export function App() {
                 if (current) {
                   setInsert({ nonce: Date.now(), text: `@${path}` });
                   setCenter({ kind: 'thread' });
-                } else newTask(project);
+                } else newChat(project, `@${path} `);
               }}
               onFixGitFailure={(kind, errorText) => {
                 setDrawer(false);
@@ -1405,7 +1180,7 @@ export function App() {
                   setCenter({ kind: 'thread' });
                   say('已将 Git 错误填入当前对话输入框');
                 } else {
-                  newTask(project);
+                  newChat(project, prompt);
                 }
               }}
               onClose={closeInspector}
@@ -1432,7 +1207,7 @@ export function App() {
       {device && (
         <QuickDispatch device={device} model={model} online={connected && device.online}
           dialog={{ open: dispatchProject !== undefined, project: dispatchProject, fallback: current?.project, close: () => setDispatchProject(undefined) }}
-          onMore={moreOptions}
+          onMore={(seed) => showNew({ ...seed, together: true })}
           onOpenTeam={(team) => { openTeam(team); refresh(); }}
           onStarted={openTerminal}
           onSaved={(message) => { refresh(); say(message); }} />
@@ -1443,13 +1218,12 @@ export function App() {
           onOpen={open}
           onClose={() => setPalette(false)}
           commands={[
-            { label: '新任务', keys: 'Ctrl+N', run: () => newTask() },
+            { label: '新建对话', keys: 'Ctrl+N', run: () => newChat() },
+            { label: '发起协作', keys: 'Ctrl+Shift+N', run: () => newTeam() },
             ...(current && canRestart(current, features).ok
               ? [{ label: '重启当前对话（重读 MCP / 规则等冷加载配置）', run: () => attempt(() => restartThread(current)) }]
               : []),
             { label: '任务', keys: 'Ctrl+0', run: goHome },
-            { label: `切换侧栏分组：${groupMode === 'project' ? '按状态' : '按项目'}`, run: () => changeGroupMode(groupMode === 'project' ? 'status' : 'project') },
-            { label: sideSelect ? '退出侧栏多选管理' : '侧栏多选管理对话', run: () => setSideSelect((v) => { if (v) setPicked({}); return !v; }) },
             ...(() => {
               const allEndable = model.all.filter((t) => canEnd(t).ok);
               const idleEndable = allEndable.filter((t) => !t.busy && t.needs !== 'confirm');
@@ -1495,14 +1269,19 @@ export function App() {
           }}
         />
       )}
+      {asking && <Dialog title={asking.title} onClose={() => asking.settle(false)} foot={<>
+        <span class="grow" />
+        <button type="button" class="btn quiet" onClick={() => asking.settle(false)}>取消</button>
+        <button type="button" class="btn danger" onClick={() => asking.settle(true)}>{asking.yes}</button>
+      </>}><p class="ask-note">{asking.text}</p></Dialog>}
       {toast && <div role="status" class={`toast${toast.bad ? ' bad' : ''}`}>
-        {toast.text}
+        {toast.text}{toast.undo && <button type="button" onClick={toast.undo}>撤销</button>}
       </div>}
       <SharedTooltipHost />
     </div>
   );
   return (
-    <WorkProvider model={model} key={envId} device={device} online={connected && !!device?.online} home={center.kind === 'home'}>
+    <WorkProvider model={model} key={envId} device={device} online={connected && !!device?.online} home={center.kind === 'home'} tidy={tidy} tidied={tidied}>
       {shell}
     </WorkProvider>
   );
@@ -1573,10 +1352,10 @@ function initialSkin(): string {
     if (asked && SKINS.has(asked)) return asked;
     const native = (window as any).RemoteCliNative?.pref?.('skin');
     if (native && SKINS.has(native)) return native;
-    const saved = localStorage.getItem('rcli-skin') || 'pixel';
-    return SKINS.has(saved) ? saved : 'pixel';
+    const saved = localStorage.getItem('rcli-skin') || 'paper';
+    return SKINS.has(saved) ? saved : 'paper';
   } catch {
-    return 'pixel';
+    return 'paper';
   }
 }
 

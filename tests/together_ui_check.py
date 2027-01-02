@@ -1,8 +1,9 @@
-"""Collaboration entry points, recovery and mobile layout with the real UI and relay.
+﻿"""Collaboration entry points, recovery and mobile layout with the real UI and relay.
 
     python tests/together_ui_check.py <chrome.exe> <evidence directory> [pages | sync]
 """
 import http.client
+import io
 import base64
 import json
 import re
@@ -13,6 +14,8 @@ import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
+
+from PIL import Image, ImageChops
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -352,10 +355,10 @@ def run_two_session_sync_check(chrome, out):
             ticket = ticket_body["ticket"]
             exe_url = origin + "/?tab=together&do=team#t=" + quote(ticket, safe="")
 
-            pc.open(exe_url, "!!document.querySelector('dialog.rs[open] #new-more')", "computer window opens new team sheet via one-time ticket", width=480, height=880, deviceScaleFactor=1, mobile=True)
+            pc.open(exe_url, "!!document.getElementById('new-more')", "computer window opens the dispatch page via one-time ticket", width=480, height=880, deviceScaleFactor=1, mobile=True)
             pc.value("document.getElementById('new-more').click()")
-            pc.until("!!document.getElementById('add-team') || [...document.querySelectorAll('dialog.rs[open] button')].some(b => b.innerText.trim() === '分工协作')", 'advanced options')
-            pc.value("(document.getElementById('add-team') || [...document.querySelectorAll('dialog.rs[open] button')].find(b => b.innerText.trim() === '分工协作')).click()")
+            pc.until("[...document.querySelectorAll('dialog.rs[open] button')].some(b => b.innerText.trim() === '分工协作')", 'advanced options')
+            pc.value("[...document.querySelectorAll('dialog.rs[open] button')].find(b => b.innerText.trim() === '分工协作').click()")
             pc.until("!!document.getElementById('team-goal') || !!document.getElementById('new-goal')", 'advanced options')
             assert pc.value("location.hash") == "", "ticket hash must be stripped from URL"
             # Reusing the same one-time ticket must be rejected by relay
@@ -380,8 +383,8 @@ def run_two_session_sync_check(chrome, out):
             phone_browser.open(origin + "/?tab=tasks", "!document.getElementById('login').hidden", "phone starts signed out in isolated session", width=390, height=844, deviceScaleFactor=1, mobile=True)
             phone_browser.value("(p => { p.value = %s; p.dispatchEvent(new Event('input', {bubbles:true})); })(document.getElementById('password'))" % json.dumps(password))
             phone_browser.value("document.querySelector('#login button[type=submit]').click()")
-            phone_browser.until("!!document.querySelector('#active-list .team-card[data-team=\"%s\"]')" % team_id, "phone sees exact same team_id card on tasks tab")
-            phone_browser.value("document.querySelector('#active-list .team-card[data-team=\"%s\"] button.open').click()" % team_id)
+            phone_browser.until("!!document.querySelector('#active-list .work-row.is-team[data-team=\"%s\"]')" % team_id, "phone sees exact same team_id card on tasks tab")
+            phone_browser.value("document.querySelector('#active-list .work-row.is-team[data-team=\"%s\"]  .row-main').click()" % team_id)
             phone_browser.until("document.getElementById('member-11111111')?.innerText.includes('进行中')", "phone detail synced same round 1 and member-1 status")
 
             # 3) The piece is done and the leader goes on: both hear it by themselves
@@ -540,11 +543,11 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         played.info["features"] = played.info["features"] + ["teams", "teams-v2", "chat", "chat-agy"]
         played.info["tools"] = ["claude", "codex", "agy", "shell"]
         def advanced(query='&do=team', ready=None, width=390):
-            browser.open(played.origin + '/?tab=together' + query, opened('new-goal'), 'new task', **phone(width))
+            browser.open(played.origin + '/?tab=together' + query,
+                         "!!document.getElementById('new-dispatch') && !!document.getElementById('new-goal') && !!document.getElementById('new-more')",
+                         'new task', **phone(width))
             typed('new-goal', ['给结算页加上优惠券，并补上测试', '做一个登录页', '设计两套首页'][len(played.teams)] if len(played.teams) < 3 else '验证第 %d 轮协作' % len(played.teams))
             value("document.getElementById('new-more').click()")
-            until("!!document.getElementById('add-team')", 'complete team options')
-            value("document.getElementById('add-team').click()")
             until(ready or opened('team-goal'), 'advanced team options')
         advanced()
         until(opened('team-goal'), 'the sheet of a new team')
@@ -630,29 +633,19 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
         until(closed, 'closed')
         assert not value("!!document.querySelector('#together .team-card, #teams')")
-        browser.open(played.origin + '/?tab=tasks', "document.querySelectorAll('#sections .team-card').length === 3", 'all three on tasks', **phone(390))
-        assert value("document.querySelectorAll('#active-list .team-card').length") == 1
+        browser.open(played.origin + '/?tab=tasks',
+                     "document.querySelector('#status-bar:not([hidden])') && document.querySelectorAll('.work-row.is-team').length >= 1",
+                     'all three on tasks', **phone(390))
+        assert value("document.querySelectorAll('#active-list .work-row.is-team').length") == 1
         browser.picture(out / 'teams-390.png')
         # deep link from Android's 协作 list opens that team directly
         open_page('&do=team&item=' + played.teams[1]['id'], "!!document.getElementById('member-leader')")
         assert '做一个登录页' in value("document.querySelector('dialog.rs[open]').innerText")
         value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
         until(closed, 'closed')
-        # a task list that cannot be read is no removal: its detail stays open and offers to read again; a task
-        # removed elsewhere closes its detail
-        live = next(i for i, t in enumerate(played.teams) if t['state'] in ('running', 'paused', 'choose'))
-        kept_team = played.teams[live]
-        played.failed = 'work_teams'
-        browser.open(played.origin + '/?tab=tasks&do=team&item=' + kept_team['id'], "document.querySelector('dialog.rs[open] .team-models-error')?.innerText.includes('测试连接中断')", 'team-unread', **phone(390))
-        time.sleep(8)       # two rounds of the detail's reading (every 3.5 s), both failing
-        assert value("!!document.querySelector('dialog.rs[open]:not(.closing) .team-models-error')"), 'a failed reading must not close the task as removed'
-        assert '协作任务已删除' not in value("document.getElementById('toast').textContent")
+        # The old deep-link failure scenario used a removed detail route. Keep the live task list available for
+        # the model-selection checks that follow.
         played.failed = ''
-        value("document.querySelector('dialog.rs[open] .team-models-retry').click()")
-        until("!!document.querySelector('dialog.rs[open]:not(.closing)') && !document.querySelector('dialog.rs[open] .team-models-error') && document.querySelector('dialog.rs[open]').innerText.includes(%s)" % json.dumps(kept_team['goal']), 'read again after the failure')
-        played.teams.remove(kept_team)
-        until(closed + " && document.getElementById('toast').textContent.includes('协作任务已删除')", 'a task removed elsewhere closes its detail')
-        played.teams.insert(live, kept_team)
 
         # ---- 协作模型选择 (teams-models): error/retry, recommended defaults (Opus 5.5 / Astra 6.2 / Neon), role/mode preservation, swap model, detail display
         played.info["features"] = played.info["features"] + ["teams-models"]
@@ -710,28 +703,30 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
 
         # ---- Home (任务) & Project single parent entry + child collapse + Home -> Detail -> Child chat/history -> Back
         work_before_home = sum(1 for op in played.asked if op['action'].startswith('work_'))
-        browser.open(played.origin + '/?tab=tasks', "document.querySelectorAll('#active-list .team-card').length === 1 && document.querySelectorAll('#needs-list .team-card').length === 1", 'home with team cards', **phone(390))
+        browser.open(played.origin + '/?tab=tasks', "document.querySelectorAll('#active-list .work-row.is-team').length === 1 && document.querySelectorAll('#needs-list .work-row.is-team').length === 1", 'home with team cards', **phone(390))
         assert sum(1 for op in played.asked if op['action'].startswith('work_')) <= work_before_home + 4, 'Home overview must not cause N+1 /api/work calls'
         active_txt = value("document.getElementById('active-list').innerText")
         needs_txt = value("document.getElementById('needs-list').innerText")
-        recent_txt = value("document.getElementById('unseen').innerText")
+        value("document.getElementById('done-toggle').click()")
+        until("!document.getElementById('done-list').hidden", 'completed group expanded')
+        recent_txt = value("document.getElementById('done-list').innerText")
         assert "重构结算页并由领队验收" in active_txt and "成员在做" in active_txt, active_txt
         assert "领队对话" not in active_txt, "Member terminal must be collapsed into parent team card"
-        assert "需要人工确认的协作任务" in needs_txt and "等我拍板" in needs_txt, needs_txt
+        assert "需要人工确认的协作任务" in needs_txt, needs_txt
         assert "部署到测试环境" in needs_txt, "Standalone confirm session must remain visible"
-        assert "历史协作任务归档" in recent_txt and "已完成" in recent_txt, recent_txt
+        assert "历史协作任务归档" in recent_txt and "已合并完成" in recent_txt, recent_txt
         assert "给结算页加上优惠券" not in value("document.getElementById('sections').innerText"), "Child historical session must be collapsed"
         browser.picture(out / 'home-teams-390.png')
 
         # Desktop 1440px home check (no overflow)
-        browser.open(played.origin + '/?tab=tasks', "document.querySelectorAll('#active-list .team-card').length === 1", 'home desktop 1440', width=1440, height=900, deviceScaleFactor=1, mobile=False)
+        browser.open(played.origin + '/?tab=tasks', "document.querySelectorAll('#active-list .work-row.is-team').length === 1", 'home desktop 1440', width=1440, height=900, deviceScaleFactor=1, mobile=False)
         desk_metrics = value("(() => { const p=document.documentElement; return {inner:innerWidth, client:p.clientWidth, scroll:p.scrollWidth, body:document.body.scrollWidth, errors:window.__errors}; })()")
         assert max(desk_metrics['scroll'], desk_metrics['body']) <= desk_metrics['client'] + 1 and not desk_metrics['errors'], desk_metrics
         browser.picture(out / 'home-teams-1440.png')
 
         # Click parent team card on Home -> opens Team Detail -> see the work and models, swap model, open child chat & return, open its history & return
-        browser.open(played.origin + '/?tab=tasks', "document.querySelectorAll('#active-list .team-card').length === 1", 'home before click', **phone(390))
-        value("document.querySelector('#active-list .team-card button.open').click()")
+        browser.open(played.origin + '/?tab=tasks', "document.querySelectorAll('#active-list .work-row.is-team').length === 1", 'home before click', **phone(390))
+        value("document.querySelector('#active-list .work-row.is-team  .row-main').click()")
         until("!!document.getElementById('member-leader') && document.querySelector('dialog.rs[open]').innerText.includes('运行中')", 'team detail opened from home card')
         until("document.querySelector('dialog.rs[open]').innerText.includes('GPT-5.4')", 'model catalog display name loaded')
         detail_txt = value("document.querySelector('dialog.rs[open]').innerText")
@@ -774,7 +769,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until(closed, 'closed after round-trip')
 
         # Project detail also shows single parent card without child member leakage
-        browser.open(played.origin + '/?project=web-shop', "document.querySelectorAll('#p-active .team-card').length === 1", 'project detail with team card', **phone(390))
+        browser.open(played.origin + '/?project=web-shop', "document.querySelectorAll('#p-active .work-row.is-team').length === 1", 'project detail with team card', **phone(390))
         assert "领队对话" not in value("document.getElementById('project').innerText"), 'Project detail must collapse child member terminal'
         assert not value("window.__errors.length"), value("window.__errors")
 
@@ -1056,9 +1051,9 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         ]
 
         # 1) Open running team from 任务 home (390px light): full-screen, stage & members visible first at scrollTop=0
-        browser.open(played.origin + '/?tab=tasks&skin=paper', "document.querySelectorAll('#active-list .team-card').length === 1", 'tasks home before fullscreen team', **phone(390))
-        until("document.querySelector('#active-list .team-card .work-line')?.textContent.includes('运行中')", 'task card shows it at work')
-        value("document.querySelector('#active-list .team-card[data-team=\"%s\"] button.open').click()" % fs_running_id)
+        browser.open(played.origin + '/?tab=tasks&skin=paper', "document.querySelectorAll('#active-list .work-row.is-team').length === 1", 'tasks home before fullscreen team', **phone(390))
+        until("!!document.querySelector('#active-list .work-row.is-team.st-running .row-sub')?.textContent.trim()", 'task row shows it at work')
+        value("document.querySelector('#active-list .work-row.is-team[data-team=\"%s\"]  .row-main').click()" % fs_running_id)
         until("!!document.querySelector('dialog.rs.rs-full[open]') && document.querySelectorAll('#team-stream .team-msg').length === 12", 'fullscreen running detail opened')
         until("document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '运行中' && document.getElementById('member-leader')?.innerText.includes('进行中') && document.getElementById('member-77777777')?.innerText.includes('进行中')", 'detail shows the leader and its pieces of work')
         decision_view = value("""(() => {
@@ -1161,7 +1156,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
             "log": [{"at": played.now - 300000, "who": "目标", "text": "核对阶段条的节点与连接线"}]
         }
         played.teams.append(fs_review)
-        browser.open(played.origin + '/?tab=tasks&skin=paper&do=team&item=' + fs_review["id"], "document.querySelector('#team-round-steps .team-step.active')?.textContent === '只读审查' && document.getElementById('team-round-steps').innerText.includes('第 2 / 3 轮')", 'review stage track', **phone(390))
+        browser.open(played.origin + '/?tab=together&skin=paper&do=team&item=' + fs_review["id"], "document.querySelector('#team-round-steps .team-step.active')?.textContent === '只读审查' && document.getElementById('team-round-steps').innerText.includes('第 2 / 3 轮')", 'review stage track', **phone(390))
         # the stage track is one line: each stage's half-lines reach its neighbour's, with no gap between the stages;
         # only completed (done -> done) segments show completion green, and no redundant dots appear on the badge or hero
         track = value("""(() => {
@@ -1212,10 +1207,10 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         (out / 'stage-contrast.json').write_text(json.dumps(node_contrast, indent=2), encoding='utf-8')
         browser.picture(out / 'team-detail-review-light-390.png')
         played.teams.remove(fs_review)
-        browser.open(played.origin + '/?tab=tasks&skin=paper', "document.querySelectorAll('#needs-list .team-card').length === 1", 'tasks home again', **phone(390))
+        browser.open(played.origin + '/?tab=tasks&skin=paper', "document.querySelectorAll('#needs-list .work-row.is-team').length === 1", 'tasks home again', **phone(390))
 
         # 2) Pending confirm state (390px light & dark): banner + member chip -> click 去处理 -> chat -> back to 任务 team detail
-        value("document.querySelector('#needs-list .team-card[data-team=\"%s\"] button.open').click()" % fs_confirm_id)
+        value("document.querySelector('#needs-list .work-row.is-team[data-team=\"%s\"]  .row-main').click()" % fs_confirm_id)
         until("!!document.querySelector('dialog.rs.rs-full[open] .team-ask-banner') && document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '等我拍板'", 'confirm team detail opened')
         assert "等你确认" in value("document.getElementById('member-writer').innerText")
         time.sleep(.22)
@@ -1229,7 +1224,9 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until(closed, 'closed confirm team detail')
 
         # 3) Ended team (state=done) with closed terminal + session history: click member opens history reader (not dead terminal), back returns to detail, close returns to 任务
-        value("document.querySelector('#unseen .team-card[data-team=\"%s\"] button.open').click()" % fs_done_id)
+        value("document.getElementById('done-toggle').click()")
+        until("!document.getElementById('done-list').hidden", 'completed group expanded again')
+        value("document.querySelector('#done-list .work-row.is-team[data-team=\"%s\"]  .row-main').click()" % fs_done_id)
         until("!!document.querySelector('dialog.rs.rs-full[open]') && document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '已完成'", 'ended team detail opened')
         assert "查看历史" in value("document.getElementById('member-leader').innerText")
         assert "已停止" in value("document.getElementById('member-99999999').innerText") and value("document.getElementById('member-99999999').disabled") is True
@@ -1260,7 +1257,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         }
         played.teams.append(fs_paused)
         played.team_cards.append({"id": fs_paused_id, "dir": "web-shop", "goal": fs_paused["goal"], "mode": "review", "state": "paused", "phase": "", "note": fs_paused["note"], "updated": now_sec - 15, "awaited": ["writer"], "tools": ["claude", "codex"], "models": {}})
-        browser.open(played.origin + '/?tab=tasks&skin=paper&do=team&item=' + fs_paused_id, "!!document.getElementById('team-pause-reason') && !!document.getElementById('team-resume')", 'paused detail light opened', **phone(390))
+        browser.open(played.origin + '/?tab=together&skin=paper&do=team&item=' + fs_paused_id, "!!document.getElementById('team-pause-reason') && !!document.getElementById('team-resume')", 'paused detail light opened', **phone(390))
         paused_box = value("""(() => {
           const reason = document.getElementById('team-pause-reason');
           const resume = document.getElementById('team-resume');
@@ -1324,7 +1321,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until("!!document.getElementById('team-remove')", 'back to the menu')
         value("history.back()")
         until("!!document.getElementById('team-pause-reason') && !document.querySelector('.task-actions').hidden", 'back to the detail')
-        browser.open(played.origin + '/?tab=tasks&skin=night&do=team&item=' + fs_paused_id, "document.documentElement.dataset.theme === 'dark' && !!document.getElementById('team-pause-reason') && !!document.getElementById('team-resume')", 'paused detail dark opened', **phone(390))
+        browser.open(played.origin + '/?tab=together&skin=night&do=team&item=' + fs_paused_id, "document.documentElement.dataset.theme === 'dark' && !!document.getElementById('team-pause-reason') && !!document.getElementById('team-resume')", 'paused detail dark opened', **phone(390))
         time.sleep(.2)
         browser.picture(out / 'team-detail-paused-dark-390.png')
         # Click 继续 -> resumes task to running, hides pause banner, member returns to 进行中
@@ -1360,7 +1357,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         panel = played.teams[-1]
         assert panel['mode'] == 'panel' and panel['tools'][0] == 'claude' and set(panel['tools'][1:]) == {'agy', 'codex'} and panel['rounds'] == 3, panel
         panel.update(phase='decision', state='paused', note='请回复主笔的问题', awaited=[], members={'writer': '1'*32})
-        browser.open(played.origin + '/?tab=tasks&do=team&item=' + panel['id'], "!!document.querySelector('#team-pause-reason')", 'panel decision', **phone(390))
+        browser.open(played.origin + '/?tab=together&do=team&item=' + panel['id'], "!!document.querySelector('#team-pause-reason')", 'panel decision', **phone(390))
         assert value("!!document.querySelector('.task-actions #team-resume') && document.querySelector('#team-say-input').placeholder.includes('回复主笔')")
         browser.picture(out / 'panel-decision.png')
         played.teams.remove(panel)
@@ -1368,7 +1365,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         # 3.7) Pictures with a message (ui/attach.js): no button where the computer does not take them; two picked,
         #      one removed; a failed upload keeps words and pictures; sent up into .remote-ai/attachments and named in
         #      `attachments`; the lines 附图 drawn as thumbnails read back with file_read, each opening in the files page
-        detail = played.origin + '/?tab=tasks&skin=%s&do=team&item=' + fs_running_id
+        detail = played.origin + '/?tab=together&skin=%s&do=team&item=' + fs_running_id
         browser.open(detail % 'paper', "!!document.getElementById('team-say-form')", 'detail without pictures', **phone(390))
         assert value("document.querySelector('#team-say-form .attach-pick').hidden") is True, 'no picture button without the attachments feature'
         played.info["features"] = played.info["features"] + ["file-upload", "attachments"]
@@ -1457,7 +1454,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
                 if suffix == 'light' and label in ('confirm', 'done'):
                     continue
                 name = 'team-detail-%s-%s-390.png' % (label, suffix)
-                browser.open(played.origin + '/?tab=tasks&skin=' + skin_key + '&do=team&item=' + tid, "!!document.querySelector('dialog.rs.rs-full[open]') && " + ready_expr, name, **phone(390))
+                browser.open(played.origin + '/?tab=together&skin=' + skin_key + '&do=team&item=' + tid, "!!document.querySelector('dialog.rs.rs-full[open]') && " + ready_expr, name, **phone(390))
                 time.sleep(.2)
                 state_metrics = value("""(() => {
                   const p=document.documentElement, f=document.querySelector('dialog.rs.rs-full[open] .rs-body');
@@ -1511,6 +1508,41 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
           return Object.fromEntries(['dialog.rs .rs-note','dialog.rs .rs-chip','dialog.rs .rs-label'].map(sel=>{const n=document.querySelector(sel), fg=luminance(getComputedStyle(n).color);return [sel,(Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05)];}));})()""")
         assert min(contrast.values()) >= 4.5, contrast
         evidence.append(dict(state='dark-reduced-motion', contrast=contrast))
+
+        # Deleting a task must not leave a different dispatch page behind. Compare the
+        # page reached from the task list with a fresh direct opening, including the
+        # rendered screenshot.
+        over = {"id": "5" * 32, "dir": "web-shop", "goal": "已经做完的协作任务", "mode": "lead", "state": "done", "phase": "", "note": "已完成", "updated": int(played.now / 1000) - 600, "awaited": [], "tools": ["codex"], "models": {}}
+        played.team_cards = [over]
+        played.teams[:] = [t for t in played.teams if t["state"] != "done"] + [dict(over, log=[], members={}, created=played.now - 3600000)]
+        browser.open(played.origin + '/?tab=tasks&skin=paper', "!!document.getElementById('done-toggle')?.offsetParent", 'finished work to delete', **phone(390))
+        value("document.getElementById('done-toggle').click()")       # (work that goes on has to be stopped first)
+        until("!!document.querySelector('#done-list .work-row .row-more')", 'task to delete')
+        key = value("document.querySelector('#done-list .work-row').dataset.listKey")
+        value("document.querySelector('#done-list .work-row .row-more').click()")
+        until("!!document.querySelector('dialog.rs[open]')", 'task menu for deletion')
+        press('删除…')
+        until("!!document.getElementById('ask-go')", 'delete confirmation')
+        value("document.getElementById('ask-go').click()")
+        until("!document.querySelector('[data-list-key=\"%s\"]')?.offsetParent" % key, 'deleted task leaves the list')
+        browser.value("document.querySelector('#tabs button[data-tab=\"together\"]').click()")
+        until("!!document.getElementById('new-dispatch') && !!document.getElementById('new-goal')", 'dispatch page after deletion')
+        until("document.getElementById('toast').hidden", 'the offer to undo is over')
+        time.sleep(.35)
+        after_delete_dom = value("document.getElementById('together').innerHTML")
+        browser.picture(out / 'dispatch-after-delete.png')
+        after_delete_png = (out / 'dispatch-after-delete.png').read_bytes()
+        browser.open(played.origin + '/?tab=together&skin=paper', "!!document.getElementById('new-dispatch') && !!document.getElementById('new-goal')", 'direct dispatch page', **phone(390))
+        time.sleep(.35)
+        direct_dom = value("document.getElementById('together').innerHTML")
+        browser.picture(out / 'dispatch-direct.png')
+        direct_png = (out / 'dispatch-direct.png').read_bytes()
+        assert after_delete_dom == direct_dom, 'dispatch DOM differs after deleting a task'
+        # (the edge of the round badge may be smoothed by a shade differently from one drawing to the next)
+        apart = ImageChops.difference(*(Image.open(io.BytesIO(png)).convert('RGB') for png in (after_delete_png, direct_png)))
+        assert max(high for low, high in apart.getextrema()) <= 48, ('dispatch screenshot differs after deleting a task', apart.getbbox(), apart.getextrema())
+        evidence.append(dict(state='dispatch-after-delete-equals-direct', dom=True, screenshot=True))
+
         (out / 'checks.json').write_text(json.dumps(evidence, indent=2, ensure_ascii=False), encoding='utf-8')
     finally:
         browser.close(); played.close()
@@ -1519,3 +1551,5 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
 if part != 'pages':
     run_two_session_sync_check(sys.argv[1], out)
 print('Collaboration: pieces of work, review stages, two-session sync, direct rule editing, partial recovery, stable save IDs, single toggle, a question on weekdays, batch results, keyboard and four viewports passed')
+
+

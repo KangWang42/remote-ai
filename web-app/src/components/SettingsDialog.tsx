@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { API_BASE, setLimitAuto, setToolMode, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
+import { API_BASE, setAutoArchive, setLimitAuto, setToolMode, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
 import { chatOutbox } from '../runtime/chatOutbox';
 import { getMarkdownCacheStats } from '../runtime/markdown';
 import { formatQuotaBilling, primaryQuotaWindows, quotaWindowName, remainingLabel, summarizeToolQuota } from '../runtime/quota';
@@ -63,6 +63,8 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onRe
   const [updating, setUpdating] = useState(false);
   const [auto, setAuto] = useState<boolean | null>(null);
   useEffect(() => setAuto(null), [device?.limit_auto, device?.environment_id]);
+  const [days, setDays] = useState<number | null>(null);
+  useEffect(() => setDays(null), [device?.auto_archive, device?.environment_id]);
   const [, setDiagTick] = useState(0);
   const desktop = typeof (window as any).chrome?.webview?.postMessage === 'function';
   const canRemoteUpdate = Boolean(device?.features?.includes('update'));
@@ -194,6 +196,21 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onRe
           <p class="muted small">暂未检测到可用连接线路，可点击“手机扫码连接”或“后台设置”配置。</p>
         )}
       </section>
+
+      {device?.features?.includes('tidy') && <section class="set-sec">
+        <h3>任务</h3>
+        <label class="kv">
+          <span>已完成自动归档</span>
+          <select aria-label="已完成自动归档" value={String(days ?? device.auto_archive ?? 1)} onChange={async e => {
+            const value = Number(e.currentTarget.value);
+            setDays(value);
+            try { await setAutoArchive(value); onRefresh(); }
+            catch { setDays(null); onToast?.('设置未保存，请检查连接并更新电脑端和中转', true); }
+          }}>
+            <option value="0">关</option><option value="1">1 天后</option><option value="3">3 天后</option><option value="7">7 天后</option>
+          </select>
+        </label>
+      </section>}
 
       <section class="set-sec">
         <h3>{Object.keys(policy).length ? 'AI 工具使用方式' : 'AI 工具'}</h3>

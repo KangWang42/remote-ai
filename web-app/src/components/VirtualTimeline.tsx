@@ -1,3 +1,4 @@
+import '../../../web/ui/trouble.js';
 import { firstLine, taskText } from '../runtime/taskMessages';
 import { memo } from 'preact/compat';
 import type { TaskCard } from '../runtime/types';
@@ -14,6 +15,8 @@ import { CopyButton } from './CopyButton';
 import { MarkdownView } from './MarkdownView';
 import { ThoughtBlock } from './ThoughtBlock';
 import { Elapsed } from './RunStatus';
+
+declare global { var RemoteTrouble: (text: string) => string; }
 
 const VIRTUAL_THRESHOLD = 45;
 const OVERSCAN_PX = 720;
@@ -388,8 +391,11 @@ const TimelineRow = memo(function TimelineRow({
         <span>以下由 {item.text || sm.label} 继续</span>
       </div>
     );
-  } else if (item.role === 'note' || item.role === 'error') {
-    content = <div class={`timeline-note${item.role === 'error' ? ' is-error' : ''}`}>{item.text}</div>;
+  } else if (item.role === 'error') {
+    const words = RemoteTrouble(item.text), raw = item.detail || (words !== item.text.trim() ? item.text : '');
+    content = <div class="timeline-note is-error">{words}{raw && <details><summary>原始信息</summary>{raw}</details>}</div>;
+  } else if (item.role === 'note') {
+    content = <div class="timeline-note">{item.text}</div>;
   } else if (item.role === 'thought') {
     content = (
       <ThoughtBlock

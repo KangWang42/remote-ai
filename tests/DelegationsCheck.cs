@@ -284,7 +284,7 @@ public static class DelegationsCheck {
         var tasks = new Delegations(hands);
         var args = Args("task", "检查", "dir", "项目12", "tool", "claude");
         args["files"] = new[] { "main.cs" };
-        Require(!true.Equals(tasks.Start("manual", "codex", args)["ok"]), "manual grant still restrictive");
+        Require(true.Equals(tasks.Start("manual", "codex", args)["ok"]) && tasks.DirsOf("manual")[0] == "项目1", "work goes to any project here, its own first");
         Require(tasks.DirsOf("leader").Length == 12 && tasks.DirsOf("leader")[0] == "项目11", "automatic grant puts actual working directory first");
         Id(tasks.Start("leader", "codex", args));
         args["dir"] = "项目11";
@@ -296,7 +296,7 @@ public static class DelegationsCheck {
         names.Add("新增");
         Id(tasks.Start("leader", "codex", args));
         names.Remove("新增");
-        Require(!true.Equals(tasks.Start("leader", "codex", args)["ok"]), "removed project immediately loses authorization");
+        Require(!true.Equals(tasks.Start("leader", "codex", args)["ok"]), "removed project is gone at once");
         names.Remove("项目11");
         args["dir"] = names[0];
         Require((string)tasks.Start("leader", "codex", args)["state"] == "running", "removing the initial folder does not merge file queues");
@@ -304,14 +304,14 @@ public static class DelegationsCheck {
 
     static void Projects() {
         var stand = new Stand(); var hands = stand.Hands();
-        hands.DirsOf = t => t == "lead" ? new[] { "shop", "论文" } : null;
+        hands.DirsOf = t => t == "lead" ? new[] { "shop" } : null;
+        hands.Workspaces = () => new[] { "论文", "shop" };
         var tasks = new Delegations(hands);
         stand.States["lead"] = "busy";
         var args = Args("tool", "claude", "task", "改说明", "files", "README.md", "dir", "shop");
-        Require(((string)tasks.Start("chat", "codex", args)["error"]).Contains("授权"), "ordinary chats cannot name a project");
         foreach (var bad in new object[] { "other", "../shop", "", null, 1 }) {
             args["dir"] = bad;
-            Require(((string)tasks.Start("lead", "codex", args)["error"]).Contains("授权"), "only named authorized projects");
+            Require(((string)tasks.Start("lead", "codex", args)["error"]).Contains("这台电脑上没有项目"), "only projects of this computer");
         }
         Require(stand.Opened.Count == 0, "no rejected task reached the launcher");
         args["dir"] = "shop";
@@ -1032,9 +1032,121 @@ public static class DelegationsCheck {
         Require(tasks.Given("parent").Single(t => t.Id == id).State == "running" && stand.Opened.Count == 1, "queued task starts after a terminal is free");
     }
 
+    static void ManagedChild() {
+        var stand = new Stand(); var h = stand.Hands(); Teams teams = null;
+        var tasks = new Delegations(h);
+        h.Workspaces = () => new[] { "home", "project" };
+        h.AutoDirOf = t => teams.AutoDirOf(t);
+        h.Card = (t, card) => teams.Board(t, card);
+        var begin = h.Begin;
+        h.Begin = one => {
+            var opened = begin(one);
+            opened.Project = one.Dir.Length > 0 ? one.Dir : "home";
+            opened.Root = opened.Folder = "root-" + opened.Project;
+            opened.Mode = "full";
+            return opened;
+        };
+        string folder = System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "archive-check");
+        System.IO.Directory.CreateDirectory(folder);
+        var archive = new AutoArchive(folder);
+        teams = new Teams(null, new Teams.Hands(h.Policy) {
+            AutoArchiveDays = () => archive.Days,
+            Begin = one => { stand.States[one.Terminal] = "busy"; return one.Terminal; },
+            Available = () => new[] { "codex", "claude" }, Tasks = tasks, Workspaces = h.Workspaces,
+            StateOf = h.StateOf, Say = h.Say, Close = h.Close, Stop = h.Stop, Changes = name => "" });
+        string id = "abc0123456789012";
+        var request = Args("id", id, "goal", "新建一个记账项目", "mode", "lead");
+        request["tools"] = new[] { "codex", "claude" }; request["auto_dir"] = true;
+        string leader = teams.Start(request).Members["leader"];
+        bool refused = false;
+        try { teams.Say(id, "  \t"); } catch (ArgumentException) { refused = true; }
+        Require(refused && stand.Said.Count == 0 && stand.Opened.Count == 0, "blank member speech rejected");
+        stand.NoTerminalSlot = true;
+        string key = Id(tasks.Start(leader, "codex", Args("tool", "claude", "task", "核对接口", "dir", "project")));
+        Require(teams.Of(id).Dirs.Length == 0, "a queued assignment is not a project yet");
+        stand.NoTerminalSlot = false; tasks.Sweep();
+        Require(teams.Of(id).Dirs.SequenceEqual(new[] { "project" }), "actual project excludes starting folder");
+        h.SessionOf = t => "";
+        stand.States["child-1"] = "idle";
+        tasks.Turned("child-1", "failed", "构建失败");
+        refused = false;
+        try { teams.Say(id, "再试", key); } catch (InvalidOperationException) { refused = true; }
+        Require(refused, "team_say needs a verified session");
+        teams.Swap(id, key, "claude");
+        Require(stand.Opened.Count == 2 && stand.Last.Words.Contains("核对接口") && stand.Last.Session == "", "team_swap restarts the same tool");
+        h.SessionOf = t => "session-" + t;
+        stand.States["child-2"] = "idle";
+        tasks.Turned("child-2", "failed", "构建失败");
+        teams.Say(id, "补测试", key);
+        Require(stand.Last.Session == "session-child-2" && stand.Last.Words.Contains("补测试"), "team_say reuses failed session");
+        Id(tasks.Start(leader, "codex", Args("tool", "claude", "task", "检查起步目录")));
+        Require(((string[])teams.Cards(null).Single()["dirs"]).SequenceEqual(new[] { "project", "home" }), "deduplicated actual projects include home only after launch");
+        tasks.Turned(leader, "stopped", "");
+        teams.Say(id, "继续");
+        Require(stand.Said.Last()[1].Contains("task_id=" + key), "leader hears interrupted tasks");
+        teams.Say(id, "下一条");
+        Require(!stand.Said.Last()[1].Contains(key), "leader hears the list only once");
+        teams.Stop(id);
+        long finished = teams.Seconds(); teams.Seconds = () => finished + 4 * 86400;
+        Require(archive.Days == 1, "default archive policy");
+        foreach (string value in new[] { "0", "7", "3", "1" }) {
+            archive.Set(value); teams.ApplyArchivePolicy();
+            Require(teams.Of(id).Archived == (value == "3" || value == "1"), "immediate archive policy " + value);
+            Require(new AutoArchive(folder).Days == Int32.Parse(value), "archive policy survives a restart");
+        }
+    }
+
+    static void InterruptedTurns() {
+        foreach (string action in new[] { "sweep", "closed", "stop" }) {
+            var pc = new Stand(); pc.States["parent"] = "idle";
+            var hands = pc.Hands(); var tasks = new Delegations(hands);
+            Require(!true.Equals(tasks.Start("parent", "codex", Args("task", " \t\n ", "tool", "claude"))["ok"]) && pc.Opened.Count == 0, "empty dispatch");
+            string id = Id(tasks.Start("parent", "codex", Args("task", "写接口", "tool", "claude")));
+            tasks.Turned("child-1", "failed", "构建失败");
+            Require(!true.Equals(tasks.Send("parent", id, "  \t")["ok"]) && pc.Opened.Count == 1, "empty follow-up");
+            var close = hands.Close;
+            hands.Close = child => {
+                close(child);
+                if (action == "stop") tasks.Cancel("parent", id, "停止");
+                else tasks.Sweep();
+            };
+            if (action == "closed") {
+                pc.States["child-1"] = "";
+                hands.HasTerminalSlot = () => { tasks.Sweep(); return true; };
+            }
+            var sent = tasks.Send("parent", id, "补个测试");
+            var task = tasks.Given("parent").Single();
+            if (action == "stop") Require(task.State == "cancelled" && pc.Opened.Count == 1 && false.Equals(sent["ok"]), "cancel during launch");
+            else Require(task.State == "running" && pc.Opened.Count == 2 && pc.Last.Words.Contains("补个测试") && pc.Last.Session == "session-child-1", "sweep during " + action);
+        }
+        var stand = new Stand(); stand.States["parent"] = "idle";
+        var h = stand.Hands(); h.SessionOf = t => "";
+        var work = new Delegations(h);
+        string original = Id(work.Start("parent", "codex", Args("task", "保留原要求", "tool", "claude")));
+        string model = stand.Last.Model;
+        stand.States["child-1"] = "idle";
+        work.Turned("child-1", "failed", "Empty prompt");
+        Require(stand.Opened.Count == 2 && stand.Last.Session == "" && stand.Last.Words.Contains("保留原要求") && stand.Last.Words.Contains("先看已有改动"), "new conversation on empty prompt");
+        work.Turned("child-2", "failed", "permission denied");
+        Require(stand.Opened.Count == 2 && !true.Equals(work.Send("parent", original, "再试")["ok"]), "no permission retry or unverified continuation");
+        Require(true.Equals(work.Swap("parent", original, "claude", null, null, "")["ok"]) && stand.Opened.Count == 3 && stand.Last.Model == model && stand.Last.Words.Contains("保留原要求"), "same tool can restart without session");
+        work.RememberSession("child-3", "last-session");
+        stand.States["child-3"] = ""; work.Sweep();
+        Require(stand.Last.Session == "last-session" && stand.Last.Words.Contains("保留原要求"), "session retained after terminal removal");
+        var chat = new ClaudeChat(Environment.GetEnvironmentVariable("REMOTECLI_DATA"), line => {});
+        bool refused = false;
+        try { chat.Say(" \n\t", "test"); } catch (ArgumentException ex) { refused = ex.Message.Contains("空"); }
+        Require(refused && chat.RequestNumber == 0, "blank chat submission makes no turn");
+        foreach (string raw in new[] { "Empty prompt", "connection lost", "process exited", "timeout", "temporarily unavailable" })
+            Require(TurnFailures.Interrupted(raw) && !TurnFailures.FormatTurnError(raw).Contains(raw), "localized transient error: " + raw);
+        foreach (string raw in new[] { "permission denied", "unauthorized", "model not found", "quota exceeded", "session not found", "unknown failure" })
+            Require(!TurnFailures.Interrupted(raw), "permanent failure: " + raw);
+        Require(TurnFailures.FormatTurnError("unknown failure") == "工具出错，没有完成这一轮", "localized fallback");
+    }
+
     public static int Main() {
         try {
-            References(); TerminalCapacity();
+            ManagedChild(); InterruptedTurns(); References(); TerminalCapacity();
             ModelSelection(); DefaultModels(); DefaultModelRefused(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); DeliveryRetry(); ParentExcerpt(); Closing(); CardsInOrder();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());
@@ -1114,9 +1226,18 @@ public static class DelegationsCheck {
             // cancel by the giver; a task's conversation that ends by itself fails and is told
             string x = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "取消我")));
             Require(((string)tasks.Cancel("parent", x, "不需要了")["state"]) == "cancelled", "cancelled");
+            string notice = tasks.InterruptedNotice("parent");
+            Require(notice.Contains(s) && notice.Contains("会被停") && notice.Contains("用 task_send 续派原任务") && !notice.Contains(x), "only tasks stopped with parent");
+            Require(Delegations.WithoutNotice("继续" + notice) == "继续" && tasks.InterruptedNotice("parent") == "", "hidden once");
             string y = Id(tasks.Start("parent", "codex", Args("tool", "claude", "task", "会意外结束")));
             stand.States[tasks.Given("parent").First(t => t.Id == y).Child] = "";
             before = stand.Said.Count;
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                tasks.Sweep();
+                var retried = tasks.Given("parent").Single(t => t.Id == y);
+                Require(retried.State == "running" && stand.Said.Count == before && stand.Last.Words.Contains("【自动续接】") && stand.Last.Words.Contains("会意外结束") && stand.Last.Session.Length > 0, "silent retry " + attempt);
+                stand.States[retried.Child] = "";
+            }
             tasks.Sweep();
             Require(((string)tasks.Status("parent", y)["state"]) == "failed" && stand.Said.Count == before + 1 && stand.Said.Last()[1].Contains("子任务的对话已经结束"), "ended task failed and told");
 

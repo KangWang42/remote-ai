@@ -22,6 +22,15 @@ async function loadTs(relPath) {
 const helpers = await loadTs('web-app/src/runtime/composerHelpers.ts');
 const parser = await loadTs('web-app/src/runtime/chatParser.ts');
 
+// 0. A turn begun with nothing to say is not shown, nor its end; the next one is as ever
+{
+  const reducer = new parser.ChatTimelineReducer();
+  const line = ev => JSON.stringify(ev) + '\n';
+  const items = reducer.reset([{ seq: 1, data: line({ t: 'item', id: 'u1', kind: 'user', text: ' \n' }) + line({ t: 'turn', end: 'failed', error: 'Empty prompt' })
+    + line({ t: 'item', id: 'u2', kind: 'user', text: '接着做' }) + line({ t: 'turn', end: 'failed', error: 'x' }) }]);
+  assert.deepEqual(items.map(i => [i.role, i.text]), [['user', '接着做'], ['error', 'x']]);
+}
+
 // 1. appendReturnedDraftText
 assert.equal(helpers.appendReturnedDraftText('', 'hello'), 'hello');
 assert.equal(helpers.appendReturnedDraftText('first', 'second'), 'first\n\nsecond');

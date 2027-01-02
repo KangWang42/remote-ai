@@ -203,7 +203,7 @@
     items = new Map(); asks = new Map(); rest = ''; writing = ''; lastEnd = '';
     state = 'starting'; workingMode = ''; since = compactSince = 0; lastError = ''; lastSeenPhase = '';
     reader.deferred.clear();
-    lastWords = null;
+    lastWords = null; blankTurn = false;
     tasks.clear();
     dirty.clear();
     expandedAsks.clear();
@@ -318,6 +318,7 @@
     const records = data.sessions || [], live = data.terminals || [];
     const own = records.find(s => s.id === terminal.session && s.tool === terminal.tool);
     const link = terminal.child || own?.child;
+    piece = link || null;
     if (link || terminal.parent || own?.kind === '子任务') {
       const parent = records.find(s => s.id === link?.parent_session && s.tool === link?.parent_tool);
       const t = live.find(t => t.id === terminal.parent || (t.session && t.session === link?.parent_session && t.tool === link.parent_tool));
@@ -553,7 +554,11 @@
     reader.paint(item.what, () => { if (item.what.textContent !== words) item.what.textContent = words; });
   }
   let lastWords = null;      // the last words of the turn at work, which get its meta line when it ends
+  // A turn that was begun with nothing to say (up to v2.12.0 a follow-up could lose its words) is not shown, nor its end.
+  let blankTurn = false;
   function add(e) {
+    if (e.kind === 'user' && !(e.text || '').trim()) { blankTurn = true; return null; }
+    if (e.kind === 'user') blankTurn = false;
     let node;
     const item = { id: e.id, kind: e.kind, text: e.text || '', detail: e.detail || '', name: e.name || '', at: e.at || 0, state: 'run', out: '' };
     if (e.kind === 'user') {
@@ -620,7 +625,7 @@
     if (more) box.append(el('p', { className: 'earlier', textContent: '更早的内容在电脑上' }));
     let words = null;      // the last answer before the next message, which gets the meta line
     const close = () => { if (words) words.node.after(metaNode(words.text, 0, false)); words = null; };
-    (messages || []).forEach(m => {
+    (messages || []).filter(m => m.role !== 'user' || (m.text || '').trim()).forEach(m => {
       if (m.role === 'user') { const shown = shownUserText(m.text); close(); if (RELAYED.test(shown)) box.append(relayedNode(shown)); else box.append(userNode(shown), metaNode(shown, 0, true)); }
       else if (m.role === 'switch') {
         close();
@@ -671,9 +676,14 @@
       case 'turn':
         write('');
         endTurn(lastWords); lastWords = null;
+        if (blankTurn) { blankTurn = false; break; }
         lastEnd = e.end;
         if (e.end === 'stopped') said.append(el('div', { className: 'note', textContent: '已停止' }));
-        else if (e.end === 'failed') said.append(el('div', { className: 'note bad', textContent: e.error ? '没有完成：' + e.error : '没有完成' }));
+        else if (e.end === 'failed') {
+          const words = RemoteTrouble(e.error), raw = e.error_detail || (words !== (e.error || '').trim() ? e.error : '');
+          said.append(el('div', { className: 'note bad', textContent: words ? '没有完成：' + words : '没有完成' }));
+          if (raw) said.append(el('details', { className: 'note raw' }, el('summary', { textContent: '原始信息' }), el('span', { textContent: raw })));
+        }
         break;
       case 'task': taskCard(e); break;
       case 'note': said.append(el('div', { className: 'note', textContent: e.text })); break;
@@ -746,11 +756,15 @@
     drawParams(ended && !lazy);
     drawLimit();
     $('write').hidden = !!(ended && !lazy);
-    $('go').hidden = !!limitOf() || !(kind === 'idle' && (lastEnd === 'stopped' || lastEnd === 'failed') && !typed && !pendingSwitch);
+    $('go').hidden = !!limitOf() || partOf() || !(kind === 'idle' && (lastEnd === 'stopped' || lastEnd === 'failed') && !typed && !pendingSwitch);
     $('send').disabled = kind === 'off' || handingOver || startingChat || limitOf()?.state === 'switching';
     $('send').classList.toggle('going', sendingPictures || handingOver || startingChat);
   }
+  // a piece of another conversation's work: whoever gave it out takes care of it when it stops short
+  let piece = null;
+  const partOf = () => !!(piece || terminal?.parent || terminal?.task);
   function idleLabel() {
+    if (partOf() && (lastEnd === 'failed' || lastEnd === 'stopped')) return ['failed', 'cancelled'].includes(piece?.state) ? '未完成，已交回主对话' : '中断了，会自动接着做';
     return { done: '本轮已完成', stopped: '已停止', failed: '本轮未完成' }[lastEnd] || '等你的消息';
   }
   // The model button at the end of the box: the active (or staged) tool's icon, tinted when customized or switching AI.

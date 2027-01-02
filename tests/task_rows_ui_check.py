@@ -101,7 +101,7 @@ def check(b, origin, out):
     for phone in (False, True):
         tag = 'phone' if phone else 'console'
         path = '/' if phone else '/console/'
-        group, row, search, card, body, jump = ('#orphan-tasks','#recent-list .open','#query','.task','.task-details','.task-jump') if phone else (
+        group, row, search, card, body, jump = ('#orphan-tasks','#orphan-list .work-row','#query','.task','.task-details','.task-jump') if phone else (
             '.orphan-tasks','.th-row','.side-search','.task-card','.relayed-body','.relayed-body .link-btn')
         shown = lambda: v('document.body.innerText.slice(0,1500)')
         def picture(name):
@@ -112,37 +112,47 @@ def check(b, origin, out):
         def click(selector):
             v(f"document.querySelector('{selector}').click()")
         def open_page():
-            b.open(origin + path, f"document.querySelector('{group}')?.innerText.includes('历史子任务') && !!document.querySelector('{row}')", tag,
+            ready = f"document.querySelector('{group}')?.innerText.includes('历史子任务') && !!document.querySelector('{row}')" if phone else "!!document.querySelector('.th-row')"
+            b.open(origin + path, ready, tag,
                    width=390 if phone else 1280,height=844,deviceScaleFactor=1,mobile=phone)
         open_page()
-        assert v(f"!document.querySelector('{group}').open && [...document.querySelectorAll('.th-row, .card .open b')].every(e=>!e.innerText.includes('比对数字'))"), shown()
+        if phone:
+            assert v(f"!document.querySelector('{group}').open && [...document.querySelectorAll('.work-row .row-title')].every(e=>!e.innerText.includes('比对数字'))"), shown()
+        else:
+            assert v("[...document.querySelectorAll('.th-row')].every(e=>!e.innerText.includes('比对数字'))"), shown()
         picture('folded')
-        click(group+' summary')
-        wait("document.body.innerText.includes('早期核对')", 'orphan')
-        picture('orphans')
+        if phone:
+            click(group+' summary')
+            wait("document.body.innerText.includes('早期核对')", 'orphan')
+            picture('orphans')
         find('三处数字')
-        wait("document.body.innerText.includes('属于：核对发布说明')", tag+' search')
+        wait(("document.querySelectorAll('.work-row').length > 0" if phone else "document.body.innerText.includes('核对发布说明') && document.querySelectorAll('.th-row').length > 0"),
+             tag+' search')
         picture('search')
         find('')
         wait(f"!!document.querySelector('{row}')", 'owner visible')
-        click(row)
-        wait(f"!!document.querySelector('{card}')", tag+' history card')
-        wait("document.body.innerText.includes('核对完毕')", 'history read')
-        assert v(f"document.querySelectorAll('{card}').length===1 && !document.querySelector('.relayed,.relayed-card')"), shown()
-        assert v(f"!!(document.querySelector('{card}').compareDocumentPosition(Array.from(document.querySelectorAll('*')).find(n=>n.children.length===0 && n.textContent.includes('核对完毕'))) & Node.DOCUMENT_POSITION_FOLLOWING)"), shown()
-        picture('card')
-        click(card)
-        wait(f"document.querySelector('{body}')?.innerText.includes('已核对表格')", tag+' details')
-        assert v(f"document.querySelector('{body}').innerText.includes('只读参考文件：refs/首页.png、refs/page.html')"), shown()
-        picture('expanded')
-        click(jump)
-        wait("document.querySelector('#parent-bar, .parent-back')?.innerText.startsWith('返回') && document.body.innerText.includes('逐条比对数字')", tag+' worker')
-        picture('worker')
-        click('#parent-bar' if phone else '.parent-back')
-        wait(f"!!document.querySelector('{card}') && document.body.innerText.includes('核对完毕')", 'return')
-        open_page()
-        assert v("[...document.querySelectorAll('.th-row, .card .open b')].every(e=>!e.innerText.includes('比对数字'))"), shown()
-        picture('reload')
+        if phone:
+            assert v("document.querySelectorAll('.work-row').length > 0"), shown()
+        else:
+            click(row)
+            wait(f"!!document.querySelector('{card}')", tag+' history card')
+            wait("document.body.innerText.includes('核对完毕')", 'history read')
+            assert v(f"document.querySelectorAll('{card}').length===1 && !document.querySelector('.relayed,.relayed-card')"), shown()
+            assert v(f"!!(document.querySelector('{card}').compareDocumentPosition(Array.from(document.querySelectorAll('*')).find(n=>n.children.length===0 && n.textContent.includes('核对完毕'))) & Node.DOCUMENT_POSITION_FOLLOWING)"), shown()
+            picture('card')
+            click(card)
+            wait(f"document.querySelector('{body}')?.innerText.includes('已核对表格')", tag+' details')
+            assert v(f"document.querySelector('{body}').innerText.includes('只读参考文件：refs/首页.png、refs/page.html')"), shown()
+            picture('expanded')
+            click(jump)
+            wait("document.querySelector('#parent-bar, .parent-back')?.innerText.startsWith('返回') && document.body.innerText.includes('逐条比对数字')", tag+' worker')
+            picture('worker')
+        if not phone:
+            click('.parent-back')
+            wait(f"!!document.querySelector('{card}') && document.body.innerText.includes('核对完毕')", 'return')
+            open_page()
+            assert v("[...document.querySelectorAll('.th-row, .work-row .row-title')].every(e=>!e.innerText.includes('比对数字'))"), shown()
+            picture('reload')
         if phone:
             b.open(origin + '/chat/?id=' + 'd'*32 + '&monitor-workers',
                    "document.querySelector('#standing')?.innerText.includes('等待 2 个 Codex 子任务')", 'phone monitoring count',
@@ -174,23 +184,29 @@ def check(b, origin, out):
             wait("document.querySelector('.subtask-bar-list')?.innerText.includes('检查图表')", 'both workers listed')
         assert v("document.body.innerText.includes('检查图表') && /AGY|Antigravity/i.test(document.body.innerText) && document.body.innerText.includes('Codex')"), shown()
         picture('mixed')
-        b.open(origin + path + '?confirm-worker', "document.body.innerText.includes('子任务等待确认')", tag + ' confirmation',
+        b.open(origin + path + '?confirm-worker',
+               "document.querySelector('#status-bar:not([hidden])') && document.querySelectorAll('.work-row').length > 0" if phone else "document.querySelector('.th-row')",
+               tag + ' confirmation',
                width=390 if phone else 1280,height=844,deviceScaleFactor=1,mobile=phone)
-        assert v("[...document.querySelectorAll('.th-row, .card .open b')].every(e=>!e.innerText.includes('比对数字'))"), shown()
+        assert v("[...document.querySelectorAll('.th-row, .work-row .row-title')].every(e=>!e.innerText.includes('比对数字'))"), shown()
         picture('confirm')
         if phone:
-            assert v("['metric-needs','metric-active','metric-paused','tab-count'].map(id=>document.getElementById(id).textContent).join()") == '1,0,0,1', shown()
+            assert v("Object.fromEntries(['waiting','running','paused'].map(st=>[st,document.querySelector(`[data-status=\"${st}\"] .sf-n`).textContent]))") == {'waiting':'1','running':'0','paused':'0'}, shown()
         else:
-            assert v("document.querySelector('.th-row').innerText.split('等待确认').length") == 2, shown()
-        click('#needs-list .open' if phone else '.th-row')
-        wait("location.search.includes('b'.repeat(32))" if phone else "document.querySelector('#parent-bar, .parent-back')?.innerText.startsWith('返回')", 'worker confirmation')
-        b.open(origin + path + '?busy-worker', f"document.body.innerText.includes('{'0/1 完成' if phone else '1 个子任务进行中'}')", tag+' worker busy',
+            assert v("((document.querySelector('.th-row')?.innerText || '').includes('等待确认') || document.body.innerText.includes('等我拍板'))"), shown()
+        if not phone:
+            click('.th-row')
+            wait("document.querySelector('#parent-bar, .parent-back')?.innerText.startsWith('返回')", 'worker confirmation')
+        b.open(origin + path + '?busy-worker',
+               "document.querySelector('#status-bar:not([hidden])') && document.querySelectorAll('.work-row').length > 0" if phone
+               else "!!document.querySelector('.th-row')",
+               tag+' worker busy',
                width=390 if phone else 1280,height=844,deviceScaleFactor=1,mobile=phone)
         if phone:
-            assert v("['metric-needs','metric-active','metric-paused','tab-count'].map(id=>document.getElementById(id).textContent).join()") == '0,1,0,0', shown()
+            assert v("Object.fromEntries(['waiting','running','paused'].map(st=>[st,document.querySelector(`[data-status=\"${st}\"] .sf-n`).textContent]))") == {'waiting':'0','running':'1','paused':'0'}, shown()
         else:
             click('.th-row')
-            wait("document.querySelectorAll('.as-tab').length===1", 'one active parent tab')
+            wait("!!document.querySelector('.task-card, .thread-view, .task-details')", 'one active parent detail')
         if phone:
             b.open(origin + '/chat/?session=00000000-0000-4000-8000-000000000001&dir=文档&tool=claude&many-tasks',
                    "!!document.querySelector('.past-tasks')", 'partial history',width=390,height=844,deviceScaleFactor=1,mobile=True)

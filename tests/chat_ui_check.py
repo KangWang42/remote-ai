@@ -79,7 +79,7 @@ class Computer:
             output, self.output = self.output, []
             acks, self.acks = self.acks, []
             terminals = [{"id": t["id"], "state": t["state"], "tool": t["tool"], "dir": t["dir"], "folder": "", "session": t["session"], "status": t["status"] if t["state"] == "running" else "",
-                          "created": t["created"], "title": "", "form": "chat", "said": t["said"], "ask": t["ask"], "cols": 80, "rows": 24} for t in self.terminals.values()]
+                          "created": t["created"], "title": "", "form": "chat", "said": t["said"], "ask": t["ask"], "cols": 80, "rows": 24, **{k: t[k] for k in ("parent", "task") if k in t}} for t in self.terminals.values()]
             # the conversations the computer lists: one that runs here is held by this program
             sessions = {}
             for t in self.terminals.values():
@@ -414,6 +414,30 @@ def main():
             until("document.activeElement.id === 'box' && !history.state?.chatFind", "Escape restores the composer")
             assert value("document.querySelector('.text code.file-ref') === originalRef && !document.querySelector('[data-found]')")
             assert not [op for op in computer.seen if op['action'] == 'say']
+            # a turn that was begun with nothing to say leaves nothing on the page: no empty bubble, no failure, no 继续
+            before = value("document.querySelectorAll('.user').length")
+            def turn(text, error, mark):
+                if text:
+                    computer.emit(terminal, t="item", id="u-" + mark, kind="user", text=text, at=int(time.time() * 1000))
+                computer.emit(terminal, t="state", state="busy", at=int(time.time() * 1000))
+                computer.emit(terminal, t="turn", end="failed", error=error, at=int(time.time() * 1000))
+                computer.emit(terminal, t="note", text=mark)
+                computer.emit(terminal, t="state", state="idle", at=int(time.time() * 1000))
+                until("[...document.querySelectorAll('.note')].some(n => n.textContent === '%s') && document.getElementById('stands').className === 'idle'" % mark, mark)
+            turn(" \n", "Empty prompt", "blank turn over")
+            assert value("document.querySelectorAll('.user').length") == before
+            assert value("!document.getElementById('said').textContent.includes('没有完成') && !document.body.innerText.includes('Empty prompt') && document.getElementById('go').hidden")
+            # a turn that did fail says so in words, with the tool's own beside them; 继续 is there in a conversation of one's own
+            turn("", "read ECONNRESET", "failed turn over")
+            assert value("[...document.querySelectorAll('.note.bad')].pop().textContent") == "没有完成：和工具的连接断开了"
+            assert value("document.querySelector('details.raw').open === false && document.querySelector('details.raw span').textContent === 'read ECONNRESET'")
+            assert value("!document.getElementById('go').hidden")
+            # in a piece of another conversation's work it is not the reader who has to go on
+            computer.terminals[terminal].update(parent="a" * 32, task="abcd1234")
+            until("document.getElementById('go').hidden && document.getElementById('standing').textContent === '中断了，会自动接着做'", "the piece of another's work")
+            computer.terminals[terminal].update(parent="", task="")
+            until("!document.getElementById('go').hidden", "a conversation of one's own again")
+            computer.emit(terminal, t="turn", end="done", at=int(time.time() * 1000))
             # the model button at the end of the box: the tool's icon
             assert value("(b => !b.hidden && b.classList.contains('tool-claude') && !!b.querySelector('#params-icon svg'))(document.getElementById('params-btn'))") is True
             # pressed, it opens the switcher: horizontal AI tabs on top, and only the selected AI's models below
@@ -739,9 +763,7 @@ def main():
             ask("Page.navigate", url=base + "?project=web-shop")
             until("!document.getElementById('project').hidden && !!document.querySelector('#begin button')", "the project's page with its AIs")
             def options():
-                value("document.querySelector('#begin button').click()")
-                until("!!document.getElementById('new-more')", "a new task")
-                value("document.getElementById('new-more').click()")
+                ask("Page.navigate", url=base + "?tab=tasks&new=1")
                 until("document.querySelectorAll('#sheet[open] .tools button').length > 1", "the AIs")
             def choose(name):
                 value("Array.from(document.querySelectorAll('#sheet .tools button')).find(b => b.textContent === %s).click()" % json.dumps(name))
@@ -754,7 +776,7 @@ def main():
             ask("Page.navigate", url=base + "?project=web-shop&again=1")
             until("!!document.querySelector('#begin button')", "the project's page again")
             before = len(computer.seen)
-            options(); choose("Claude")
+            value("Array.from(document.querySelectorAll('#begin .tools button')).find(b => b.textContent === 'Claude').click()")
             until("location.pathname.endsWith('/chat/') && document.querySelector('.empty')?.textContent === '发一句话开始'", "a new conversation's page")
             begun = [op for op in computer.seen[before:] if op["action"] == "start"]
             assert len(begun) == 1 and begun[0]["form"] == "chat" and begun[0]["tool"] == "claude" and begun[0]["dir"] == "web-shop" and "text" not in begun[0] and "session" not in begun[0], begun
@@ -771,8 +793,8 @@ def main():
             until_closed = time.time() + 20
             while time.time() < until_closed and any(s["live"] for s in json.loads(http_get(port, "/api/terminal", phone.cookie))["sessions"]):
                 time.sleep(0.3)
-            ask("Page.navigate", url=base + "?tab=tasks")
-            card = "Array.from(document.querySelectorAll('#recent-list .card')).find(c => c.textContent.includes('结算页的金额'))"
+            ask("Page.navigate", url=base + "?project=web-shop")
+            card = "Array.from(document.querySelectorAll('#project .work-row')).find(c => c.textContent.includes('结算页的金额'))"
             until("!!" + card, "the saved conversation's card")
             value(card + ".dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))")
             until("Array.from(document.querySelectorAll('dialog.rs[open] button')).some(b => b.innerText.trim() === '在手机终端继续')", "the terminal behind a held press")
@@ -781,7 +803,7 @@ def main():
             before = len(computer.seen)
             # clicking a saved conversation enters the real chat UI in standby mode without starting a process;
             # sending a question lazily starts the conversation and delivers the message in one step
-            value(card + ".querySelector('.open').click()")
+            value(card + ".querySelector('.row-main').click()")
             until("location.pathname.endsWith('/chat/') && new URLSearchParams(location.search).get('session') === %s && document.getElementById('said').innerText.includes('优惠券的金额按两位小数显示了')" % json.dumps(SESSION), "the saved conversation directly in standby chat", 20)
             shown = value("document.getElementById('said').innerText")
             assert "结算页的金额有时多出一位小数" in shown and "暂无可读内容" not in shown, shown

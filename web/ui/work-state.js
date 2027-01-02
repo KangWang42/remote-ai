@@ -4,6 +4,8 @@ globalThis.RemoteWork = (() => {
   const STATES = ['waiting', 'running', 'paused', 'failed', 'done'];
   const LABELS = { waiting: '等我拍板', running: '运行中', paused: '暂停', failed: '失败', done: '已完成', scheduled: '已安排' };
 
+  const TURN_HOURS = 24;
+
   function team(card) {
     if (card.confirm || card.waiting_question || card.task_counts?.waiting || card.state === 'choose') return 'waiting';
     if (STATES.includes(card.status)) return card.status;
@@ -18,7 +20,8 @@ globalThis.RemoteWork = (() => {
     return item.on ? 'scheduled' : 'paused';
   }
   /** `needs`: confirm / failed / done / null, as the lists of conversations say it; `limit`: what the computer does about a
-      quota that ran out (paused / waiting / switching / failed). Null: nothing to tell of it. */
+      quota that ran out (paused / waiting / switching / failed); `open`: it is open here, for `idle_hours` now: its turn
+      is over and the next word is the owner's, for a day. Null: nothing to tell of it. */
   function chat(item) {
     if (item.needs === 'confirm') return 'waiting';
     if (item.busy || item.activeTasks) return 'running';
@@ -26,19 +29,25 @@ globalThis.RemoteWork = (() => {
     if (limit === 'switching') return 'running';
     if (limit === 'waiting' || limit === 'paused') return 'paused';
     if (limit === 'failed' || item.needs === 'failed') return 'failed';
+    if (item.open) return (item.idle_hours || 0) < TURN_HOURS ? 'waiting' : 'done';
     return item.needs === 'done' ? 'done' : null;
   }
   const label = (status, card) => status === 'done' && card?.state === 'stopped' ? '已停止' : LABELS[status] || '';
 
   const plain = text => (text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  const PREFIX = /^(?:【[^】]{0,20}】|目标\s*[:：]|任务\s*[:：]|请你?|麻烦|帮我|帮忙|我想要?|现在|目前)\s*/;
-  /** A name of at most 24 characters for a goal written at length. */
+  const PREFIX = /^(?:【[^】]{0,20}】|目标\s*[:：]|任务\s*[:：]|请你?|麻烦|帮我|帮忙|我想要?|现在|目前|看一?下|看看)\s*/;
+  const LISTING = /\s*(?:存在|有)(?:着)?(?:以下|如下|下面|这些|一些|几个|很多)(?:的)?(?:几个)?(问题|需求|情况).*$/u;       // "… 存在以下的问题 1 …"
+  const ASIDE = /\s+(?=(?:比如|例如|为什么|就是|然后|还有|另外|顺便|\d{1,2}\s*[.、．)）]?\s*[^\d\s.%a-z])).*$/iu;     // what follows the point itself
+  /** A name for a goal written at length: as wide as 20 Chinese characters, two Latin letters counting as one. */
   function title(goal) {
     let text = (goal || '').replace(/```[\s\S]*?```/g, ' ').replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
     for (let next; (next = text.replace(PREFIX, '')) !== text && next;) text = next;
+    for (const rest of [LISTING, ASIDE]) { const next = text.replace(rest, (_, kept) => typeof kept === 'string' ? kept : ''); if (plain(next).length >= 4) text = next; }
     const clause = text.split(/[。！？!?；;\n]|[，,:：](?=.{6})/).map(part => part.trim()).find(part => plain(part).length >= 4) || text;
-    const signs = [...clause];
-    return signs.length > 24 ? signs.slice(0, 23).join('') + '…' : clause || '未命名任务';
+    const signs = [...clause], wide = sign => sign.codePointAt(0) < 0x250 ? 1 : 2;
+    let room = 40, end = 0;
+    while (end < signs.length && (room -= wide(signs[end])) >= 0) end++;
+    return end < signs.length ? signs.slice(0, end - 1).join('').trimEnd() + '…' : clause || '未命名任务';
   }
 
   function pairs(text) {
@@ -83,6 +92,8 @@ globalThis.RemoteWork = (() => {
   }
 
   /** Put away, unless something in it is at work or asks: that is always shown. */
+  /** Finished more than `days` ago (the computer's `auto_archive`; 0: never by itself). `at` and `now` in milliseconds. */
+  const aged = (status, at, days, now) => status === 'done' && days > 0 && at > 0 && now - at >= days * 86400000;
   const shelved = item => !!item.archived && item.status !== 'waiting' && item.status !== 'running';
   /** What the two buttons under a leader's question say to it: `team_say` hears the first as the owner's approval. */
   const ANSWERS = [['同意', '同意'], ['先不做', '先不做这一步。请先完成不受影响的部分，并给出其他做法。']];
@@ -95,5 +106,5 @@ globalThis.RemoteWork = (() => {
     for (const item of items) { if (shelved(item)) n.archived++; else if (item.status in n) n[item.status]++; }
     return n;
   }
-  return { STATES, LABELS, ANSWERS, asked, team, robot, chat, label, title, sameGoal, about, shelved, counts };
+  return { STATES, LABELS, ANSWERS, asked, team, robot, chat, label, title, sameGoal, about, aged, shelved, counts };
 })();

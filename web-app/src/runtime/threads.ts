@@ -120,6 +120,8 @@ export interface ProjectGroup {
 
 export interface ThreadModel {
   all: Thread[];
+  /** Put away by the owner (`hidden`); in no other list. */
+  archived: Thread[];
   orphans: Thread[];
   byKey: Map<string, Thread>;
   byTerminal: Map<string, Thread>;
@@ -237,8 +239,9 @@ export function buildThreads(
     byTerminal.set(t.id, thread);
   }
 
+  const put: SessionEntry[] = [];
   for (const s of records) {
-    if (s.hidden) continue;
+    if (s.hidden) { if (!s.child && s.kind !== '子任务') put.push(s); continue; }
     const skey = `${s.tool}:${s.id.toLowerCase()}`;
     const canonicalTid = (s.thread_id || '').trim().toLowerCase();
     const key = threadKey(s.tool, s.id, '', canonicalTid);
@@ -274,6 +277,23 @@ export function buildThreads(
     applyRecord(thread, s, seenAt, now);
     byKey.set(key, thread);
     bySessionKey.set(skey, thread);
+  }
+
+  // Put away by the owner: kept apart from every list, still to be opened, brought back or deleted.
+  const archived: Thread[] = [];
+  for (const s of put) {
+    const canonicalTid = (s.thread_id || '').trim().toLowerCase();
+    const key = threadKey(s.tool, s.id, '', canonicalTid);
+    if (byKey.has(key) || bySessionKey.has(`${s.tool}:${s.id.toLowerCase()}`)) continue;
+    const thread = blank(key, s.tool, s.id);
+    thread.record = s;
+    thread.title = named(s.title) || toolShort(s.tool);
+    thread.project = s.dir || '';
+    thread.folder = s.folder || '';
+    thread.team = s.team || '';
+    applyRecord(thread, s, Infinity, now);
+    thread.preview = plain(thread.preview);
+    archived.push(thread);
   }
 
   // Resolve the durable edge after merging records and terminals. Keep children addressable by key.
@@ -357,8 +377,10 @@ export function buildThreads(
       b.latestAt - a.latestAt,
   );
 
+  for (const t of archived) byKey.set(t.key, t);
+
   return {
-    all, orphans, byKey, byTerminal, search: (q, limit) => q.trim() ? search(q, limit) : all.slice(0, limit), urgent, done, attention: [...urgent, ...done],
+    all, archived, orphans, byKey, byTerminal, search: (q, limit) => q.trim() ? search(q, limit) : all.slice(0, limit), urgent, done, attention: [...urgent, ...done],
     running, open, saved, projects, loose, shells,
   };
 }

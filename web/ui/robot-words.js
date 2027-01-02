@@ -2,6 +2,14 @@
 // may begin from. An example: its name, what it is good for in a few words, what is to be done, and what it chooses (`crew`: may give work to the others).
 globalThis.RemoteRobotWords = {
   states: { running: '执行中', done: '已完成', quiet: '没有新情况', failed: '失败', stopped: '已停止', skipped: '未执行' },
+  // What work is often given out as, for the page that gives it out (phone and console). `later`: done at a time.
+  briefs: [
+    { name: '全局跟进', autonomy: 'auto', text: '查看本机所有正在进行的对话和任务进展，汇总卡点并帮我接着推进。重点：' },
+    { name: '多项目并行', autonomy: 'auto', text: '同时跟进多个项目，按项目拆分推进并分别汇总结果：\n' },
+    { name: '多线开发', autonomy: 'auto', text: '请并行开发以下功能，补齐测试并汇总改动、证据、回滚点和未验证项。\n' },
+    { name: '文档审查', autonomy: 'semi', text: '请分别审查内容、证据和表述，列出原文位置与修改建议，等我确认后再改。\n' },
+    { name: '好价巡检', autonomy: 'auto', later: true, text: '请定时巡检以下目标，发现好价或状态变化时附来源和时间提醒我。\n' },
+  ],
   examples: [
     { name: '每日简报', hint: '改了什么、还差什么、下一步做什么', text: '汇总上次执行以来的提交和还没提交的改动，列出进展、没做完的事，以及接下来最该做的一件事。' },
     { name: '运行测试', hint: '跑一遍测试，有失败才告诉你', text: '运行项目的测试。有失败时找出原因，写明涉及的文件和建议的改法，不改代码。', quiet: true },

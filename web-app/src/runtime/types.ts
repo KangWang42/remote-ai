@@ -279,6 +279,7 @@ export type ToolPolicy = Record<string, { mode: ToolMode; state: ToolState }>;
 declare global {
   var RemoteRobotWords: {
     states: Record<RobotRun['state'], string>;
+    briefs: { name: string; autonomy: Autonomy; text: string; later?: boolean }[];
     examples: RobotExample[];
     line(run: RobotRun): string;
     title(text: string): string;
@@ -301,6 +302,8 @@ export const robotWords = globalThis.RemoteRobotWords;
 
 export interface DeviceInfo {
   limit_auto?: boolean;
+  /** Finished work is put away after this many days; 0: never by itself. */
+  auto_archive?: number;
   tool_policy?: ToolPolicy;
   online: boolean;
   enabled: boolean;

@@ -1043,8 +1043,8 @@ class TerminalRelayTests(unittest.TestCase):
         archive = dict(id="c"*32, action="team_archive", team=item["id"], on=True)
         leader = dict(tool="codex", session="session-1", terminal="a"*32)
         former = dict(tool="claude", session="session-2")
-        merged = dict(id="d"*32, title="旧任务", state="done")
-        card = dict(item, state="paused", title="字"*45, status="waiting", retry_at=1234, updated=1000,
+        merged = dict(id="d"*32, title="old-" + "a" * 36, state="done")
+        card = dict(item, state="paused", title="x"*45, status="waiting", retry_at=1234, updated=1000,
                     leader=leader, former=[former, {}, None], merged=[merged, {}], archived=False)
         self.info.update(features=["work", "chat", "teams"], team_cards=[card])
         self.relay.agent({"info": self.info}, now=1001)
@@ -1057,7 +1057,7 @@ class TerminalRelayTests(unittest.TestCase):
         device = self.relay.overview(now=1005)["device"]
         self.assertIn("teams-status", device["features"])
         got = device["team_cards"][0]
-        self.assertEqual((got["title"], got["status"], got["retry_at"], got["archived"]), ("字"*24, "waiting", 1234, False))
+        self.assertEqual((got["title"], got["status"], got["retry_at"], got["archived"]), ("x"*40, "waiting", 1234, False))
         self.assertEqual((got["leader"], got["former"], got["merged"]), (leader, [former], [merged]))
         result = {"duplicate": dict(id="e"*32, title="检查", status="waiting")}
         asked, answer = self._carried(start, result)
@@ -1289,6 +1289,11 @@ class TerminalRelayTests(unittest.TestCase):
                 self.relay.work({"id": "3" * 32, "action": "team_start", "item": invalid}, now=1002, wait=0)
         asked, _ = self._carried({"id": "4" * 32, "action": "team_say", "team": team, "target": "member-2", "text": "再检查"}, {"team": {}})
         self.assertEqual(asked["target"], "member-2")
+        task = "1bcd892a"
+        asked, _ = self._carried({"id": "6" * 32, "action": "team_say", "team": team, "target": task, "text": "再检查"}, {"team": {}})
+        self.assertEqual(asked["target"], task)
+        asked, _ = self._carried({"id": "7" * 32, "action": "team_swap", "team": team, "role": task, "tool": "claude"}, {"team": {}})
+        self.assertEqual(asked["role"], task)
         asked, _ = self._carried({"id": "5" * 32, "action": "team_swap", "team": team, "role": "member-2", "tool": "claude", "model": ""}, {"team": {}})
         self.assertEqual((asked["role"], asked["model"]), ("member-2", ""))
         card = dict(item, state="running", updated=1700000000, awaited=["discuss:member-1", "member-2"], roster=[leader, worker, second])
@@ -2308,6 +2313,25 @@ class TerminalRelayTests(unittest.TestCase):
         with self.assertRaisesRegex(RemoteError, "等待确认"):
             self.relay.command(dict(say, id="4" * 32), now=1009)
         self.assertEqual(pulled(), [])
+
+    def test_auto_archive_settings(self):
+        from unittest.mock import patch
+        change = {"id": "a" * 32, "action": "settings_change", "name": "auto_archive", "value": "3"}
+        with patch.object(self.relay, "_held", side_effect=lambda op, now, wait: op):
+            self.relay.agent({"info": dict(self.info, features=["tool-policy"], auto_archive=7)}, now=1001)
+            self.assertEqual(self.relay.overview(now=1001)["device"]["auto_archive"], 1)
+            with self.assertRaises(RemoteError):
+                self.relay.computer(change, now=1001)
+            for days in (0, 1, 3, 7):
+                self.relay.agent({"info": dict(self.info, features=["tool-policy", "tidy"], auto_archive=days)}, now=1002)
+                device = self.relay.overview(now=1002)["device"]
+                self.assertIn("tidy", device["features"])
+                self.assertEqual(device["auto_archive"], days)
+                request = dict(change, value=str(days))
+                self.assertEqual(self.relay.computer(request, now=1002), request)
+            for value in (True, 1, "2", "03", None):
+                with self.assertRaises(RemoteError):
+                    self.relay.computer(dict(change, value=value), now=1002)
 
     def test_tool_policy_settings(self):
         from unittest.mock import patch

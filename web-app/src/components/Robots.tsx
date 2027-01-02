@@ -202,7 +202,7 @@ export function RobotDialog({ device, editing, initial, initialTiming, onSaved, 
 
   return (
     <Dialog
-      title={editing ? '编辑自动任务' : '新任务 · 定时'}
+      title={editing ? '编辑自动任务' : '新建自动任务'}
       wide
       onClose={onClose}
       foot={

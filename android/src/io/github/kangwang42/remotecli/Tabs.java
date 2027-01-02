@@ -17,14 +17,13 @@ import android.widget.TextView;
 import java.util.function.Consumer;
 
 /**
- * The floating pill dock at the foot of the app's own lists: 任务, 项目, 派任务, 我的. Matches the floating
- * navigation bar on the embedded pages (web/index.html, "#tabs" in web/app.css), so that the foot of the
- * screen stays cohesive between the app's lists and a computer's pages.
+ * The bar at the foot of the app's own lists: 任务, 项目, 协作, 我的. The same as the one of a computer's pages
+ * (web/index.html, "#tabs" in web/app.css), so that the foot of the screen does not change between them.
  */
 final class Tabs {
     /** A tab by the name of its screen, and by the name a computer's pages call it. */
     static final String[] KEYS = {"home", "projects", "together", "me"}, NAMES = {"tasks", "projects", "together", "me"};
-    private static final String[] LABELS = {"任务", "项目", "派任务", "我的"};
+    private static final String[] LABELS = {"任务", "项目", "协作", "我的"};
     private static final int[] ICONS = {R.drawable.ic_tab_tasks, R.drawable.ic_folder, R.drawable.ic_tab_together, R.drawable.ic_tab_me};
 
     static boolean has(String key) { return at(KEYS, key) >= 0; }
@@ -37,6 +36,8 @@ final class Tabs {
     private final Kit kit;
     private TextView count;
     private int waiting;
+    /** Another bar has the foot of the screen. */
+    boolean away;
 
     Tabs(MainActivity activity, Kit kit) { this.activity = activity; this.kit = kit; }
 
@@ -47,17 +48,12 @@ final class Tabs {
     }
 
     View build(String current, Consumer<String> picked) {
+        away = false;
         LinearLayout bar = kit.column();
-        bar.setBackgroundColor(kit.BG);
-        bar.setClipChildren(false);
-        bar.setClipToPadding(false);
-        bar.setPadding(kit.dp(14), kit.dp(6), kit.dp(14), kit.dp(12));
+        bar.setBackgroundColor(kit.PANEL);
+        bar.addView(kit.insetDivider(0));
 
         LinearLayout inner = new LinearLayout(activity);
-        inner.setPadding(kit.dp(6), kit.dp(6), kit.dp(6), kit.dp(6));
-        int dockFill = Kit.light(kit.BG) ? Kit.tint(kit.PANEL, 242) : kit.PANEL;
-        inner.setBackground(kit.shape(dockFill, kit.rim(), 24));
-        kit.elevate(inner, 6f);
 
         for (int i = 0; i < KEYS.length; i++) {
             final String key = KEYS[i];
@@ -66,8 +62,8 @@ final class Tabs {
             FrameLayout tab = new FrameLayout(activity);
             tab.setMinimumHeight(kit.dp(52));
             StateListDrawable bg = new StateListDrawable();
-            bg.addState(new int[]{android.R.attr.state_pressed}, kit.shape(on ? kit.accentSoft() : kit.RAISED, 0, 18));
-            bg.addState(new int[]{}, on ? kit.shape(kit.accentSoft(), 0, 18) : new ColorDrawable(0));
+            bg.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(kit.RAISED));
+            bg.addState(new int[]{}, new ColorDrawable(0));
             tab.setBackground(bg);
 
             LinearLayout both = kit.column();
@@ -90,7 +86,7 @@ final class Tabs {
                 count.setGravity(Gravity.CENTER); count.setIncludeFontPadding(false); count.setSingleLine(true);
                 count.setMinWidth(kit.dp(17)); count.setMinHeight(kit.dp(17)); count.setPadding(kit.dp(4), 0, kit.dp(4), 0);
                 GradientDrawable badgeBg = kit.shape(kit.BAD, 0, 9);
-                badgeBg.setStroke(kit.dp(1.5f), on ? kit.accentSoft() : kit.PANEL);
+                badgeBg.setStroke(kit.dp(1.5f), kit.PANEL);
                 count.setBackground(badgeBg);
                 FrameLayout.LayoutParams above = new FrameLayout.LayoutParams(-2, kit.dp(17), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
                 above.topMargin = kit.dp(3); above.leftMargin = kit.dp(14);
@@ -103,10 +99,9 @@ final class Tabs {
             Motion.springPress(tab, 0.93f);
             tab.setOnClickListener(pressedTab -> { kit.haptic(pressedTab, HapticFeedbackConstants.CLOCK_TICK); picked.accept(key); });
             LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0, -2, 1);
-            if (i > 0) tabLp.leftMargin = kit.dp(4);
             inner.addView(tab, tabLp);
         }
-        int maxDock = Math.min(activity.getResources().getDisplayMetrics().widthPixels - kit.dp(28), kit.dp(540));
+        int maxDock = Math.min(activity.getResources().getDisplayMetrics().widthPixels, kit.dp(600));
         LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(maxDock, -2);
         middle.gravity = Gravity.CENTER_HORIZONTAL;
         bar.addView(inner, middle);
@@ -128,7 +123,8 @@ final class Tabs {
             Rect seen = new Rect();
             bar.getWindowVisibleDisplayFrame(seen);
             boolean typing = bar.getRootView().getHeight() - seen.bottom > kit.dp(150);
-            if (typing == (bar.getVisibility() == View.VISIBLE)) bar.setVisibility(typing ? View.GONE : View.VISIBLE);
+            int shown = typing || away ? View.GONE : View.VISIBLE;
+            if (bar.getVisibility() != shown) bar.setVisibility(shown);
         };
         bar.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) { view.getViewTreeObserver().addOnGlobalLayoutListener(watch); }

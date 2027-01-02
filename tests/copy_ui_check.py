@@ -39,7 +39,7 @@ document.addEventListener('copy', e => {
 """
 SAID = """[
   {id:'m0', role:'user', text:'第一条提问'},
-  {id:'m1', role:'tool', text:'node compare.js --old 2.0 --new 4.0', detail:'node compare.js --old 2.0 --new 4.0', result:'differs in 3 rows'},
+  {id:'m1', role:'tool', text:'Bash：对比两个版本', detail:'node compare.js --old 2.0 --new 4.0', result:'differs in 3 rows'},
   {id:'m2', role:'assistant', text:'改好了，**请看**：\\n\\n```js\\nconst a = 1;\\nconst b = 2;\\n```\\n\\n最后一段。'}]"""
 
 
@@ -71,8 +71,11 @@ def console(chrome, out, way, screen):
                 browser.ask("Emulation.setTouchEmulationEnabled", enabled=True)
                 browser.ask("Emulation.setEmulatedMedia", features=[{"name": "hover", "value": "none"}])
             browser.ask("Page.addScriptToEvaluateOnNewDocument", source=CATCH % json.dumps(way) + fixture())
-            browser.open("http://127.0.0.1:%d/console/" % web.server_port, "$$('.th-row').length > 0", "the list", **screen)
-            value("$('.th-row').click()")
+            browser.open("http://127.0.0.1:%d/console/" % web.server_port, "!!$('.home') && !!$('.th-row')", "tasks", **screen)
+            if screen is PHONE:
+                press(browser, ".back-to-list", True)
+                until("!!$('.th-row').offsetHeight", "the projects")
+            press(browser, ".th-row", screen is PHONE)
             until("$$('.tl-item').length === 3", "the messages")
             last = lambda: value("copied[copied.length - 1]")
             press(browser, ".tl-item:first-child [aria-label=复制消息]", screen is PHONE)
@@ -85,13 +88,14 @@ def console(chrome, out, way, screen):
             until("$('.md-copy').dataset.copy === '已复制'", "the code")
             assert last() == [way, "const a = 1;\nconst b = 2;"], last()
             press(browser, ".tool-card-head", screen is PHONE)
-            until("$$('.tool-card-part').length === 2", "a step's command and output")
+            # The optional step title shares the wrapper with the two copyable blocks.
+            until("$('.tool-card-head').ariaExpanded === 'true' && $$('.tool-card .tool-card-out').length === 2", "a step's command and output")
             press(browser, "[aria-label=复制命令]", screen is PHONE)
             until("copied.length === 4", "the command")
-            assert last()[1] == "node compare.js --old 2.0 --new 4.0", last()
+            assert last() == [way, "node compare.js --old 2.0 --new 4.0"], last()
             press(browser, "[aria-label=复制输出]", screen is PHONE)
             until("copied.length === 5", "the output")
-            assert last()[1] == "differs in 3 rows", last()
+            assert last() == [way, "differs in 3 rows"], last()
             # the words over the code are no part of the text; a selection is quoted, not the whole message
             assert "复制" not in value("$('.msg-assistant').innerText"), value("$('.msg-assistant').innerText")
             value("getSelection().selectAllChildren($('.msg-assistant p:last-of-type'))")

@@ -925,6 +925,38 @@ class Pure(unittest.TestCase):
         self.assertEqual([(m["role"], m["text"]) for m in got["messages"]],
                          [("user", "评估 CI 建构是否可以替代本地"), ("assistant", "正在清点本地占用。")])
 
+    def test_archive_settings_operation(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder:
+            pc = agent.Agent.__new__(agent.Agent)
+            pc.completed, pc.reported = {}, set()
+            pc.auto_archive = agent.auto_archive.AutoArchive(folder)
+            pc.policy = SimpleNamespace(report=lambda: {})
+            pc.limits = SimpleNamespace(automatic=True)
+            changed = []
+            pc.teams = SimpleNamespace(apply_archive_policy=lambda: changed.append(pc.auto_archive.days))
+            for value, days in ((None, 1), ("0", 0), ("3", 3), ("7", 7), (None, 7)):
+                op = dict(id=uuid.uuid4().hex, at=time.time(), action="settings_read")
+                if value is not None:
+                    op.update(action="settings_change", name="auto_archive", value=value)
+                pc.execute(op, {"RemoteEnabled": True}, {})
+                receipt = pc.completed[op["id"]]
+                self.assertEqual(receipt["error"], "")
+                self.assertEqual(receipt["result"]["auto_archive"], days)
+                self.assertIs(type(receipt["result"]["auto_archive"]), int)
+            self.assertEqual(changed, [0, 3, 7])
+
+    def test_marks_retain_two_thousand_of_each_kind(self):
+        with tempfile.TemporaryDirectory() as folder:
+            marks = agent.Marks(folder)
+            for kind in agent.MARKS:
+                marks.kept[kind] = ["codex:" + str(i) for i in range(1999)]
+                marks.set(kind, "codex", "1999", True)
+            kept = agent.Marks(folder)
+            for kind in agent.MARKS:
+                self.assertEqual(len(kept.kept[kind]), 2000)
+                self.assertTrue(kept.has(kind, "codex", "0") and kept.has(kind, "codex", "1999"))
+
     def test_marks_are_kept_by_tool_and_conversation(self):
         data = tempfile.mkdtemp()
         one = str(uuid.uuid4())
@@ -2212,7 +2244,7 @@ class ChatEventChecks(unittest.TestCase):
         turn = self.last(chat, "turn")
         self.assertEqual((turn["end"], turn["failure_kind"]), ("failed", "auth"))
         self.assertIn("登录凭据已失效或未认证", turn["error"])
-        self.assertIn("[REDACTED]", turn["error"])
+        self.assertIn("[REDACTED]", turn["error_detail"])
         self.assertTrue(turn["error"].endswith("（请在电脑端重新登录该工具后再试）"))
         self.assertNotIn("\x1b", turn["error"])
         self.assertNotIn(token, json.dumps(self.events(chat), ensure_ascii=False))
@@ -2223,8 +2255,27 @@ class ChatEventChecks(unittest.TestCase):
         chat.received({"type": "result", "subtype": "error_during_execution", "is_error": True,
                        "result": "something odd happened"})
         turn = self.last(chat, "turn")
-        self.assertEqual((turn["end"], turn["error"]), ("failed", "something odd happened"))
+        self.assertEqual((turn["end"], turn["error"]), ("failed", "工具出错，没有完成这一轮"))
+        self.assertEqual(turn["error_detail"], "something odd happened")
         self.assertNotIn("failure_kind", turn)
+
+    def test_blank_member_and_chat_never_open_or_send(self):
+        chat = self.claude()
+        with self.assertRaisesRegex(agent.OpError, "空"):
+            chat.say("  \n")
+        self.assertEqual(chat.request_number, 0)
+        self.assertFalse(getattr(chat, "sent", []))
+        pc = agent.Agent.__new__(agent.Agent)
+        with self.assertRaisesRegex(agent.OpError, "空"):
+            pc.begin_member_in("claude", "demo", "  ", False)
+        with self.assertRaisesRegex(agent.OpError, "空"):
+            pc.say_to_member_with_attachments("missing", "  ")
+        with self.assertRaisesRegex(agent.delegations_mod.Refused, "空"):
+            pc.begin_task({"words": "  "})
+        chat.say("", attachments=[{"reference": "文件 example.txt", "media": ""}])
+        self.assertEqual((chat.request_number, len(chat.sent)), (1, 1))
+        chat.item("one", "user", "继续\n\n【中断的子任务】task_id=12345678\n【名单结束】")
+        self.assertEqual(self.last(chat, "item")["text"], "继续")
 
     def test_a_done_turn_has_no_failure_kind(self):
         chat = self.claude()
@@ -3231,6 +3282,22 @@ class LeadWiring(unittest.TestCase):
         self.assertEqual((shown()["last"]["state"], again.closed), ("quiet", True))
         bot.owner_work("work_robot_remove", {"robot": item["id"]}, dirs)
         self.assertEqual(bot.owner_work("work_robots", {}, dirs)["robots"], [])
+
+    def test_child_pty_exit_resumes_original_assignment(self):
+        bot, place = self.played()
+        team = bot.owner_work("work_team_start", {"item": {"id": "d" * 24, "mode": "lead", "dir": "demo", "goal": "核对项目",
+                                                          "tools": ["codex", "opencode"]}}, {"demo": place})["team"]
+        leader = bot.terminals[team["members"]["leader"]]
+        reply = bot.delegations.start(leader.id, "codex", {"tool": "opencode", "task": "核对原始要求"})
+        self.assertTrue(reply["ok"], reply)
+        old = bot.terminals[reply["terminal"]]
+        old.closed = True
+        bot.teams_step({"demo": place}, time.time())
+        task = bot.delegations.given(leader.id)[0]
+        self.assertEqual(task["state"], "running")
+        self.assertNotEqual(task["child"], old.id)
+        self.assertEqual(bot.terminals[task["child"]].session, old.session)
+        self.assertEqual(task["interruptions"], 1)
 
     def test_a_leader_gives_work_to_a_conversation_and_to_a_terminal(self):
         bot, place = self.played()

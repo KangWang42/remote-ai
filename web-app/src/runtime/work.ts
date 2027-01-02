@@ -15,6 +15,10 @@ export interface WorkItem {
   progress: string;
   status: Status | null; // A quiet conversation stays in project history only.
   archived: boolean;
+  /** Archived for its age alone: nothing on the computer to undo. */
+  aged?: boolean;
+  /** Asks nothing: a conversation that is open and whose turn is over. */
+  resting?: boolean;
   retry_at?: number;
   at: number;
   children: Thread[];
@@ -33,7 +37,8 @@ declare global {
     label(status: Status, card?: { state: string }): string;
     team(card: Pick<TeamCardEntry, 'state'> & Partial<TeamCardEntry>): Status;
     robot(robot: RobotEntry): Status;
-    chat(thread: Thread): Status | null;
+    chat(thread: Thread & { open?: boolean; idle_hours?: number }): Status | null;
+    aged(status: Status | null, at: number, days: number, now: number): boolean;
     counts(items: WorkItem[]): Record<Group, number>;
     title(goal: string): string;
     about<T extends { title: string; goal?: string }>(text: string, items: T[]): { kind: 'same' | 'follow' | 'like'; items: T[] } | null;
@@ -41,7 +46,12 @@ declare global {
     shelved(item: { archived?: boolean; status?: string | null }): boolean;
   };
 }
-export const workGroups: Group[] = ['waiting', 'running', 'paused', 'failed', 'scheduled', 'done', 'archived'];
+export const workGroups: Group[] = ['waiting', 'running', 'failed', 'paused', 'scheduled', 'done', 'archived'];
+/** An open conversation whose turn is over waits for its owner; `web/ui/work-state.js` says for how long. One that a
+ *  program on the computer has open counts where that program waits for a message. */
+const turnOver = (t: Thread) => t.runtime === 'chat' || t.runtime === 'screen' || (t.runtime === 'elsewhere' && t.record?.status === 'waiting'
+  && t.record.now !== false && Array.isArray(t.record.reach) && t.record.transport !== 'codex-desktop');
+const chatStatus = (t: Thread, now = Date.now()) => RemoteWork.chat({ ...t, open: turnOver(t), idle_hours: t.at ? (now - t.at) / 3600000 : 0 });
 export const groupLabel = (group: Group) => group === 'archived' ? '已归档' : RemoteWork.label(group);
 
 /** Only prose belongs in a summary. The original command and its output stay in the conversation. */
@@ -64,7 +74,8 @@ export function workSubtasks(team: Team | undefined, children: Thread[]) {
 }
 
 /** Map conversations to their owner before classifying anything, regardless of project or list order. */
-export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadModel) {
+export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadModel, days = 1, gone?: { hides(key: string): boolean }) {
+  const now = Date.now();
   const teams = new Map<string, WorkItem>(), jobs = new Map<string, WorkItem>();
   const owner = new Map<string, WorkItem>(), sessions = new Map<string, WorkItem>();
   const link = (ref: WorkSession | null | undefined, item: WorkItem) => {
@@ -76,7 +87,7 @@ export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadMode
     const old = teams.get(card.id);
     if (old && old.at >= normalizeMs(card.updated)) continue;
     teams.set(card.id, {
-      key: `team:${card.id}`, team: card, goal: card.goal, title: workTitle(card.title || card.goal),
+      key: `team:${card.id}`, team: card, goal: card.goal, title: card.title || workTitle(card.goal),
       status: RemoteWork.team(card), archived: !!card.archived, retry_at: card.retry_at, at: normalizeMs(card.updated),
       project: projectsOf(card)[0] || card.dir || '', tool: card.leader?.tool || card.tools?.[0] || card.roster?.[0]?.tool || '',
       progress: brief(card.note), children: [], subtasks: [], requests: [],
@@ -99,15 +110,16 @@ export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadMode
     });
   }
   for (const item of jobs.values()) link(item.robot!.last, item);
-  const items = [...teams.values(), ...jobs.values()];
+  let items = [...teams.values(), ...jobs.values()];
   const lookup = (t: Thread) => teams.get(t.team) || jobs.get(t.terminal?.robot || t.record?.robot || '') || owner.get(t.key) || sessions.get(sessionKey(t.tool, t.session));
-  for (const t of model.all) {
+  for (const t of [...model.all, ...model.archived]) {
+    const put = !!t.record?.hidden && model.byKey.get(t.key) === t && !t.terminal;
     let item = lookup(t);
     if (!item) {
       if (folded.has(t.team) || t.terminal?.robot || t.record?.robot) continue;     // a deleted task leaves its conversations to be found here
       const limit = t.terminal?.limit;
       item = { retry_at: limit?.state === 'waiting' ? limit.resets : undefined, key: t.key, thread: t, title: workTitle(t.title), project: t.project, tool: t.tool, progress: brief(t.preview),
-        status: RemoteWork.chat(t), archived: false, at: t.at, children: [], subtasks: [], requests: [] };
+        status: put ? 'done' : chatStatus(t, now), archived: put, at: t.at, children: [], subtasks: [], requests: [] };
       items.push(item);
     } else item.children.push(t);
     owner.set(t.key, item);
@@ -127,6 +139,7 @@ export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadMode
   }
   const groups = new Map<Group, WorkItem[]>(workGroups.map(key => [key, []]));
   const candidates: WorkItem[] = [];
+  if (gone) items = items.filter(item => !gone.hides(item.key));
   items.sort((a, b) => Number(!!b.thread?.pinned) - Number(!!a.thread?.pinned) || b.at - a.at);
   for (const item of items) {
     const team = item.team;
@@ -135,12 +148,13 @@ export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadMode
     if (confirm) {
       if (team) item.status = RemoteWork.team({ ...team, confirm });
       else if (item.robot) item.status = RemoteWork.robot({ ...item.robot, state: 'confirm' });
-      else if (item.thread) item.status = RemoteWork.chat({ ...item.thread, needs: 'confirm' });
+      else if (item.thread) item.status = chatStatus({ ...item.thread, needs: 'confirm' }, now);
     } else if (team && item.archived && item.status !== 'waiting' && item.children.some(c => c.busy)) {
       item.status = RemoteWork.team({ ...team, state: 'running', status: undefined });
     }
     if (team && item.status === 'done') item.progress = firstLine(leaderMessage(team));
     if (item.thread && item.status === 'done') item.progress = firstLine(item.thread.preview);
+    if (item.thread && !item.archived && !item.thread.pinned && RemoteWork.aged(item.status, item.at, days, now)) item.archived = item.aged = true;
     if (RemoteWork.shelved(item)) { groups.get('archived')!.push(item); continue; }
     if (item.status) groups.get(item.status)!.push(item);
     if (item.team || item.thread) candidates.push(item);
@@ -153,7 +167,11 @@ export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadMode
       }
     }
   }
+  for (const item of items) item.resting = item.status === 'waiting' && !!item.thread && !item.requests.length && item.thread.needs !== 'confirm';
+  groups.get('waiting')!.sort((a, b) => Number(a.resting) - Number(b.resting));
   let recent = 0;
-  return { items, groups, owner, counts: RemoteWork.counts(items),
+  // Conversations with nothing to tell: no state, no figure, still to be found and cleared away.
+  const quiet = items.filter(item => item.thread && !item.status && !item.archived);
+  return { items, groups, quiet, owner, counts: RemoteWork.counts(items),
     candidates: candidates.filter(item => !item.archived).sort((a,b) => b.at - a.at).filter(item => item.team || recent++ < 100) };
 }

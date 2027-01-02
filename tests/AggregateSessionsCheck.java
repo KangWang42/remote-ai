@@ -31,35 +31,23 @@ public final class AggregateSessionsCheck {
             items.add(new AggregateSessions.Thing("pc", "电脑", entry, "history"));
         }
         AggregateSessions.BoardIndex index = new AggregateSessions.BoardIndex(items);
-        AggregateSessions.Board byTitle = index.filter("关键词", "", "", false);
+        AggregateSessions.Board byTitle = index.filter("关键词", false);
         require(byTitle.found.size() == 60 && byTitle.found.get(0).entry.id.equals("s0"), "Title comes before more recent preview matches");
-        require(byTitle.lastPage(30) == 1 && byTitle.page(1, 30).size() == 30, "Exactly full last page");
-        AggregateSessions.Board paths = index.filter("  年度计划   ALPHA   reVIEW  ", "", "", false);
+        AggregateSessions.Board paths = index.filter("  年度计划   ALPHA   reVIEW  ", false);
         require(paths.found.size() == 1 && paths.found.get(0).entry.id.equals("s37"), "Match full directory, project and preview across fields");
-        AggregateSessions.Entry match = paths.found.get(0).entry;
-        require(paths.preview(match).equals("Review 最近的日志"), "Show the matching message on a saved card");
-        require(index.filter("年度计划", "", "", false).preview(match).equals(match.folder), "Show a matching full path");
-        require(index.filter("重构之前", "", "", false).preview(match).equals("原标题 · 重构之前的标题"), "Show the matching original title");
-        AggregateSessions.Board tags = index.filter("重构 node.JS", "", "", false);
-        require(tags.found.size() == 1 && tags.preview(match).equals("主题 · Node.js"), "Combine title and detail and list only matching topics");
-        require(index.filter("", "", "", false).preview(match).equals("项目整理"), "Clear restores summary");
-        require(paths.followCount == 3 && index.filter("review", "codex", "app", false).followCount == 1,
-            "Follow-up totals honor tool and source independently of keywords");
-        require(index.filter("", "claude", "", true).followCount == 0 && index.filter("", "", "term", true).found.size() == 2, "Follow-up filter");
-        AggregateSessions.Board pages = index.filter("项目", "", "", false);
-        require(pages.lastPage(30) == 2 && pages.page(2, 30).size() == 1 && pages.page(999, 30).get(0).entry.id.equals("s0"), "Partial last page and upper bound");
-        require(pages.page(-1, 30).get(0).entry.id.equals("s60") && pages.page(1, 30).get(0).entry.id.equals("s30"), "First and middle pages");
-        require(index.filter("完全不存在", "", "", false).page(1, 30).isEmpty(), "Empty result");
+        AggregateSessions.Board tags = index.filter("重构 node.JS", false);
+        require(tags.found.size() == 1, "Combine title and detail and list only matching topics");
+        require(index.filter("", true).followCount == 3 && index.filter("", true).found.size() == 3, "Follow-up list");
         AggregateSessions.Entry updated = saved("项目 Alpha", "s37", "", false, "");
         updated.said = "新的回复";
         items.set(37, new AggregateSessions.Thing("pc", "电脑", updated, "history"));
         AggregateSessions.BoardIndex next = new AggregateSessions.BoardIndex(items);
-        require(next.filter("review", "", "", false).found.isEmpty() && next.filter("新的回复", "", "", false).found.size() == 1,
+        require(next.filter("review", false).found.isEmpty() && next.filter("新的回复", false).found.size() == 1,
             "A replacement snapshot invalidates the previous search");
         AggregateSessions.Entry ended = terminal("项目 Alpha", "", "closed", "s37");
         items.add(new AggregateSessions.Thing("pc", "电脑", ended, "ended"));
         items.add(new AggregateSessions.Thing("other", "另一台电脑", ended, "ended"));
-        AggregateSessions.Board computers = new AggregateSessions.BoardIndex(items).filter("手机终端", "", "", false);
+        AggregateSessions.Board computers = new AggregateSessions.BoardIndex(items).filter("手机终端", false);
         require(computers.found.size() == 1 && computers.found.get(0).url.equals("other"), "Only deduplicate a saved session on the same computer");
     }
     private static void delegated() {
@@ -74,15 +62,15 @@ public final class AggregateSessionsCheck {
         require(parent.confirmChild == task && AggregateSessions.counts(groups, null)[0] == 1, "only the owner needs attention");
         List<AggregateSessions.Thing> rows = new java.util.ArrayList<>();
         for (AggregateSessions.Entry e : Arrays.asList(parent, task, orphan)) rows.add(new AggregateSessions.Thing("url", "电脑", e, e.kind(null)));
-        AggregateSessions.Board board = AggregateSessions.board(rows, "", "", "");
+        AggregateSessions.Board board = AggregateSessions.board(rows, "", false);
         require(Arrays.equals(AggregateSessions.counts(groups, null), new int[]{1,0,0,1}), "confirmation is counted once");
         AggregateSessions.Entry busy = new AggregateSessions.Entry(true, "working", "项目", "核对", "claude", "running", "busy", "busy", false, "", "", "busy-session");
         busy.child = true;
         busy.ownerSession = "codex:owner";
         List<AggregateSessions.Project> running = AggregateSessions.projects(Arrays.asList("项目"), Arrays.asList(parent, busy));
         require(Arrays.equals(AggregateSessions.counts(running, null), new int[]{0,0,1,1}), "worker activity rolls up to idle parent");
-        require(board.needs.size() == 1 && board.orphans.size() == 1 && board.recent.isEmpty(), "orphans only in folded group");
-        require(AggregateSessions.board(rows, "检查", "", "").found.get(0).entry.ownerTitle.equals(parent.shownTitle()), "search with owner");
+        require(board.waiting.size() == 1 && board.quiet.isEmpty() && board.counts.waiting == 1, "pieces of work do not stand among the tasks");
+        require(AggregateSessions.board(rows, "检查", false).found.get(0).entry.ownerTitle.equals(parent.shownTitle()), "search with owner");
     }
 
     public static void main(String[] args) {
@@ -93,8 +81,7 @@ public final class AggregateSessionsCheck {
             String label = "agy".equals(name) ? "Antigravity CLI" : "opencode".equals(name) ? "OpenCode" : "qoder".equals(name) ? "Qoder" : "pi".equals(name) ? "Pi" : "Cline";
             require(label.equals(entry.toolName()) && label.equals(entry.shownTitle()), "Tools retain their names on native cards");
             java.util.List<AggregateSessions.Thing> things = java.util.Arrays.asList(new AggregateSessions.Thing("pc", "Computer", entry, "history"));
-            require(AggregateSessions.board(things, "", "", "").tools.contains(name), "Tools can be selected in native filters");
-            require(AggregateSessions.board(things, label, "", "").found.size() == 1, "Search matches the tool's visible name");
+            require(AggregateSessions.board(things, label, false).found.size() == 1, "Search matches the tool's visible name");
         }
         List<AggregateSessions.Project> groups = AggregateSessions.projects(Arrays.asList("同名项目", "空项目", "同名项目"), Arrays.asList(
             saved("同名项目", "cli", "cli", true, ""),
@@ -201,7 +188,7 @@ public final class AggregateSessionsCheck {
         asks.reached = waits.reached = works.reached = true;
         List<AggregateSessions.Project> desk = AggregateSessions.projects(Collections.singletonList("桌面"), Arrays.asList(works, held, waits, asks));
         require(desk.get(0).active.size() == 4 && desk.get(0).history.isEmpty() && "a".equals(desk.get(0).active.get(0).id) && "c".equals(desk.get(0).active.get(1).id) && "b".equals(desk.get(0).active.get(2).id), "all open conversations remain in their project with running work ahead of waiting");
-        require(Arrays.equals(AggregateSessions.counts(desk, null), new int[]{1, 2, 1, 4}), "a retained lock is opened, not executing");
+        require(Arrays.equals(AggregateSessions.counts(desk, null), new int[]{2, 1, 1, 4}), "a turn that is over waits for its owner; a retained lock is opened, not executing");
         require(AggregateSessions.rank("busy") < AggregateSessions.rank("waiting") && AggregateSessions.rank("stopped") > AggregateSessions.rank("idle"), "running work stands before waiting replies, and stopped after idle");
         // A retained conversation remains opened, even after it is no longer recently used.
         AggregateSessions.Entry kept = new AggregateSessions.Entry(false, "kept", "桌面", "桌面版加载过的", "claude", "", "", "idle", true, "cli", "", "");
@@ -247,39 +234,30 @@ public final class AggregateSessionsCheck {
             past3 = new AggregateSessions.Entry(false, "past-3", "web-shop", "旧的讨论", "codex", "", "", "", false, "", "", "");
         past1.used = 400; past2.used = 800; past3.used = 100;
         past2.pinned = true; past3.hidden = true;
-        asks.used = 700; waits.used = 600; works.used = 650; works.pinned = true;
+        asks.used = 700; waits.used = System.currentTimeMillis() - 3600000L; works.used = 650; works.pinned = true;
         java.util.function.Function<AggregateSessions.Entry, AggregateSessions.Thing> on = entry -> new AggregateSessions.Thing(entry == waits ? other2 : pc, entry == waits ? "台式机" : "笔记本", entry,
             entry.terminal && !entry.running() ? "ended" : entry.kind(null));
         List<AggregateSessions.Thing> things = new java.util.ArrayList<>();
         for (AggregateSessions.Entry entry : Arrays.asList(shell, gone, alone, past1, past2, past3, asks, waits, works, outside, held)) things.add(on.apply(entry));
         java.util.function.Function<List<AggregateSessions.Thing>, String> ids = list -> { StringBuilder all = new StringBuilder(); for (AggregateSessions.Thing thing : list) all.append(thing.entry.terminal ? thing.entry.shownTitle() : thing.entry.id).append(' '); return all.toString().trim(); };
-        AggregateSessions.Board board = AggregateSessions.board(things, "", "", "");
-        require(board.pendingCount() == 2 && board.nextPending().entry == asks, "confirmation precedes waiting replies and running tasks");
-        AggregateSessions.Board waitingBoard = AggregateSessions.board(Arrays.asList(on.apply(waits), on.apply(works)), "", "", "");
-        require(waitingBoard.pendingCount() == 1 && waitingBoard.nextPending().entry == waits, "reply remains actionable when work is running");
-        AggregateSessions.Board quiet = AggregateSessions.board(Arrays.asList(on.apply(works), on.apply(shell), on.apply(past1), on.apply(past2)), "", "", "");
-        require(quiet.pendingCount() == 0 && quiet.nextPending() == null, "running, open, recent and pinned tasks do not add a shortcut");
-        require(AggregateSessions.board(things, "no-such-record", "", "").nextPending() == null, "no shortcut outside search results");
-        require("a".equals(ids.apply(board.needs)), "only confirmation requests enter needs");
-        require("past-2".equals(ids.apply(board.pinned)), "saved pinned records remain in pinned: " + ids.apply(board.pinned));
-        require("c out".equals(ids.apply(board.active)), "pinned running tasks remain in the running group");
-        require("b".equals(ids.apply(board.replies)) && "desk 看日志".equals(ids.apply(board.opened)), "waiting for a reply is separate from idle terminals");
-        held.now = false;
-        held.used = 1000;
-        require("desk 看日志".equals(ids.apply(AggregateSessions.board(things, "", "", "").opened)), "idle desktop conversations precede phone terminals");
-        shell.pinned = true;
-        require("看日志 desk".equals(ids.apply(AggregateSessions.board(things, "", "", "").opened)), "explicit pin remains first");
-        shell.pinned = false; held.used = 0; held.now = true;
-        // an ended terminal whose conversation is listed is not listed twice; hidden history is left out
-        require("past-1 只有画面的终端".equals(ids.apply(board.recent)) && !board.searched && board.found.isEmpty(), "what was used lately: " + ids.apply(board.recent));
-        require("[claude, codex, shell]".equals(board.tools.toString()) && "[term, app]".equals(board.sources.toString()), board.tools + " " + board.sources);
-        // narrowed by tool and by where a thing runs
-        AggregateSessions.Board claudeOnly = AggregateSessions.board(things, "", "claude", "");
-        require("a".equals(ids.apply(claudeOnly.needs)) && "past-2".equals(ids.apply(claudeOnly.pinned)) && claudeOnly.active.isEmpty() && "b".equals(ids.apply(claudeOnly.replies)) && "past-1".equals(ids.apply(claudeOnly.recent)), "one tool");
-        // in a terminal (one of the phone's, a command line on the computer), or in an app
-        AggregateSessions.Board termOnly = AggregateSessions.board(things, "", "", "term"), appOnly = AggregateSessions.board(things, "", "", "app");
-        require(termOnly.active.isEmpty() && "b".equals(ids.apply(termOnly.replies)) && "看日志".equals(ids.apply(termOnly.opened)) && termOnly.tools.size() == 3, "explicit replies and idle terminals both respect source filtering");
-        require("c out".equals(ids.apply(appOnly.active)) && "desk".equals(ids.apply(appOnly.opened)) && !ids.apply(appOnly.recent).contains("past"), "app filtering keeps both running and opened groups");
+        AggregateSessions.Board board = AggregateSessions.board(things, "", false);
+        // everything by how it stands; an open conversation whose turn is over waits for its owner for a day, then it is finished
+        require("a b".equals(ids.apply(board.waiting)), "what asks something comes before a turn that is over: " + ids.apply(board.waiting));
+        require("c out".equals(ids.apply(board.running)), "pinned work stays by how it stands, first: " + ids.apply(board.running));
+        require("past-2 看日志 past-1 只有画面的终端 desk".equals(ids.apply(board.quiet)), "nothing to tell of: " + ids.apply(board.quiet));
+        require("past-3".equals(ids.apply(board.archived)) && board.counts.archived == 1, "what its owner hid: " + ids.apply(board.archived));
+        require(board.counts.waiting == board.waiting.size() && board.counts.running == board.running.size() && board.counts.done == board.done.size(), "the numbers are those of the lists");
+        AggregateSessions.Entry resting = new AggregateSessions.Entry(true, TERMINAL, "thesis", "写完了", "claude", "running", "idle", "", false, "", "", "rest", true, now);
+        resting.chat = true;
+        java.util.function.BiFunction<Long, Integer, AggregateSessions.Board> after = (hours, days) -> {
+            resting.used = System.currentTimeMillis() - hours * 3600000L;
+            AggregateSessions.Thing thing = new AggregateSessions.Thing("pc", "电脑", resting, "idle");
+            thing.days = days;
+            return AggregateSessions.board(Collections.singletonList(thing), "", false);
+        };
+        require(after.apply(1L, 1).waiting.size() == 1 && after.apply(25L, 3).done.size() == 1 && after.apply(80L, 3).archived.size() == 1 && after.apply(800L, 0).done.size() == 1, "waiting for a day, finished, then put away after the days the computer says");
+        resting.pinned = true;
+        require(after.apply(80L, 3).done.size() == 1, "what is pinned is not put away by itself");
         // one that no program has open is told by what started it, where the computer says so
         AggregateSessions.Entry drawn = new AggregateSessions.Entry(false, "drawn", "web-shop", "桌面版里画的", "codex", "", "", "", false, "", "", ""), typed = new AggregateSessions.Entry(false, "typed", "web-shop", "终端里写的", "codex", "", "", "", false, "", "", "");
         drawn.kind = "Codex 桌面版"; typed.kind = "终端";
@@ -293,7 +271,7 @@ public final class AggregateSessionsCheck {
         earlier.origin = "VS Code";
         require("term".equals(inEditor.source()) && "app".equals(extension.source()) && "app".equals(earlier.source()), "by what the computer says, else by where the program runs");
         things.add(on.apply(drawn));
-        require(ids.apply(AggregateSessions.board(things, "", "", "app").recent).contains("drawn") && "drawn".equals(ids.apply(AggregateSessions.board(things, "桌面版里画的 codex 桌面版", "", "").found)), "listed and found as an app's");
+        require("drawn".equals(ids.apply(AggregateSessions.board(things, "桌面版里画的 codex 桌面版", false).found)), "listed and found as an app's");
         things.remove(things.size() - 1);
         // a project is of the tools and kinds its folder is used by: as the computer says of the folder, and by what is in it
         List<AggregateSessions.Project> told = AggregateSessions.projects(Arrays.asList("web-shop", "thesis", "empty"), Arrays.asList(shell, past1, past2, past3));
@@ -313,29 +291,24 @@ public final class AggregateSessionsCheck {
             require("term".equals(sharedTerminal.source()) && (origin + " 的终端 · web-shop").equals(AggregateSessions.where(sharedTerminal)), "shared writer preserves terminal provenance: " + AggregateSessions.where(sharedTerminal));
         }
         // one search over all of it: every word, whatever its case, in the name, the place, the tool, the computer; the hidden too
-        require("out".equals(ids.apply(AggregateSessions.board(things, " 读书 ", "", "").found)) && AggregateSessions.board(things, "读书", "", "").searched, "by a word of the name");
-        require("看日志 past-1 只有画面的终端".equals(ids.apply(AggregateSessions.board(things, "THESIS", "", "").found)), "by the project, what is open first: " + ids.apply(AggregateSessions.board(things, "THESIS", "", "").found));
-        require("past-3".equals(ids.apply(AggregateSessions.board(things, "旧的 codex", "", "").found)) && "b".equals(ids.apply(AggregateSessions.board(things, "台式机", "", "").found)), "the hidden one is found; and by the computer");
-        require("out".equals(ids.apply(AggregateSessions.board(things, "未加入项目", "", "").found)) && AggregateSessions.board(things, "没有这样的", "", "").found.isEmpty(), "by what a card says; and nothing");
-        require(AggregateSessions.board(things, "旧的", "claude", "").found.isEmpty(), "a search stays within what the filters leave");
+        require("out".equals(ids.apply(AggregateSessions.board(things, " 读书 ", false).found)) && AggregateSessions.board(things, "读书", false).searched, "by a word of the name");
+        require("看日志 past-1 只有画面的终端".equals(ids.apply(AggregateSessions.board(things, "THESIS", false).found)), "by the project, what is open first: " + ids.apply(AggregateSessions.board(things, "THESIS", false).found));
+        require("past-3".equals(ids.apply(AggregateSessions.board(things, "旧的 codex", false).found)) && "b".equals(ids.apply(AggregateSessions.board(things, "台式机", false).found)), "the hidden one is found; and by the computer");
+        require("out".equals(ids.apply(AggregateSessions.board(things, "未加入项目", false).found)) && AggregateSessions.board(things, "没有这样的", false).found.isEmpty(), "by what a card says; and nothing");
         past1.organizedTitle = "摘要整理"; past1.originalTitle = "摘要翻译";
         past1.organizeTags = Collections.singletonList("断线重连"); past1.followUp = true;
         past2.organizeSummary = "验证断线重连"; past2.followUp = true;
-        require("past-2 past-1".equals(ids.apply(AggregateSessions.board(things, "断线重连", "", "", true).found)), "topic and summary search can span projects");
-        require("past-1".equals(ids.apply(AggregateSessions.board(things, "摘要翻译", "", "").found)), "search retains the original title");
-        AggregateSessions.Board unread = AggregateSessions.board(Collections.singletonList(on.apply(finished)), "", "", "");
-        require(unread.unseen.size() == 1 && unread.pendingCount() == 1 && unread.nextPending().entry == finished, "unread results have a shortcut");
+        require("past-2 past-1".equals(ids.apply(AggregateSessions.board(things, "断线重连", true).found)), "topic and summary search can span projects");
+        require("past-1".equals(ids.apply(AggregateSessions.board(things, "摘要翻译", false).found)), "search retains the original title");
         require("out".equals(outside.conversation()) && "past-1".equals(gone.conversation()) && shell.conversation().isEmpty(), "the conversation a mark is kept of");
         // A single identity moves between groups; pinning must not change its state category.
         for (String status : Arrays.asList("confirm", "busy", "waiting", "idle", "closed")) {
             AggregateSessions.Entry moving = new AggregateSessions.Entry(false, "moving", "web-shop", "same conversation", "codex", "", "", status, !"closed".equals(status), "cli", "", "");
             moving.reached = true; moving.pinned = true;
-            AggregateSessions.Board moved = AggregateSessions.board(Collections.singletonList(on.apply(moving)), "", "", "");
-            require(moved.needs.size() == ("confirm".equals(status) ? 1 : 0), "confirmation membership: " + status);
-            require(moved.active.size() == ("busy".equals(status) ? 1 : 0), "execution membership: " + status);
-            require(moved.opened.size() == ("idle".equals(status) ? 1 : 0), "opened membership: " + status);
-            require(moved.replies.size() == ("waiting".equals(status) ? 1 : 0), "reply membership: " + status);
-            require(moved.pinned.size() == ("closed".equals(status) ? 1 : 0), "saved pin membership: " + status);
+            AggregateSessions.Board moved = AggregateSessions.board(Collections.singletonList(on.apply(moving)), "", false);
+            require(moved.waiting.size() == ("confirm".equals(status) || "waiting".equals(status) ? 1 : 0), "waiting membership: " + status);
+            require(moved.running.size() == ("busy".equals(status) ? 1 : 0), "running membership: " + status);
+            require(moved.quiet.size() == ("idle".equals(status) || "closed".equals(status) ? 1 : 0), "quiet membership: " + status);
         }
         require(AggregateSessions.counts(one, looked)[1] == 1, "completed but still open terminal is counted as opened");
         inEditor.canTakeover = true;
@@ -346,7 +319,6 @@ public final class AggregateSessionsCheck {
         require(inEditor.canEnd(true), "per-action capability permits ending from the card");
         AggregateSessions.Entry agyFallback = new AggregateSessions.Entry(true, TERMINAL, "thesis", "Antigravity CLI · thesis", "shell", "running", "idle", "", false, "", "", "");
         require("agy".equals(agyFallback.displayTool()) && "Antigravity CLI".equals(agyFallback.toolName()), "Legacy-relay agy fallback terminal displays as agy");
-        require(AggregateSessions.board(Collections.singletonList(new AggregateSessions.Thing("pc", "Computer", agyFallback, "idle")), "", "agy", "").opened.size() == 1, "Legacy-relay agy fallback matches agy filter");
 
         // Collaboration task parent cards: one entry per task (active & historical), member terminals/sessions collapsed,
         // Unix-second updated timestamps converted, verify phase labelled "领队验收", legacy/standalone items unaffected.
@@ -398,12 +370,12 @@ public final class AggregateSessionsCheck {
         List<AggregateSessions.Thing> teamThings = new java.util.ArrayList<>();
         for (AggregateSessions.Entry e : shop.active) teamThings.add(new AggregateSessions.Thing(pc, "笔记本", e, e.kind(null)));
         for (AggregateSessions.Entry e : shop.history) teamThings.add(new AggregateSessions.Thing(pc, "笔记本", e, e.team ? e.kind(null) : "history"));
-        AggregateSessions.Board teamBoard = AggregateSessions.board(teamThings, "", "", "");
-        require(teamBoard.needs.size() == 1 && teamConfirmId.equals(teamBoard.needs.get(0).entry.id), "Confirm team card goes to needs");
-        require(teamBoard.active.size() == 1 && teamRunId.equals(teamBoard.active.get(0).entry.id), "Verify team card goes to active");
-        require(teamBoard.recent.size() == 2 && teamDoneId.equals(teamBoard.recent.get(0).entry.id), "Done team card goes to recent");
-        require(AggregateSessions.board(teamThings, "", "agy", "").active.size() == 1, "Tool filter matches secondary team member tool");
-        require(AggregateSessions.board(teamThings, "领队验收 gpt-5.4", "", "").found.size() == 1, "Search matches verify phase and selected model");
+        AggregateSessions.Board teamBoard = AggregateSessions.board(teamThings, "", false);
+        require(teamBoard.waiting.size() == 1 && teamConfirmId.equals(teamBoard.waiting.get(0).entry.id), "Confirm team card goes to needs");
+        require(teamBoard.running.size() == 1 && teamRunId.equals(teamBoard.running.get(0).entry.id), "Verify team card goes to active");
+        require(teamDoneId.equals(ids.apply(teamBoard.done)) && teamBoard.quiet.size() == 2, "Done team card is finished; the sessions beside it are conversations: " + ids.apply(teamBoard.done) + " | " + ids.apply(teamBoard.quiet) + " | " + ids.apply(teamBoard.waiting));
+        require(AggregateSessions.board(teamThings, "", false).running.size() == 1, "A collaboration at work is one running row");
+        require(AggregateSessions.board(teamThings, "领队验收 gpt-5.4", false).found.size() == 1, "Search matches verify phase and selected model");
         String sigBefore = AggregateSessions.signature(teamProjects, null);
         teamVerify.teamPhase = "";
         require(!sigBefore.equals(AggregateSessions.signature(teamProjects, null)), "Team phase changes update render signature");

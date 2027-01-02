@@ -93,6 +93,9 @@ main > .attach-tray { margin: 4px 12px 0; padding-left: 4px; }
 .text.plain.writing::after, .text.md.writing > p:last-child::after { content: ""; display: inline; border-left: 2px solid var(--accent); margin-left: 1px; animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .note { align-self: center; max-width: 92%; padding: 6px 13px; border-radius: 999px; background: var(--surface-sub, var(--raised)); color: var(--muted); font-size: .8rem; text-align: center; overflow-wrap: anywhere; }
+.note.raw { border-radius: 10px; }
+.note.raw summary { cursor: pointer; }
+.note.raw[open] { text-align: left; }
 .note.bad { color: var(--bad); background: var(--bad-soft); }
 
 /* ---- what was done between the words: one hairline list of rows, an icon for the kind of step, a chevron to open */

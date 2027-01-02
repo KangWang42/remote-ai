@@ -241,6 +241,7 @@
 
   window.RemoteRobots = {
     connect(given, drawn) { actions = given; redraw = drawn; }, supported, autoProjects, load, show, begin, schedule, card, retry, atWork,
+    flip: r => switchOn(r, el('button')),
     signature: () => [robots, [...changing], hasV2()],
     get robots() { return robots; }, get failure() { return failure; }
   };

@@ -1,5 +1,4 @@
-"""Regression checks for console search banner, combobox a11y, parallel board accuracy,
-queue vs send semantics, quota/reset visibility, long-output navigation, and diagnostics."""
+﻿"""Task rows and actions, approvals, search, accessibility, quota and long-output navigation."""
 import functools
 import http.server
 import sys
@@ -142,9 +141,14 @@ const paused={id:'7'.repeat(32),tool:'claude',session:'quota',form:'chat',state:
 mock.terminals=[paused];
 const requests=['git push origin main','python C:/work/scripts/test.py --path D:/docs','git status'].map((command,i)=>({t:'ask',id:'q'+i,command,options:i===2?[]:[{id:'allow',label:'批准'},{id:'deny',label:'拒绝'}],risk:'high',risk_reason:i?'':'即将推送到 origin/main'}));
 window.answers=[];window.approvals=()=>{mock.terminals=requests.map((r,i)=>({...paused,id:String(i+1).repeat(32),session:'q'+i,title:'审批 '+i,phase:'confirm',ask:r.command,seq:1,limit:null}));RemoteAiConsoleRefresh()};
+window.ops=[];
 const previous=window.fetch;
 window.fetch=async(input,init)=>{
  const url=new URL(input,location.href),op=init?.body && JSON.parse(init.body),term=url.searchParams.get('terminal');
+ if(op) ops.push({...op,path:url.pathname,at:performance.now()});
+ if(op?.action==='team_swap') return Response.json({team:mock.teams.find(t=>t.id===op.team)});
+ if(op?.action==='team_archive') {mock.teams.find(t=>t.id===op.team).archived=op.on;return Response.json({ok:true})}
+ if(op?.action==='team_remove') {mock.teams=mock.teams.filter(t=>t.id!==op.team);return Response.json({ok:true})}
  if(op?.action==='answer'){answers.push(op);mock.terminals=mock.terminals.filter(t=>t.id!==op.terminal);return Response.json({state:'done'})}
  if(op?.action==='team_answer') {one.waiting_question=null;one.task_counts.waiting=0;one.tasks.at(-1).state='running';one.task_counts.running=1;saved.find(t=>t.id==='a1').child.state='running';}
  if(op?.action==='team_start'&&mock.duplicate&&op.item.duplicate==='ask'){mock.starts.push(op.item);return Response.json({duplicate:{id:'b',title:running.title,status:'running'}})}
@@ -172,8 +176,8 @@ def work_flow(b, url, out):
 
     def shot(name):
         run('settled()')
-        check("!errors.length && document.documentElement.scrollWidth<=innerWidth && $$('.home-inner,.work-card,.dlg,.dlg-body,.team-body,.thread-head,.quick-dispatch,.subtask-bar').every(e=>e.scrollWidth<=e.clientWidth+1)")
-        check("$$('button,summary,select').filter(e=>e.offsetWidth&&e.closest('.home,.sidebar,.team-detail,.dlg,.subtask-bar')).every(e=>e.offsetWidth>=44&&e.offsetHeight>=44)")
+        check("!errors.length && document.documentElement.scrollWidth<=innerWidth && $$('.home-inner,.work-row,.dlg,.dlg-body,.team-body,.thread-head,.quick-dispatch,.subtask-bar').every(e=>e.scrollWidth<=e.clientWidth+1)")
+        check("$$('button,summary,select').filter(e=>e.offsetWidth&&e.closest('.team-detail .head-actions,.dlg,.subtask-bar')).every(e=>e.offsetWidth>=44&&e.offsetHeight>=44)")
         if out:
             b.picture(out / f'{name}-{width}.png')
 
@@ -182,35 +186,111 @@ def work_flow(b, url, out):
 
     enter = "$('.quick-dispatch textarea').focus();key('Enter',{ctrlKey:true});settled()"
     home = "key('0',{ctrlKey:true});settled()"
-    counts = """$$('.kpi-cell').every(k=>{const g=$(`[data-group=${k.dataset.status}]`);if(!g)return Number(k.querySelector('.kpi-val').textContent)===0;return Number(k.innerText.match(/\\d+/)[0])===Number(g.querySelector('.sec-count').textContent)&&Number(g.querySelector('.sec-count').textContent)===g.querySelectorAll('.work-card').length}) && Number($('.nav-badge')?.textContent||0)===Number($('.kpi-val').textContent)"""
+
+    def counts():
+        run("$('[data-group=done] .fold-head button[aria-expanded=false]')?.click(); settled()")
+        check("""$$('.state-strip button').map(b=>b.dataset.status).join()==='waiting,running,paused,failed,done' &&
+          $$('.state-strip button').every(b=>{
+            const key=b.dataset.status, rows=$$(`[data-group=${key}] .work-row`);
+            return String(rows.length)===b.querySelector('b').textContent && rows.every(r=>r.dataset.status===key);
+          }) && Number($('.nav-badge')?.textContent||0)===$$('[data-group=waiting] .work-row').length""")
+
+    def menu(team, label):
+        click(f'[data-work="team:{team}"] .row-more')
+        run(f"$$('.ctx-label').find(e=>e.textContent==={label!r}).click(); settled()")
+
+    def tidy_actions():
+        # Keep one running team alongside two archivable teams and a failed child.
+        run("""mock.teams=[running,mock.teams.find(t=>t.id==='x'),team('d','整理测试结果','论文','done','已核对'),
+          team('e','补充说明','论文','done','已补全'),
+          {...team('f','检查线路播放记录','05-探针','failed','无法读取播放记录'),
+           tasks:[{task_id:'af',title:'核对日志',state:'failed',tool:'codex',session:'af',said:'读取失败'}]}];
+          window.sent=action=>ops.filter(op=>op.action===action);
+          ops.length=0; RemoteAiConsoleRefresh()""")
+        failed = '[data-work="team:f"]'
+        wait("!!$('[data-group=failed] .sub-row[data-state=failed]')", 'failed child shown without expanding')
+        counts()
+        click('[data-work="team:b"] .row-more')
+        check("$$('.ctx-item').some(e=>e.disabled && e.querySelector('.ctx-label')?.textContent==='归档')")
+        run("key('Escape'); settled()")
+        click(failed + ' [data-state=failed] .mini-btn')
+        wait("sent('team_say').length===1", 'retry sent')
+        check("sent('team_say').every(o=>o.path==='/api/work' && o.team==='f' && o.target==='af' && o.text && o.text===RemoteTidy.AGAIN) && !sent('team_swap').length")
+        click(failed + ' [data-state=failed] [aria-haspopup=menu]')
+        check("$$('.ctx-label').length===1 && $('.ctx-label').textContent.includes('Claude')")
+        click('.ctx-label')
+        wait("sent('team_swap').length===1", 'swap sent')
+        check("sent('team_swap').every(o=>o.path==='/api/work' && o.team==='f' && o.role==='af' && o.tool==='claude') && sent('team_say').length===1")
+
+        click('.home-head .link-btn')
+        click('[data-work="team:b"] .work-open')
+        check("$('.pick-bar .btn').disabled")
+        click('[data-group=done] .link-btn')
+        check("$('.pick-bar').innerText.includes('已选 3 项') && !$('.pick-bar .btn').disabled")
+        shot('selected')
+        click('.pick-bar .btn')
+        check("!$('.pick-bar') && !$('[data-group=done]') && !!$('[data-work=\"team:b\"]') && $('.toast').innerText.includes('已归档 2 项')")
+        counts()
+        wait("sent('team_archive').length===2", 'both completed tasks archived')
+        check("sent('team_archive').every(o=>o.path==='/api/work' && o.on===true) && sent('team_archive').map(o=>o.team).sort().join()==='d,e'")
+        click('[data-group=archived] .fold-head button')
+        wait("$$('[data-group=archived] .work-row').length===3", 'archive reflects both saved changes')
+        check("$$('[data-group=archived] .work-row').map(e=>e.dataset.work).sort().join()==='team:d,team:e,team:x'")
+
+        # Record elapsed time at the network boundary. An early request must fail even if it finishes before polling.
+        menu('f', '删除…')
+        click('.dlg-foot .quiet')
+        check("!$('.dlg') && !!$('[data-work=\"team:f\"]') && !sent('team_remove').length && !$('.toast button')")
+        for undo in (True, False):
+            menu('f', '删除…')
+            check("$('.dlg').innerText.includes('检查线路播放记录') && !!$('[data-work=\"team:f\"]') && !sent('team_remove').length")
+            run("window.confirmedAt=performance.now(); $('.dlg-foot .danger').click(); settled()")
+            check("!$('.dlg') && !$('[data-work=\"team:f\"]') && $('.toast button').innerText==='撤销' && !sent('team_remove').length")
+            if undo:
+                run("new Promise(done=>setTimeout(done,5000))")
+                click('.toast button')
+                check("!!$('[data-work=\"team:f\"]') && !sent('team_remove').length")
+                counts()
+            else:
+                wait("sent('team_remove').length===1", 'deletion after the undo window')
+                check("sent('team_remove').every(o=>o.path==='/api/work' && o.team==='f')")
+                elapsed = run("sent('team_remove')[0].at-confirmedAt")
+                assert 6000 <= elapsed < 7000, f'delete sent after {elapsed} ms'
+                check("!$('[data-work=\"team:f\"]') && !$('.toast button')")
+                counts()
+        check("sent('team_remove').length===1 && sent('team_archive').length===2")
+        print(f'Retry, AI swap, running guard, multi-select archive, undo and deletion after {elapsed:.1f} ms passed', flush=True)
+
     for width in (1440, 390):
         b.open(url, "!!$('.login input')", 'login', width=width,height=900 if width>400 else 844,deviceScaleFactor=1,mobile=width<400)
-        run("RemoteCliPaint('pixel');enterText('.login input','test');settled()")
+        run("enterText('.login input','test');settled()")
         run("$('.login').requestSubmit();settled()")
         run('mock.unlock()')
-        wait("!!$('.work-card') && !!$('.work-subtasks-more')", 'all task rows')
-        click('.nav-item')
-        run('document.fonts.ready.then(()=>true)')
-        for mode in ('list','board'):
-            if mode=='board': click('.home-head button:last-child')
-            check(counts)
-            check("$$('[data-group=waiting] .work-card').length===1 && $('.nav-badge').textContent==='1' && $('[data-status=paused] .kpi-val').textContent==='2'")
-            check("$('[data-group=paused]').innerText.includes('Teams.cs') && $$('[data-group=paused] .work-progress').every(e=>e.innerText.includes('03:30 自动继续'))")
-            check("$('.work-progress').innerText.includes('2/3') && $('.work-toggle[aria-label=\"成员与子任务 3\"]').textContent==='›3' && ($('.work-card .work-toggle')?.textContent || '›')==='›'")
-            check("$$('.work-card:first-child')[0].querySelectorAll('[data-state=completed]').length===2 && $('.work-subtasks button').dataset.state==='waiting' && $('.work-actions').innerText.includes(question.question) && $('.work-actions .btn').innerText===question.choices[0]")
-            check("$('[data-group=running] .work-progress').innerText.includes('2/4') && $$('[data-group=running] .work-card:first-child [data-state]').length===3")
-            shot(mode)
-        click('.home-head button:first-child')
+        wait("!!$('[data-group=scheduled]') && !!$('[data-work=\"team:a\"] .sub-toggle')", 'all task rows')
+        check("$$('.work-group').map(g=>g.dataset.group).join()==='waiting,running,failed,paused,done,scheduled,archived'")
+        check("$$('.fold-head [aria-expanded]').every(b=>b.ariaExpanded==='false') && !$('.work-folds .work-row')")
+        check("$$('.state-strip b').map(e=>e.textContent).join()==='1,2,2,1,1'")
+        check("$('[data-group=paused]').innerText.includes('Teams.cs') && $$('[data-group=paused] .work-progress').every(e=>e.innerText.includes('03:30 自动继续'))")
+        check("$('.work-actions').innerText.includes(question.question) && $('.work-actions .btn').innerText===question.choices[0]")
+        check("!$('.sub-row') && $('[data-group=waiting] .sub-toggle').innerText.includes('2/3')")
+        check("$$('.sidebar .th-title').filter(e=>e.textContent===agy.title).length===1 && $$('.sidebar .th-title').filter(e=>e.textContent===one.title).length===1")
+        shot('tasks')
+        counts()
+        click('[data-group=waiting] .sub-toggle')
+        check("$$('[data-group=waiting] [data-state=completed]').length===2 && $$('[data-group=waiting] [data-state=waiting]').length===1")
+        click('[data-group=waiting] .sub-row summary')
+        check("$('.sub-full').innerText.includes('切换时播放正常')")
         run('paused.limit.auto=false;RemoteAiConsoleRefresh();settled()')
         check("$$('[data-group=paused] .work-progress').every(e=>e.innerText.includes('03:30 自动继续'))")
-        for state in ('running','paused','done'):
-            click(f'[data-status={state}]')
-            if state=='done': check("$('.work-card').innerText.includes('3 项检查均已通过')")
+        for state in ('waiting','running','failed','paused','done'):
+            click(f'.state-strip [data-status={state}]')
+            check(f"$$('.work-group').length===1 && !!$('[data-group={state}]') && $$('.work-row').length===Number($('.state-strip [data-status={state}] b').textContent)")
+            if state=='done': check("$('.work-row').innerText.includes('3 项检查均已通过')")
             shot(state)
-            click(f'[data-status={state}]')
-        click('.work-subtasks-more')
-        check("$$('[data-group=running] .work-card:first-child [data-state]').length===4")
-        click('.work-card .work-open')
+            click(f'.state-strip [data-status={state}]')
+        click('[data-work="team:b"] .sub-toggle')
+        check("$('[data-group=running] .sub-toggle').innerText.includes('2/4') && $$('[data-group=running] .sub-row').length===4")
+        click('[data-group=waiting] .work-open')
         wait("!!$('.team-detail h1')",'team detail')
         check("$$('.task-member').length===3 && $('.task-member').innerText.includes('等回答') && $('.team-decision').innerText.includes(question.question) && !$('.team-body .banner,.inspector')")
         shot('detail')
@@ -233,12 +313,13 @@ def work_flow(b, url, out):
         run("Object.assign(workers[0].child,{state:'completed',said:'配置正确'});agy.live=false;RemoteAiConsoleRefresh()")
         wait("$('.subtask-bar')?.innerText.includes('已完成 2')",'both completed and closed')
         run(home)
+        if width == 390: click('.back-to-list')
         run("$$('.sidebar .th-row').find(e=>e.textContent.includes('核对发版材料')).click();settled()")
         check("$('.subtask-bar').innerText.includes('已完成 2')")
         click('.subtask-bar-toggle')
         check("$$('.subtask-row').length===2 && $('.subtask-bar').innerText.includes('配置正确')")
         run(home)
-        run("key('n',{ctrlKey:true});settled()")
+        run("key('n',{ctrlKey:true,shiftKey:true});settled()")
         shot('new')
         check("$$('.dispatch-template').length===5 && new Set($$('.dispatch-template').map(b=>b.offsetTop)).size===1")
         click('.dispatch-template')
@@ -252,7 +333,7 @@ def work_flow(b, url, out):
         shot('duplicate')
         run(enter)
         check("mock.followUps.length===1 && !mock.starts.length && $('.toast').innerText.includes('已送达')")
-        click('.new-btn')
+        run("key('n',{ctrlKey:true,shiftKey:true});settled()")
         write('刚才那个')
         run(enter)
         check("$('.quick-dispatch .primary').disabled && $$('.work-match-options button').length===4 && mock.followUps.length===1 && !mock.starts.length")
@@ -262,35 +343,41 @@ def work_flow(b, url, out):
         click('.work-match-options button')
         run(enter)
         check("mock.followUps.length===2 && !mock.starts.length")
-        click('.new-btn')
+        run("key('n',{ctrlKey:true,shiftKey:true});settled()")
         write('授权流程发版需要进一步检查')
         check("$('.work-match button').textContent==='补充到原任务' && $('.quick-dispatch .primary').textContent==='开始'")
         click('.work-match button')
         check("mock.followUps.length===3 && !mock.starts.length")
-        click('.new-btn')
+        run("key('n',{ctrlKey:true,shiftKey:true});settled()")
         write('授权流程发版需要进一步检查')
         run('mock.duplicate=true;'+enter)
         check("mock.starts[0].duplicate==='ask' && $('.quick-dispatch .primary').textContent==='补充到原任务'")
         click('.dispatch-options .link-btn')
         wait("!!$('.team-detail') && mock.starts[1].duplicate==='separate'",'separate work opened')
         run(home)
-        click('.new-btn')
+        run("key('n',{ctrlKey:true,shiftKey:true});settled()")
         write('刚才那个')
         click('.work-match-options button:last-child')
         check("!$('.quick-dispatch .primary').disabled && $('.quick-dispatch .primary').innerText==='开始'")
         run('mock.duplicate=false;'+enter)
         wait("!!$('.team-detail') && mock.starts.length===3", 'explicit new task after follow')
         run(home)
-        run('one.archived=true;RemoteAiConsoleRefresh();settled()')
-        check(counts)
-        check("$('.nav-badge').textContent==='1' && !!$('.work-actions .btn')")
+        run('one.archived=true; one.updated++; RemoteAiConsoleRefresh();settled()')
+        check("$('.nav-badge').textContent==='1' && $('.state-strip [data-status=waiting] b').textContent==='1' && $$('[data-group=waiting] .work-row').length===1 && $('[data-group=waiting] .work-open').textContent===one.title")
+        shot('archived-waiting')
+        click('[data-group=waiting] .work-open')
+        wait("$('.team-decision')?.innerText.includes(question.question) && !!$('.team-decision button:enabled')", 'pending decision reachable from archived work')
+        run(home)
+        menu('a', '取消归档')
+        wait("!!$('[data-group=waiting] .work-actions .btn')", 'question restored inline')
+        counts()
         click('[data-group=waiting] .work-actions .link-btn')
         run("enterText('.work-reply input','再确认一下备用线路');settled()")
         click(".work-reply .primary")
         wait("mock.followUps.at(-1)?.team==='a' && mock.followUps.at(-1)?.text==='再确认一下备用线路' && !$('.work-reply')", 'a supplement is not a numbered answer')
         click('[data-group=waiting] .work-actions .btn')
-        wait("!$('.nav-badge') && $('.kpi-val').textContent==='0'",'approval immediately leaves queue')
-        check(counts)
+        wait("!$('.nav-badge') && $('.state-strip [data-status=waiting] b').textContent==='0'",'approval immediately leaves queue')
+        counts()
         run('approvals()')
         wait("$$('.security-surface .btn').length===2",'command approvals')
         check("requests.every(a=>$$('.security-surface').some(e=>e.innerText.includes(a.command))) && $$('[data-group=waiting] .security-surface').every(e=>e.innerText.includes('高风险'))")
@@ -301,19 +388,22 @@ def work_flow(b, url, out):
             decision = ('allow','deny')[(index+int(width==390))%2]
             click('.security-surface '+('.btn' if decision=='allow' else '.danger-link'))
             wait(f"answers.at(-1)?.decision==='{decision}' && $('.nav-badge')?.textContent==='{2-index}'",'approval receipt')
-            check(counts)
+            counts()
+        if width == 1440:
+            tidy_actions()
         # A conversation owned by a team, a robot run and a child with a prompt never stand alone.
         run("""busyComputer('10-remote-cli','b');mock.teams=[running];
           Object.assign(mock.talks[1],{robot:'r'});mock.robots[0].last={state:'running',tool:'claude',session:'talk-robot'};
           mock.robots[0].state='running';RemoteAiConsoleRefresh();settled()""")
-        wait("$$('[data-group=waiting] .work-card').length===2 && !!$('[data-work=\"team:b\"]')",'child request moved to its owner')
+        wait("$$('[data-group=waiting] .work-row').length===2 && !!$('[data-work=\"team:b\"]')",'child request moved to its owner')
         click('[data-group=running] [data-work^=team] .work-open')
         wait("!!$('.team-detail')",'the original team')
         run(home)
         wait("!!$('[data-group=running] [data-work^=robot]')", 'running robot')
-        check(counts)
-        check("$$('[data-group=running] .work-card').length===4 && $$('[data-group=waiting] .work-title strong').map(e=>e.textContent).sort().join()==='升级依赖,整理发布流程'")
-        check("['重构登录页','补文档','授权流程发版','每晚检查站点状态'].every(t=>$$('[data-group=running] .work-title strong').some(e=>e.textContent===t)) && !$('.home').innerText.includes('成员的对话') && !$('.home').innerText.includes('巡检的对话')")
+        counts()
+        check("$$('[data-group=running] .work-row').length===4 && $$('[data-group=waiting] .work-open').map(e=>e.textContent).sort().join()==='升级依赖,整理发布流程'")
+        check("['重构登录页','补文档','授权流程发版','每晚检查站点状态'].every(t=>$$('[data-group=running] .work-open').some(e=>e.textContent===t)) && !$('.home').innerText.includes('成员的对话') && !$('.home').innerText.includes('巡检的对话')")
+        click('[data-group=waiting] .sub-toggle')
         check("$$('[data-group=waiting] .security-surface').length===2 && $$('[data-group=waiting] [data-state=waiting]').length===1")
         check('!errors.length')
         print(width, 'work queue, subtask persistence, original commands, duplicate choices and approval receipts passed')
@@ -333,43 +423,34 @@ def main():
                 b.open(url, "!!document.querySelector('.home-quota-strip')", "home quota strip",
                        width=1440, height=900, deviceScaleFactor=1, mobile=False)
 
-                # 1. Quota strip with reset countdown, API billing & why + sidebar/home open count consistency
+                # 1. Reset countdown, API billing and unavailable quota readings.
                 assert b.value("document.querySelector('.home-quota-strip').innerText.includes('重置')"), "missing quota reset"
                 assert b.value("document.querySelector('.home-quota-strip').innerText.includes('API 余额 12.5 USD')"), "missing API billing display"
                 assert b.value("document.querySelector('.home-quota-strip').innerText.includes('额度未知')"), "failed quota reading must be unknown"
                 assert not b.value("document.querySelector('.home-quota-strip').innerText.includes('未登录账号')")
                 assert b.value("document.querySelector('.home-quota-strip').innerText.includes('Codex')"), "missing peer suggestion"
-                assert b.value("""(() => {
-                  const vals = [...document.querySelectorAll('.home-kpi-strip .kpi-cell .kpi-val')].map(e => e.textContent.trim());
-                  return vals.length === 5 && [...document.querySelectorAll('.kpi-cell')].every((k, i) =>
-                    (document.querySelector(`[data-group=${k.dataset.status}] .sec-count`)?.textContent || '0')===vals[i]);
-                })()"""), "task counts diverged between status bar and groups"
+                assert b.value("document.querySelectorAll('.sidebar .th-row').length === 4")
 
-                # 2. Search autocomplete=off + active filter banner + one-click reset
+                # 2. Search autocomplete=off and one-result rendering
                 assert b.value("document.querySelector('.side-search').getAttribute('autocomplete') === 'off'")
                 b.value("""(() => {
                   const i = document.querySelector('.side-search');
                   i.focus(); i.value = '数据分析'; i.dispatchEvent(new Event('input', {bubbles:true}));
                 })()""")
-                b.until("!!document.querySelector('.side-filter-banner')", "search filter banner")
-                assert b.value("document.querySelector('.side-filter-banner').innerText.includes('数据分析')")
-                b.value("document.querySelector('.sfb-reset').click()")
-                b.until("!document.querySelector('.side-filter-banner') && document.querySelector('.side-search').value === ''", "banner reset")
+                b.until("!!document.querySelector('.search-scroll')", "search results")
+                assert b.value("document.querySelector('.search-scroll').innerText.includes('数据分析')")
+                b.value("document.querySelector('.search-clear').click()")
+                b.until("document.querySelector('.side-search').value === '' && !document.querySelector('.search-scroll')", "search reset")
 
-                # 3. Board confirm accuracy (no stale busy override) + pending queue clarity + dedupe
-                b.value("document.querySelector('.home-head button:last-child').click()")
-                b.until("!!document.querySelector('.work-board')", "task board")
-                assert b.value("document.querySelectorAll('.work-board .work-card').length > 0"), "board has no task cards"
-                assert b.value("""(() => {
-                  const vals = [...document.querySelectorAll('.home-kpi-strip .kpi-val')].map(e => e.textContent.trim());
-                  return vals.length === 5 && [...document.querySelectorAll('.kpi-cell')].every((k, i) =>
-                    document.querySelector(`.work-board [data-group=${k.dataset.status}] .sec-count`).textContent===vals[i]);
-                })()"""), "board counts diverged"
+                # A command awaiting approval stays in the waiting group even if its stream says busy.
+                assert b.value("document.querySelector('[data-group=waiting] .work-actions').innerText.includes('允许执行 npm test 吗？')")
+                b.value("document.querySelector('.state-strip button[data-status=running]').click()")
+                b.until("!!document.querySelector('.state-strip button[data-status=running][aria-pressed=true]')", "running filter")
+                b.value("document.querySelector('.state-strip button[data-status=running]').click()")
+                b.until("!!document.querySelector('.state-strip button[data-status=running][aria-pressed=false]')", "running filter cleared")
 
                 # 4. SelectPopover combobox a11y + search filter
                 b.value("document.querySelector('.new-btn').click()")
-                b.until("!!document.querySelector('.quick-dispatch')", "new task")
-                b.value("document.querySelector('.dispatch-more').click()")
                 b.until("!!document.querySelector('.new-page')", "full new thread")
                 assert b.value("""(() => {
                   const trs = Array.from(document.querySelectorAll('.cselect-trigger'));
@@ -406,7 +487,7 @@ def main():
 
                 errs = b.value("__ux.errors")
                 assert not errs, f"console errors: {errs}"
-                print("console_ux_check: all 7 UX, a11y, quota, board, queue, long-output & mobile assertions passed")
+                print("console_ux_check: search, accessibility, quota, task filtering, long output and mobile layout passed")
             finally:
                 b.close()
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:

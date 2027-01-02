@@ -64,9 +64,9 @@ def check(browser, origin, out):
     def fill(selector, text):
         value(f"(e=>{{e.value={json.dumps(text)};e.dispatchEvent(new Event('input',{{bubbles:true}}))}})(document.querySelector('{selector}'))")
 
-    def new_form():
-        press('.new-btn')
-        press('.dispatch-more')
+    def new_form(team=False):
+        press('.team-btn' if team else '.new-btn')
+        if team: press('.dispatch-more')
         until("!!document.querySelector('.new-page')", 'new form')
 
     open_case('late')
@@ -77,7 +77,7 @@ def check(browser, origin, out):
     until("!!document.querySelector('.new-box textarea')", 'default tool after discovery')
     assert value("[...document.querySelectorAll('.new-opts .seg button')].map(b=>b.disabled)") == [True, True, False]
     assert value("document.querySelector('.new-opts .on').innerText") == '只读'
-    press('.new-field .seg button', '多个')
+    new_form(team=True)
     until("document.querySelectorAll('.team-row .chip.on').length===2", 'leader and member')
     browser.picture(out / 'late-team.png')
 

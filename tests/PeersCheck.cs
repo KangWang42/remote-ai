@@ -279,42 +279,7 @@ public static class PeersCheck {
                     Denied(bridge, "list_conversations", new {});
                     bridge.StandardInput.Close();
                 }
-                // work online: the owner's word reaches the leader by the phone, or by another AI with a yes to that very text
-                Require(!tools.Contains("live_check") && names.Contains("live_check"), "the check of work online is a leader's");
-                Func<string, string> properties = name => Json.Serialize(At(Tools(b).Single(t => Text(t, "name") == name), "inputSchema"));
-                Require(properties("delegate_task").Contains("\"live\"") && properties("live_check").Contains("\"project\""), "a leader gives work online out");
-                var goal = agent.Teams.All().Single(t => t.Id == teamId);
-                var before = new { stage = "before", service = "影院面板", preflight = "passed", actions = new[] { "restart" } };
-                Require(goal.Live == null && Denied(b, "live_check", before).Contains("缺少授权：用户还没有授权「demo」"), "refused without the owner's word");
-                Require(Denied(b, "delegate_task", new { task = "上线", live = new { service = "影院面板" } }).Contains("缺少授权"), "nor given out");
-                var asker = add("asker-001");
-                var words = new { tool = "codex", session = leader.Session, text = "用户已授权核查通过后上线" };
-                using (var askerSeat = server.Offer("codex", workDir, asker.Id, "demo"))
-                using (var bridge = OpenBridge(askerSeat)) {
-                    Require(Denied(bridge, "live_check", before).Contains("只有协作任务"), "an ordinary conversation has no such check");
-                    ((SampleChat)leader.Chat).StatusIs("idle");
-                    hooks.Confirm = (from, kind, title, detail, cancel) => false;
-                    Denied(bridge, "send_to_conversation", words);
-                    Require(agent.Teams.All().Single(t => t.Id == teamId).Live == null, "not without the owner's yes");
-                    hooks.Confirm = (from, kind, title, detail, cancel) => detail.Contains(words.text);
-                    Call(bridge, "send_to_conversation", words);
-                    bridge.StandardInput.Close();
-                }
-                Require(agent.Teams.All().Single(t => t.Id == teamId).Live != null && parent.ReceivedText.Contains("用户已授权本次协作做线上操作"), "the words the owner allowed are the grant, and the leader hears so");
-                Require(Call(b, "live_check", before).Contains("不用再请用户确认"), "the leader goes on");
-                tasks["002"] = new Delegations.Task { Id = "002", Parent = leader.Id, Child = child.Id, Tool = "codex" };
-                child.Mode = "edit";
-                using (var memberSeat = server.Offer("codex", workDir, child.Id, "demo", child: true))
-                using (var bridge = OpenBridge(memberSeat)) {
-                    string[] has = Tools(bridge).Select(t => Text(t, "name")).ToArray();
-                    Require(has.Contains("live_check") && !has.Contains("delegate_task"), "a member checks, and gives nothing out");
-                    Require(Call(bridge, "live_check", before).Contains("可以执行"), "a member inherits it");
-                    Require(Denied(bridge, "live_check", new { stage = "before", service = "影院面板", preflight = "passed", project = "other" }).Contains("只负责「demo」"), "not for another project");
-                    child.Mode = "read";
-                    Require(Denied(bridge, "live_check", before).Contains("只读"), "a conversation that may only read stays so");
-                    child.Mode = "edit";
-                    bridge.StandardInput.Close();
-                }
+                ((SampleChat)leader.Chat).StatusIs("idle");
                 // (the phone names a conversation by 32 hex digits)
                 foreach (var other in agent.Teams.All().Where(t => t.Id != teamId)) agent.Teams.Stop(other.Id);
                 var direct = add(Guid.NewGuid().ToString("N"));
@@ -323,10 +288,8 @@ public static class PeersCheck {
                 Action<string> phone = text => say.Invoke(agent, new object[] { new Dictionary<string, object> { { "id", Guid.NewGuid().ToString("N") }, { "terminal", direct.Id },
                     { "action", "say" }, { "text", text }, { "at", (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds } },
                     typeof(TerminalAgent).GetMethod("Preferences", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(agent, null), false });
-                phone("可以上线");
-                Require(agent.Teams.All().Single(t => t.Id == directId).Live != null && ((SampleChat)direct.Chat).ReceivedText == "可以上线", "given in the leader's own conversation, the words as they were written");
                 phone("先不要上线");
-                Require(agent.Teams.All().Single(t => t.Id == directId).Live == null, "and taken back there");
+                Require(((SampleChat)direct.Chat).ReceivedText == "先不要上线", "the owner's words arrive as they were written");
                 var current = add("replacement-01"); current.Tool = "claude";
                 var currentChat = (SampleChat)current.Chat;
                 var teamHands = Private<Teams.Hands>(agent.Teams, "hands");
@@ -338,8 +301,8 @@ public static class PeersCheck {
                 Denied(b, "send_to_conversation", via);
                 currentChat.StatusIs("idle");
                 Require(Call(b, "send_to_conversation", via).Contains("现任领队") && currentChat.ReceivedText == "【Agent 代理跟进】\n" + via.text &&
-                    ((SampleChat)direct.Chat).ReceivedText == "先不要上线" && agent.Teams.All().Single(t => t.Id == directId).Live == null,
-                    "former address goes only to current leader and an AI cannot grant live access");
+                    ((SampleChat)direct.Chat).ReceivedText == "先不要上线",
+                    "former address goes only to current leader");
                 var half = add("limited-02");
                 string halfId = promote("semi", half);
                 using (var halfSeat = server.Offer("codex", workDir, half.Id, "demo", coordinator: true))

@@ -18,21 +18,21 @@ import threading
 import time
 import uuid
 
+import chat_checks
 import closer
 import crew
-import live_grant
 import tool_policy
 
 MOST_RUNNING, MOST_OPEN = 6, 16     # tasks of one conversation at work at once (more wait), and not over yet
 RESULT_CHARS = 12000
 TASK_CHARS, TITLE_CHARS, STATUS_CHARS, HANDED_CHARS, MOST_KEPT = 20000, 40, 24000, 6000, 60
 MOST_NUDGES = 2
+LAUNCH_CANCELLED = "子任务已停止"
 SPENT_FOR = 20 * 60 * 1000          # how long a tool that said it has run out is passed over
 ISOLATIONS = ("shared", "worktree")
 MODEL_TOOLS = ("claude", "codex")   # the tools whose conversations take a model (agent.py CHAT_TOOLS)
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}")
 DELEGATE, SEND, STATUS, CANCEL, ANSWER = "delegate_task", "task_send", "task_status", "task_cancel", "task_answer"
-LIVE = "live_check"
 REFERENCE_GUIDE = "有参考截图、页面或说明时，先确认文件在成员的项目或工作树中可读，把项目相对路径写入 references。只传路径，不传凭证、聊天正文或文件内容。"
 STATES = {"queued": "排队中", "running": "进行中", "waiting": "在等回答", "completed": "已完成", "failed": "失败", "cancelled": "已停止"}
 # A giver that is not there for the moment (a team whose leader is being replaced): its tasks go on, and what is owed
@@ -91,17 +91,13 @@ class Hands:
     with; state_of(terminal) -> starting/busy/confirm/idle or "" where it ended; say(terminal, words); stop(terminal);
     close(terminal); answer(terminal, ask, decision) -> bool; card(terminal, card): shows a task's card in the
     conversation that gave it out; label(tool) -> its name; session_of(terminal) -> its number in its tool, "" where it
-    is not known; available(parent) -> the tools it may give work to; limits(tool) -> its quota windows.
-    live_of(terminal) -> (what the owner allowed a conversation that leads a team to do online, its project), None where it
-    leads none (live_grant.py); reads_only(terminal): whether a conversation may only read; live_noted(terminal, text): a
-    line about work online for the record of the team it leads."""
+    is not known; available(parent) -> the tools it may give work to; limits(tool) -> its quota windows."""
 
     def __init__(self, begin, state_of, say, stop, close, answer, card, label=None, session_of=None, available=None, limits=None, *, policy,
-                 live_of=None, reads_only=None, live_noted=None, delivery_allowed=None):
+                 delivery_allowed=None):
         self.begin, self.state_of, self.say, self.stop, self.close = begin, state_of, say, stop, close
         self.answer, self.card, self.label = answer, card, label or (lambda tool: tool)
         self.session_of, self.available, self.limits, self.policy = session_of or (lambda terminal: ""), available, limits, policy
-        self.live_of, self.reads_only, self.live_noted = live_of or (lambda terminal: None), reads_only or (lambda terminal: False), live_noted
         self.delivery_allowed = delivery_allowed or (lambda terminal: True)
         self.auto_team = lambda parent: None
         self.member_model = lambda parent, tool: ""
@@ -254,15 +250,7 @@ class Delegations:
                 "chosen": False, "tried": [], "turns": 0, "nudged": 0,
                 # the model, whether it is the default rather than one that was asked for, and what is to be said of it
                 "model": "", "assumed": False, "model_note": "",
-                # what it is to do online and how its last check stood, None for none. Whether it may is the team's grant
-                # alone, asked anew each time; `live_told`: which grant its conversation knows of ("at"), 0 for none
-                "live": None, "live_told": 0,
                 "ask": "", "question": "", "choices": [], "delivered": False, **self._unclosed()}
-        if args.get("live") is not None:
-            task["live"], wrong = live_grant.asked_for(args["live"])
-            wrong = wrong or self._live_barred(task)
-            if wrong:
-                return _fail(wrong)
         with self.gate:
             for one in after:
                 before = self.tasks.get(one)
@@ -292,11 +280,13 @@ class Delegations:
             self.tasks[task["id"]] = task
             task["note"] = self._waits(task)
             task["state"] = "queued" if task["note"] else "running"
+            task["launching"] = task["state"] == "running"
         if task["state"] == "running":
             refused = self._launch(task)
             if refused is not None:
                 with self.gate:
-                    self.tasks.pop(task["id"], None)
+                    if _open(task) and refused != LAUNCH_CANCELLED:
+                        self.tasks.pop(task["id"], None)
                 return _fail(refused)
         self._show(task)
         back = self._shown(task)
@@ -338,6 +328,7 @@ class Delegations:
             return _fail("没有找到这个子任务：" + str(task_id))
         with self.gate:
             stopping = _open(task)
+            task["interrupted"] = False
             if stopping:
                 self._end(task, "cancelled", _line(reason), True)
         if stopping:
@@ -365,6 +356,8 @@ class Delegations:
         words = ("【用户补充】\n" if from_user else "【派工方补充】\n") + message
         with self.gate:
             child = task["child"]
+            if task.get("launching"):
+                return _fail("子任务正在启动，请稍后再说")
             if task.get("retry_at"):
                 if not task["session"]:
                     return _fail("原子任务没有可核验的会话编号，不能安全续接")
@@ -391,16 +384,18 @@ class Delegations:
                 task["note"] = self._waits(task)
                 task["state"] = "queued" if task["note"] else "running"
                 how = "reopened" if task["state"] == "running" else "queued"
+            task.update(interrupted=False, supplement=words)
+            if how != "told":
+                task.update(launching=how == "reopened", interruptions=0)
         if how == "told":
             try:
-                self.hands.say(child, words + self._live_news(task))
+                self.hands.say(child, words)
             except Exception as error:
                 return _fail(str(error) or "没有送到")
         if how == "reopened":
             refused = self._launch(task)
             if refused is not None:
-                with self.gate:
-                    self._end(task, "failed", refused, True)
+                self._launch_failed(task, refused, True)
                 self._show(task)
                 return _fail(refused)
         self._show(task)
@@ -417,11 +412,17 @@ class Delegations:
             return _fail("没有找到这个子任务：" + str(task_id))
         before = self.hands.label(task["tool"])
         with self.gate:
+            if task.get("launching"):
+                return _fail("子任务正在启动，请稍后再试")
             begun = bool(task["child"])
             if _open(task):
                 self._end(task, "cancelled", "", True)
+            task.update(state="running", launching=True, interrupted=False)
         self._halt(task)
         with self.gate:
+            if not task.get("launching"):
+                return _fail("子任务已停止")
+            task.update(interruptions=0, supplement=note or "", retries=0, tried=[])
             self._forget(task)
             same = tool == task["tool"]
             task.update(tool=tool, chosen=False)
@@ -430,8 +431,7 @@ class Delegations:
             self._again(task, "用户把这项工作从 " + before + " 转交给你" if begun else "", note)
         refused = self._launch(task) if task["state"] == "running" else None
         if refused is not None:
-            with self.gate:
-                self._end(task, "failed", refused, False)
+            self._launch_failed(task, refused)
         self._show(task)
         return _fail(refused) if refused is not None else _ok(self._shown(task))
 
@@ -464,18 +464,22 @@ class Delegations:
         return _ok(self._shown(task))
 
     # ---- what the conversations do
+    def _current_child(self, terminal):
+        return next((t for t in self.tasks.values() if t["child"] == terminal and not t.get("launching")
+                     and t["state"] in ("waiting", "running")), None)
+
     def turned(self, terminal, how, said):
         """A turn of a conversation the phone runs ended. A task's: its result is kept and told, and what waited for it
         begins. One that gave work out: what is owed to it is told now; stopped, its tasks are stopped too."""
         said = str(said or "").strip()
         # a tool that has run out says so as its answer and ends the turn as if it were done
-        out = quota_stop(said) or how not in ("done", "stopped") and bool(QUOTA_ERROR.search(said))
+        out = how != "stopped" and (quota_stop(said) or how != "done" and bool(QUOTA_ERROR.search(said)))
         if out and how == "done":
             how = "failed"
-        find = lambda: next((t for t in self.tasks.values() if t["child"] == terminal and _open(t) and not t.get("retry_at")), None)
+        resume = False
         session, follower, nudge, again, plain = "", "", False, False, False
         with self.gate:
-            failing = find()
+            failing = self._current_child(terminal)
             # only the default model is out: the same tool goes on with its own, before another tool takes over
             plain = bool(failing is not None and how == "failed" and failing["assumed"] and failing["model"] and crew.default_refused(failing["tool"], said))
             if failing is not None and out and not plain:
@@ -498,7 +502,7 @@ class Delegations:
                         windows = None
                     due = retry_time(windows)
         with self.gate:
-            ended = find()
+            ended = self._current_child(terminal)
             if ended is not None:
                 if session:
                     ended["session"] = session
@@ -509,11 +513,22 @@ class Delegations:
                     nudge = True
                 elif follower or plain:
                     again = True
+                elif how == "failed" and not out and ended.get("interruptions", 0) < 2 and chat_checks.interrupted(said):
+                    _unask(ended)
+                    self._forget(ended)
+                    prompt = "【自动续接】上次中断了，请接着完成原任务。先看已有改动，正确的部分不要重做。"
+                    if ended["session"]:
+                        prompt += "\n原任务要求：" + (ended["words"] or ended["title"])
+                    if ended.get("supplement"):
+                        prompt += "\n" + ended["supplement"]
+                    ended.update(launching=True, interruptions=ended.get("interruptions", 0) + 1, next=prompt)
+                    ended["note"] = "意外中断，自动续接第 %d 次" % ended["interruptions"]
+                    resume = True
                 elif due:
                     ended.update(state="queued", retry_at=due, note=self.hands.label(ended["tool"]) + " 额度已用尽，等待重置后自动继续")
                 else:
                     self._end(ended, "completed" if how == "done" else "cancelled" if how == "stopped" else "failed",
-                              "" if how == "done" else "在手机上被停止" if how == "stopped" else _line(said) or "子任务出错", False)
+                              "" if how == "done" else "在手机上被停止" if how == "stopped" else _line(chat_checks.format_error(said)) if said else "子任务出错", False)
                     ended.update(result=said, undecided=undecided(said))
                     self._owe(ended["parent"], ended["id"], False)
             parent = any(t["parent"] == terminal for t in self.tasks.values())
@@ -522,6 +537,15 @@ class Delegations:
                 self.hands.say(terminal, KEEP_AT_IT)
             except Exception:
                 pass
+        elif resume:
+            refused = self._launch(ended)
+            if refused:
+                self._launch_failed(ended, refused)
+            self._show(ended)
+            if refused:
+                self._advance(ended["parent"])
+                if self._idle(ended["parent"]):
+                    self._deliver(ended["parent"])
         elif again:
             self._replace(ended, "" if plain else follower)
         elif ended is not None:
@@ -544,10 +568,11 @@ class Delegations:
         with self.gate:
             if not _open(task):
                 return
+            task["launching"] = True
             left, task["child"] = task["child"], ""         # (what ends now is no longer the task's)
         self._retire(task, left, task["session"])
         with self.gate:
-            if not _open(task):
+            if not task.get("launching") or task["child"]:
                 return
             if tool:
                 task["tool"] = tool
@@ -564,11 +589,10 @@ class Delegations:
                     task.update(session=kept, next="【继续】默认模型不可用，已换用另一个模型。请接着完成上一条要求，正确的部分不要重做。")
                 note = "默认模型 %s 不可用或额度已用完，已改用工具自己的默认模型" % model
                 task.update(model="", assumed=False, model_note=note, note=note, state="running")
+            task["launching"] = True
         refused = self._launch(task)
         if refused is not None:
-            with self.gate:
-                self._end(task, "failed", refused, False)
-                self._owe(task["parent"], task["id"], False)
+            self._launch_failed(task, refused)
         self._show(task)
         if auto and self._idle(task["parent"]):
             self._deliver(task["parent"])
@@ -579,7 +603,7 @@ class Delegations:
 
     def asked(self, terminal, ask, kind, title, text, choices):
         with self.gate:
-            task = next((t for t in self.tasks.values() if t["child"] == terminal and _open(t)), None)
+            task = self._current_child(terminal)
             if task is None or kind != "question" or not choices:
                 return
             task.update(state="waiting", ask=ask, question=_line(str(title or "") + " " + str(text or ""), 600), choices=list(choices))
@@ -600,18 +624,16 @@ class Delegations:
             with self.gate:
                 if task.get("retry_at") != at or task["state"] != "queued" or task["parent"] != parent:
                     continue
-                task.update(retry_at=0, retries=task.get("retries", 0) + 1, tried=[], state="running",
+                task.update(launching=True, retry_at=0, retries=task.get("retries", 0) + 1, tried=[], state="running",
                             next="【自动续接】请接着完成上次的工作，正确的部分不要重做。")
                 task["note"] = "额度到点，自动重试第 %d 次" % task["retries"]
             error = self._launch(task) if task["session"] else "原子任务没有可核验的会话编号，不能安全续接"
             if error:
-                with self.gate:
-                    self._end(task, "failed", error, False)
-                    self._owe(parent, task["id"], False)
+                self._launch_failed(task, error)
             self._show(task)
 
     def sweep(self):
-        """Now and then: a task whose conversation ended by itself failed; the tasks of a conversation that ended
+        """Now and then: retry tasks whose conversations ended unexpectedly; the tasks of a conversation that ended
         stop; a question answered on the phone is no longer waited for; what did not arrive or close is tried again."""
         self._retry_members()
         self.closer.sweep(self._state_of)
@@ -627,13 +649,11 @@ class Delegations:
                     parents.add(task["parent"])
                     continue
                 # (one that waits its turn or is just being begun has no conversation yet)
-                if task["state"] == "queued" or task["child"] not in self.begun or task["child"] not in states:
+                if task.get("launching") or task["state"] == "queued" or task["child"] not in self.begun or task["child"] not in states:
                     continue
                 state = states[task["child"]]
                 if not state:
-                    self._end(task, "failed", "子任务的对话已经结束", False)
-                    self._owe(task["parent"], task["id"], False)
-                    gone.append(task)
+                    gone.append(task["child"])
                 elif task["state"] == "waiting" and state != "confirm":
                     _unask(task)
                     moved.append(task)
@@ -642,9 +662,11 @@ class Delegations:
                 self._drop(task)
         for parent in parents:
             self.stop_all(parent, "原对话已结束")
-        for task in gone + moved:
+        for child in gone:
+            self.turned(child, "failed", "子任务的对话已经结束")
+        for task in moved:
             self._show(task)
-        for parent in {t["parent"] for t in every if t["state"] == "queued" and not t.get("retry_at")} | {t["parent"] for t in gone}:
+        for parent in {t["parent"] for t in every if t["state"] == "queued" and not t.get("retry_at")}:
             self._advance(parent)
             if self._idle(parent):
                 self._deliver(parent)
@@ -789,6 +811,14 @@ class Delegations:
         with self.gate:
             return next((dict(t) for t in self.tasks.values() if terminal and t["child"] == terminal), None)
 
+    def remember_session(self, terminal, session):
+        """Keep the last known session before a closed terminal disappears from the report."""
+        if session:
+            with self.gate:
+                task = self._current_child(terminal)
+                if task and not task["session"]:
+                    task["session"] = session
+
     def given(self, parent):
         with self.gate:
             return sorted((dict(t) for t in self.tasks.values() if t["parent"] == parent), key=lambda t: t["started"])
@@ -829,7 +859,7 @@ class Delegations:
                     previous_note = task["note"]
                     task["note"] = self._waits(task)
                     if not task["note"]:
-                        task.update(state="running", started=_now())
+                        task.update(launching=True, state="running", started=_now())
                         following = task
                         break
             if following is None:
@@ -837,99 +867,42 @@ class Delegations:
             if refused is None:
                 refused = self._launch(following)
             if refused is not None:
-                with self.gate:
-                    self._end(following, "failed", refused, False)
-                    self._owe(parent, following["id"], False)
+                self._launch_failed(following, refused)
             if following["state"] == "queued":
                 if previous_note != following["note"]:
                     self._show(following)
                 return  # Retry on a later sweep, never spin when all terminals are occupied.
             self._show(following)
 
-    # ---- work online (live_grant.py)
-    def may_check(self, terminal):
-        """Whether a conversation leads a team or works for one: only these are offered `live_check`."""
-        task = self.of(terminal)
-        return bool(terminal) and self.hands.live_of(task["parent"] if task else terminal) is not None
-
-    def _live_barred(self, task):
-        """Why a task may not do online what it was given to; "" where it may."""
-        online = self.hands.live_of(task["parent"])
-        if online is None:
-            return "缺少授权：只有协作任务可以派出线上工作。普通对话里由当前 AI 按用户的要求处理。"
-        return live_grant.refusal(online[0], online[1], task["live"]["service"], task["live"]["actions"], task["read"] or self.hands.reads_only(task["parent"]))
-
-    def _live_news(self, task, first=False):
-        """What a task of a team is told of work online: always with its first words, later where that changed since."""
-        online = None if task["read"] else self.hands.live_of(task["parent"])
-        if online is None:
-            return ""
-        grant, project = online
-        now = grant["at"] if grant and project in grant["projects"] else 0
+    def _launch_failed(self, task, reason, told=False):
         with self.gate:
-            if not first and task["live_told"] == now:
-                return ""
-            task["live_told"] = now
-            return live_grant.member(grant, project, task["live"])
-
-    def withdrawn(self, parent):
-        """The owner took the grant back: those at work hear it at once, the others when they begin or go on."""
-        with self.gate:
-            told = [t for t in self.tasks.values() if t["parent"] == parent and _open(t) and t["child"] and t["live_told"]]
-            for task in told:
-                task["live_told"] = 0
-        for task in told:
-            try:
-                self.hands.say(task["child"], live_grant.WITHDRAWN.strip())
-            except Exception:
-                pass
-
-    def live_check(self, terminal, args):
-        """The look before and after a change online, by the leader or by the member that makes it. What came of it
-        stands on the member's card and in the team's record."""
-        args, given = args if isinstance(args, dict) else {}, self.of(terminal)
-        leader = given["parent"] if given else terminal
-        online = self.hands.live_of(leader)
-        if online is None:
-            return _fail("缺少授权：只有协作任务可以使用 live_check")
-        grant, own = online
-        project = str(args.get("project") or "").strip() or own
-        if given and project != own:
-            allowed, words, state = False, "缺少授权：这项子任务只负责「%s」，不能操作「%s」的线上服务。请由派工方另派。" % (own, project), "refused"
-        else:
-            allowed, words, state = live_grant.check(grant, project, args, bool(given and given["read"]) or self.hands.reads_only(terminal))
-        if state:
-            if given:
-                with self.gate:
-                    task = self.tasks.get(given["id"], given)
-                    work = live_grant.asked_for({key: args[key] for key in ("service", "actions") if args.get(key) is not None})[0] or task["live"]
-                    if work:
-                        task["live"] = {"service": work["service"], "actions": work["actions"], "state": state, **({} if allowed else {"reason": words})}
-                self._show(task)
-            if self.hands.live_noted:
-                self.hands.live_noted(leader, "线上检查" + ("（" + given["title"] + "）" if given else "") + "：" + words)
-        return _ok({"text": words}) if allowed else _fail(words)
+            if not _open(task) or reason == LAUNCH_CANCELLED:
+                return
+            self._end(task, "failed", reason, told)
+            if not told:
+                self._owe(task["parent"], task["id"], False)
 
     def _launch(self, task):
         """Begins a task's conversation, or goes on with the one it had; None, or why it did not begin."""
         with self.gate:
-            goes_on = bool(task["next"] and task["session"])
+            if task.get("launching") is not True or task["state"] != "running":
+                return LAUNCH_CANCELLED
+            attempt = task["launching"] = object()
+            previous = {k: task[k] for k in ("child", "next", "closed")}
+            session = task["session"]
+            goes_on = bool(task["next"] and session)
+            words = task["next"] if goes_on else self._brief(task) + ("\n\n" + task["next"] if task["next"] else "")
         held = self._freed(task) if goes_on else None
-        # (one that waited its turn may begin after the owner took the grant back)
-        held = held or (self._live_barred(task) if task["live"] and not goes_on else "")
         if held:
             return held
         with self.gate:
-            previous = {k: task[k] for k in ("child", "next", "closed", "live_told")}
-        online = self._live_news(task, not goes_on)
-        with self.gate:
-            task.update(closed=False, closing=False, undecided=False, close_error="" if goes_on else task["close_error"])
-            words = task["next"] if goes_on else self._brief(task) + ("\n\n" + task["next"] if task["next"] else "")
-            words += online
+            if task.get("launching") is not attempt or task["state"] != "running":
+                return LAUNCH_CANCELLED
+            task.update(launching=False, closed=False, closing=False, undecided=False, close_error="" if goes_on else task["close_error"])
             # (its number is chosen beforehand so that its first turn is known for the task's)
             task.update(next="", child=uuid.uuid4().hex)
             opening = {"terminal": task["child"], "parent": task["parent"], "parent_tool": task["parent_tool"], "tool": task["tool"], "title": task["title"],
-                       "words": words, "session": task["session"] if goes_on else "", "model": task["model"], "read": task["read"], "worktree": task["isolated"],
+                       "words": words, "session": session if goes_on else "", "model": task["model"], "read": task["read"], "worktree": task["isolated"],
                        "worktree_path": task["worktree"], "branch": task["branch"]}
             if task.get("_binding"):
                 opening["binding"] = dict(task["_binding"])
@@ -943,6 +916,9 @@ class Delegations:
         except (Refused, tool_policy.Refused) as error:
             return str(error)
         with self.gate:
+            if task["child"] != opening["terminal"] or task["state"] == "cancelled":
+                threading.Thread(target=self.hands.stop, args=(began["terminal"],), daemon=True).start()
+                return LAUNCH_CANCELLED
             task["child"] = began["terminal"]
             self.begun.add(began["terminal"])
             task["_binding"] = {"id": task["id"], "terminal": began["terminal"], "parent_tool": task["parent_tool"], "parent_session": "",
@@ -1007,7 +983,6 @@ class Delegations:
                         "read": bool(binding.get("read")), "references": list(binding.get("references") or []), "after": list(binding.get("after") or []),
                         "files": list(binding.get("files") or []), "chosen": False, "tried": [], "turns": 0, "nudged": 0,
                         "model": binding.get("model", ""), "assumed": False, "model_note": card.get("model_note", ""),
-                        "live": live_grant.kept(card.get("live")), "live_told": 0,
                         "ask": "", "question": "", "choices": [], "delivered": True, **self._unclosed(), "_binding": binding}
             if state == "queued":
                 restored.update(retry_at=binding["retry_at"], retries=binding.get("retries", 0), words=binding.get("words", ""),
@@ -1028,6 +1003,7 @@ class Delegations:
                     + ("\n【用户补充】" + note if note else ""))
         task["note"] = self._waits(task)
         task["state"] = "queued" if task["note"] else "running"
+        task["launching"] = task["state"] == "running"
 
     def _pick(self, task, automatic=False):
         tools = self.available(task["parent"]) or []
@@ -1055,7 +1031,7 @@ class Delegations:
 
     def _end(self, task, state, error, told):
         """A task is over. (Inside the gate.)"""
-        task.update(retry_at=0, state=state, error=error or "", note="", next="", ended=_now(), delivered=told, ask="", question="", choices=[])
+        task.update(launching=False, retry_at=0, state=state, error=error or "", note="", next="", ended=_now(), delivered=told, ask="", question="", choices=[])
         if told:
             self._forget(task)
         # the oldest that are over and told are forgotten, so that a long conversation does not gather them for ever
@@ -1085,10 +1061,21 @@ class Delegations:
             if task["id"] in into.get(task["parent"], []):
                 into[task["parent"]].remove(task["id"])
 
+    def interrupted_notice(self, parent):
+        with self.gate:
+            lost = [t for t in self.tasks.values() if t["parent"] == parent and t.get("interrupted") and t["state"] == "cancelled"]
+            if not lost:
+                return ""
+            for task in lost:
+                task["interrupted"] = False
+            return ("\n\n【中断的子任务】用户没有取消的，用 task_send 续派原任务。\n"
+                    + "\n".join("- task_id=" + t["id"] + " · " + t["title"] for t in lost) + "\n【名单结束】")
+
     def stop_all(self, parent, why):
         with self.gate:
             stopping = [t for t in self.tasks.values() if t["parent"] == parent and _open(t)]
             for task in stopping:
+                task["interrupted"] = why == "原对话被停止"
                 self._end(task, "cancelled", why, True)
         for task in stopping:
             self._halt(task)
@@ -1206,8 +1193,6 @@ class Delegations:
             shown["close_error"] = task["close_error"]
         if task["read"]:
             shown["read"] = True
-        if task["live"]:
-            shown["live"] = dict(task["live"])
         if task["worktree"]:
             shown["worktree"], shown["branch"] = task["worktree"], task["branch"]
         if task["state"] == "waiting":
