@@ -157,7 +157,7 @@ internal static class OrganizeHistory {
 
     static string Hash(string text) {
         using (var sha = SHA256.Create())
-            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text)), 0, 16).Replace("-", "").ToLowerInvariant();
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(OrganizeReply.FormatVersion + "\n" + text)), 0, 16).Replace("-", "").ToLowerInvariant();
     }
 
     static Dictionary<string, object>[] Messages(Organizer.Source source) {

@@ -70,10 +70,31 @@ static class OrganizeCheck {
     }
 
     static Organizer.Metadata Result() {
-        return new Organizer.Metadata { Title = "图书馆雨水灌溉", Summary = "汇总雨水收集方案", Tags = new[] { "雨水", "灌溉" }, FollowUp = true, Tokens = 100 };
+        return new Organizer.Metadata { Title = "设计 · 图书馆雨水灌溉", Summary = "汇总雨水收集方案", Tags = new[] { "雨水", "灌溉" }, FollowUp = true, Tokens = 100 };
+    }
+
+    static void CheckTitleRules() {
+        Check(TitleRules.Sanitize("131.143.214.101 15736-34 31697-22 密码") == "配置 · 服务器连接信息", "IP+ports+password title was not redacted");
+        Check(TitleRules.Sanitize("检查 10.0.0.8:8080 登录异常") == "检查 服务器 登录异常", "embedded IP was not redacted");
+        Check(TitleRules.Sanitize("使用 sk-1234567890abcdef 测试接口") == "使用 [已隐藏] 测试接口", "embedded API key was not redacted");
+        Check(TitleRules.Sanitize("Continue remote-cli conversation handover") == "续接 · remote-cli 对话", "English handover boilerplate was not cleaned");
+        Check(TitleRules.Sanitize(@"05_reports\26-12\回复3\副本20262737_复稿.docx") == "文档 · 副本20262737_复稿.docx", "deep local path was not simplified");
+        Check(TitleRules.Sanitize("【对话交接】下面是我在另一段对话里的进展（Claude Code，“修复登录”），请接着处理。\n\n【现在的要求】\n检查超时报错") == "检查超时报错", "Chinese handover wrapper was not stripped");
+        Check(TitleRules.Sanitize("重构优化中转站拾遗模块结构") == "重构优化中转站拾遗模块结构", "normal Chinese title was altered");
+        Check(TitleRules.Sanitize("Plan a seed library.") == "Plan a seed library.", "normal English title was altered");
+        Check(TitleRules.NormalizeOrganized("修复·在线观影断流") == "修复 · 在线观影断流", "compact category dot was not normalized");
+        Check(TitleRules.NormalizeOrganized("优化: 任务页折叠布局。") == "优化 · 任务页折叠布局", "colon separator or trailing period was not normalized");
+        Check(TitleRules.NormalizeOrganized("【配置】日本伪家宽节点") == "配置 · 日本伪家宽节点", "bracketed category prefix was not normalized");
+        Check(TitleRules.NormalizeOrganized("配置 · 131.143.214.101 15736-34 密码") == "配置 · 服务器连接信息", "sensitive leak in organized title was not redacted");
+        Check(TitleRules.KeepNative("claude", "工具里的人工名称", true), "explicit Claude custom title should be kept");
+        Check(!TitleRules.KeepNative("codex", "这个UI还是好丑啊是在干嘛", true), "Codex auto thread_name must allow organized title");
+        Check(!TitleRules.KeepNative("agy", "Continue remote-cli conversation handover", true), "Antigravity auto title must allow organized title");
+        Check(!TitleRules.KeepNative("claude", "131.143.214.101 密码", true), "sensitive native title must not stay unredacted");
+        Console.WriteLine("title rules: redaction, handover cleanup, path simplification, category normalization and native precedence passed");
     }
 
     static void Offline(string root, string project) {
+        CheckTitleRules();
         Environment.SetEnvironmentVariable("CODEX_HOME", Path.Combine(root, "codex"));
         var at = DateTime.UtcNow.AddDays(-1);
         var first = Fixture(project, 1, at, true);
@@ -184,7 +205,21 @@ static class OrganizeCheck {
         Check(Number(Op(organizer, "retry", second), "queued") == 1, "failed item cannot be retried");
         organizer.Advance();
         Check((string)Row(organizer, second)["state"] == Organizer.Done, "retry did not complete");
-        Check(organizer.Title("claude", second.Id, second.Title, true) == second.Title, "native title overwritten");
+        Check(organizer.Title("claude", second.Id, second.Title, true) == second.Title, "native Claude custom title overwritten");
+        Check(organizer.Title("claude", second.Id, second.Title, false) == "设计 · 图书馆雨水灌溉", "organized Claude title not shown");
+        // Codex and Antigravity auto-generated titles (`named = true`) are replaced by organized titles once ready.
+        string codexFile = Path.Combine(root, "codex-native.jsonl");
+        File.WriteAllLines(codexFile, new[] {
+            Json.Serialize(new { type = "response_item", timestamp = at.ToString("o"), payload = new { type = "message", role = "user", content = new[] { new { type = "input_text", text = Exchange[0] } } } }),
+            Json.Serialize(new { type = "response_item", timestamp = at.ToString("o"), payload = new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text = Exchange[1] } } } })
+        }, new UTF8Encoding(false));
+        var codexRow = new Organizer.Source { Tool = "codex", Id = second.Id, Dir = "demo", Folder = project, File = codexFile, Title = "这个UI还是好丑啊", Named = true, Updated = second.Updated };
+        var codexOrg = new Organizer(Path.Combine(root, "codex-native.json"), _ => new[] { codexRow }, _ => true, _ => false, () => new[] { "codex" }, c => new Fake { Answer = (ctx, mdl) => Result() });
+        Op(codexOrg, "settings", null, "source", "tool", "source_tool", "codex");
+        Op(codexOrg, "start", codexRow);
+        codexOrg.Advance();
+        Check((string)Row(codexOrg, codexRow)["state"] == Organizer.Done, "Codex fixture did not finish: " + Organizer.Text(Row(codexOrg, codexRow), "error"));
+        Check(codexOrg.Title("codex", codexRow.Id, codexRow.Title, true) == "设计 · 图书馆雨水灌溉", "Codex auto title was not replaced by organized title");
         status = Op(organizer, "status");
         Check(Number(status, "calls_today") == 3 && Convert.ToInt64(status["tokens_today"]) == 200, "calls or tokens of today were not counted: " + Json.Serialize(status));
 
@@ -238,7 +273,7 @@ static class OrganizeCheck {
         automatic.Advance();
         Thread.Sleep(200);
         Check(automaticFake.Calls == 2, "automatic mode called a model after organizing was turned off");
-        Console.WriteLine("automatic: waits 10 minutes of quiet, skips busy and unchanged conversations, stops when turned off");
+        Console.WriteLine("automatic: waits 2 minutes of quiet, skips busy and unchanged conversations, stops when turned off");
 
         // What is sent: the first request and the last messages, within the limit.
         var longOne = Fixture(project, 400, at, said: Enumerable.Range(0, 30).Select(i => (i == 0 ? "最初的需求：整理实验记录。" : "第 " + i + " 条 ") + new string('字', 900)).ToArray());
@@ -291,7 +326,7 @@ static class OrganizeCheck {
     }
 
     /// Each tool installed on this computer, once, on a made-up conversation.
-    static void Live(string root, string project) {
+    static void Live(string root, string project, string onlyTool = "") {
         var source = Fixture(project, 1, DateTime.UtcNow.AddHours(-1));
         // the fixture is read from its own file; the tools run with their owner's own settings and sign-in
         Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", null);
@@ -304,6 +339,7 @@ static class OrganizeCheck {
         Func<string, Dictionary<string, object>[]> listed = tool => (Dictionary<string, object>[])((Dictionary<string, object>)models.Listed(only: tool)["models"])[tool];
         var installed = OrganizeSources.Tools.Where(t => TerminalAgent.FindTool(t) != null).ToArray();
         foreach (string tool in OrganizeSources.Tools) {
+            if (!String.IsNullOrEmpty(onlyTool) && tool != onlyTool) continue;
             if (!installed.Contains(tool)) { Console.WriteLine(tool + ": not installed on this computer"); continue; }
             var organizer = new Organizer(Path.Combine(root, "live-" + tool + ".json"), _ => new[] { source }, _ => true, _ => false, () => installed,
                 c => OrganizeSources.Open(c, TerminalAgent.FindTool, listed, scratch));
@@ -316,7 +352,9 @@ static class OrganizeCheck {
             Console.WriteLine(tool + " (" + status["model"] + ", " + (int)(DateTime.UtcNow - started).TotalSeconds + " s, calls " + status["calls_today"] + ", tokens " + (status.ContainsKey("tokens_today") ? status["tokens_today"] : "-") + "): "
                 + Json.Serialize(new { state = row["state"], title = row["title"], summary = row["summary"], tags = row["tags"], follow_up = row["follow_up"], error = row["error"] }));
             Check((string)row["state"] == Organizer.Done, tool + ": " + Organizer.Text(row, "error"));
-            Check(Organizer.Text(row, "title").Contains("雨水") || Organizer.Text(row, "summary").Contains("雨水"), tool + ": response is unrelated to the example");
+            string gotTitle = Organizer.Text(row, "title");
+            Check(gotTitle.Contains(" · "), tool + ": title missing category separator ' · ': " + gotTitle);
+            Check(gotTitle.Contains("雨水") || Organizer.Text(row, "summary").Contains("雨水"), tool + ": response is unrelated to the example");
             Check(Number(Op(organizer, "start", source), "queued") == 0, tool + ": unchanged conversation was queued again");
         }
         if (Directory.Exists(sessions)) foreach (string path in Directory.GetFiles(sessions, "rollout-*.jsonl", SearchOption.AllDirectories).Where(p => !before.Contains(p)))
@@ -330,7 +368,7 @@ static class OrganizeCheck {
         Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", Path.Combine(root, "claude"));
         Environment.SetEnvironmentVariable("AGY_HOME", Path.Combine(root, "agy"));
         try {
-            if (args.Length > 1 && args[1] == "live") Live(root, project);
+            if (args.Length > 1 && args[1] == "live") Live(root, project, args.Length > 2 ? args[2] : "");
             else Offline(root, project);
             return 0;
         } catch (Exception failure) {

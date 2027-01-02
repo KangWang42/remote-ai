@@ -226,7 +226,7 @@
       toggle.id = 'organize-auto';
       toggle.disabled = busy || off || (!status.auto && !status.model_available);
       const autoRows = [
-        ui.row({ label: '自动整理', detail: '对话停下 10 分钟后，整理内容有变化的', wrap: true, end: toggle })
+        ui.row({ label: '自动整理', detail: '对话停下 2 分钟后，按「分类 · 动宾短语」规范命名并隐藏 IP/密码', wrap: true, end: toggle })
       ];
       if ('auto_follow_up' in status) {
         const followToggle = ui.toggle(!!status.auto_follow_up, auto_follow_up => change('settings', { auto_follow_up }), '自动标记待跟进');
@@ -412,7 +412,15 @@
         metaText ? el('p', { className: 'organize-meta', textContent: metaText }) : ''
       ];
       if (off) {
-        headChildren.push(actionBtn('选择整理来源', openSettings, { primary: true }));
+        const hasCodex = (status.tools || []).some(tool => tool.id === 'codex');
+        if (hasCodex) {
+          headChildren.push(el('div', { className: 'organize-actions' },
+            actionBtn('一键启用 Codex 自动整理', () => change('settings', { source: 'tool', source_tool: 'codex', auto: true }), { primary: true }),
+            actionBtn('选择整理来源', openSettings)
+          ));
+        } else {
+          headChildren.push(actionBtn('选择整理来源', openSettings, { primary: true }));
+        }
       } else if (!status.model_available) {
         headChildren.push(el('div', { className: 'organize-warn' },
           el('span', { textContent: '所选模型当前不可用' }),

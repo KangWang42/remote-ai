@@ -174,6 +174,7 @@ def check_agent(agent, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--tool", default="", help="With --live, test only this tool (e.g. codex)")
     parser.add_argument("--agent-dir", type=Path, help="Check the built Windows agent through a local relay")
     args = parser.parse_args()
     if args.agent_dir:
@@ -183,7 +184,8 @@ def main():
     with TemporaryDirectory(prefix="remote-ai-organize-") as temp:
         exe = Path(temp) / "OrganizeCheck.exe"
         compile_check("OrganizeCheck", exe, [ROOT / "tests/OrganizeCheck.cs"])
-        subprocess.run([str(exe), temp, *(["live"] if args.live else [])], check=True, timeout=420 if args.live else 125)
+        live_args = ["live", *([args.tool] if args.tool else [])] if args.live else []
+        subprocess.run([str(exe), temp, *live_args], check=True, timeout=420 if args.live else 125)
 
 
 if __name__ == "__main__":

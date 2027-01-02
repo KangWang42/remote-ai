@@ -392,6 +392,18 @@ export interface SessionAsk {
   options?: Array<{ id: string; label: string; detail?: string }>;
 }
 
+export interface SessionOrganize {
+  title?: string;
+  original_title?: string;
+  manual_title?: string;
+  summary?: string;
+  tags?: string[];
+  follow_up?: boolean;
+  state?: string;
+  error?: string;
+  model?: string;
+}
+
 export interface SessionEntry {
   robot?: string;
   child?: TaskLink;
@@ -400,6 +412,7 @@ export interface SessionEntry {
   dir: string;
   folder: string;
   title: string;
+  organize?: SessionOrganize | null;
   updated: number;
   live: boolean;
   now?: boolean;

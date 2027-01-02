@@ -968,7 +968,7 @@ public sealed partial class TerminalAgent {
         var organize = Organizer.ForList(s.Tool, s.Id, s.Title, s.Named);
         var child = taskLinks.Of(s.Tool, s.Id, s.Live);
         bool executing = child != null && child.task_id == s.Id && child.state == "running" && s.Live && !asks;
-        return new { id = s.Id, tool = s.Tool, dir = s.Dir, folder = s.Folder, kind = child == null ? s.Kind : "子任务", pinned = Marks.Is("pinned", s.Tool, s.Id), hidden = Marks.Is("hidden", s.Tool, s.Id), now = executing || ways.Now, title = s.Title, organize = organize, updated = s.Updated, live = s.Live, host = s.Host, origin = s.Origin, status = executing ? "busy" : ways.Status, can_takeover = s.CanTakeover, ownership_known = s.OwnershipKnown, takeover_reason = s.TakeoverReason,
+        return new { id = s.Id, tool = s.Tool, dir = s.Dir, folder = s.Folder, kind = child == null ? s.Kind : "子任务", pinned = Marks.Is("pinned", s.Tool, s.Id), hidden = Marks.Is("hidden", s.Tool, s.Id), now = executing || ways.Now, title = TitleRules.Sanitize(s.Title), organize = organize, updated = s.Updated, live = s.Live, host = s.Host, origin = s.Origin, status = executing ? "busy" : ways.Status, can_takeover = s.CanTakeover, ownership_known = s.OwnershipKnown, takeover_reason = s.TakeoverReason,
             reach = ways.Reach, ways = s.Live ? ways.Named : null,
             // (only what is of use now: why it cannot be told or ended, why it cannot be stopped while it works, why it cannot be answered while it asks)
             why = s.Live ? ways.Why.Where(one => one.Key == "say" || one.Key == "end" || (one.Key == "stop" && ways.Status == "busy") || (one.Key == "answer" && asks)).ToDictionary(one => one.Key, one => one.Value) : null,

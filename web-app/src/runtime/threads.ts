@@ -185,7 +185,13 @@ export function threadSearchIndex(threads: Thread[]) {
       }
       const fields =
         text[i] ??
-        (text[i] = [titleLower[i] ?? (titleLower[i] = t.title.toLowerCase()), t.project, t.folder, t.preview, t.child?.said, t.child?.title, t.parentThread?.title, t.tool, toolLabel(t.tool)]
+        (text[i] = [
+          titleLower[i] ?? (titleLower[i] = t.title.toLowerCase()),
+          t.record?.organize?.original_title,
+          t.record?.organize?.summary,
+          ...(t.record?.organize?.tags || []),
+          t.project, t.folder, t.preview, t.child?.said, t.child?.title, t.parentThread?.title, t.tool, toolLabel(t.tool),
+        ]
           .join('\n')
           .toLowerCase());
       if (single ? fields.includes(first) : terms.every((term) => fields.includes(term))) found.push(t);
@@ -256,10 +262,11 @@ export function buildThreads(
         if (!known.team && s.team) known.team = s.team;
         if (s.pinned) known.pinned = true;
         if (known.runtime === 'idle' || (known.terminal && !LIVE(known.terminal))) applyRecord(known, s, seenAt, now);
-        if (!known.title || known.title === toolShort(known.tool)) known.title = named(s.title) || known.title;
+        if (s.organize?.title) known.title = named(s.organize.title) || known.title;
+        else if (!known.title || known.title === toolShort(known.tool)) known.title = named(s.title) || known.title;
       } else {
         if (!known.pinned && s.pinned) known.pinned = true;
-        if (!known.title || known.title === toolShort(known.tool)) known.title = named(s.title) || known.title;
+        if (!known.title || known.title === toolShort(known.tool)) known.title = named(s.organize?.title || s.title) || known.title;
       }
       if (!known.chain?.length && s.chain?.length) known.chain = s.chain;
       bySessionKey.set(skey, known);
@@ -269,7 +276,7 @@ export function buildThreads(
     if (canonicalTid) thread.threadId = canonicalTid;
     if (s.chain?.length) thread.chain = s.chain;
     thread.record = s;
-    thread.title = named(s.title) || toolShort(s.tool);
+    thread.title = named(s.organize?.title || s.title) || toolShort(s.tool);
     thread.project = s.dir || '';
     thread.folder = s.folder || '';
     thread.pinned = Boolean(s.pinned);
@@ -287,7 +294,7 @@ export function buildThreads(
     if (byKey.has(key) || bySessionKey.has(`${s.tool}:${s.id.toLowerCase()}`)) continue;
     const thread = blank(key, s.tool, s.id);
     thread.record = s;
-    thread.title = named(s.title) || toolShort(s.tool);
+    thread.title = named(s.organize?.title || s.title) || toolShort(s.tool);
     thread.project = s.dir || '';
     thread.folder = s.folder || '';
     thread.team = s.team || '';

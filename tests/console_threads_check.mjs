@@ -404,6 +404,31 @@ const device = {
   assert.equal(model.byTerminal.get(activeCodex.id), only);
 }
 
+// Organized titles override raw session titles and stay searchable by original title, summary and tags.
+{
+  const records = [
+    {
+      id: '33333333-3333-3333-3333-333333333333',
+      tool: 'codex',
+      dir: 'alpha',
+      folder: '',
+      title: '这个UI还是好丑啊',
+      organize: {
+        title: '优化 · 任务页折叠布局',
+        original_title: '这个UI还是好丑啊',
+        summary: '收拢待处理与历史折叠卡并统一间距',
+        tags: ['任务页', '折叠卡'],
+      },
+      updated: NOW - 30_000,
+      live: false,
+    },
+  ];
+  const model = buildThreads(device, [], records, {}, {}, NOW);
+  assert.equal(model.all[0].title, '优化 · 任务页折叠布局');
+  assert.equal(model.search('折叠卡').length, 1);
+  assert.equal(model.search('好丑').length, 1);
+}
+
 const tasksBundle = await esbuild.build({entryPoints:[path.join(root,'web-app/src/runtime/taskMessages.ts')],bundle:true,format:'esm',write:false});
 const { taskMessages, taskSnapshot } = await import('data:text/javascript;base64,'+Buffer.from(tasksBundle.outputFiles[0].text).toString('base64'));
 const workers = Array.from({length:10}, (_,i) => ({tool:'claude',key:`w${i}`,title:`校验${i}`,child:{task_id:`0000000${i}`,state:'completed'}}));

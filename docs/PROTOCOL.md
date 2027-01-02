@@ -613,9 +613,14 @@ until `auto_follow_up` is enabled in `settings`.
 
 An organization item has the stable identity fields `id`, `tool`, `dir` and `folder`, display fields
 `title`, `original_title` and `manual_title`, generated fields `summary` and `tags`, the effective `follow_up`, and queue fields
-`updated`, `state`, `error` and `model`. The overview keeps the existing session title and list behavior. When the
-computer includes organization metadata in a session report, the relay forwards it under `session.organize`, so old
-clients continue to use `session.title` and terminal `rename` unchanged.
+`updated`, `state`, `error` and `model`. Organized titles follow the categorized verb-object format (`分类 · 动宾短语`,
+defaulting to Codex `gpt-6-luna` when Codex is chosen) and redact sensitive IPs/ports/secrets; `manual_title` and
+explicit Claude Code `/rename` titles (`customTitle`) take precedence over generated titles, while tool auto-titles
+(such as Codex `thread_name` and Antigravity summaries) can be replaced by organized titles. Automatic organization
+queues changed conversations after 2 minutes of inactivity. The overview keeps the existing session title and list
+behavior (with fallback titles sanitized before display). When the computer includes organization metadata in a session
+report, the relay forwards it under `session.organize`, so old clients continue to use `session.title` and terminal
+`rename` unchanged.
 
 The computer can report `state` as `pending`, `queued`, `running`, `done` or `failed`. A failed item keeps its
 `error` text and can be sent again with `retry`. While a batch is running, `status` reports `running: 1`; the counts

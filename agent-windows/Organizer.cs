@@ -17,7 +17,7 @@ internal sealed class Organizer {
     internal const string Off = "off", ToolSource = "tool", ApiSource = "api";
     internal const string Queued = "queued", Failed = "failed", Done = "done";
     /// How long a conversation must have been quiet before it is organized by itself.
-    internal const long Rest = 10 * 60 * 1000;
+    internal const long Rest = 2 * 60 * 1000;
     const long Interval = 15000;
 
     public sealed class Source {
@@ -146,7 +146,7 @@ internal sealed class Organizer {
 
     internal string Title(string tool, string id, string original, bool named) {
         var metadata = ForList(tool, id, original, named);
-        return metadata == null ? original : Text(metadata, "title");
+        return metadata == null ? TitleRules.Sanitize(original) : Text(metadata, "title");
     }
 
     internal Dictionary<string, object> ForList(string tool, string id, string original, bool named) {
@@ -155,7 +155,7 @@ internal sealed class Organizer {
                 var current = Loaded();
                 Entry entry;
                 if (!current.Entries.TryGetValue(Key(tool, id), out entry)) return null;
-                return Detail(original, named, entry, current.AutoFollowUp);
+                return Detail(tool, original, named, entry, current.AutoFollowUp);
             }
         } catch (IOException) { return null; }
           catch (UnauthorizedAccessException) { return null; }
@@ -163,11 +163,12 @@ internal sealed class Organizer {
           catch (InvalidOperationException) { return null; }
     }
 
-    static string DisplayTitle(string original, bool named, Entry entry) {
+    static string DisplayTitle(string tool, string original, bool named, Entry entry) {
         if (entry.ManualTitle.Length > 0) return entry.ManualTitle;
-        if (named) return original;
-        if (entry.Source.Named) return entry.Source.Title;
-        return entry.Data == null || entry.Data.Title.Length == 0 ? original : entry.Data.Title;
+        if (TitleRules.KeepNative(tool, original, named)) return TitleRules.Sanitize(original);
+        if (entry.Source != null && TitleRules.KeepNative(entry.Source.Tool, entry.Source.Title, entry.Source.Named))
+            return TitleRules.Sanitize(entry.Source.Title);
+        return entry.Data == null || entry.Data.Title.Length == 0 ? TitleRules.Sanitize(original) : entry.Data.Title;
     }
 
     internal Dictionary<string, object> Operate(Dictionary<string, object> op) {
@@ -448,7 +449,7 @@ internal sealed class Organizer {
     }
 
     Dictionary<string, object> Public(Source source, Entry entry, bool autoFollowUp) {
-        var result = Detail(source.Title, source.Named, entry, autoFollowUp);
+        var result = Detail(source.Tool, source.Title, source.Named, entry, autoFollowUp);
         result["id"] = source.Id;
         result["tool"] = source.Tool;
         result["dir"] = source.Dir;
@@ -457,10 +458,10 @@ internal sealed class Organizer {
         return result;
     }
 
-    Dictionary<string, object> Detail(string original, bool named, Entry entry, bool autoFollowUp) {
+    Dictionary<string, object> Detail(string tool, string original, bool named, Entry entry, bool autoFollowUp) {
         var data = entry.Data ?? new Metadata();
         return new Dictionary<string, object> {
-            { "title", DisplayTitle(original, named, entry) }, { "original_title", original }, { "manual_title", entry.ManualTitle },
+            { "title", DisplayTitle(tool, original, named, entry) }, { "original_title", TitleRules.RedactSecrets(original) }, { "manual_title", entry.ManualTitle },
             { "summary", data.Summary }, { "tags", data.Tags }, { "follow_up", EffectiveFollowUp(entry, autoFollowUp) },
             { "state", entry.Source.Key == running ? "running" : entry.State.Length == 0 ? "pending" : entry.State },
             { "error", entry.Error }, { "model", entry.Model }
