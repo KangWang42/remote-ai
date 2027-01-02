@@ -34,7 +34,7 @@ globalThis.RemoteWork = (() => {
   /** Finished within a day and not looked at since: it stands by itself under 刚完成 until it is. In milliseconds. */
   const fresh = (status, at, seen, now) => status === 'done' && at > (seen || 0) && now - at < FRESH_MS;
   /** What an AI said, for a line of a list: without the marks of its Markdown. */
-  const said = text => (text || '').replace(/`+|\*\*/g, '').trim();
+  const said = text => (text || '').replace(/^[ \t]*(?:[-*•>]+|#{1,6})[ \t]+/gm, '').replace(/`+|\*\*/g, '').trim();
   const label = (status, card) => status === 'done' && card?.state === 'stopped' ? '已停止' : LABELS[status] || '';
 
   const plain = text => (text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');

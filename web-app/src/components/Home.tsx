@@ -121,7 +121,10 @@ function WorkRow(p: RowProps) {
       <span class="work-where">{project}</span>
       <span class="work-who">{item.tool && toolShort(item.tool)}</span>
       <time class="work-time" title={item.at ? formatExactTime(item.at) : undefined}>{time}</time>
-      {picking ? <span /> : <button type="button" class="row-more" aria-label={`${item.title}：更多操作`} aria-haspopup="menu" onClick={e => p.showMenu(menu(), e.currentTarget)}><Dots /></button>}
+      <span class="row-end">
+        {item.fresh && !picking && <button type="button" class="row-quick-act" onClick={() => p.onRead([item])}>已读</button>}
+        {!picking && <button type="button" class="row-more" aria-label={`${item.title}：更多操作`} aria-haspopup="menu" onClick={e => p.showMenu(menu(), e.currentTarget)}><Dots /></button>}
+      </span>
     </div>
     {waiting && !picking && <>
       {requests.map(t => <div class="work-ask" key={`${t.key}:${t.terminal?.id}:${t.terminal?.seq}:${t.record?.ask?.id}`}>
@@ -246,7 +249,9 @@ export function Home(props: Props) {
       {!device.workspaces?.length && <button type="button" class="btn primary" onClick={props.onAddProject}>添加项目文件夹</button>}
       {!!quotas.length && <button type="button" class="home-quota-strip" aria-label="AI 额度与重置时间，打开设置" onClick={props.onSettings}>
         {quotas.map(q => <span class={`hq-item is-${q.level}`} key={q.tool} title={q.resetText || q.why}>
-          <b>{toolShort(q.tool)}</b>{q.hasWindows ? `${q.windowLabel}${q.level === 'exhausted' ? '已用完' : `剩 ${remainingLabel(q.remaining)}`}` : q.awaitingReset ? '等待更新' : q.billingText || q.why || '额度未知'}{(q.shortReset || q.resetText) && ` · ${q.shortReset || q.resetText}`}
+          <b>{toolShort(q.tool)}</b>
+          {q.hasWindows && <span class="hq-bar" aria-hidden="true"><i style={{ width: `${Math.max(0, Math.min(100, q.remaining))}%` }} /></span>}
+          <span class="hq-text">{q.hasWindows ? `${q.windowLabel}${q.level === 'exhausted' ? '已用完' : `剩 ${remainingLabel(q.remaining)}`}` : q.awaitingReset ? '等待更新' : q.billingText || q.why || '额度未知'}{(q.shortReset || q.resetText) && ` · ${q.shortReset || q.resetText}`}</span>
         </span>)}
       </button>}
       <LegacyRules features={device.features || []} online={online} model={model} onOpen={onOpen} onToast={onToast} now={now} />

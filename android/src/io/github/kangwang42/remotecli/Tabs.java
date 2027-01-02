@@ -68,15 +68,18 @@ final class Tabs {
 
             LinearLayout both = kit.column();
             both.setGravity(Gravity.CENTER_HORIZONTAL);
-            View glyph = kit.icon(ICONS[i], shade, 22);
-            both.addView(glyph, new LinearLayout.LayoutParams(kit.dp(22), kit.dp(22)));
+            FrameLayout pill = new FrameLayout(activity);
+            if (on) pill.setBackground(kit.shape(kit.accentSoft(), 0, kit.isPixel() ? 3 : 14));
+            View glyph = kit.icon(ICONS[i], shade, 21);
+            pill.addView(glyph, new FrameLayout.LayoutParams(kit.dp(21), kit.dp(21), Gravity.CENTER));
+            both.addView(pill, new LinearLayout.LayoutParams(kit.dp(48), kit.dp(28)));
             if (on) Motion.popTab(glyph);
             TextView label = kit.text(LABELS[i], 11, shade);
             label.setTextSize(TypedValue.COMPLEX_UNIT_SP, .7f * root());
             label.setTypeface(Build.VERSION.SDK_INT >= 28 ? Typeface.create(Typeface.DEFAULT, on ? 600 : 500, false) : (on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT));
             label.setIncludeFontPadding(false); label.setLineSpacing(0, 1f); label.setSingleLine(true);
             LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(-2, -2);
-            under.topMargin = kit.dp(3);
+            under.topMargin = kit.dp(2);
             both.addView(label, under);
             tab.addView(both, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 

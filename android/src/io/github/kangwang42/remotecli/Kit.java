@@ -8,6 +8,8 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.BitmapDrawable;
@@ -53,10 +55,29 @@ final class Kit {
     private final Activity activity;
     private boolean pixel;
     private Bitmap stationCat;
+    private Bitmap pixelTile;
     int BG, PANEL, RAISED, LINE, INK, MUTED, ACCENT, ON_ACCENT, GOOD, BUSY, BAD;
     private int SUB, CARD_BORDER, DIVIDER, ACCENT_SOFT, ACCENT_INK, BUSY_SOFT, BUSY_INK, BUSY_DOT, GOOD_SOFT, GOOD_INK, GOOD_DOT, BAD_SOFT;
 
     Kit(Activity activity) { this.activity = activity; }
+    boolean isPixel() { return pixel; }
+    /** Page canvas: subtle 7dp warm dot grid in pixel skin, flat theme canvas otherwise. */
+    Drawable canvasBackground() {
+        if (!pixel) return new ColorDrawable(BG);
+        int cell = Math.max(4, dp(7));
+        if (pixelTile == null || pixelTile.getWidth() != cell) {
+            pixelTile = Bitmap.createBitmap(cell, cell, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(pixelTile);
+            c.drawColor(BG);
+            Paint dot = new Paint();
+            dot.setColor(0x1f75552a);
+            int px = Math.max(1, dp(1));
+            c.drawRect(0, 0, px, px, dot);
+        }
+        BitmapDrawable tiled = new BitmapDrawable(activity.getResources(), pixelTile);
+        tiled.setTileModeXY(Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+        return tiled;
+    }
 
     static boolean light(int shade) { return (Color.red(shade) * 299 + Color.green(shade) * 587 + Color.blue(shade) * 114) / 1000 > 150; }
     /** Takes the skin with this background; another colour gives the first dark or the first light skin. */
@@ -189,34 +210,61 @@ final class Kit {
     }
     GradientDrawable shape(int fill, int stroke, float radius) {
         if (pixel && radius >= 8 && Color.alpha(fill) == 255) {
-            return new PixelSurface(fill, stroke, dp(1));
+            int edge = stroke != 0 ? 0xff927f6c : 0;
+            int shadowColor = stroke == 0 && fill == ACCENT ? 0xff11484c : 0x38514134;
+            return new PixelSurface(fill, edge, shadowColor, dp(1), dp(2));
         }
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(fill); drawable.setCornerRadius(dp(pixel ? Math.min(2, radius) : radius)); if (stroke != 0) drawable.setStroke(dp(1), stroke);
+        drawable.setColor(fill); drawable.setCornerRadius(dp(pixel ? Math.min(3, radius) : radius)); if (stroke != 0) drawable.setStroke(dp(1), stroke);
         return drawable;
     }
     GradientDrawable hairlineShape(int fill, int stroke, float radius) {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(fill); drawable.setCornerRadius(dp(pixel ? Math.min(2, radius) : radius)); if (stroke != 0) drawable.setStroke(hairline(), stroke);
+        drawable.setColor(fill); drawable.setCornerRadius(dp(pixel ? Math.min(3, radius) : radius)); if (stroke != 0) drawable.setStroke(hairline(), stroke);
         return drawable;
     }
     private static final class PixelSurface extends GradientDrawable {
-        private final Paint bevel = new Paint();
-        private final int unit;
-        PixelSurface(int fill, int stroke, int unit) {
-            this.unit = unit;
-            setCornerRadius(2 * unit);
+        private final Paint paint = new Paint();
+        private final int fill, stroke, shadowColor, unit, shadow;
+        PixelSurface(int fill, int stroke, int shadowColor, int unit, int shadow) {
+            this.fill = fill;
+            this.stroke = stroke;
+            this.shadowColor = shadowColor;
+            this.unit = Math.max(1, unit);
+            this.shadow = Math.max(0, shadow);
+            setCornerRadius(3 * this.unit);
             setColor(fill);
-            if (stroke != 0) setStroke(unit, stroke);
+        }
+        @Override public boolean getPadding(Rect padding) {
+            int b = stroke != 0 ? unit : 0;
+            padding.set(b, b, b, b + shadow);
+            return true;
         }
         @Override public void draw(Canvas canvas) {
-            super.draw(canvas);
-            android.graphics.Rect r = getBounds();
-            if (r.height() < 16 * unit) return;
-            bevel.setColor(0x50ffffff);
-            canvas.drawRect(r.left + unit, r.top + unit, r.right - unit, r.top + 2 * unit, bevel);
-            bevel.setColor(0x2537334a);
-            canvas.drawRect(r.left + unit, r.bottom - 3 * unit, r.right - unit, r.bottom - unit, bevel);
+            Rect r = getBounds();
+            if (r.isEmpty()) return;
+            int bottom = r.bottom - shadow;
+            if (bottom <= r.top + unit * 2) { super.draw(canvas); return; }
+            if (shadow > 0) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(shadowColor);
+                canvas.drawRect(r.left + unit, bottom, r.right, r.bottom, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(fill);
+            canvas.drawRect(r.left, r.top, r.right, bottom, paint);
+            if (bottom - r.top >= 12 * unit) {
+                paint.setColor(stroke != 0 ? 0x66ffffff : 0x38ffffff);
+                int inset = stroke != 0 ? unit : 0;
+                canvas.drawRect(r.left + inset, r.top + inset, r.right - inset, r.top + inset + unit, paint);
+            }
+            if (stroke != 0) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(unit);
+                paint.setColor(stroke);
+                float half = unit * 0.5f;
+                canvas.drawRect(r.left + half, r.top + half, r.right - half, bottom - half, paint);
+            }
         }
     }
     void decorateHeading(TextView title) {
@@ -231,14 +279,15 @@ final class Kit {
         }
         BitmapDrawable icon = new BitmapDrawable(activity.getResources(), stationCat);
         icon.setFilterBitmap(false);
-        icon.setBounds(0, 0, dp(40), dp(40));
+        icon.setBounds(0, 0, dp(32), dp(32));
         title.setCompoundDrawablesRelative(icon, null, null, null);
-        title.setCompoundDrawablePadding(dp(8));
+        title.setCompoundDrawablePadding(dp(6));
     }
     LinearLayout cardBox(float radius) {
         LinearLayout card = column();
         card.setBackground(shape(PANEL, cardBorder(), radius));
         card.setClipToOutline(true);
+        if (!pixel && light(BG)) elevate(card, 1f);
         return card;
     }
     View insetDivider(int leftDp) {
@@ -423,17 +472,55 @@ final class Kit {
         badge.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
         return badge;
     }
-    /** 42dp visual action inside a 48dp touch target. Only the primary action is circular. */
+    /** 38dp visual action inside a 48dp touch target. Only the primary action is circular. */
     View circleAction(int drawable, String says, boolean solid, Runnable action) {
         FrameLayout box = new FrameLayout(activity), disc = new FrameLayout(activity);
-        disc.setBackground(shape(solid ? solidInk() : PANEL, solid ? 0 : cardBorder(), solid ? 21 : 8));
-        if (solid) elevate(disc, 4f);
-        disc.addView(icon(drawable, solid ? onSolidInk() : INK, 20), new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
-        box.addView(disc, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
+        disc.setBackground(shape(solid ? solidInk() : PANEL, solid ? 0 : cardBorder(), solid ? 19 : 9));
+        if (solid) elevate(disc, 2.5f);
+        disc.addView(icon(drawable, solid ? onSolidInk() : INK, 19), new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
+        box.addView(disc, new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER));
         box.setContentDescription(says);
         box.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
         press(box, action);
         Motion.springPress(box, 0.92f);
+        return box;
+    }
+    /** Framed 38dp visual icon button inside a 48dp touch target, aligned beside circleAction. */
+    View framedIconButton(int drawable, String says, int color, Runnable action) {
+        FrameLayout box = new FrameLayout(activity), tile = new FrameLayout(activity);
+        tile.setBackground(shape(PANEL, cardBorder(), 9));
+        tile.addView(icon(drawable, color, 18), new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        box.addView(tile, new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER));
+        box.setContentDescription(says);
+        box.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        press(box, action);
+        Motion.springPress(box, 0.92f);
+        return box;
+    }
+    /** Compact low-saturation AI tool badge for task metadata lines. */
+    TextView toolChip(String label, String tool) {
+        TextView chip = medium(label, 11f, toolBadgeFg(tool));
+        chip.setSingleLine(true);
+        chip.setIncludeFontPadding(false);
+        chip.setLineSpacing(0, 1f);
+        chip.setPadding(dp(5), dp(2), dp(5), dp(2));
+        chip.setBackground(shape(toolBadgeBg(tool), 0, pixel ? 2 : 5));
+        return chip;
+    }
+    /** Status dot with an optional calm outer halo for actively running work. */
+    View statusDot(int color, boolean halo) {
+        FrameLayout box = new FrameLayout(activity);
+        int outer = dp(14);
+        if (halo) {
+            View ring = new View(activity);
+            ring.setBackground(shape(tint(color, 46), 0, pixel ? 2 : 7));
+            box.addView(ring, new FrameLayout.LayoutParams(outer, outer, Gravity.CENTER));
+        }
+        View core = new View(activity);
+        int coreSize = dp(halo ? 7 : 8);
+        core.setBackground(shape(color, 0, pixel ? 2 : 4));
+        box.addView(core, new FrameLayout.LayoutParams(coreSize, coreSize, Gravity.CENTER));
+        box.setLayoutParams(new LinearLayout.LayoutParams(outer, outer));
         return box;
     }
     /**

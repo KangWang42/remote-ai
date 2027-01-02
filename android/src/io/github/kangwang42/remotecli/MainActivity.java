@@ -59,7 +59,8 @@ public final class MainActivity extends Activity {
         int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         View decor = getWindow().getDecorView();
         decor.setSystemUiVisibility(light ? decor.getSystemUiVisibility() | flags : decor.getSystemUiVisibility() & ~flags);
-        root.setBackgroundColor(shade);
+        if (kit != null && shade == kit.BG) root.setBackground(kit.canvasBackground());
+        else root.setBackgroundColor(shade);
     }
     /** Resolves "auto" against Android's night mode into the concrete light or dark palette name. */
     private String resolveSkin(String chosen) {

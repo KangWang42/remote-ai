@@ -1981,8 +1981,10 @@
   const cameOf = x => RemoteWork.said(x.team ? RemoteTeams.outcome(x.team) : x.t?.said || x.s?.last);
   function resultBody(x) {
     const reply = x.team ? null : x.t ? () => say(x.t) : can(x.s, 'say') ? () => tell(x.s) : null;
-    return el('div', { className: 'row-came' }, el('p', { textContent: cameOf(x) }),
+    const acts = el('div', { className: 'row-came-acts' },
+      el('button', { type: 'button', className: 'came-read', textContent: '已读', onclick: () => markRead([x]) }),
       reply ? el('button', { type: 'button', textContent: '回复', onclick: reply }) : '');
+    return el('div', { className: 'row-came' }, el('p', { textContent: cameOf(x) }), acts);
   }
 
   function replyTo(x) {

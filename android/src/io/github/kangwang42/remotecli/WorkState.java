@@ -43,7 +43,12 @@ final class WorkState {
         return "done".equals(status) && at > seen && now - at < 86400000L;
     }
     /** What an AI said, for a line of a list: without the marks of its Markdown. */
-    static String said(String text) { return (text == null ? "" : text).replaceAll("`+|\\*\\*", "").trim(); }
+    static String said(String text) {
+        return (text == null ? "" : text)
+            .replaceAll("(?m)^[ \\t]*(?:[-*•>]+|#{1,6})[ \\t]+", "")
+            .replaceAll("`+|\\*\\*", "")
+            .trim();
+    }
 
     static String label(String status) {
         if (status == null) return "";
