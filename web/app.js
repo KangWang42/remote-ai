@@ -243,6 +243,7 @@
       if ($('login-forget')) $('login-forget').hidden = !(native && native.forgetCurrent);
     }
     $('password').focus();
+    if (window.RemoteCliPainted) window.RemoteCliPainted();
   }
   if ($('login-back')) $('login-back').addEventListener('click', () => {
     const native = window.RemoteCliNative;
@@ -2261,6 +2262,7 @@
     if (!lists) {
       drawStatusBar(counts);
       if (views[tab]) views[tab].draw();
+      if (window.RemoteCliPainted) window.RemoteCliPainted();
       return;
     }
 
@@ -2373,6 +2375,7 @@
       fill($('project-list'), cardsP, JSON.stringify([list.map(x => x.sign), ready, searching]));
       $('project-summary').textContent = searching ? list.length + ' 个' : names.length ? names.length + ' 个' : '';
       if (selectMode.active) selectMode.drawBar();
+      if (window.RemoteCliPainted) window.RemoteCliPainted();
       return;
     }
 
@@ -2414,6 +2417,7 @@
     applyProjectFold('ended');
     $('empty').hidden = inside.length > 0;
     if (selectMode.active) selectMode.drawBar();
+    if (window.RemoteCliPainted) window.RemoteCliPainted();
   }
 
   // ---- navigation
@@ -2595,7 +2599,7 @@
   });
 
   const pageHost = window.RemoteCliPage = {
-    WorkActions: window.RemoteWork, redraw: draw, totals, markLooked, openMember, decisionBody, card: workRow,
+    WorkActions: window.RemoteWork, redraw: draw, paint, totals, markLooked, openMember, decisionBody, card: workRow,
     get tidy() { return getTidy(); },
     $, el, svg, ICON, TOOLS, api, newId, toast, openSheet, closeReader, ask, ago, base, things, whereOf, wayOf, usable, running, phaseOf, go, takeOver, open, start, chat, chatOk, canEnd, held, saved, keep, loadMarkdown, markdownNode,
     openSession: s => { if (!usable()) return toast('电脑离线，暂时无法打开'); return s.live ? takeOver(s) : readHistory(s); },
@@ -2626,6 +2630,12 @@
       project = history.state && history.state.project || new URLSearchParams(location.search).get('project') || '';
       if (project) tab = 'projects';
       else { const requested = new URLSearchParams(location.search).get('tab'); if (['tasks', 'projects', 'together', 'me'].includes(requested)) tab = requested; }
+      $('heading').textContent = project || TABS[tab];
+      $('home').dataset.tab = tab;
+      document.querySelectorAll('#tabs button').forEach(b => {
+        if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
+        else b.removeAttribute('aria-current');
+      });
       $('home').hidden = false; $('tabs').hidden = false;
       refresh();
     } catch (error) { showLogin(); $('login-error').textContent = '连不上服务，请检查地址'; }

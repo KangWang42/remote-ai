@@ -61,6 +61,7 @@
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.content = shade;
     if (native && native.chrome) native.chrome(shade);
+    if (window.RemoteCliPainted) window.RemoteCliPainted();
   }
   if (window.RemoteCliOnSystemTheme) window.RemoteCliOnSystemTheme(paint);
   function looks() {

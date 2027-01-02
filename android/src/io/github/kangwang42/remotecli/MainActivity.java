@@ -128,6 +128,11 @@ public final class MainActivity extends Activity {
     private boolean foreground;
     private volatile long usedAt;          // when the phone was last touched, for what a page may only do then
     private String currentOrigin = "", currentComputerUrl = "";
+    private String loadedOrigin = "", loadedPath = "";
+    private boolean loadedClean = false;
+    private String cachedPagesOrigin = "";
+    private EmbeddedPages cachedPages = null;
+    private boolean webWarmupScheduled = false;
     private String movedFrom = "", movedTo = "";       // a computer that is turning to another line: where it was, and where its page was sent
     private ConnectionHealth connectionHealth = new ConnectionHealth();
     boolean showing(String name) { return foreground && name.equals(screen); }
@@ -228,6 +233,7 @@ public final class MainActivity extends Activity {
         }
         if (!opened) home("");
         updater.checkIfDue();
+        scheduleWebWarmup();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -524,6 +530,7 @@ public final class MainActivity extends Activity {
         store(now);
         bench.forget(url, removedId);
         if (url.equals(currentOrigin)) currentOrigin = "";
+        if (url.equals(loadedOrigin)) { loadedClean = false; loadedOrigin = ""; loadedPath = ""; }
         home("已从手机移除");
     }
 
@@ -743,8 +750,48 @@ public final class MainActivity extends Activity {
      * detach it from whatever holds it now, or the next openPage cannot add it again. */
     private void detachWeb() {
         if (web == null) return;
+        web.onPause();
         if (web.getParent() instanceof ViewGroup) ((ViewGroup) web.getParent()).removeView(web);
         filePicker.cancel();
+    }
+
+    /** Pre-initializes the single Chromium WebView once the native home screen is idle, avoiding a cold-start hitch on the first tap into Agent or a chat. */
+    private void scheduleWebWarmup() {
+        if (webWarmupScheduled || web != null) return;
+        webWarmupScheduled = true;
+        ticker.postDelayed(() -> {
+            if (isFinishing() || isDestroyed() || web != null || !foreground) return;
+            Looper.myQueue().addIdleHandler(() -> {
+                if (!isFinishing() && !isDestroyed() && web == null && foreground) {
+                    try { ensureWeb(); } catch (Throwable ignored) { }
+                }
+                return false;
+            });
+        }, 700L);
+    }
+
+    private EmbeddedPages embeddedPages(String origin) {
+        if (cachedPages != null && origin.equals(cachedPagesOrigin)) return cachedPages;
+        EmbeddedPages built = new EmbeddedPages(getAssets(), origin);
+        cachedPagesOrigin = origin;
+        cachedPages = built;
+        return built;
+    }
+
+    /** True when the single WebView already holds the clean Agent dispatch page for this origin, so switching back needs no reload or blank cover. */
+    private boolean canReuseLoadedPage(WebView view, String origin, String password, String path) {
+        if (view == null || !loadedClean || !password.isEmpty() || !dispatchWords.isEmpty()) return false;
+        if (!"/?tab=together".equals(path)) return false;
+        if (!origin.equals(loadedOrigin) || !path.equals(loadedPath)) return false;
+        String current = view.getUrl();
+        if (current == null || !current.startsWith(origin + "/")) return false;
+        Uri uri = Uri.parse(current);
+        String p = uri.getPath();
+        return (p == null || p.isEmpty() || "/".equals(p))
+            && "together".equals(uri.getQueryParameter("tab"))
+            && uri.getQueryParameter("do") == null
+            && uri.getQueryParameter("item") == null
+            && uri.getQueryParameter("project") == null;
     }
 
     /** The one WebView, made once: moving between screens only detaches it, so the page's
@@ -787,43 +834,59 @@ public final class MainActivity extends Activity {
         screen = "web";
         bars(kit.BG);
         WebView view = ensureWeb();
+        view.onResume();
         final String origin = targetOrigin;
         final EmbeddedPages pages;
         try {
-            pages = new EmbeddedPages(getAssets(), origin);
+            pages = embeddedPages(origin);
         } catch (IllegalStateException broken) {
             // A build without its bundled pages cannot show any computer's page: say so on the
             // workbench instead of crashing on the first tap into a terminal.
             home(broken.getMessage());
             return;
         }
+        final boolean reuse = canReuseLoadedPage(view, origin, password, path);
+        if (!reuse) {
+            loadedClean = false;
+            loadedOrigin = origin;
+            loadedPath = path;
+        }
         view.setWebViewClient(new WebViewClient() {
-            private boolean firstPage = true;
+            private boolean firstPage = !reuse;
+            private boolean mainFrameFailed = false;
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return pages.intercept(request);
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !request.getUrl().toString().startsWith(origin + "/");       // the pages of this computer only
             }
-            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) { if (health.isActive() && url.startsWith(origin + "/")) view.evaluateJavascript(lookScript(url.startsWith(origin + "/terminal/"), false), null); }
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                mainFrameFailed = false;
+                if (health.isActive() && url.startsWith(origin + "/")) view.evaluateJavascript(lookScript(url.startsWith(origin + "/terminal/"), false), null);
+            }
             @Override public void onPageFinished(WebView view, String url) {
                 if (!health.isActive() || !url.startsWith(origin + "/")) return;
                 // Clear only after the new page commits, so the previous computer is not retained.
                 if (firstPage) { view.clearHistory(); firstPage = false; }
+                if (!mainFrameFailed && origin.equals(loadedOrigin)) loadedClean = true;
                 view.evaluateJavascript(lookScript(url.startsWith(origin + "/terminal/"), true), null);
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) reconnect(view, origin, health);
+                if (request.isForMainFrame()) { mainFrameFailed = true; loadedClean = false; reconnect(view, origin, health); }
             }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
                 String url = request.getUrl().toString();
                 boolean relayRequest = url.startsWith(origin + "/api/");
-                if (ConnectionHealth.httpError(request.isForMainFrame(), relayRequest, response.getStatusCode())) reconnect(view, origin, health);
+                if (ConnectionHealth.httpError(request.isForMainFrame(), relayRequest, response.getStatusCode())) {
+                    if (request.isForMainFrame()) { mainFrameFailed = true; loadedClean = false; }
+                    reconnect(view, origin, health);
+                }
             }
             @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 // System reclaimed the WebView renderer in background: recreate cleanly instead of crashing or leaving a blank screen.
                 String currentUrl = view.getUrl();
                 String recoverPath = currentUrl != null && currentUrl.startsWith(origin + "/") ? currentUrl.substring(origin.length()) : path;
+                loadedClean = false; loadedOrigin = ""; loadedPath = "";
                 if (web == view) {
                     detachWeb();
                     try { view.destroy(); } catch (Exception ignored) { }
@@ -867,20 +930,28 @@ public final class MainActivity extends Activity {
         page.addView(banner, new LinearLayout.LayoutParams(-1, -2));
         FrameLayout webHost = new FrameLayout(this);
         webHost.addView(view, new FrameLayout.LayoutParams(-1, -1));
-        View cover = new View(this);
-        cover.setBackgroundColor(kit.BG);
-        cover.setClickable(false);
-        pageCover = cover;
-        webHost.addView(cover, new FrameLayout.LayoutParams(-1, -1));
-        page.addView(webHost, new LinearLayout.LayoutParams(-1, 0, 1));
-        page.setAlpha(0f);
-        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
-        page.animate().alpha(1f).setDuration(150).setInterpolator(new DecelerateInterpolator(1.8f)).start();
         ticker.removeCallbacks(coverFallback);
-        ticker.postDelayed(coverFallback, ShellGrants.PAGE_COVER_FALLBACK_MS);
-        String webTarget = origin + path;
-        if (!password.isEmpty()) webTarget += "#p=" + Uri.encode(password);
-        view.loadUrl(webTarget);
+        if (reuse) {
+            pageCover = null;
+            page.addView(webHost, new LinearLayout.LayoutParams(-1, 0, 1));
+            root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+            view.evaluateJavascript(lookScript(false, false)
+                + ";(function(){try{if(window.RemoteCliPage){if(RemoteCliPage.paint)RemoteCliPage.paint();if(RemoteCliPage.refresh)RemoteCliPage.refresh();}}catch(e){}})()", null);
+        } else {
+            View cover = new View(this);
+            cover.setBackgroundColor(kit.BG);
+            cover.setClickable(false);
+            pageCover = cover;
+            webHost.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+            page.addView(webHost, new LinearLayout.LayoutParams(-1, 0, 1));
+            page.setAlpha(0f);
+            root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+            page.animate().alpha(1f).setDuration(120).setInterpolator(new DecelerateInterpolator(1.8f)).start();
+            ticker.postDelayed(coverFallback, ShellGrants.PAGE_COVER_FALLBACK_MS);
+            String webTarget = origin + path;
+            if (!password.isEmpty()) webTarget += "#p=" + Uri.encode(password);
+            view.loadUrl(webTarget);
+        }
         if (foreground) ticker.post(watch);
     }
 

@@ -46,6 +46,7 @@
     } catch (error) { /* plain text links */ }
   }
   term.open(holder);
+  if (window.RemoteCliPainted) window.RemoteCliPainted();
   // Drawing on the graphics card keeps a busy screen smooth; a phone that cannot do it falls back to plain elements.
   // Android frequently evicts background WebGL contexts, so re-attach on return to keep GPU rendering & smooth scroll.
   let drawing = 'dom', webglAddon = null, webglLost = false, webglRetries = 0;

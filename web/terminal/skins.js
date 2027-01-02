@@ -321,4 +321,17 @@
     document.addEventListener('focusout', () => setTimeout(schedule, 120), true);
     sync();
   })();
+  /* Dismisses the Android/iOS native splash cover as soon as the embedded page paints its first meaningful frame. */
+  let paintedSent = false;
+  window.RemoteCliPainted = () => {
+    if (paintedSent) return;
+    paintedSent = true;
+    const native = window.RemoteCliNative;
+    const ios = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.remoteCli;
+    if ((!native || typeof native.pagePainted !== 'function') && !ios) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      try { if (native && typeof native.pagePainted === 'function') native.pagePainted(); } catch (_) {}
+      try { if (ios) ios.postMessage({ action: 'pagePainted' }); } catch (_) {}
+    }));
+  };
 })();

@@ -20,8 +20,25 @@ window.RemoteReplyMarkdown = (() => {
       return `<span class="reply-math">${raw}</span>`;
     }
   };
-  function typeset(root) {
-    for (const node of root.querySelectorAll('span.reply-math')) {
+  const katexSrc = document.currentScript ? new URL('../files/vendor/katex.min.js', document.currentScript.src).href : '';
+  let katexLoading = null;
+  function loadKatex() {
+    if (window.katex) return Promise.resolve(true);
+    if (!katexSrc) return Promise.resolve(false);
+    if (!katexLoading) {
+      katexLoading = new Promise(done => {
+        const s = document.createElement('script');
+        s.src = katexSrc;
+        s.onload = () => done(!!window.katex);
+        s.onerror = () => { katexLoading = null; done(false); };
+        document.head.append(s);
+      });
+    }
+    return katexLoading;
+  }
+  function renderMath(nodes) {
+    for (const node of nodes) {
+      if (!node.isConnected) continue;
       const raw = node.textContent;
       const tex = raw.startsWith('\\(') ? raw.slice(2, -2) : raw.slice(1, -1);
       try {
@@ -31,6 +48,12 @@ window.RemoteReplyMarkdown = (() => {
         node.textContent = raw;
       }
     }
+  }
+  function typeset(root) {
+    const nodes = Array.from(root.querySelectorAll('span.reply-math'));
+    if (!nodes.length) return;
+    if (window.katex) { renderMath(nodes); return; }
+    loadKatex().then(ok => { if (ok) renderMath(nodes); });
   }
   function parse(source, options) {
     if (!parser) {
