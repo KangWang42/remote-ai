@@ -88,7 +88,8 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
         assert "整理第三章的参考文献 → 核对回归表的系数" in value("document.querySelector('#chains .card b').textContent") and "还剩 2 次" in value("document.querySelector('#chains .card').textContent")
         assert "每天 08:30" in value("document.querySelector('#schedules .card').textContent")
         assert value("[...document.querySelectorAll('.collaboration-actions .act:not([hidden])')].map(b => b.id)") == ['handoff', 'ask-many', 'add-schedule', 'add-chain']
-        assert value("document.getElementById('heading').textContent") == '协作'
+        assert value("document.getElementById('heading').textContent") == 'Agent'
+        assert value("document.querySelector('#tabs [data-tab=together]').innerText.trim()") == 'Agent'
         assert not value("document.querySelector('#more-tools').open") and not shown('#teams') and not shown('#busy-talks')
         value("document.querySelector('#more-tools summary').click()")
         browser.picture(out / "together.png")

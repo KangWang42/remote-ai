@@ -117,30 +117,53 @@ final class TaskList {
     /** The screen is another one now. */
     void leave() { body = null; rows.clear(); notes.clear(); selection.stop(); }
 
+    private void newConversation() {
+        activity.pick("新建对话", bench.reachable(), activity::startNew);
+    }
+
+    private View computers() {
+        JSONArray list = activity.computers();
+        JSONObject only = list.length() == 1 ? list.optJSONObject(0) : null;
+        String name = only == null ? list.length() + " 台电脑" : only.optString("name");
+        if (only != null && name.isEmpty()) name = MainActivity.host(only.optString("url"));
+        LinearLayout pill = kit.row();
+        pill.setMinimumHeight(kit.dp(42));
+        pill.setPadding(kit.dp(12), 0, kit.dp(12), 0);
+        pill.setBackground(kit.shape(kit.PANEL, kit.cardBorder(), 21));
+        TextView computer = kit.line(name, 13.5f, kit.INK, true);
+        computer.setMaxWidth(kit.dp(135));
+        pill.addView(computer, new LinearLayout.LayoutParams(-2, -2, 1));
+        standing = kit.standing("连接中");
+        standing.setPadding(kit.dp(8), 0, 0, 0);
+        pill.addView(standing);
+        LinearLayout target = kit.row();
+        target.setMinimumHeight(kit.dp(48));
+        target.addView(pill);
+        kit.press(target, () -> {
+            JSONArray saved = activity.computers();
+            if (saved.length() == 1) activity.manage(saved.optJSONObject(0).optString("url")); else activity.appPage("projects");
+        });
+        return target;
+    }
+
     // ---- the page
     void build(LinearLayout page, boolean problem) {
         drawn = null; rows.clear(); notes.clear(); scroller = null;
         selection.stop();       // (a screen built anew has no bar at its foot)
         page.setFocusable(true); page.setFocusableInTouchMode(true);
         LinearLayout top = kit.row();
-        top.setMinimumHeight(kit.dp(48));
-        TextView title = kit.semibold("任务", 20, kit.INK);
-        kit.decorateHeading(title);
-        top.addView(title);
-        standing = kit.standing("正在连接…");
-        standing.setPadding(kit.dp(10), 0, kit.dp(10), 0); standing.setMinHeight(kit.dp(48)); standing.setGravity(Gravity.CENTER_VERTICAL);
-        kit.press(standing, () -> {
-            JSONArray saved = activity.computers();
-            if (saved.length() == 1) activity.manage(saved.optJSONObject(0).optString("url")); else activity.appPage("projects");
-        });
-        LinearLayout middle = kit.row();
-        middle.addView(standing);
-        top.addView(middle, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(computers(), new LinearLayout.LayoutParams(0, -2, 1));
         top.addView(kit.iconButton(R.drawable.ic_search, "搜索对话、终端和项目", kit.INK, () -> { if (searchBar.getVisibility() == View.VISIBLE) closeSearch(); else openSearch(); }));
-        View more = kit.iconButton(R.drawable.ic_more, "更多", kit.INK, this::menu);
-        ((LinearLayout.LayoutParams) more.getLayoutParams()).rightMargin = -kit.dp(10);
-        top.addView(more);
+        top.addView(kit.circleAction(R.drawable.ic_plus, "新建对话", true, this::newConversation));
         page.addView(top);
+
+        LinearLayout heading = kit.row();
+        TextView title = kit.bold("工作台", 26, kit.INK);
+        kit.decorateHeading(title);
+        title.setIncludeFontPadding(false);
+        heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        heading.addView(kit.iconButton(R.drawable.ic_more, "更多", kit.INK, this::menu));
+        page.addView(heading, kit.below(6));
 
         strip = kit.row();
         figures = new TextView[STATES.length]; captions = new TextView[STATES.length];
@@ -251,6 +274,9 @@ final class TaskList {
             else if (online == 0) {
                 body.addView(empty(all == 1 ? "电脑不在线" : "电脑都不在线"), kit.below(20));
                 body.addView(kit.button("查看电脑", 1, () -> activity.appPage("projects")), kit.below(12));
+            } else if (things.isEmpty()) {
+                body.addView(empty("还没有对话"), kit.below(20));
+                body.addView(kit.button("新建对话", 0, this::newConversation));
             } else body.addView(empty("现在没有要处理的任务"), kit.below(20));
         }
         LinearLayout folds = face();
@@ -446,7 +472,7 @@ final class TaskList {
         boolean open = opened.contains(key);
         LinearLayout subs = kit.column();
         if (!task.archived()) for (AggregateSessions.Entry child : children)
-            if (open || "failed".equals(child.childStatus()) && !"done".equals(work)) subs.addView(child(task, child));
+            if (open || work != null && !"done".equals(work) && "failed".equals(child.childStatus())) subs.addView(child(task, child));
         if (subs.getChildCount() > 0) { subs.setPadding(kit.dp(32), 0, kit.dp(12), kit.dp(8)); box.addView(subs); }
         return box;
     }

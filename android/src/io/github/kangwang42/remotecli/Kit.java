@@ -423,10 +423,11 @@ final class Kit {
         badge.setLayoutParams(new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)));
         return badge;
     }
-    /** Circular 42dp visual action button inside a 48dp touch target, solid dark or outlined white. */
+    /** 42dp visual action inside a 48dp touch target. Only the primary action is circular. */
     View circleAction(int drawable, String says, boolean solid, Runnable action) {
         FrameLayout box = new FrameLayout(activity), disc = new FrameLayout(activity);
-        disc.setBackground(shape(solid ? solidInk() : PANEL, solid ? 0 : cardBorder(), 8));
+        disc.setBackground(shape(solid ? solidInk() : PANEL, solid ? 0 : cardBorder(), solid ? 21 : 8));
+        if (solid) elevate(disc, 4f);
         disc.addView(icon(drawable, solid ? onSolidInk() : INK, 20), new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
         box.addView(disc, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
         box.setContentDescription(says);

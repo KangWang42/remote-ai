@@ -17,13 +17,13 @@ import android.widget.TextView;
 import java.util.function.Consumer;
 
 /**
- * The bar at the foot of the app's own lists: 任务, 项目, 协作, 我的. The same as the one of a computer's pages
+ * The bar at the foot of the app's own lists: 任务, 项目, Agent, 我的. The same as the one of a computer's pages
  * (web/index.html, "#tabs" in web/app.css), so that the foot of the screen does not change between them.
  */
 final class Tabs {
     /** A tab by the name of its screen, and by the name a computer's pages call it. */
     static final String[] KEYS = {"home", "projects", "together", "me"}, NAMES = {"tasks", "projects", "together", "me"};
-    private static final String[] LABELS = {"任务", "项目", "协作", "我的"};
+    private static final String[] LABELS = {"任务", "项目", "Agent", "我的"};
     private static final int[] ICONS = {R.drawable.ic_tab_tasks, R.drawable.ic_folder, R.drawable.ic_tab_together, R.drawable.ic_tab_me};
 
     static boolean has(String key) { return at(KEYS, key) >= 0; }

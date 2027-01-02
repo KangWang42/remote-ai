@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-begin-", ignore_cleanup_error
         widths = "(() => { const b = document.getElementById('begin'); return { page: document.documentElement.scrollWidth, inner: innerWidth, right: Math.max(...Array.from(b.querySelectorAll('button')).map(n => n.getBoundingClientRect().right)), low: Math.min(...Array.from(b.querySelectorAll('#begin button')).map(n => n.getBoundingClientRect().height)) }; })()"
 
         # ---- a project's page of a computer that runs conversations: one list, the AIs first, the shell last
-        played.info["features"] += ["chat"]
+        assert "chat" in played.info["features"]
         browser.open(played.origin + "/?project=web-shop", project, "a project's page", **phone(390))
         assert value("document.querySelector('#begin h2').textContent") == "新建对话"
         assert texts("#begin .seg button") == [], "no choice of kind"
@@ -205,7 +205,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-begin-", ignore_cleanup_error
         played.info["tools"] = played.info["tools"] + ["agy"]
         browser.open(played.origin + "/?project=web-shop", project, "a project's page, with agy", **phone(390))
         assert "Antigravity" in texts("#begin .tools button"), texts("#begin .tools button")
-        played.info["features"] += ["chat", "chat-agy"]
+        played.info["features"] += ["chat"]
         browser.open(played.origin + "/?project=web-shop", project, "a project's page, agy as a conversation", **phone(390))
         until("document.querySelectorAll('#begin button').length === 4", "an AI more")
         assert texts("#begin .tools button") == ["Codex", "Claude", "Antigravity", "PowerShell"], texts("#begin .tools button")
@@ -254,6 +254,8 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-begin-", ignore_cleanup_error
         kept = played.info["workspaces"]
         played.info["workspaces"] = []
         value("sessionStorage.removeItem('app-asked')")
+        browser.open(played.origin + "/?tab=tasks&new=1", "document.getElementById('heading')?.textContent === '项目' && !!document.querySelector('#project-list .proj-row.add')", "native plus with no projects", **phone(390))
+        assert noted() == [], "stay on the project picker instead of returning to the workbench"
         browser.open(played.origin + "/?tab=together", "!!document.getElementById('new-dispatch') && !!document.getElementById('new-goal') && !!document.getElementById('new-send')", "no project yet", **phone(390))
         value("document.getElementById('new-send').click()")
         until("document.getElementById('heading').textContent === '项目' && !!document.querySelector('#project-list .proj-row.add')", "this computer's projects, with the card that adds one")

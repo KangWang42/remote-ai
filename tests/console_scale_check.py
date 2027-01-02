@@ -928,7 +928,7 @@ def phone_automatic(browser, origin, verify, capture, closed):
     pause()
     capture("phone-auto-robot-390")
     run("$('dialog.rs[open] #robot-save').click()")
-    wait("mock.sets.length===1 && RemoteRobots.robots.length===1", "saved")
+    wait("mock.sets.length===1 && RemoteRobots.robots?.length===1", "saved")
     verify("mock.sets[0].auto_dir===true && !('dir' in mock.sets[0]) && !('dirs' in mock.sets[0])")
     wait(closed, "closed")
     run("RemoteCliPage.go('tasks')")
@@ -1053,7 +1053,7 @@ def exercise_phone(browser, origin, output):
     for skin in ("paper", "night"):
         browser.open(f"{origin}/?tab=together&skin={skin}", "!!window.RemoteTeams && !!$('#new-dispatch')", "phone page",
                      width=390, height=844, deviceScaleFactor=2, mobile=True)
-        verify("$('#heading').textContent==='协作' && $('#tabs [data-tab=together]').innerText.trim()==='协作'")
+        verify("$('#heading').textContent==='Agent' && $('#tabs [data-tab=together]').innerText.trim()==='Agent'")
         run("""mock.features.push('teams','teams-v2','teams-roster','teams-autonomy','teams-answer','robots','robots-v2','teams-multi-dir','claude-team','codex-team');
             mock.projects=['C:/Work/探针','Remote AI','论文','网站'];
             mock.teams=[{id:'a',goal:'夜间推进三个项目',mode:'lead',state:'running',dir:'C:/Work/探针',dirs:['C:/Work/探针','Remote AI','论文'],tools:['codex'],

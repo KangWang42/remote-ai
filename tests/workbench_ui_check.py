@@ -92,12 +92,20 @@ assert "StatsStore" in app_pages and "StatsCharts.DailyBarsView" in app_pages an
 assert "rcli:stats:v2:" in me_js and "token-card" in me_js and "avg-line" in me_js, "Embedded me.js must cache stats and render token breakdown and stacked daily bars"
 print("Remaining quota, native motion, visual parameter, soft-keyboard viewport, and continuous stats guards passed")
 
-# 协作 is one page, the computer's (web/together.js): every way in opens it, and the app has no page of its own for it.
+# Agent opens the computer's page. The native task header starts an ordinary chat separately.
 assert 'if ("together".equals(tab)) { dispatch(); return; }' in activity and 'together(on.contains(last) ? last : on.get(0))' in activity and \
     'void together(String address) { openPage(address, "", "/?tab=together"); }' in activity, "the tab opens the computer's page"
 assert 'void startNew(String address) { openPage(address, "", "/?tab=tasks&new=1"); }' in activity and "activity.startNew(url)" in workbench, "a new conversation has a way of its own"
 assert "buildTogether" not in app_pages and "dispatchCard" not in app_pages and '"team_start"' not in app_pages, "no second page of 协作"
-assert '"任务", "项目", "协作", "我的"' in tabs, "the tab is called as its page"
+assert '"任务", "项目", "Agent", "我的"' in tabs and "together: 'Agent'" in web and 'data-tab="together"><span class="glyph"></span><span>Agent</span>' in index_html, \
+    "native and embedded tabs must both say Agent"
+header = tasks.split("void build(LinearLayout page, boolean problem) {", 1)[1].split("page.addView(top);", 1)[0]
+assert header.rstrip().endswith('top.addView(kit.circleAction(R.drawable.ic_plus, "新建对话", true, this::newConversation));'), \
+    "the top-right button must start a chat even when the task list is populated"
+assert 'activity.pick("新建对话", bench.reachable(), activity::startNew)' in tasks and 'kit.button("新建对话", 0, this::newConversation)' in tasks, \
+    "the header and empty state must open the chat picker on a reachable computer"
+assert 'work != null && !"done".equals(work) && "failed".equals(child.childStatus())' in tasks, \
+    "failed subtasks of quiet history stay folded until requested"
 print("One dispatch page guards passed")
 
 aggregate = (ROOT / "android/src/io/github/kangwang42/remotecli/AggregateSessions.java").read_text(encoding="utf-8")
