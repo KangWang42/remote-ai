@@ -208,15 +208,18 @@ final class Kit {
         view.setMaxLines(2); view.setEllipsize(TextUtils.TruncateAt.END);
         return view;
     }
+    private GradientDrawable plainShape(int fill, int stroke, float radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(fill); drawable.setCornerRadius(dp(pixel ? Math.min(3, radius) : radius)); if (stroke != 0) drawable.setStroke(dp(1), stroke);
+        return drawable;
+    }
     GradientDrawable shape(int fill, int stroke, float radius) {
-        if (pixel && radius >= 8 && Color.alpha(fill) == 255) {
+        if (pixel && radius >= 8 && radius < 50 && Color.alpha(fill) == 255 && (stroke != 0 || fill == solidInk())) {
             int edge = stroke != 0 ? 0xff927f6c : 0;
             int shadowColor = stroke == 0 && fill == ACCENT ? 0xff11484c : 0x38514134;
             return new PixelSurface(fill, edge, shadowColor, dp(1), dp(2));
         }
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(fill); drawable.setCornerRadius(dp(pixel ? Math.min(3, radius) : radius)); if (stroke != 0) drawable.setStroke(dp(1), stroke);
-        return drawable;
+        return plainShape(fill, stroke, radius);
     }
     GradientDrawable hairlineShape(int fill, int stroke, float radius) {
         GradientDrawable drawable = new GradientDrawable();
@@ -234,11 +237,6 @@ final class Kit {
             this.shadow = Math.max(0, shadow);
             setCornerRadius(3 * this.unit);
             setColor(fill);
-        }
-        @Override public boolean getPadding(Rect padding) {
-            int b = stroke != 0 ? unit : 0;
-            padding.set(b, b, b, b + shadow);
-            return true;
         }
         @Override public void draw(Canvas canvas) {
             Rect r = getBounds();
@@ -286,6 +284,7 @@ final class Kit {
     LinearLayout cardBox(float radius) {
         LinearLayout card = column();
         card.setBackground(shape(PANEL, cardBorder(), radius));
+        if (pixel) card.setPadding(dp(1), dp(1), dp(1), dp(3));
         card.setClipToOutline(true);
         if (!pixel && light(BG)) elevate(card, 1f);
         return card;
@@ -320,9 +319,11 @@ final class Kit {
         view.setClickable(true); view.setFocusable(true);
         Drawable base = view.getBackground();
         if (!(base instanceof RippleDrawable)) {
+            int l = view.getPaddingLeft(), t = view.getPaddingTop(), r = view.getPaddingRight(), b = view.getPaddingBottom();
             int ripple = tint(INK, light(BG) ? 20 : 34);
-            Drawable mask = base != null ? null : shape(0xffffffff, 0, 14);
+            Drawable mask = base != null ? null : plainShape(0xffffffff, 0, 14);
             view.setBackground(new RippleDrawable(ColorStateList.valueOf(ripple), base, mask));
+            view.setPadding(l, t, r, b);
         }
         view.setOnClickListener(v -> action.run());
     }
@@ -392,12 +393,12 @@ final class Kit {
     /** A crisp pill toggle switch matching web/ui/sheet.css (.rs-switch). */
     View toggleView(boolean on, String label) {
         FrameLayout track = new FrameLayout(activity);
-        track.setBackground(shape(on ? goodDot() : mix(MUTED, RAISED, .32f), 0, 15));
+        track.setBackground(plainShape(on ? goodDot() : mix(MUTED, RAISED, .32f), 0, 15));
         View thumb = new View(activity);
-        thumb.setBackground(shape(0xffffffff, 0, 13));
+        thumb.setBackground(plainShape(0xffffffff, 0, 13));
         thumb.setElevation(dp(2));
-        FrameLayout.LayoutParams knob = new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER_VERTICAL | (on ? Gravity.END : Gravity.START));
-        knob.setMargins(dp(2), 0, dp(2), 0);
+        FrameLayout.LayoutParams knob = new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER_VERTICAL | (on ? Gravity.END : Gravity.START));
+        knob.setMargins(dp(3), 0, dp(3), 0);
         track.addView(thumb, knob);
         track.setContentDescription(label + (on ? "，已开启" : "，已关闭"));
         return track;
