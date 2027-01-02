@@ -728,12 +728,13 @@ on as the operation `work_<action>` and keeps nothing.
 | `handoff` | `from`, `to` (two different conversations; `to` is open), optional `note` (at most 1,000 characters) | `{"status": "accepted", "note": "...", "length": n}`; held for up to 85 seconds, as a message for an idle conversation is |
 | `brief` | `from` (a conversation the computer lists), optional `note` (at most 1,000 characters); needs `brief` | `{"text": "...", "tool", "dir", "title"}`: what `handoff` would say, said to nobody |
 | `teams` | none; needs `teams` | `{"teams": [...]}`: multi-AI collaboration tasks kept on this computer |
-| `team_start` | `item`: `id` (16 to 32 hex digits; repeated id returns the existing task), `mode` (`review`, `panel`, `lead` or `compare`), `dir` (a workspace name) and optional `dirs` (1 to 8 distinct workspace names, `lead` only when `len > 1`, needs `teams-multi-dir`; `dir` defaults to `dirs[0]`), optional `auto_dir` (boolean, `lead` only, needs `teams-auto-dir`: when `true`, `dir` and `dirs` may be omitted; the computer finds the one workspace `goal` names, by the rules under “Finding the project” below, grants dynamic access to all registered workspaces, and records matched/dispatched projects into `dirs`; where the project stays open the action is refused with the candidates and the reason, nothing is begun, and the client keeps the words for its owner to choose), `goal` (1 to 4,000 characters), optional `autonomy` (`auto`, `semi`, or `manual`, default `auto`; non-default needs `teams-autonomy`), optional `discuss` (boolean: `review` runs a read-only planning round before writing, the leader of a `lead` task is told to ask for proposals first), optional `rules` (at most 1,000 characters of custom delegation preference), `tools` (2 chat-capable tools for `review`: `[writer, reviewer]`; `[editor, ...reviewers]` with 2 or 3 distinct reviewers for `panel` (requires `teams-panel`); 2 to 4 distinct chat-capable tools for legacy `lead`: `[leader, ...members]`; 2 to 3 distinct chat-capable tools for `compare`), optional `roster` (for `lead` with `teams-roster`: `[{role, tool, model, effort?}]`, first entry `leader`, optional `member-1`..`member-3`; `auto_roster: true` supplies only `leader`), `rounds` (`review`, `panel`: 1 to 10, default 3; a `lead` task has none, whatever is sent: `team.rounds` is 0), optional `models` (`{tool: model}` for tools of `tools`; a non-empty model needs `teams-models`), optional `efforts` (`{tool: effort}` or `roster[*].effort`; a non-empty effort needs `teams-effort`), optional `from_terminal` (32 hex digits: promote an idle live structured chat in `dir` in-place as `leader`/`writer` for `lead`/`review`/`panel` without `discuss`; needs `teams-promote`), optional `context` (at most 6,000 characters of agreed pre-collaboration background synced to members; needs `teams-promote`) | `{"team": {...}}` |
+| `team_start` | `item`: `id` (16 to 32 hex digits; repeated id returns the existing task), optional `duplicate` (`ask` or `separate` with `teams-status`), `mode` (`review`, `panel`, `lead` or `compare`), `dir` (a workspace name) and optional `dirs` (1 to 8 distinct workspace names, `lead` only when `len > 1`, needs `teams-multi-dir`; `dir` defaults to `dirs[0]`), optional `auto_dir` (boolean, `lead` only, needs `teams-auto-dir`: when `true`, `dir` and `dirs` may be omitted; the computer finds the one workspace `goal` names, by the rules under “Finding the project” below, grants dynamic access to all registered workspaces, and records matched/dispatched projects into `dirs`; where the project stays open the action is refused with the candidates and the reason, nothing is begun, and the client keeps the words for its owner to choose), `goal` (1 to 4,000 characters), optional `autonomy` (`auto`, `semi`, or `manual`, default `auto`; non-default needs `teams-autonomy`), optional `discuss` (boolean: `review` runs a read-only planning round before writing, the leader of a `lead` task is told to ask for proposals first), optional `rules` (at most 1,000 characters of custom delegation preference), `tools` (2 chat-capable tools for `review`: `[writer, reviewer]`; `[editor, ...reviewers]` with 2 or 3 distinct reviewers for `panel` (requires `teams-panel`); 2 to 4 distinct chat-capable tools for legacy `lead`: `[leader, ...members]`; 2 to 3 distinct chat-capable tools for `compare`), optional `roster` (for `lead` with `teams-roster`: `[{role, tool, model, effort?}]`, first entry `leader`, optional `member-1`..`member-3`; `auto_roster: true` supplies only `leader`), `rounds` (`review`, `panel`: 1 to 10, default 3; a `lead` task has none, whatever is sent: `team.rounds` is 0), optional `models` (`{tool: model}` for tools of `tools`; a non-empty model needs `teams-models`), optional `efforts` (`{tool: effort}` or `roster[*].effort`; a non-empty effort needs `teams-effort`), optional `from_terminal` (32 hex digits: promote an idle live structured chat in `dir` in-place as `leader`/`writer` for `lead`/`review`/`panel` without `discuss`; needs `teams-promote`), optional `context` (at most 6,000 characters of agreed pre-collaboration background synced to members; needs `teams-promote`) | `{"team": {...}}` or `{"duplicate": {"id", "title", "status"}}` for a match with `ask` |
 | `team_models` | optional `tool` and `refresh` (boolean: bypass the cache for the requested tools); needs `teams-models` | `{"models": {"codex": [{"id", "label", "efforts"?, "default_effort"?, "is_default"?}], "claude": [...], "agy": [...]}}`: for each requested chat tool, the models and reasoning effort tiers it lists itself (empty lists where it lists none: only its default is offered). For Codex, `model/list` is reconciled with `config/read` (and `<base_url>/models` for custom API providers without `model_catalog_json` / `model_catalog_url`), and the cache invalidates automatically when local tool config or catalog files change |
 | `team_say` | `team`: its `id`, `text` (up to 4,000 characters, may be empty when attachments are present), optional `target` (role or tool name, or in a `lead` task a `task_id`; max 32 chars), optional `attachments` (1–4 reserved attachment paths as specified under Uploads). Requires `teams-v2`. | `{"team": {...}}`: interjects while `running`, resumes with guidance while `paused`, refines candidates while `choose`, or goes on after `done`/`stopped` (a further round for `review`, a turn of the leader for `lead`) |
 | `team_answer` | `team`: its `id`, `task`: waiting subtask `task_id` (max 64 chars), `answer`: 1-based choice index string (recommended, e.g. `"1"`) or choice text (1 to 400 chars), optional `ask_id` (max 80 chars, verified against the subtask's active question ID to prevent answering stale prompts); needs `teams-answer` | `{"team": {...}}`: delivers the owner's choice directly to the waiting subtask in a `lead` task and records the chosen option text in the task log |
 | `team_pick` | `team`: its `id`, `tool`: winning tool name (from `CHAT_TOOLS`) or `""` to discard all; needs `teams-v2` | `{"team": {...}}`: checks and applies the chosen `compare` worktree patch to the main project folder (or discards all) and removes all temporary worktrees |
 | `team_swap` | `team`: its `id`, optional `role` (role or tool name, or in a `lead` task a `task_id`; max 32 chars), `tool`: replacement chat-capable tool, optional `note` (max 1,000 chars), optional `model` (that role/tool's model from now on; needs `teams-models`), optional `effort` (that role/tool's reasoning effort tier, `""` to reset to tool default; non-empty needs `teams-effort`); needs `teams-v2` | `{"team": {...}}`: swaps a role's AI, model or reasoning effort, or reassigns an execution member's task to another installed AI mid-run or while paused |
+| `team_archive` | `team` (task id) and `on` (boolean), requires `teams-status`. A running task cannot be archived. | `{}` |
 | `team_stop` | `team`: its `id` | `{}` |
 | `team_resume` | `team`: its `id` (must be `paused`) | `{}` |
 | `team_remove` | `team`: its `id` (must not be `running`) | `{}`: every terminal the task began (its leader's, members', and those it replaced) is closed; their conversations stay in the tools' history, listed by themselves |
@@ -861,9 +862,34 @@ program encrypts their words for the Windows account.
 
 **Multi-AI collaboration tasks** (`teams`, Windows program since 1.8.0, `agent-windows/Teams.cs`): each member runs as
 an ordinary phone chat (`Chats.cs`) in the task's project folder so the owner can open, watch, stop or answer any
-member from the phone. Up to 3 tasks may be active (`running` or `paused`) at once and up to 10 are kept in
-`teams.dat` (encrypted for the Windows account). On restart, previously `running` tasks restore as `paused` waiting
-for `team_resume`.
+member from the phone. Up to three tasks run at once. Paused work, including a task waiting only for a quota reset,
+leaves a slot free. The Windows account's encrypted `teams.dat` keeps up to 60 tasks.
+
+**Task identity and history** (`teams-status`). The relay forwards `item.duplicate` only with this capability,
+passes the computer's `duplicate` response through unchanged and refuses `team_archive` on older computers.
+Clients should use the existing state and phase if status is missing and omit these controls without the capability.
+The computer resolves the project, including `auto_dir`, and checks and registers new tasks under one lock.
+Repeated IDs always return the original team. For new IDs, disjoint known project lists and archived tasks are excluded.
+
+- With `ask`, an unfinished match or one that ended less than 24 hours ago returns only `duplicate`. Goals match
+  after lowercasing and keeping letters and numbers if the result is identical and nonempty, or if both have at least
+  12 Unicode code points and their bigram multiset Dice score is at least 0.8.
+- With `separate`, the computer creates a distinct task. Without the option, only an exact, unfinished goal returns
+  the original `team`. Explicit in-place promotions retain their source conversation.
+- The first load of legacy records groups exact goals in compatible projects. A running task takes precedence,
+  then the most recently updated one. Other idle records remain readable as archives, listed under `merged` and
+  in the main log. Concurrent runs remain separate and the older one gets a warning.
+- `done` and `stopped` tasks archive after 24 hours. Running or waiting members block both automatic and manual
+  archival. New activity or resuming removes the archive flag. At capacity only the oldest
+  archived task can be evicted. With no archive to evict, a new start is refused.
+- `device.team_cards` and `work_teams.teams` include all unarchived tasks and up to 30 recent archives. Each entry
+  adds `title` (at most 24 code points), `status`, optional `retry_at` (Unix seconds), `archived` (boolean) and
+  `merged` (array of `{id,title,state}`). A lead task also has `leader` (`{tool,session,terminal}`) and `former`
+  (array of `{tool,session}`). Confirmation, `waiting_question`, a waiting child, `choose` and a pending decision
+  take precedence as `waiting`. The other values are `running`, `paused`, `failed` and `done` (including stopped).
+
+**Task modes**
+
 - `panel` (会审, Windows, `teams-panel`, `agent-windows/Panel.cs`) takes `tools` in the order `[editor, ...reviewers]`.
   Pick two or three distinct reviewer tools. The editor can use one of those tools in a separate conversation.
   `writer` is the editor role. Reviewer roles are tool names. No `roster`, `discuss`, `team_swap` or targeted `team_say`.
@@ -891,8 +917,8 @@ for `team_resume`.
   - A leader that fails, or that the owner replaces (`team_swap` with `role: "leader"`), leaves its tasks at work; what
     they hand in is kept and told to the next leader, whose first words list the tasks. A leader's conversation closed
     on the phone pauses the task in the same way.
-  - `team_stop` and a restart of the program end the open tasks (`cancelled`); the leader is told once, with the next
-    words it is given, which were cut off.
+  - `team_stop` cancels open subtasks. A restart cancels interrupted child turns and preserves timed quota retries
+    with verified session bindings. The next leader message lists the interrupted work once.
   - The leader's words are fixed by `tests/LeadCheck.cs`; `tests/delegations_live.py <leader> <member> lead` runs a whole
     task on the real tools.
 - `review` likewise pauses with the reviewer's findings kept when the `rounds` are spent without `REVIEW: PASS`; going on
@@ -909,7 +935,7 @@ for `team_resume`.
   The phone directs `session` addresses to the original chat. The desktop also supports addressed conversations.
   Addressed drafts never fall through to `team_start`. Similar topics and IDs in the body of an independent request
   do not affect normal dispatch.
-- `team_swap` lets the owner switch a role's AI, or in a `lead` task give a member's work (`role`: its `task_id`) to another installed AI, at any time; the new one is told what was asked and that part of it may be done. `review` members and leaders that fail switch to an available AI by themselves before falling back to `paused`; a task whose AI was chosen by the computer goes to the next one when an account has run out.
+- `team_swap` lets the owner switch a role's AI, or in a `lead` task give a member's work (`role`: its `task_id`) to another installed AI, at any time; the new one is told what was asked and that part of it may be done. Automatic failover in fully managed teams follows the quota rules below.
 - Agents supporting `team_say`, `team_pick`, `team_swap`, `discuss` and `compare` advertise `teams-v2`; relays reject those actions with an upgrade prompt when talking to older `teams`-only agents.
 
 **Selecting members** (`teams-roster`). `team_start.item.roster` is an ordered array of `{role, tool, model, effort?}` entries for `lead` (分工协作).
@@ -932,7 +958,7 @@ even when the phone opened it with a message). Closing an awaited member's chat 
 waiting on a closed terminal; when a later dispatch or resume finds a member's terminal closed, the task reopens that
 member's known `session` with the same tool and role. If that ID is missing, invalid or busy, or the tool rejects
 the restore, the request fails or the task pauses with an explanation. The role and any saved session remain available
-for retry. A driver failure on the first restored turn also pauses instead of automatically switching members.
+for retry. A driver failure on the first restored turn pauses the task unless the leader has exhausted its quota.
 There is no retry without `session`. A new role's first turn, an explicit switch to another tool and ordinary
 failover after quota exhaustion can still start independent conversations. Resuming a paused task,
 sending follow-up guidance to a paused task, quota window reset, or a member completing a turn clears stale failure
@@ -977,11 +1003,11 @@ relay refuse anything else, since the values go onto a command line or RPC reque
 `models`, optional `efforts`, and `roster` (including each role's `effort` when set); the relay passes `models` of `team_start` and `model` of `team_swap` only to a computer with
 `teams-models`, and non-empty `effort`/`efforts` only to a computer with `teams-effort`, refusing them otherwise.
 
-**Tasks in the lists** (`teams-grouped`). `device.team_cards` (newest first, at most 10; `[]` while remote access is
+**Tasks in the lists** (`teams-grouped`). `device.team_cards` (newest first within each group, up to 60 with `teams-status`, `[]` while remote access is
 off) gives each task as `{"id", "dir", "dirs" (workspace list), "goal" (cut to 200), "mode", "state", "phase" ("", "discuss", "members", "decision", "inspect", "edit", "brief"; "verify" from computers before this),
 "note" (cut to 200), "updated" (Unix seconds of its last step), "awaited" (roles), "tools", "models"}`, with optional
 `auto_dir` (`true` with `teams-auto-dir`), `autonomy` (`auto`/`semi`/`manual`, with `teams-autonomy`), `efforts`, `roster` (carrying `effort` when set), `auto_roster`, `task_counts` (`{running, waiting, failed, done, total}`), `waiting_question` (`{task_id, title, tool, question, choices, ask_id?}`), and
-`"confirm": true` where a member whose turn it waits for asks for a confirmation. In `lead` mode, a leader reply starting with `TEAM: WAIT` (when no subtasks remain open) pauses the task in `phase: "decision"` for owner confirmation rather than marking it `done`. With `teams-multi-dir`, `delegate_task` accepts optional `dir` within the parent task's authorized `dirs`, scoping `files` conflict detection per `(dir, file)` so different projects run in parallel without blocking each other. With `teams-auto-dir`, `auto_dir: true` tasks dynamically authorize all registered workspaces (and newly created projects via `create_project`) and merge matched/dispatched projects into `dirs` as work progresses. Delegated subtasks track activity timestamps and trigger a silent-stall check-in (default 10 minutes) before alerting the leader. Each terminal and session carries
+`"confirm": true` where a member whose turn it waits for asks for a confirmation. In `lead` mode, a leader reply starting with `TEAM: WAIT` pauses the task in `phase: "decision"` for owner confirmation rather than marking it `done`. With `teams-multi-dir`, `delegate_task` accepts optional `dir` within the parent task's authorized `dirs`, scoping `files` conflict detection per `(dir, file)` so different projects run in parallel without blocking each other. With `teams-auto-dir`, `auto_dir: true` tasks dynamically authorize all registered workspaces (and newly created projects via `create_project`) and merge matched/dispatched projects into `dirs` as work progresses. Delegated subtasks track activity timestamps and trigger a silent-stall check-in (default 10 minutes) before alerting the leader. Each terminal and session carries
 `team`. A team's detail keeps `members` (role → terminal) and adds `member_sessions` (role → `{"id", "tool"}`): each
 role's conversation in its tool, learnt from the terminal that runs it and kept when the terminal is gone, so its
 history can be opened. A conversation stays listed under its task when its member was replaced or begun anew (up to 60
@@ -1006,11 +1032,27 @@ Member reports remain attached to the live leader so an owner reply in the origi
 With no outstanding member work, a leader may put `TEAM: CONTINUE` alone on the first line and describe
 the remaining work below. In `auto`, the computer sends a continuation to the same idle leader. An empty
 answer or a short progress report without a result may prompt up to two consecutive follow-ups. A repeated
-marked report or a total of ten automatic follow-ups pauses the task. An owner reply or explicit resume
-resets these limits. `semi` and `manual` pause for the owner instead. Automatic messages grant no approval.
-An owner decision requested by `TEAM: WAIT` remains pending even if a late turn ends. In-flight member work
-retains precedence over either marker. These markers are part of the leader conversation and require no new
-relay operation or client capability.
+marked report or an exhausted continuation limit gives one other available leader a final attempt. If there is no
+replacement or the attempt also stalls, `phase=decision`, `status=waiting` and `note` explain the blocker and the
+owner's choices. An owner reply or explicit resume resets the limits. `semi` and `manual` pause for the owner.
+`TEAM: WAIT` blocks automatic leader turns. Children can finish, ask questions and receive answers. Results remain
+on the task cards and in the encrypted task record through restart. While waiting they consume no delivery attempts.
+The next owner reply or resume carries pending results once, ordered by `task_id`. A child result cannot answer the
+leader's question. Stopping cancels active children. A member failure is reported to the leader and does not trigger
+leader replacement or pause the team. An automatic turn never
+confirms spending, linking cards, deletion, external communication or deployment. Only existing grants apply.
+
+**Automatic recovery on Windows** (`teams-status`). Only fully managed, interrupted work without an outstanding
+confirmation or decision is eligible. After startup settles (15 seconds), the computer attempts one continuation
+of the original conversation with its current online grant. Failed restoration pauses the task. A claimed turn
+with uncertain delivery after a crash requires an owner decision. An exhausted leader hands off the project,
+current progress and delegated tasks to an available AI. Without a replacement the task waits until the last
+exhausted primary quota window resets, or 30 minutes when no reset is known. A newly available backup can take
+over earlier. The retry time and counters survive restarts. After three unsuccessful retries the owner decides.
+Stopping, resuming, adding instructions or changing the assigned AI supersedes the scheduled retry.
+A named child in an `auto` team is also eligible for reassignment within the allowed roster. The new tool uses
+its own model and effort choices. The computer records the change and informs the leader. Without a replacement,
+the child queues for a timed retry under the original `task_id` and session.
 
 Member reports stay queued until the leader has handed control to the members, even if the chat is
 already idle. If a result or question cannot reach its parent conversation, the Windows agent keeps it pending
@@ -1309,7 +1351,7 @@ conversation that is itself such a task can consult peers (`ask_ai`, plus `list_
     `agent-linux/crew.py`): by what each is good at, how much of its account is used and what it has at hand; a review goes
     to another AI than the giver where there is one. `review` and `research` read only unless `read_only` says otherwise.
     An AI picked this way whose account runs out is replaced by the next (told what was asked and to look at the changes
-    made so far) and is passed over for 20 minutes; one named by `tool` is not replaced, its failure is told.
+    made so far) and is passed over for 20 minutes. See automatic recovery above for named Windows team members.
   - Without `model` a Claude Code task is begun with Opus. Where its turn fails because Opus alone is out (its own limit, or
     the account does not have it), the task goes on once with the tool's own default, before another tool is considered;
     `model_note` says so on the card, in `task_status` and with the result. A model that was named is not replaced.
@@ -1354,7 +1396,11 @@ conversation that is itself such a task can consult peers (`ask_ai`, plus `list_
   bounded `user`/`assistant` excerpts (up to 8,000 characters) strictly for sessions present in the computer's inventory.
 - `send_to_conversation(tool, session, text)` on Windows delivers a `【Agent 代理跟进】` message to a reachable
   conversation or resumes the exact saved session in its registered project. No takeover or fork is requested.
-  Self, hidden, pending-confirmation and delegated child targets are excluded. Read-only callers cannot send.
+  For a current or former team leader, Windows uses `Teams.Say` on the original team with the current leader.
+  For a team member it uses the original `task_id` as `target`. `note` names the recipient. An independent child
+  still needs its own parent's `task_send`. Self, hidden, unknown and pending-confirmation targets are refused.
+  Read-only callers cannot send. A failed lookup never creates a new conversation. Approval binds the original
+  address, the resolved recipient and the exact text. A forwarded AI message cannot create an online grant.
   Each standalone send requires an owner confirmation for that session and text, followed by another permission
   and target check. A caller cannot grant approval through tool arguments. Leaders log dispatches in the team timeline.
   `auto` leaders and robots can send directly. `semi`/`manual` leaders receive `requires_confirmation`
@@ -1950,7 +1996,9 @@ The tool is handed a config file that launches this same agent as `agent.py --mc
 - `waiting` 保留预约时的重置时间。会话握手中、目录正在转交或对话尚未空闲时，电脑端稍后再试。超过重置时间 24 小时、会话已更换、工具停用或缺失、对话加入协作时，电脑端取消预约并以 `failed` 和 `error` 说明原因。用户发言或关闭对话会清除预约。发送前先记录本次续发，重启后不重复发送。预约和续发失败时 `target` 为空。
 - 带 `limit` 的单终端查询和事件流同时返回 `device.tool_policy`，策略变化时即使没有新消息也更新。客户端仅推荐当前允许自动使用的工具，电脑离线时禁用额度操作。
 - `switching` 期间，`action=stop` 携带 `terminal`、`id` 和当前 `run` 可取消本次转交，`close` 同时关闭原对话。接手后保留终端编号，电脑端用 `limit_from` 标记来源，更新工具和会话。若首个事件是审批请求，客户端仍用 `answer` 回答。
-- `settings_read`、设备上报和 `settings_change` 使用布尔字段 `limit_auto`，默认关闭。自动转交仅选 `auto`、`ready` 且已知有余量的工具，每次最多一次。
+- `settings_read`、设备上报和 `settings_change` 使用布尔字段 `limit_auto`。Windows 未保存过设置时默认开启，已有的关闭设置保持不变。用户可在设置中关闭，取消自动预约，手动预约仍有效。
+- 开启后优先转交给策略为 `auto`、已就绪且主额度已知有余量的工具。每轮最多自动转交一次。没有备选且知道重置时间时进入 `waiting`，到点在原会话续发一次。两者都没有时保持 `paused`。用户停止会取消预约，待确认或提问期间不会自动转交。续发结果未知时保留失败提示，不自动重放。
+- 转交沿用原终端和 `thread_id`，`chain` 列出接手顺序，`superseded` 标明已被接替的旧会话。列表只计当前会话，打开对话可沿原交接记录查看此前的消息。
 
 ## Usage limits as the tools tell them (agent 0.7.1 on Linux)
 

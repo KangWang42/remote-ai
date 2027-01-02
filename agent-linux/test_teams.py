@@ -1,6 +1,11 @@
 """The teams orchestration on this machine (agent-linux/teams.py): the ways of working,
 turn handling, cards/grouping, cleanup, and persistence."""
 import os
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+import task_goals
 import sys
 import tempfile
 import unittest
@@ -301,6 +306,80 @@ class TeamsTest(unittest.TestCase):
         team = self.teams.start(self.item())
         self.assertEqual(team.state, "failed")
         self.assertIn("最多同时运行 16 个终端", team.note)
+
+
+    def test_shared_goal_examples(self):
+        cases = json.loads((Path(__file__).resolve().parents[1] / "tests/work_state_cases.json").read_text("utf8"))
+        for goal, title in cases["title"]:
+            self.assertEqual(task_goals.title(goal), title)
+        for a, b, same in cases["same"]:
+            self.assertEqual(task_goals.same(a, b), same)
+        self.assertEqual(task_goals.title("🌏" * 26), "🌏" * 23 + "…")
+
+    def test_duplicate_under_lock_and_source_promotion(self):
+        def start(n):
+            source = SimpleNamespace(id="source-" + str(n), project="demo", tool="claude", session="session-" + str(n), model="", effort="")
+            return self.teams.start_result(self.item(id="%016x" % n, duplicate="ask", from_terminal=source.id), source)
+        with ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(start, range(20)))
+        self.assertEqual((len(self.teams.items), len(self.hands.said)), (1, 1))
+        self.assertEqual(sum("duplicate" in r for r in results), 19)
+        first = self.teams.items[0]
+        self.assertEqual(self.teams.start(self.item(id="f"*16)).id, first.id)
+        self.assertEqual(self.teams.start_result(self.item(id="e"*16, goal="写一个 加法函数！", duplicate="ask"))["duplicate"]["id"], first.id)
+        self.assertNotEqual(self.teams.start(self.item(id="d"*16, duplicate="separate")).id, first.id)
+        self.assertNotEqual(self.teams.start(self.item(id="c"*16, dir="elsewhere", duplicate="ask")).id, first.id)
+
+    def test_legacy_merge_and_panel_restart(self):
+        rows = [self.item(id="%016x" % i, state=state, updated=int(time.time()), created=i)
+                for i, state in enumerate(("stopped", "running", "running"))]
+        rows.append(self.item(mode="panel", id="f"*16, state="running", awaited=["writer"], goal="会审", retry_at=1))
+        Path(self.file).write_text(json.dumps(rows), encoding="utf8")
+        loaded = teams.Teams(self.file, self.hands)
+        self.assertTrue(loaded.of(rows[0]["id"]).archived)
+        self.assertIn("重复", loaded.of(rows[1]["id"]).note)
+        self.assertEqual(loaded.of(rows[2]["id"]).merged[0]["id"], rows[0]["id"])
+        panel = loaded.of(rows[3]["id"])
+        self.assertEqual((panel.state, panel.retry_at, panel.restart_due), ("paused", 0, False))
+        loaded.stable = 0
+        loaded.sweep(lambda _: "")
+        self.assertFalse(self.hands.opened)
+
+    def test_archive_and_retain(self):
+        store = teams.Teams("", self.hands)
+        for n in range(60):
+            t = store.start(self.item(id="%016x" % n, duplicate="separate"))
+            store.stop(t.id)
+        with self.assertRaisesRegex(teams.OpError, "60"):
+            store.start(self.item())
+        for t in store.items:
+            t.finished_at = int(time.time()) - 86500
+        self.assertEqual(len(store.cards()), 30)
+        self.assertEqual(len(store.listed()), 30)
+        self.assertTrue(all(t.archived for t in store.items))
+        new = store.start(self.item())
+        self.assertEqual((len(store.items), len(store.cards())), (60, 31))
+        with self.assertRaises(teams.OpError):
+            store.archive(new.id, True)
+        store.stop(new.id)
+        store.archive(new.id, True)
+        store.archive(new.id, False)
+        self.assertFalse(store.of(new.id).archived)
+
+    def test_archive_refused_or_reversed_for_active_members(self):
+        t = self.teams.start(self.item(mode="lead"))
+        self.teams.stop(t.id)
+        for state in ("running", "waiting"):
+            current = self.teams.items[0]
+            current.tasks = []
+            self.teams.archive(t.id, True)
+            self.teams.board(t.lead, dict(task_id="abc", title="继续", tool="claude", state=state))
+            current.finished_at = 1
+            card = self.teams.cards()[0]
+            self.assertFalse(card["archived"])
+            self.assertEqual(card["status"], state)
+            with self.assertRaises(teams.OpError):
+                self.teams.archive(t.id, True)
 
 
 class RosterTest(unittest.TestCase):
@@ -703,6 +782,235 @@ class LeadTest(unittest.TestCase):
             again.end(continued, "续做完成")
             self.assertEqual(len(again.tasks.given(back)), 1)
             self.assertEqual(again.tasks.given(back)[0]["id"], task_id)
+
+
+    def waiting(self, pc):
+        leader = pc.start("codex", "claude")
+        pc.teams.learn(leader, "codex", "leader-session")
+        key = pc.give(leader, task="写接口", title="接口")
+        pc.end(leader, "TEAM: WAIT\n请决定方案甲还是乙？")
+        return leader, key, pc.child(leader, key)
+
+    def test_wait_survives_restart_and_answers_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "teams.json")
+            pc = Computer(path)
+            leader, key, child = self.waiting(pc)
+            pc.end(child, "成员已经完成接口")
+            for _ in range(8):
+                pc.tasks.sweep()
+            self.assertNotIn(leader, pc.tasks.retries)
+            self.assertNotIn("成员已经完成接口", pc.last(leader))
+            self.assertIn("成员已经完成接口", pc.teams.cards()[0]["note"])
+            again = Computer(path)
+            again.id = pc.id
+            self.assertEqual((again.team.status, again.team.phase), ("waiting", "decision"))
+            again.teams.say(pc.id, "选择方案甲")
+            words = again.last(again.team.lead)
+            for value in ("选择方案甲", "成员已经完成接口", "【子任务结果】"):
+                self.assertEqual(words.count(value), 1)
+            self.assertFalse(again.team.deferred)
+            again.end(again.team.lead, "完成")
+            again.tasks.sweep()
+            self.assertEqual(again.team.state, "done")
+
+    def test_failed_write_keeps_results(self):
+        pc = self.pc
+        leader, key, child = self.waiting(pc)
+        pc.end(child, "保存结果甲")
+        with mock.patch.object(pc.teams.hands, "say", side_effect=OSError), self.assertRaises(teams.OpError):
+            pc.teams.say(pc.id, "我选甲")
+        self.assertIn(key, pc.team.deferred)
+        self.assertEqual(pc.team.status, "waiting")
+        pc.teams.say(pc.id, "我选乙")
+        pc.end(leader, "完成")
+        self.assertEqual(sum(words.count("保存结果甲") for tid, words in pc.words if tid == leader), 1)
+        self.assertFalse(pc.team.deferred)
+        self.assertFalse(pc.tasks.pending(leader))
+
+    def test_closed_leader_does_not_cancel_child_and_restart_does_not_reply(self):
+        for model in (None, "other-model"):
+            pc = Computer()
+            leader, key, child = self.waiting(pc)
+            pc.close(leader)
+            pc.teams.closed(leader)
+            pc.tasks.sweep()
+            self.assertEqual(pc.team.tasks[0]["state"], "running")
+            pc.end(child, "子任务交回")
+            self.assertIn(key, pc.team.deferred)
+            pc.teams.swap(pc.id, "leader", "codex", model=model)
+            self.assertEqual(pc.models[-1], model or "")
+            self.assertEqual(pc.last(pc.team.lead), "")
+            self.assertEqual(pc.team.status, "waiting")
+            pc.teams.resume(pc.id)
+            self.assertEqual(pc.last(pc.team.lead).count("子任务交回"), 1)
+
+    def test_new_leader_knows_question_without_approving_it(self):
+        pc = self.pc
+        leader, key, child = self.waiting(pc)
+        pc.end(child, "交接的结果")
+        new = pc.teams.swap(pc.id, "leader", "claude").lead
+        self.assertEqual(pc.last(new).count("交接的结果"), 1)
+        self.assertIn("请决定方案甲还是乙", pc.last(new))
+        self.assertIn("用户尚未答复", pc.last(new))
+        pc.end(new, "已收到")
+        self.assertEqual(pc.team.status, "waiting")
+        pc.teams.say(pc.id, "按甲执行")
+        self.assertNotIn("交接的结果", pc.last(new))
+        pc.end(new, "已完成")
+        self.assertEqual(pc.team.status, "done")
+
+    def test_member_question_while_waiting_does_not_answer_leader(self):
+        pc = self.pc
+        leader, key, child = self.waiting(pc)
+        pc.states[child] = "confirm"
+        pc.tasks.asked(child, "new", "question", "哪种？", "", ["甲", "乙"])
+        self.assertEqual(pc.teams.cards()[0]["waiting_question"]["ask_id"], "new")
+        with self.assertRaises(teams.OpError):
+            pc.teams.answer(pc.id, key, "1", "old")
+        pc.teams.answer(pc.id, key, "2", "new")
+        self.assertEqual(pc.team.phase, "decision")
+        pc.end(child, "是乙")
+        self.assertIn(key, pc.team.deferred)
+        self.assertFalse(pc.tasks.retries)
+
+    def test_failed_member_does_not_replace_leader(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude")
+        team = pc.teams.items[0]
+        team.awaited.append("member-1")
+        pc.teams.handle_failure(team, "member-1", "额度已用尽")
+        self.assertEqual((team.state, team.lead, team.awaited), ("running", leader, ["leader"]))
+        self.assertEqual(team.failed, {"member-1": "额度已用尽"})
+        self.assertIn("【成员失败】", pc.last(leader))
+
+    def test_continuation_once_then_handover_and_wait(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude")
+        report = "TEAM: CONTINUE\n还需核查测试"
+        pc.end(leader, report)
+        pc.teams.sweep(lambda _: "confirm")
+        self.assertNotIn("【自动续接】", pc.last(leader))
+        for _ in range(2):
+            pc.teams.sweep(pc.state_of)
+        self.assertEqual(sum("【自动续接】" in words for _, words in pc.words), 1)
+        self.assertIn("不是用户的回复", pc.last(leader))
+        pc.end(leader, report)
+        self.assertNotEqual(pc.team.lead, leader)
+        pc.end(pc.team.lead, report)
+        self.assertEqual(pc.team.status, "waiting")
+
+    def test_unmarked_retries_are_bounded_and_finished_is_done(self):
+        pc = Computer(installed=("codex", "opencode"))
+        leader = pc.start("codex", "opencode")
+        for _ in range(3):
+            pc.end(leader, "")
+            pc.teams.sweep(pc.state_of)
+        self.assertEqual(pc.team.status, "waiting")
+        pc.teams.resume(pc.id)
+        pc.end(leader, "已完成，测试通过")
+        self.assertEqual(pc.team.state, "done")
+
+    def test_restart_claim_is_not_replayed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "teams.json")
+            pc = Computer(path)
+            leader = pc.start("codex", "claude")
+            pc.teams.learn(leader, "codex", "leader-session")
+            again = Computer(path)
+            again.id = pc.id
+            self.assertTrue(again.team.restart_due)
+            with mock.patch.object(teams.time, "time", return_value=time.time()+20):
+                again.teams.sweep(again.state_of)
+            self.assertEqual(again.sessions, ["leader-session"])
+            self.assertTrue(again.team.sent_auto)
+            self.assertEqual(Computer(path).teams.of(pc.id).status, "waiting")
+
+    def test_leader_retry_uses_latest_primary_reset_and_respects_stop(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude")
+        now = int(time.time())
+        pc.teams.hands.limits = lambda tool: [dict(used=100, resets=now+n, group=g) for n, g in ((10, ""), (20, ""), (50, "extra"))]
+        pc.end(leader, "You've hit your usage limit.")
+        self.assertEqual(pc.teams.cards()[0]["retry_at"], now+20)
+        with mock.patch.object(teams.time, "time", return_value=now+21):
+            pc.teams.sweep(pc.state_of)
+        self.assertEqual((pc.team.lead, pc.team.retries), (leader, 1))
+        pc.end(leader, "You've hit your usage limit.")
+        pc.teams.stop(pc.id)
+        self.assertEqual((pc.team.retry_at, pc.team.state), (0, "stopped"))
+
+    def test_named_member_switch_keeps_task_id_and_notifies_leader(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude", roster=[dict(role="leader", tool="codex"),
+            dict(role="member-1", tool="claude"), dict(role="member-2", tool="codex", model="second")])
+        key = pc.give(leader, task="实现", tool="claude")
+        pc.end(leader, "等成员")
+        pc.end(pc.child(leader, key), "You've hit your usage limit.")
+        self.assertEqual((pc.team.tasks[0]["tool"], pc.team.tasks[0]["model"]), ("codex", "second"))
+        self.assertIn("【成员切换】", pc.last(leader))
+        self.assertTrue(pc.tasks.pending(leader))
+        pc.end(leader, "等成员")
+        pc.end(pc.child(leader, key), "实现完成")
+        self.assertIn("实现完成", pc.last(leader))
+
+    def test_member_quota_retry_after_restart_with_original_binding(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "teams.json")
+            pc = Computer(path)
+            leader = pc.start("codex", "claude")
+            pc.teams.learn(leader, "codex", "leader-session")
+            key = pc.give(leader, task="实现", tool="claude")
+            child = pc.child(leader, key)
+            pc.end(leader, "已派出")
+            pc.end(child, "You've hit your usage limit.")
+            self.assertGreater(pc.team.due, time.time())
+            again = Computer(path)
+            again.id = pc.id
+            with mock.patch.object(teams.time, "time", return_value=pc.team.due+1):
+                again.teams.sweep(again.state_of)
+                again.tasks.sweep()
+                again.tasks.sweep()
+            self.assertEqual(again.task_sessions, ["session-" + child])
+            self.assertEqual(again.team.tasks[0]["task_id"], key)
+            self.assertEqual(again.team.tasks[0]["state"], "running")
+
+    def test_former_leader_and_child_bind_to_current_recipient(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude")
+        pc.teams.learn(leader, "codex", "former-session")
+        key = pc.give(leader, task="核对")
+        child = pc.child(leader, key)
+        pc.teams.learn(child, "claude", "member-session")
+        old = pc.teams.resolve(pc.id, "codex", "former-session")
+        new = pc.teams.swap(pc.id, "leader", "claude").lead
+        pc.teams.learn(new, "claude", "current-session")
+        with self.assertRaises(teams.OpError):
+            pc.teams.forward(old, "失效批准")
+        route = pc.teams.resolve(pc.id, "codex", "former-session")
+        pc.teams.forward(route, "允许发布到线上")
+        self.assertIn("【Agent 代理跟进】", pc.last(new))
+        self.assertFalse(pc.team.live)
+        self.assertEqual(pc.teams.cards()[0]["former"], [dict(tool="codex", session="former-session")])
+        route = pc.teams.resolve(pc.id, "claude", "member-session")
+        pc.teams.forward(route, "再核对一次")
+        self.assertIn("再核对一次", pc.last(child))
+        pc.teams.asked(child)
+        self.assertIsNone(pc.teams.resolve(pc.id, "codex", "former-session"))
+
+    def test_manual_requires_exact_single_approval(self):
+        pc = self.pc
+        leader = pc.start("codex", "claude", autonomy="manual")
+        self.assertFalse(pc.teams.permit_send(leader, "原地址与原文"))
+        pc.end(leader, "TEAM: WAIT\n请批准")
+        pc.teams.say(pc.id, "确认发送")
+        self.assertTrue(pc.teams.permit_send(leader, "原地址与原文"))
+        self.assertFalse(pc.teams.permit_send(leader, "原地址与原文"))
+        pc.end(leader, "TEAM: WAIT\n再次确认")
+        pc.teams.resume(pc.id)
+        self.assertFalse(pc.teams.permit_send(leader, "改变内容"))
+        pc.end(leader, "TEAM: CONTINUE")
+        self.assertEqual(pc.team.state, "paused")
 
 
 if __name__ == "__main__":

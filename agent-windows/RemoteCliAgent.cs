@@ -279,8 +279,12 @@ public sealed partial class TerminalAgent {
             return Chat.ListModels(tool, launcher, scratch, ms);
         }, Models.DefaultFingerprint);
         Delegations = new Delegations(new Delegations.Hands(Policy) {
-            Models = Models, Begin = BeginTask, StateOf = StateOf, Stop = StopMember, Close = CloseMember, SessionOf = SessionOf, Answer = AnswerIn,
+            Models = Models, Begin = BeginTask, StateOf = StateOf,
+            HasTerminalSlot = HasTerminalSlot, IsReconnecting = () => reconnecting || returning != null,
+            Stop = StopMember, Close = CloseMember, SessionOf = SessionOf, Answer = AnswerIn,
             CanRetryDelivery = terminal => Teams.CanReceiveTasks(terminal),
+            AutoTeam = terminal => Teams.CanRetryMember(terminal),
+            ClaimRetry = (terminal, id, due) => Teams.ClaimMemberRetry(terminal, id, due),
             Say = (terminal, words) => { SayToMember(terminal, words); Teams.Told(terminal); },
             Card = (terminal, card) => { TrackTask(terminal, card); CardIn(terminal, card); Teams.Board(terminal, card); },
             DirsOf = terminal => Teams.DirsOf(terminal) ?? Robots.DirsOf(terminal),
@@ -306,7 +310,7 @@ public sealed partial class TerminalAgent {
         Worktrees = new Worktrees(Path.Combine(dataDir, "worktrees"));
         Teams = new Teams(Path.Combine(dataDir, "teams.dat"), new Teams.Hands(Policy) {
             Workspaces = () => ProjectFolders().Keys, ProjectPaths = ProjectFolders, ProjectTitles = ProjectTitles,
-            Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, Tasks = Delegations,
+            StateOf = StateOf, Begin = BeginMember, Say = SayToMember, SayWithAttachments = SayToMember, Tasks = Delegations,
             Stop = StopMember, Close = CloseMember, Restart = RestartMember, Changes = ChangesIn, Snapshot = SnapshotIn, Limits = Quotas.Of, DefaultModel = Models.Default, Available = () => Policy.Chats(false),
             MakeWorktree = MakeTeamWorktree, WorktreeDiff = Worktrees.Diff, WorktreeStat = Worktrees.Stat, ApplyWorktree = ApplyTeamWorktree, CleanWorktrees = CleanTeamWorktrees });
         Teams.Changed += Wake;
@@ -337,6 +341,7 @@ public sealed partial class TerminalAgent {
     }
     string RestartFile { get { return Path.Combine(dataDir, "restart.json"); } }
     List<Dictionary<string, object>> returning;
+    volatile bool reconnecting;
     /// What the window around this agent offers: its version, a newer one it knows of, and a way to be told to update.
     public string Version = "", Newer = "";
     public Action UpdateRequested;
@@ -433,7 +438,12 @@ public sealed partial class TerminalAgent {
             string model = Get(kept, "model");
             live.Model = Models.Valid(model) ? model : "";
             live.Effort = Models.CleanEffort(Get(kept, "effort"));
-            live.Pty = Chat.Open(tool, launcher, where, session, !draft, live.Mode, Emitted(live), Quotas, live.Mode == "read" ? null : Peers.Offer(tool, where, live.Id, live.Dir), live.Model, live.Effort, SharedServers);
+            bool autoDir = false, leader = !draft && Teams.PrepareRejoin(live.Id, tool, session, out autoDir);
+            try {
+                var offer = leader ? Peers.Offer(tool, where, live.Id, live.Dir, autoDir: autoDir, coordinator: true, readOnly: live.Mode == "read")
+                    : live.Mode == "read" ? null : Peers.Offer(tool, where, live.Id, live.Dir);
+                live.Pty = Chat.Open(tool, launcher, where, session, !draft, live.Mode, Emitted(live), Quotas, offer, live.Model, live.Effort, SharedServers);
+            } finally { if (leader) Teams.EndDiscovery(live.Id); }
             live.Chat.ModelsObserved = Models.RecordLive;
             Heard(live);
             // Recall saved transcript messages before the update note so returned chats keep full history
@@ -654,6 +664,7 @@ public sealed partial class TerminalAgent {
         public string Replaces = "", ReplacementOp = "", LimitFrom = "";
         internal bool AutomaticHop;
         internal int? SavingLimit;
+        internal int? StoppedRequest;
         internal CancellationTokenSource Transfer;
         internal string ListedSession, ListedStatus;
         internal bool ListedClosed, ListedStale;
@@ -697,7 +708,7 @@ public sealed partial class TerminalAgent {
     bool HasTerminalSlot() { return terminals.Values.Count(t => !t.Pty.Closed) < MaxTerminals; }
 
     void RequireTerminalSlot() {
-        if (!HasTerminalSlot()) throw new InvalidOperationException("最多同时运行 " + MaxTerminals + " 个终端，请先结束一个");
+        if (!HasTerminalSlot()) throw new Delegations.TerminalCapacityException("最多同时运行 " + MaxTerminals + " 个终端，请先结束一个");
     }
     /// The line that sets the owner's message apart from the hand-over summary before it; the UI shows what follows it.
     internal const string HandoverAsk = Handovers.AskMarker;
@@ -1106,6 +1117,7 @@ public sealed partial class TerminalAgent {
         lock (work) {
             LiveTerminal live;
             if (!terminals.TryGetValue(terminal ?? "", out live) || live.Pty.Closed || live.Chat == null) return "";
+            if (live.Status == "confirm" && live.Chat.Status != "ended") return "confirm";
             return live.Chat.Status == "ended" ? "" : live.Chat.Status;
         }
     }
@@ -1350,7 +1362,9 @@ public sealed partial class TerminalAgent {
     void Heard(LiveTerminal live) {
         var chat = live.Chat;
         if (chat != null) chat.AskedFor += (ask, kind, title, text) => {
-            if (live.Chat == chat) Delegations.Asked(live.Id, ask, kind, title, text, chat.ChoicesOf(ask));
+            if (live.Chat != chat) return;
+            Teams.Asked(live.Id);
+            Delegations.Asked(live.Id, ask, kind, title, text, chat.ChoicesOf(ask));
         };
         if (chat != null) chat.TurnObserved += (how, words, number, exhausted) => {
             if (live.Chat == chat) {
@@ -1455,7 +1469,7 @@ public sealed partial class TerminalAgent {
     string[] AutomaticChatTools() { return Policy.Chats(true); }
     readonly Queue<string[]> rested = new Queue<string[]>();       // conversations that have just stopped by themselves: tool, number
     static readonly string[] WorkActions = { "work_stats", "work_schedules", "work_schedule_set", "work_schedule_remove", "work_robots", "work_robot_set", "work_robot_remove", "work_robot_run", "work_robot_stop", "work_robot_runs", "work_handoff", "work_brief", "work_chains", "work_chain_set", "work_chain_remove",
-        "work_teams", "work_team_start", "work_team_stop", "work_team_resume", "work_team_remove", "work_team_say", "work_team_answer", "work_team_pick", "work_team_swap", "work_team_models" };
+        "work_teams", "work_team_start", "work_team_archive", "work_team_stop", "work_team_resume", "work_team_remove", "work_team_say", "work_team_answer", "work_team_pick", "work_team_swap", "work_team_models" };
     /// One rule runs: the last answer of the conversation that stopped goes to the other one, with its owner's words.
     void Pass(Chains.Item rule, Dictionary<string, object> prefs) {
         bool ok = false; string note;
@@ -1493,6 +1507,7 @@ public sealed partial class TerminalAgent {
     }
 
     sealed class ConversationView {
+        public Teams.Destination Route;
         public string Tool, Session, Project, Title, State, Said, Team, Role, TaskId;
         public long Updated;
         public bool Live, CanSend;
@@ -1537,14 +1552,18 @@ public sealed partial class TerminalAgent {
         string role = team.Length == 0 ? "" : Teams.CurrentRole(team, terminal, tool, id);
         var link = taskLinks.Of(tool, id, active);
         string taskId = link != null ? link.task_id : TaskOf(terminal, "id");
+        var route = team.Length == 0 ? null : Teams.Resolve(team, terminal, tool, id, taskId);
+        if (route != null && route.Target != "leader") taskId = route.Target;
+        if (route != null && route.Target == "leader" && taskId.Length > 0) route = null;
         return new ConversationView {
             Tool = tool, Session = id, Updated = updated, Terminal = live, Saved = saved,
             Project = !String.IsNullOrEmpty(project) ? project : saved == null ? "" : saved.Dir ?? "",
             Title = ProcessText.TruncateSafe(!String.IsNullOrWhiteSpace(title) ? title : saved == null ? "" : saved.Title, 160),
             Team = team, Role = role, TaskId = taskId, State = state, Live = active,
-            CanSend = !confirm && ConversationId(tool, id) && String.IsNullOrEmpty(taskId) &&
-                (team.Length == 0 || role == "leader") && (active ? chat != null || Taking(tool, id) != null :
-                    saved != null && !String.IsNullOrEmpty(saved.Dir) && !AgyAppSession(saved)),
+            Route = route,
+            CanSend = !confirm && ConversationId(tool, id) && (route != null ? StateOf(route.Terminal) != "confirm" :
+                team.Length == 0 && String.IsNullOrEmpty(taskId) && (active ? chat != null || Taking(tool, id) != null :
+                    saved != null && !String.IsNullOrEmpty(saved.Dir) && !AgyAppSession(saved))),
             Said = ProcessText.TruncateSafe((said ?? "").Trim(), 160)
         };
     }
@@ -1675,20 +1694,33 @@ public sealed partial class TerminalAgent {
                 if (send) {
                     string text = ConversationText(args, "text", 2000, true);
                     if (target.State == "confirm") throw new InvalidOperationException("目标正在等待用户确认，不能代为确认或发送指令");
-                    if (!String.IsNullOrEmpty(target.TaskId)) throw new InvalidOperationException("请由原派工方用 task_send 跟进子任务 " + target.TaskId);
+                    var route = target.Route;
+                    if (route != null && (route.Terminal == terminal || SameConversation(caller, route.Tool, route.Session)))
+                        throw new InvalidOperationException("不能向当前对话自身发送指令");
+                    if (route != null && route.Session.Length > 0 && (Marks.Is("hidden", route.Tool, route.Session) ||
+                            Conversations().Any(c => c.Tool == route.Tool && String.Equals(c.Session, route.Session, StringComparison.OrdinalIgnoreCase) && c.State == "confirm")))
+                        throw new InvalidOperationException("接收方已隐藏或正在等待用户确认，未发送");
+                    if (route == null && !String.IsNullOrEmpty(target.TaskId)) throw new InvalidOperationException("请由原派工方用 task_send 跟进子任务 " + target.TaskId);
                     if (!target.CanSend) throw new InvalidOperationException("目标无法接收，请核对原协作的当前领队或请用户打开原对话");
                     if (approved && level != "personal") throw new InvalidOperationException("发起对话身份已改变，请重新确认");
+                    string actual = route == null ? "" : route.Name + " " + route.Key;
+                    if (approved && Get(args, "_recipient") != actual) throw new InvalidOperationException("接收方已变化，请重新确认");
                     if (level == "personal" && !approved)
                         return new Dictionary<string, object> { { "ok", false }, { "requires_confirmation", true },
                             { "error", "普通对话需要用户逐次确认，未发送" },
-                            { "confirm_detail", tool + " (" + target.Session + ")\n项目：" + target.Project + "\n" + target.Title + "\n\n发送内容：\n" + text } };
-                    if (!(leader ? Teams.PermitSend(terminal, tool, target.Session, text) : level == "auto" || level == "personal" && approved))
+                            { "recipient", actual },
+                            { "confirm_detail", tool + " (" + target.Session + ")\n项目：" + target.Project + "\n" + target.Title +
+                                (route == null ? "" : "\n接收方：" + actual) + "\n\n发送内容：\n" + text } };
+                    if (!(leader ? Teams.PermitSend(terminal, tool, target.Session, text, actual) : level == "auto" || level == "personal" && approved))
                         return new Dictionary<string, object> { { "ok", false }, { "requires_confirmation", true },
                             { "error", leader ? "请先用 TEAM: WAIT 在「待我拍板」列明目标和发送内容。用户确认继续后，原样重试一次。"
                                 : "此自动任务不能直接发送。请在「待我拍板」列出目标和原文交由用户决定。领队任务可用 TEAM: WAIT 等待确认。" } };
-                    // (the owner read these very words and allowed them: what they say of going online is the owner's)
-                    string online = level == "personal" && approved && target.Role == "leader" && target.Terminal != null ? Teams.OwnerSaid(target.Terminal.Id, text, true) : "";
-                    string note = FollowConversation(target, "【Agent 代理跟进】\n" + text + online, prefs);
+                    string note;
+                    if (route == null) note = FollowConversation(target, "【Agent 代理跟进】\n" + text, prefs);
+                    else {
+                        var sent = Teams.Say(route.Team, text, route.Target, null, route, level == "personal" && approved);
+                        note = "已转送到任务「" + TaskGoals.Title(sent.Goal) + "」的 " + route.Name;
+                    }
                     if (leader) Teams.Sent(terminal, tool + "「" + target.Title + "」(" + target.Session + ")", text);
                     return new Dictionary<string, object> { { "ok", true }, { "note", note } };
                 }
@@ -1748,7 +1780,6 @@ public sealed partial class TerminalAgent {
             SayToMember(live.Id, text);
             live.AutomaticHop = false;
             lastInput = DateTime.UtcNow;
-            if (target.Role == "leader") Teams.OwnerSpoke(live.Id);
             return target.Live ? "已发到原对话" : "已恢复原会话并发送";
         }
         bool ok;
@@ -1916,11 +1947,15 @@ public sealed partial class TerminalAgent {
             if (!Chains.Remove(Get(op, "chain"))) throw new ArgumentException("没有找到这条接力");
             return new Dictionary<string, object>();
         }
-        if (action == "work_teams") return new Dictionary<string, object> { { "teams", Teams.All().Select(Teams.Shown).ToArray() } };
+        if (action == "work_teams") return new Dictionary<string, object> { { "teams", Teams.Listed().Select(Teams.Detail).ToArray() } };
         if (action == "work_team_start") {
             var item = (op.ContainsKey("item") ? op["item"] : null) as Dictionary<string, object>;
             if (item == null) throw new ArgumentException("协作任务无效");
+            var existing = Teams.Of(Get(item, "id"));
+            if (existing != null) return new Dictionary<string, object> { { "team", Teams.Detail(existing) } };
             string fromTerminal = Get(item, "from_terminal").Trim();
+            bool duplicate;
+            Teams.Team started;
             if (fromTerminal.Length > 0) {
                 LiveTerminal live;
                 if (!terminals.TryGetValue(fromTerminal, out live) || live.Pty.Closed || live.Chat == null)
@@ -1941,12 +1976,20 @@ public sealed partial class TerminalAgent {
                 if (String.IsNullOrWhiteSpace(Get(item, "context")))
                     source.Context = ExtractConversationContext(live.Chat, source.Session);
                 string unused;
-                var promoted = Teams.Promote(item, source, out unused);
-                live.Chat.Notice("已转为协作任务（" + Teams.ModeLabel(promoted.Mode) + "）");
-                Wake();
-                return new Dictionary<string, object> { { "team", Teams.Shown(promoted) } };
-            }
-            return new Dictionary<string, object> { { "team", Teams.Shown(Teams.Start(item)) } };
+                started = Teams.Promote(item, source, out unused, out duplicate);
+                if (unused.Length > 0) {
+                    live.Chat.Notice("已转为协作任务（" + Teams.ModeLabel(started.Mode) + "）");
+                    Wake();
+                }
+            } else started = Teams.Start(item, out duplicate);
+            var team = Teams.Detail(started);
+            if (duplicate) return new Dictionary<string, object> { { "duplicate", new { id = team["id"], title = team["title"], status = team["status"] } } };
+            return new Dictionary<string, object> { { "team", team } };
+        }
+        if (action == "work_team_archive") {
+            if (!op.ContainsKey("on") || !(op["on"] is bool)) throw new ArgumentException("归档选项无效");
+            Teams.Archive(Get(op, "team"), (bool)op["on"]);
+            return new Dictionary<string, object>();
         }
         if (action == "work_team_stop") { Teams.Stop(Get(op, "team")); return new Dictionary<string, object>(); }
         if (action == "work_team_resume") { Teams.Resume(Get(op, "team")); return new Dictionary<string, object>(); }
@@ -1955,11 +1998,11 @@ public sealed partial class TerminalAgent {
             string dirName = Teams.DirectoryOf(teamId), folder;
             if (!AllDirs(prefs).TryGetValue(dirName, out folder)) throw new ArgumentException("\u76ee\u5f55\u672a\u88ab\u5141\u8bb8");
             var attachments = Attachments.Read(folder, op.ContainsKey("attachments") ? op["attachments"] : null);
-            return new Dictionary<string, object> { { "team", Teams.Shown(Teams.Say(teamId, Get(op, "text"), Get(op, "target"), attachments)) } };
+            return new Dictionary<string, object> { { "team", Teams.Detail(Teams.Say(teamId, Get(op, "text"), Get(op, "target"), attachments)) } };
         }
-        if (action == "work_team_answer") return new Dictionary<string, object> { { "ok", true }, { "team", Teams.Shown(Teams.AnswerTask(Get(op, "team"), Get(op, "task"), Get(op, "answer"), Get(op, "ask_id"))) } };
-        if (action == "work_team_pick") { return new Dictionary<string, object> { { "team", Teams.Shown(Teams.Pick(Get(op, "team"), Get(op, "tool"))) } }; }
-        if (action == "work_team_swap") { return new Dictionary<string, object> { { "team", Teams.Shown(Teams.Swap(Get(op, "team"), Get(op, "role"), Get(op, "tool"), Get(op, "note"), op.ContainsKey("model") ? Get(op, "model") : null, op.ContainsKey("effort") ? Get(op, "effort") : null)) } }; }
+        if (action == "work_team_answer") return new Dictionary<string, object> { { "ok", true }, { "team", Teams.Detail(Teams.AnswerTask(Get(op, "team"), Get(op, "task"), Get(op, "answer"), Get(op, "ask_id"))) } };
+        if (action == "work_team_pick") { return new Dictionary<string, object> { { "team", Teams.Detail(Teams.Pick(Get(op, "team"), Get(op, "tool"))) } }; }
+        if (action == "work_team_swap") { return new Dictionary<string, object> { { "team", Teams.Detail(Teams.Swap(Get(op, "team"), Get(op, "role"), Get(op, "tool"), Get(op, "note"), op.ContainsKey("model") ? Get(op, "model") : null, op.ContainsKey("effort") ? Get(op, "effort") : null)) } }; }
         if (action == "work_team_remove") { if (!Teams.Remove(Get(op, "team"))) throw new ArgumentException("没有找到这个协作任务"); return new Dictionary<string, object>(); }
         if (action == "work_brief") {
             // what a hand-over would say, for the phone to show, or to begin a new conversation with
@@ -3254,6 +3297,7 @@ public sealed partial class TerminalAgent {
         }
         if (relaying.Contains(id) || writingChat.Contains(id)) return;
         Task<bool> written = null;
+        Action reportsSent = null;
         string error = ""; Dictionary<string, object> result = null;
         try {
             bool project = action == "project_add" || action == "project_remove" || action == "project_rename", file = action == "file_list" || action == "file_read" || action == "file_find" || FileTransfers.Handles(action) || FileOperations.Handles(action), update = action == "update";
@@ -3823,7 +3867,8 @@ public sealed partial class TerminalAgent {
                         }
                         if ((text.Length == 0 && (attachments == null || attachments.Count == 0)) || text.Length > 8000)
                             throw new ArgumentException("请输入文字或添加图片，文字最多 8000 字");
-                        written = live.Chat.Submit(text, id, attachments);
+                        string reports = Teams.ReplyReports(live.Id, out reportsSent);
+                        written = live.Chat.Submit(text + reports, id, attachments);
                         live.AutomaticHop = false;
                         LimitRecovery.Clear(live.Id);
                         Teams.OwnerSaid(live.Id, text);
@@ -3831,7 +3876,12 @@ public sealed partial class TerminalAgent {
                         Delegations.OwnerSpoke(live.Id);
                         Robots.OwnerSpoke(live.Id);
                     }
-                    else if (action == "stop") live.Chat.Stop();
+                    else if (action == "stop") {
+                        bool parked = live.Chat.Status == "idle" && (LimitRecovery.Get(live.Id) != null || live.SavingLimit == live.Chat.RequestNumber);
+                        live.StoppedRequest = live.Chat.RequestNumber;
+                        LimitRecovery.Clear(live.Id);
+                        if (!parked) live.Chat.Stop();
+                    }
                     else if (action == "answer") live.Chat.Answer(Get(op, "ask"), Get(op, "decision"));
                     else if (action == "close" && op.ContainsKey("if_empty")) {
                         if (!true.Equals(op["if_empty"]) || !live.Chat.IsEmpty || live.Chat.Status != "idle"
@@ -3850,12 +3900,14 @@ public sealed partial class TerminalAgent {
             }
         } catch (Exception ex) { error = ex is ArgumentException || ex is InvalidOperationException || ex is IOException ? ex.Message : "终端操作失败：" + ex.GetType().Name; }
         if (written == null || error.Length > 0) {
+            if (written == null && error.Length == 0 && reportsSent != null) reportsSent();
             CompleteOperation(id, action, error, result);
             return;
         }
         // Reserve the ID across retries while allowing reports and other conversations to proceed.
         writingChat.Add(id);
         written.ContinueWith(done => {
+            if (done.Status == TaskStatus.RanToCompletion && done.Result && reportsSent != null) reportsSent();
             lock (work) {
                 writingChat.Remove(id);
                 CompleteOperation(id, action, done.Result ? "" : "对话已结束，消息写入失败", result);
@@ -4084,7 +4136,13 @@ public sealed partial class TerminalAgent {
         DateTime nowUtc = DateTime.UtcNow;
         bool wakeLinks = false;
         lock (work) {
-            if (returning != null) { var back = returning; returning = null; foreach (var kept in back) { try { Return(kept, prefs); } catch { } } nextScan = DateTime.UtcNow.AddSeconds(3); }
+            if (returning != null) {
+                reconnecting = true;
+                var back = returning; returning = null;
+                foreach (var kept in back) { try { Return(kept, prefs); } catch { } }
+                reconnecting = false;
+                nextScan = DateTime.UtcNow.AddSeconds(3);
+            }
             bool enabled = Get(prefs, "RemoteEnabled") == "True";
             if (enabled) RecoverLimits(prefs, Milliseconds(DateTime.UtcNow));
             try { Ask(prefs); } catch (Exception) { }       // what was set to be asked at this time
@@ -4168,18 +4226,20 @@ public sealed partial class TerminalAgent {
             }
             // a team's member says which conversation it is, kept with the task for its history (Teams.Learn)
             foreach (var t in terminals.Values.Concat(ended).Where(t => t.Session.Length > 0)) Teams.Learn(t.Id, t.Tool, t.Session);
-            Delegations.Sweep();
-            Teams.Sweep(StateOf);
+            if (enabled) {
+                Teams.Confirmations(term => StateOf(term) == "confirm");
+                Delegations.Sweep(); Teams.Sweep(StateOf);
+            }
             lock (gate) foreach (var t in terminals.Values) Seal(t);
             var advertisedRoutes = enabled && RoutesProvider != null ? RoutesProvider().Select(r => r.ToWire()).ToArray() : new object[0];
-            var teamCards = enabled ? Teams.Cards(term => { LiveTerminal one; return terminals.TryGetValue(term, out one) && one.Status == "confirm"; }) : new Dictionary<string, object>[0];
+            var teamCards = enabled ? Teams.Cards(term => StateOf(term) == "confirm") : new Dictionary<string, object>[0];
             teamsRunning = teamCards.Any(card => Equals(card["state"], "running"));
             info = new {
                 instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools, tool_policy = toolPolicy, limit_auto = LimitRecovery.Automatic,
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "robots", "robots-v2", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-autonomy", "teams-answer", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "robots", "robots-v2", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-autonomy", "teams-status", "teams-answer", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover" }
                     .Concat(Tool.All.Where(t => t.Chats && tools.Contains(t.Name)).Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Where(t => Policy.Mode(t) != "off").Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])

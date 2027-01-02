@@ -309,15 +309,34 @@ internal static class TaskProjects {
 ///   or discard all, cleaning up temporary worktrees automatically.
 /// - panel (会审): independent read-only reviews of the same material, then one editor. See Panel.cs.
 public sealed partial class Teams {
-    public const int Most = 10, MostRounds = 10, MaxTotalRounds = 20;
+    public const int Most = 60, MostRounds = 10, MaxTotalRounds = 20;
     public static readonly string[] Modes = { "review", "lead", "compare", "panel" };
     public static string ModeLabel(string mode) {
         return mode == "panel" ? "会审" : mode == "review" ? "写审" : mode == "compare" ? "比稿" : "分工协作";
     }
     public sealed class Step { public long At; public string Who = "", Text = ""; }
     public sealed class Team {
+        public bool Archived;
+        public long RetryAt;
+        internal long ArchivedAt, FinishedAt;
+        internal bool RestartDue, SentAuto, TriedLeader, Confirm, Legacy;
+        internal int Retries;
+        internal List<Dictionary<string, string>> Merged = new List<Dictionary<string, string>>();
+        internal Dictionary<string, string> Deferred = new Dictionary<string, string>();
+        // A past seat must retain its role even after a member is replaced.
+        internal Dictionary<string, string> Routes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public string Autonomy = "auto";
-        public string Id = "", Dir = "", Mode = "", Goal = "", Context = "", Rules = "", State = "running", Note = "", Phase = "", Picked = "";
+        public string Id = "", Dir = "", Mode = "", Goal = "", Context = "", Rules = "", Note = "", Phase = "", Picked = "";
+        string state = "running";
+        public string State {
+            get { return state; }
+            set {
+                if (value == "running") {
+                    Archived = false; ArchivedAt = FinishedAt = RetryAt = 0; RestartDue = false;
+                }
+                state = value;
+            }
+        }
         public string[] Dirs = new string[0];
         public bool AutoDir;
         internal string Scope = "";     // how `auto_dir` came to its project, for the record as the task begins
@@ -340,12 +359,13 @@ public sealed partial class Teams {
         /// What the owner allowed to be done online, in their own words (LiveGrant.cs); null for nothing. Kept with the task.
         public LiveGrant Live;
         // Lead: the leader's turn ended with work left that it can do by itself (`Onward`): what it is told next, sent by
-        // Sweep once it is idle. Counted since its owner last spoke, and never kept: after a restart the owner goes on.
+        // Sweep once it is idle. Counts survive restart, but pending text and approvals never do.
         internal string Next = "";
         internal int Onwards, Unmarked;
         internal List<string> Reports = new List<string>();
         internal void Forget() { Next = ""; }
-        internal void OwnerMoved() { Forget(); Onwards = 0; Unmarked = 0; Reports.Clear(); }
+        internal void CancelRetry() { RetryAt = 0; RestartDue = SentAuto = false; Retries = 0; }
+        internal void OwnerMoved() { Forget(); CancelRetry(); Confirm = TriedLeader = false; Onwards = 0; Unmarked = 0; Reports.Clear(); }
         /// The rounds set and the one under way (`review`, `compare`; a lead task has 0: none).
         public int Rounds = 3, Round = 1;
         public long Created;
@@ -383,6 +403,9 @@ public sealed partial class Teams {
         internal List<string> Ours = new List<string>();
         internal Team Copy() {
             var copy = (Team)MemberwiseClone();
+            copy.Merged = Merged.Select(m => new Dictionary<string, string>(m)).ToList();
+            copy.Routes = new Dictionary<string, string>(Routes, StringComparer.OrdinalIgnoreCase);
+            copy.Deferred = new Dictionary<string, string>(Deferred);
             copy.Dirs = Dirs.ToArray();
             copy.Reviewing = new HashSet<string>(Reviewing);
             copy.Restoring = new HashSet<string>(Restoring);
@@ -448,6 +471,7 @@ public sealed partial class Teams {
         public Func<string, string> Changes;                                     // project -> what changed, in words
         public Func<string, string> Snapshot;                                    // project -> compact read-only workspace snapshot
         public Func<string, Quotas.Window[]> Limits;                             // tool -> its main windows still running
+        public Func<string, string> StateOf;
         public readonly ToolPolicy Policy;
         public Hands(ToolPolicy policy) { Policy = policy; }
         public Func<string, string> DefaultModel;                                // tool -> what it is begun with where no model was chosen, "" for its own
@@ -467,8 +491,11 @@ public sealed partial class Teams {
     int opening;
     readonly Dictionary<string, Team> startingLeaders = new Dictionary<string, Team>();
     readonly List<Team> items = new List<Team>();
+    readonly List<object> unrecognized = new List<object>();
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
     public event Action Changed;
+    internal Func<long> Seconds = () => Now() / 1000;
+    readonly long stable = Now() / 1000 + 15;
 
     public Teams(string file, Hands hands) {
         this.file = file; this.hands = hands; Closer = new Closer(t => { if (this.hands.Close != null) this.hands.Close(t); });
@@ -478,16 +505,33 @@ public sealed partial class Teams {
             foreach (object one in (IEnumerable)json.DeserializeObject(text)) {
                 Team team;
                 try { team = Read(one as Dictionary<string, object>); }
-                catch (Exception) { continue; } // isolate a malformed record from the rest of the archive
-                if (team == null) continue;
-                // its members' turns were cut when this program stopped: it waits for its owner
-                foreach (var task in team.Tasks.Where(OpenTask)) {
-                    task["state"] = "cancelled"; task["error"] = "电脑端重新启动时中断"; task["cut"] = true;
-                    task.Remove("ask_id"); task.Remove("choices"); task.Remove("question");
-                }
-                if (team.State == "running") { team.State = "paused"; team.Note = "电脑端重新启动，成员这一轮被打断：点“继续”接着做"; }
+                catch (Exception) { team = null; }
+                if (team == null) { unrecognized.Add(one); continue; }
                 items.Add(team);
             }
+            // Select the primary before interrupted runs are parked. Never merge explicitly separate new work.
+            bool migrating = items.Any(t => t.Legacy);
+            if (migrating) MergeLegacy();
+            foreach (var team in items) {
+                if (team.Archived && ActiveMembers(team)) { Reveal(team); migrating = true; }
+                bool waiting = team.Confirm || team.Tasks.Any(t => Word(t, "state") == "waiting");
+                foreach (var task in team.Tasks.Where(t => OpenTask(t) && !MemberRetry(t))) {
+                    task["state"] = "cancelled"; task["error"] = "电脑端重新启动时中断"; task["cut"] = true;
+                }
+                if (team.State != "running") continue;
+                team.State = "paused";
+                if (team.Mode == "panel") { team.RetryAt = 0; team.RestartDue = false; }
+                if (waiting || team.SentAuto || team.Phase == "decision") {
+                    team.Phase = "decision";
+                    team.Note = waiting ? "重启前有待确认事项，请核对后继续" : "重启打断了上一轮，请核对进展后决定是否继续";
+                } else if (team.Mode != "panel" && Automatic(team) && team.Awaited.Count > 0) {
+                    team.RestartDue = true;
+                    team.RetryAt = team.Phase == "members" && team.Tasks.Any(MemberRetry)
+                        ? team.Tasks.Where(MemberRetry).Min(x => Convert.ToInt64(x["retry_at"])) : stable;
+                    if (!team.Note.Contains("重复")) team.Note = "电脑端重新启动，稍后自动续接原会话";
+                } else team.Note = "电脑端重新启动，成员这一轮被打断：点“继续”接着做";
+            }
+            if (Expire() || migrating || items.Any(t => t.RestartDue || t.Phase == "decision")) Save();
         } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (CryptographicException) { } catch (ArgumentException) { } catch (InvalidOperationException) { } catch (InvalidCastException) { }
     }
     Team Read(Dictionary<string, object> kept) {
@@ -498,6 +542,12 @@ public sealed partial class Teams {
         int number;
         bool autoDir = word("mode") == "lead" && kept.ContainsKey("auto_dir") && true.Equals(kept["auto_dir"]);
         var team = new Team {
+            Legacy = !kept.ContainsKey("archived"), Archived = word("archived") == "True",
+            RestartDue = word("restart_due") == "True", SentAuto = word("sent_auto") == "True",
+            Confirm = word("confirm") == "True", TriedLeader = word("tried_leader") == "True",
+            Reports = many("reports").OfType<string>().Take(MostOnward).ToList(),
+            Deferred = map("deferred"),
+            Routes = new Dictionary<string, string>(map("routes"), StringComparer.OrdinalIgnoreCase),
             Autonomy = SavedAutonomy(word("autonomy")),
             Id = word("id"), AutoDir = autoDir, Dirs = autoDir ? many("dirs").OfType<string>().Distinct().ToArray() : TaskProjects.Parse(kept, saved: true), Mode = word("mode"), Goal = word("goal"), Context = word("context"), Rules = word("rules"),
             State = word("state"), Note = word("note"), Phase = word("phase"), Picked = word("picked"),
@@ -517,6 +567,14 @@ public sealed partial class Teams {
             Past = many("past").Select(Convert.ToString).Select(SeatOf).Where(s => s != null).ToList()
         };
         team.Dir = autoDir ? word("dir") : team.Dirs.FirstOrDefault() ?? "";
+        Int64.TryParse(word("retry_at"), out team.RetryAt);
+        Int64.TryParse(word("archived_at"), out team.ArchivedAt);
+        Int64.TryParse(word("finished_at"), out team.FinishedAt);
+        Int32.TryParse(word("retries"), out team.Retries);
+        Int32.TryParse(word("onwards"), out team.Onwards);
+        Int32.TryParse(word("unmarked"), out team.Unmarked);
+        foreach (var m in many("merged").OfType<Dictionary<string, object>>())
+            team.Merged.Add(m.ToDictionary(p => p.Key, p => Convert.ToString(p.Value)));
         // Retain the known terminals of older saved tasks even if those members are replaced after upgrading.
         team.Opened = many("opened").Select(Convert.ToString).Concat(team.Members.Values)
             .Where(t => !String.IsNullOrEmpty(t)).Distinct().ToList();
@@ -528,8 +586,10 @@ public sealed partial class Teams {
         team.Rounds = Int32.TryParse(word("rounds"), out number) ? number : 3; team.Round = Int32.TryParse(word("round"), out number) ? number : 1;
         long created; team.Created = Int64.TryParse(word("created"), out created) ? created : 0;
         foreach (var step in many("log").OfType<Dictionary<string, object>>()) { long at; Int64.TryParse(Convert.ToString(step["at"]), out at); team.Log.Add(new Step { At = at, Who = Convert.ToString(step["who"]), Text = Convert.ToString(step["text"]) }); }
+        if (Ended(team) && team.FinishedAt == 0) team.FinishedAt = team.Updated;
         // (a lead task kept by a version that worked in rounds: its leader goes on without them)
         if (team.Mode == "lead") {
+            team.Lead = Delegations.Absent + team.Id;
             foreach (var row in many("task_bindings").OfType<Dictionary<string, object>>().Take(60)) {
                 try {
                     var b = json.ConvertToType<Delegations.Binding>(row);
@@ -537,14 +597,26 @@ public sealed partial class Teams {
                 } catch (Exception) { } // A malformed launch record must not hide its team.
             }
             team.Rounds = 0; team.Spent = false; team.Held.Clear(); team.Awaited.Clear();
-            if (team.State != "paused" || team.Phase != "decision") team.Phase = "";
+            if (team.Phase != "decision" && !(team.Phase == "members" && team.Tasks.Any(MemberRetry))) team.Phase = "";
             if (team.State == "running" || team.State == "paused") team.Awaited.Add("leader");
+            foreach (var task in team.Tasks.Where(t => Word(t, "session").Length > 0))
+                team.Routes[Word(task, "tool") + ":" + Word(task, "session")] = Word(task, "task_id");
+            foreach (var seat in team.Past) {
+                string key = seat.Tool + ":" + seat.Id;
+                if (!team.Routes.ContainsKey(key)) team.Routes[key] = "leader";
+            }
         }
         return Regex.IsMatch(team.Id, @"\A[a-f0-9]{16,32}\z") && Array.IndexOf(Modes, team.Mode) >= 0 ? team : null;
     }
-    void Save() {
-        if (file == null) return;
+    bool Save() {
+        foreach (var team in items.Where(t => Ended(t) && t.FinishedAt == 0)) team.FinishedAt = Seconds();
+        if (file == null) return true;
         var all = items.Select(t => new Dictionary<string, object> {
+            { "archived", t.Archived }, { "archived_at", t.ArchivedAt }, { "finished_at", t.FinishedAt },
+            { "merged", t.Merged }, { "routes", t.Routes }, { "confirm", t.Confirm },
+            { "deferred", t.Deferred },
+            { "retry_at", t.RetryAt }, { "retries", t.Retries }, { "restart_due", t.RestartDue }, { "sent_auto", t.SentAuto },
+            { "onwards", t.Onwards }, { "unmarked", t.Unmarked }, { "reports", t.Reports }, { "tried_leader", t.TriedLeader },
             { "autonomy", t.Autonomy },
             { "id", t.Id }, { "dir", t.Dir }, { "dirs", t.Dirs }, { "auto_dir", t.AutoDir }, { "mode", t.Mode }, { "goal", t.Goal }, { "context", t.Context }, { "rules", t.Rules },
             { "state", t.State }, { "note", t.Note }, { "phase", t.Phase }, { "picked", t.Picked },
@@ -559,7 +631,7 @@ public sealed partial class Teams {
             { "failed", t.Failed }, { "pending", t.Pending }, { "models", t.Models }, { "efforts", t.Efforts },
             { "sessions", t.Sessions.ToDictionary(p => p.Key, p => p.Value.Tool + ":" + p.Value.Id) }, { "past", t.Past.Select(s => s.Tool + ":" + s.Id).ToArray() }, { "opened", t.Opened }, { "ours", t.Ours },
             { "log", t.Log.Select(s => new Dictionary<string, object> { { "at", s.At }, { "who", s.Who }, { "text", s.Text } }).ToArray() }
-        }).ToArray();
+        }).Cast<object>().Concat(unrecognized).ToArray();
         string fresh = null;
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(file));
@@ -567,10 +639,11 @@ public sealed partial class Teams {
             File.WriteAllBytes(fresh, ProtectedData.Protect(Encoding.UTF8.GetBytes(json.Serialize(all)), null, DataProtectionScope.CurrentUser));
             if (File.Exists(file)) File.Replace(fresh, file, null); else File.Move(fresh, file);
             fresh = null;
-        } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        } catch (IOException) { return false; } catch (UnauthorizedAccessException) { return false; }
         finally {
             if (fresh != null) try { if (File.Exists(fresh)) File.Delete(fresh); } catch { }
         }
+        return true;
     }
     void Tell() { var told = Changed; if (told != null) try { told(); } catch (Exception) { } }
     static Seat SeatOf(string kept) {
@@ -581,6 +654,147 @@ public sealed partial class Teams {
     }
 
     public Team[] All() { lock (gate) return items.Select(t => t.Copy()).ToArray(); }
+    static bool Ended(Team t) { return t.State == "done" || t.State == "stopped" || t.State == "failed"; }
+    static bool Automatic(Team t) {
+        return t.Autonomy == "auto" && t.Phase != "decision" && !t.Archived && !t.Confirm && t.PendingSend.Length == 0
+            && !t.Tasks.Any(task => Word(task, "state") == "waiting");
+    }
+    static bool MemberRetry(Dictionary<string, object> task) {
+        long due;
+        return Word(task, "state") == "queued" && Int64.TryParse(Word(task, "retry_at"), out due) && due > 0;
+    }
+    static long Due(Team t) {
+        if (t.RetryAt > 0 || t.Phase != "members" || t.State != "running" || t.Tasks.Any(x => Word(x, "state") == "running")) return t.RetryAt;
+        return t.Tasks.Where(MemberRetry).Select(x => Convert.ToInt64(x["retry_at"])).DefaultIfEmpty().Min();
+    }
+    static bool Compatible(Team a, Team b) {
+        return a.Dirs.Length == 0 || b.Dirs.Length == 0 || a.Dirs.Intersect(b.Dirs, StringComparer.OrdinalIgnoreCase).Any();
+    }
+    static long Latest(Team t) { return t.Log.Count == 0 ? t.Created : t.Log.Last().At; }
+    static string Status(Team t) {
+        if (t.Confirm || t.State == "choose" || t.Phase == "decision" && t.State == "paused" ||
+            t.Tasks.Any(one => Word(one, "state") == "waiting")) return "waiting";
+        if (Due(t) > 0 || t.State == "paused") return "paused";
+        if (t.Tasks.Any(task => Word(task, "state") == "running")) return "running";
+        return t.State == "running" || t.State == "failed" ? t.State : "done";
+    }
+    static void Summary(Team t, Dictionary<string, object> card) {
+        card["status"] = Status(t); card["title"] = TaskGoals.Title(t.Goal);
+        if (t.Confirm) card["confirm"] = true;
+        long due = Due(t);
+        if (due > 0) card["retry_at"] = due;
+        card["archived"] = t.Archived; card["merged"] = t.Merged.ToArray();
+        if (t.Phase == "decision" && t.Deferred.Count > 0) {
+            var latest = t.Tasks.LastOrDefault(x => t.Deferred.ContainsKey(Word(x, "task_id")));
+            if (latest != null) card["note"] = Short(t.Note, 90) + " · " + Short(Word(latest, "title"), 30) + " " +
+                Short(Word(latest, "said").Length > 0 ? Word(latest, "said") : Word(latest, "error"), 75);
+        }
+        if (t.Mode != "lead") return;
+        Seat current; string terminal;
+        t.Sessions.TryGetValue("leader", out current); t.Members.TryGetValue("leader", out terminal);
+        card["leader"] = new Dictionary<string, string> { { "tool", t.Tools.FirstOrDefault() ?? "" },
+            { "session", current == null ? "" : current.Id }, { "terminal", terminal ?? "" } };
+        card["former"] = t.Past.Where(s => (current == null || s.Id != current.Id || s.Tool != current.Tool)
+            && WordRoute(t, s.Tool, s.Id) == "leader").Select(s => new Dictionary<string, string> { { "tool", s.Tool }, { "session", s.Id } }).ToArray();
+    }
+    static string WordRoute(Team t, string tool, string session) {
+        string route;
+        return t.Routes.TryGetValue(tool + ":" + session, out route) ? route : "";
+    }
+    static bool Asking(Team t, Func<string, bool> asking) {
+        return asking != null && (t.Members.Values.Any(asking) ||
+            t.Tasks.Where(OpenTask).Select(task => Word(task, "terminal")).Any(s => s.Length > 0 && asking(s)));
+    }
+    // A shutdown can precede the next sweep. Record the prompt as soon as the driver reports it.
+    internal void Asked(string terminal) {
+        lock (gate) {
+            var t = items.FirstOrDefault(x => Asking(x, id => id == terminal));
+            if (t == null || t.Confirm) return;
+            t.Confirm = true; Reveal(t);
+            Save();
+        }
+    }
+    // Keep a confirmation across a shutdown even if the driver is gone on the next launch.
+    // Driver state is read outside gate (the terminal agent may hold its own lock).
+    internal void Confirmations(Func<string, bool> asking) {
+        Team[] active;
+        lock (gate) active = items.Where(t => t.State == "running" || t.Confirm || t.RetryAt > 0 || t.Archived || ActiveMembers(t)).Select(t => t.Copy()).ToArray();
+        var changes = active.Where(t => Asking(t, asking) != t.Confirm).ToArray();
+        if (changes.Length == 0) return;
+        lock (gate) {
+            foreach (var copy in changes) {
+                var t = items.FirstOrDefault(x => x.Id == copy.Id);
+                if (t != null && t.State == copy.State) {
+                    t.Confirm = !copy.Confirm;
+                    if (t.Confirm) Reveal(t);
+                }
+            }
+            Save();
+        }
+    }
+    public Dictionary<string, object> Detail(Team t) {
+        if (hands.StateOf != null) t.Confirm = Asking(t, s => hands.StateOf(s) == "confirm");
+        return Shown(t);
+    }
+    public Team[] Listed() {
+        var sorted = All().OrderByDescending(Latest).ToArray();
+        return sorted.Where(t => !t.Archived).Concat(sorted.Where(t => t.Archived).OrderByDescending(t => t.ArchivedAt).Take(30)).ToArray();
+    }
+    void MergeLegacy() {
+        var mains = new List<Team>();
+        foreach (var t in items.Where(x => x.Legacy && !x.Archived && x.Goal.Length > 0).OrderByDescending(x => x.State == "running").ThenByDescending(Latest)) {
+            var main = mains.FirstOrDefault(x => x.Goal == t.Goal && Compatible(x, t));
+            if (main == null) { mains.Add(t); continue; }
+            if (t.State == "running" || ActiveMembers(t)) {
+                t.Note = "与任务 " + main.Id + " 重复，两条都在运行，请决定保留哪一条";
+                t.Log.Add(new Step { At = Now(), Who = "待处理", Text = t.Note });
+                continue;
+            }
+            t.Archived = true; t.ArchivedAt = Seconds();
+            main.Merged.Add(new Dictionary<string, string> { { "id", t.Id }, { "title", TaskGoals.Title(t.Goal) }, { "state", t.State } });
+            main.Log.Add(new Step { At = Now(), Who = "合并", Text = "重复任务 " + t.Id + " 已归档，原记录保留" });
+        }
+    }
+    static bool ActiveMembers(Team t) { return t.Confirm || t.Tasks.Any(OpenTask); }
+    static void Reveal(Team t) { t.Archived = false; t.ArchivedAt = 0; }
+    bool Expire() {
+        long now = Seconds(); bool changed = false;
+        foreach (var t in items.Where(t => t.Archived && ActiveMembers(t))) { Reveal(t); changed = true; }
+        foreach (var t in items.Where(t => !t.Archived && !ActiveMembers(t) && (t.State == "done" || t.State == "stopped"))) {
+            if (t.FinishedAt == 0) t.FinishedAt = t.Updated;
+            if (now - t.FinishedAt < 86400) continue;
+            t.Archived = true; t.ArchivedAt = t.FinishedAt + 86400; changed = true;
+        }
+        return changed;
+    }
+    public void Archive(string id, bool on) {
+        lock (gate) {
+            var t = items.FirstOrDefault(x => x.Id == id);
+            if (t == null) throw new ArgumentException("没有找到这个协作任务");
+            if (on && (t.State == "running" || ActiveMembers(t))) throw new InvalidOperationException("进行中的任务不能归档");
+            if (on == t.Archived) return;
+            t.Archived = on; t.ArchivedAt = on ? Seconds() : 0;
+            if (on) t.CancelRetry();
+            else if (Ended(t)) t.FinishedAt = Seconds();
+            Save();
+        }
+        Tell();
+    }
+    void CheckRoom(Team t) {
+        if ((t.State != "running" || Due(t) > 0) && AtCapacity())
+            throw new InvalidOperationException("最多同时进行 3 个协作任务，请先结束一个");
+    }
+    bool AtCapacity() { return items.Count(x => x.State == "running" && Due(x) == 0) >= 3; }
+    void Register(Team t) {
+        if (AtCapacity()) throw new InvalidOperationException("最多同时进行 3 个协作任务，请先结束一个");
+        Expire();
+        if (items.Count >= Most) {
+            var drop = items.Where(x => x.Archived).OrderBy(x => x.ArchivedAt).ThenBy(Latest).FirstOrDefault();
+            if (drop == null) throw new InvalidOperationException("已保留 60 个任务，请先归档一个已结束的任务");
+            items.Remove(drop);
+        }
+        items.Add(t);
+    }
     /// As the phone is shown it.
     public static Dictionary<string, object> Shown(Team t) {
         var shown = new Dictionary<string, object> {
@@ -592,6 +806,7 @@ public sealed partial class Teams {
             { "member_sessions", t.Sessions.ToDictionary(p => p.Key, p => (object)new Dictionary<string, object> { { "id", p.Value.Id }, { "tool", p.Value.Tool } }) },
             { "log", t.Log.Skip(Math.Max(0, t.Log.Count - 80)).Select(s => new Dictionary<string, object> { { "at", s.At }, { "who", s.Who }, { "text", s.Text } }).ToArray() }
         };
+        Summary(t, shown);
         if (t.AutoDir) shown["auto_dir"] = true;
         if (t.Mode == "lead") shown["tasks"] = t.Tasks.ToArray();
         if (t.Live != null) shown["live"] = t.Live.Shown();
@@ -615,41 +830,39 @@ public sealed partial class Teams {
     /// The tasks in short, for the lists (`team_cards`): newest first; `confirm` where a member whose turn is awaited
     /// waits for a confirmation (`asking`: terminal -> whether it does).
     public Dictionary<string, object>[] Cards(Func<string, bool> asking) {
-        var cards = new List<KeyValuePair<Dictionary<string, object>, string[]>>();     // each card, and the terminals it waits for
-        lock (gate) {
-            foreach (var t in items.OrderByDescending(t => t.Updated)) {
-                var card = new Dictionary<string, object> {
-                    { "autonomy", t.Autonomy },
-                    { "id", t.Id }, { "dir", t.Dir }, { "dirs", t.AutoDir || t.Dirs.Length > 0 ? t.Dirs.ToArray() : new[] { t.Dir } }, { "goal", Short(t.Goal, 200) }, { "mode", t.Mode }, { "state", t.State }, { "phase", t.Phase },
-                    { "note", Short(t.Note, 200) }, { "updated", t.Updated }, { "awaited", t.Awaited.ToArray() }, { "tools", t.Tools.ToArray() },
-                    { "models", new Dictionary<string, string>(t.Models) } };
-                if (t.AutoDir) card["auto_dir"] = true;
-                if (t.Mode == "lead" && t.Tasks.Count > 0) {
-                    var counts = new Dictionary<string, int> { { "running", 0 }, { "waiting", 0 }, { "failed", 0 }, { "done", 0 }, { "total", t.Tasks.Count } };
-                    foreach (var task in t.Tasks) {
-                        string state = Word(task, "state");
-                        if (state == "completed") counts["done"]++;
-                        else if (state == "running" || state == "waiting" || state == "failed") counts[state]++;
-                        object raw;
-                        if (state != "waiting" || card.ContainsKey("waiting_question") || !task.TryGetValue("choices", out raw) || !(raw is IEnumerable) || raw is string) continue;
-                        var choices = ((IEnumerable)raw).OfType<string>().ToArray();
-                        if (choices.Length > 0) card["waiting_question"] = new Dictionary<string, object> {
-                            { "task_id", Word(task, "task_id") }, { "ask_id", Word(task, "ask_id") }, { "title", Word(task, "title") }, { "tool", Word(task, "tool") },
-                            { "question", Word(task, "question") }, { "choices", choices } };
-                    }
-                    card["task_counts"] = counts;
+        var cards = new List<Dictionary<string, object>>();
+        foreach (var t in Listed()) {
+            var card = new Dictionary<string, object> {
+                { "autonomy", t.Autonomy },
+                { "id", t.Id }, { "dir", t.Dir }, { "dirs", t.AutoDir || t.Dirs.Length > 0 ? t.Dirs.ToArray() : new[] { t.Dir } }, { "goal", Short(t.Goal, 200) }, { "mode", t.Mode }, { "state", t.State }, { "phase", t.Phase },
+                { "note", Short(t.Note, 200) }, { "updated", t.Updated }, { "awaited", t.Awaited.ToArray() }, { "tools", t.Tools.ToArray() },
+                { "models", new Dictionary<string, string>(t.Models) } };
+            if (t.AutoDir) card["auto_dir"] = true;
+            if (t.Mode == "lead" && t.Tasks.Count > 0) {
+                var counts = new Dictionary<string, int> { { "running", 0 }, { "waiting", 0 }, { "failed", 0 }, { "done", 0 }, { "total", t.Tasks.Count } };
+                foreach (var task in t.Tasks) {
+                    string state = Word(task, "state");
+                    if (state == "completed") counts["done"]++;
+                    else if (state == "running" || state == "waiting" || state == "failed") counts[state]++;
+                    object raw;
+                    if (state != "waiting" || card.ContainsKey("waiting_question") || !task.TryGetValue("choices", out raw) || !(raw is IEnumerable) || raw is string) continue;
+                    var choices = ((IEnumerable)raw).OfType<string>().ToArray();
+                    if (choices.Length > 0) card["waiting_question"] = new Dictionary<string, object> {
+                        { "task_id", Word(task, "task_id") }, { "ask_id", Word(task, "ask_id") }, { "title", Word(task, "title") }, { "tool", Word(task, "tool") },
+                        { "question", Word(task, "question") }, { "choices", choices } };
                 }
-                if (t.Efforts.Count > 0) card["efforts"] = new Dictionary<string, string>(t.Efforts);
-                if (t.Roster.Length > 0) {
-                    card["roster"] = t.Roster.Select(member => member.Shown()).ToArray();
-                    card["auto_roster"] = t.AutoRoster;
-                }
-                cards.Add(new KeyValuePair<Dictionary<string, object>, string[]>(card,
-                    t.State == "running" ? t.Awaited.Where(t.Members.ContainsKey).Select(role => t.Members[role]).Concat(t.Tasks.Where(OpenTask).Select(task => Word(task, "terminal"))).ToArray() : new string[0]));
+                card["task_counts"] = counts;
             }
+            if (t.Efforts.Count > 0) card["efforts"] = new Dictionary<string, string>(t.Efforts);
+            if (t.Roster.Length > 0) {
+                card["roster"] = t.Roster.Select(member => member.Shown()).ToArray();
+                card["auto_roster"] = t.AutoRoster;
+            }
+            if (asking != null) t.Confirm = Asking(t, asking);
+            Summary(t, card);
+            cards.Add(card);
         }
-        foreach (var card in cards) if (asking != null && card.Value.Any(asking)) card.Key["confirm"] = true;
-        return cards.Select(card => card.Key).ToArray();
+        return cards.ToArray();
     }
     /// The task a terminal is a member of, else the one its conversation is or was a member of; "" for none.
     public string TeamOf(string terminal, string tool, string session) {
@@ -659,11 +872,37 @@ public sealed partial class Teams {
     /// The task a conversation is or was a member of, "" for none: listed under it while the task is kept.
     public string TeamOf(string tool, string session) {
         lock (gate) {
-            var team = items.FirstOrDefault(t => t.Past.Any(s => s.Tool == tool && String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase)));
+            var team = items.FirstOrDefault(t => t.Routes.ContainsKey(tool + ":" + session) || t.Past.Any(s => s.Tool == tool && String.Equals(s.Id, session, StringComparison.OrdinalIgnoreCase)));
             return team == null ? "" : team.Id;
         }
     }
-    // Past includes replaced members. Only a current seat can receive instructions for the team.
+    // Resolve an old address to the same task. Never confuse an old child session with a leader.
+    internal sealed class Destination {
+        internal string Team, Target, Tool, Terminal, Session;
+        internal string Key { get { return String.Join("/", Team, Target, Tool, Terminal, Session); } }
+        internal string Name { get { return Label(Tool) + (Target == "leader" ? "（现任领队）" : "（子任务 " + Target + "）"); } }
+    }
+    internal Destination Resolve(string id, string terminal, string tool, string session, string linked = "") {
+        lock (gate) {
+            var t = items.FirstOrDefault(x => x.Id == id);
+            if (t == null || t.Mode != "lead" || t.State == "failed" || t.Phase == "decision" || t.Confirm || t.PendingSend.Length > 0) return null;
+            var role = String.IsNullOrEmpty(linked) ? WordRoute(t, tool, session) : linked;
+            var task = t.Tasks.FirstOrDefault(x => terminal.Length > 0 && Word(x, "terminal") == terminal ||
+                Word(x, "tool") == tool && session.Length > 0 && String.Equals(Word(x, "session"), session, StringComparison.OrdinalIgnoreCase) ||
+                role.Length > 0 && Word(x, "task_id") == role);
+            if (task != null) {
+                if (Word(task, "state") == "waiting" || Word(task, "task_id").Length == 0 ||
+                    !String.IsNullOrEmpty(linked) && linked != Word(task, "task_id")) return null;
+                return new Destination { Team = id, Target = Word(task, "task_id"), Tool = Word(task, "tool"),
+                    Terminal = Word(task, "terminal"), Session = Word(task, "session") };
+            }
+            string current; Seat seat;
+            t.Members.TryGetValue("leader", out current); t.Sessions.TryGetValue("leader", out seat);
+            if (role != "leader" && (terminal.Length == 0 || current != terminal) &&
+                (seat == null || seat.Tool != tool || !String.Equals(seat.Id, session, StringComparison.OrdinalIgnoreCase))) return null;
+            return new Destination { Team = id, Target = "leader", Tool = ToolOf(t, "leader"), Terminal = current ?? "", Session = seat == null ? "" : seat.Id };
+        }
+    }
     internal string CurrentRole(string id, string terminal, string tool, string session) {
         lock (gate) {
             var team = items.FirstOrDefault(t => t.Id == id);
@@ -685,7 +924,8 @@ public sealed partial class Teams {
                 if (team == null) return;
                 var one = team.Tasks.First(task => Word(task, "terminal") == terminal);
                 if (Word(one, "tool") != tool) return;
-                if (Word(one, "session") == session) return;
+                team.Routes[tool + ":" + session] = Word(one, "task_id");
+                if (Word(one, "session") == session && team.Past.Any(s => s.Id == session && s.Tool == tool)) return;
                 one["session"] = session;
                 Delegations.Binding binding;
                 if (team.Bindings.TryGetValue(Word(one, "task_id"), out binding) && binding != null &&
@@ -695,6 +935,7 @@ public sealed partial class Teams {
                 return;
             }
             string role = team.Members.First(p => p.Value == terminal).Key;
+            team.Routes[tool + ":" + session] = role;
             Seat had;
             if (team.Sessions.TryGetValue(role, out had) && had.Tool == tool && had.Id == session) return;
             var seat = new Seat { Tool = tool, Id = session };
@@ -738,6 +979,10 @@ public sealed partial class Teams {
         if (hands.Limits == null) return null;
         try { return hands.Limits(tool); } catch (Exception) { return null; }
     }
+    internal static long RetryTime(Quotas.Window[] windows, long now) {
+        return (windows ?? new Quotas.Window[0]).Where(w => String.IsNullOrEmpty(w.Group) && ToolPolicy.Rank(w.Used) == 2 && w.Resets > now)
+            .Select(w => w.Resets).DefaultIfEmpty(now + 1800).Max();
+    }
     static bool ClearFailure(Team team, string role, string tool) {
         bool cleared = false;
         if (!String.IsNullOrEmpty(role)) { cleared |= team.Failed.Remove(role); }
@@ -755,19 +1000,16 @@ public sealed partial class Teams {
         Dictionary<string, string> failed;
         string[] current;
         lock (gate) { failed = new Dictionary<string, string>(team.Failed); current = team.Tools.ToArray(); }
-        foreach (string t in current) if (!String.IsNullOrEmpty(t) && t != failedTool && t != avoidTool && !candidates.Contains(t)) candidates.Add(t);
-        if (hands.Available != null) {
-            try {
-                foreach (string t in hands.Available() ?? new string[0])
-                    if (!String.IsNullOrEmpty(t) && t != failedTool && t != avoidTool && !candidates.Contains(t)) candidates.Add(t);
-            } catch (Exception) { }
-        }
+        string[] available = current;
+        if (hands.Available != null) try { available = hands.Available() ?? new string[0]; } catch (Exception) { return null; }
+        candidates.AddRange(current.Intersect(available).Union(available).Where(t => !String.IsNullOrEmpty(t) && t != failedTool && t != avoidTool));
         var usable = new List<Tuple<string, double, int>>();
         for (int i = 0; i < candidates.Count; i++) {
             string t = candidates[i];
-            if (failed.ContainsKey(t) || !hands.Policy.Allows(t, true)) continue;
+            if (!hands.Policy.Allows(t, true)) continue;
             double used = ToolPolicy.Usage(SafeLimits(t));
             int rank = ToolPolicy.Rank(used);
+            if (failed.ContainsKey(t) && !(team.RetryAt > 0 && failed[t] == "额度已用尽" && rank == 0)) continue;
             if (rank == 2) continue;
             double score = rank == 1 ? Double.PositiveInfinity : used;
             usable.Add(Tuple.Create(t, score, i));
@@ -993,18 +1235,33 @@ public sealed partial class Teams {
     }
 
     public Team Start(Dictionary<string, object> given) {
+        bool duplicate;
+        return Start(given, out duplicate);
+    }
+    // Called with gate held, immediately before registration, including in-place team_start.
+    Team Existing(Team team, Dictionary<string, object> given, out bool duplicate) {
+        duplicate = false;
+        var same = items.FirstOrDefault(t => t.Id == team.Id);
+        if (same != null) return same.Copy();
+        string choice = Word(given, "duplicate");
+        if (choice == "separate") return null;
+        if (given.ContainsKey("duplicate") && choice != "ask") throw new ArgumentException("查重选项无效");
+        var hit = items.Where(t => !t.Archived && Compatible(t, team) && (!Ended(t) || choice == "ask" && Seconds() - t.FinishedAt < 86400))
+            .OrderByDescending(t => t.State == "running").ThenByDescending(t => t.Goal == team.Goal).ThenByDescending(Latest)
+            .FirstOrDefault(t => choice == "ask" ? TaskGoals.Same(t.Goal, team.Goal) : t.Goal == team.Goal);
+        duplicate = hit != null && choice == "ask";
+        return hit == null ? null : hit.Copy();
+    }
+    public Team Start(Dictionary<string, object> given, out bool duplicate) {
+        duplicate = false;
+        var retry = Of(Word(given, "id"));
+        if (retry != null) return retry;
         string projects;
         var team = ParseTeam(given, out projects);
-
         lock (gate) {
-            var same = items.FirstOrDefault(t => t.Id == team.Id);
-            if (same != null) return same.Copy();       // asked again under the same number
-            if (items.Count(t => t.State == "running" || t.State == "paused") >= 3) throw new InvalidOperationException("最多同时进行 3 个协作任务，请先结束一个");
-            items.Add(team);
-            while (items.Count > Most) {
-                var drop = items.Where(t => t.State != "running" && t.State != "paused" && t.State != "choose").OrderBy(t => t.Created).FirstOrDefault() ?? items[0];
-                items.Remove(drop);
-            }
+            var hit = Existing(team, given, out duplicate);
+            if (hit != null) return hit;
+            Register(team);
         }
 
         string snapshot = Snapshot(team);
@@ -1055,6 +1312,11 @@ public sealed partial class Teams {
     /// context. When `source.InTurn` is true (triggered mid-turn via MCP), `initialPrompt` is returned to be handed
     /// back as the MCP tool result without sending a second turn; otherwise `initialPrompt` is delivered immediately.
     public Team Promote(Dictionary<string, object> given, SourceChat source, out string initialPrompt) {
+        bool duplicate;
+        return Promote(given, source, out initialPrompt, out duplicate);
+    }
+    internal Team Promote(Dictionary<string, object> given, SourceChat source, out string initialPrompt, out bool duplicate) {
+        duplicate = false;
         if (source == null || String.IsNullOrEmpty(source.Terminal) || String.IsNullOrEmpty(source.Tool))
             throw new ArgumentException("来源对话无效");
         string projects;
@@ -1087,13 +1349,15 @@ public sealed partial class Teams {
             : PromotedLeaderFirst(team, source.InTurn, hands.Policy, projects);
 
         lock (gate) {
+            if (given.ContainsKey("from_terminal")) {
+                var hit = Existing(team, given, out duplicate);
+                if (hit != null) { initialPrompt = ""; return hit; }
+            }
             var same = items.FirstOrDefault(t => t.Id == team.Id);
             if (same != null) return same.Copy();
             if (items.Any(t => t.Members.ContainsValue(source.Terminal))
                 || (!String.IsNullOrEmpty(source.Session) && items.Any(t => t.Past.Any(s => s.Tool == source.Tool && String.Equals(s.Id, source.Session, StringComparison.OrdinalIgnoreCase)))))
                 throw new InvalidOperationException("当前对话已经在协作任务中");
-            if (items.Count(t => t.State == "running" || t.State == "paused") >= 3)
-                throw new InvalidOperationException("最多同时进行 3 个协作任务，请先结束一个");
             team.Members[firstRole] = source.Terminal;
             if (team.Mode == "panel") team.Phase = "brief";
             if (firstRole == "leader") team.Lead = source.Terminal;
@@ -1103,13 +1367,10 @@ public sealed partial class Teams {
             var seat = String.IsNullOrEmpty(source.Session) ? null : SeatOf(source.Tool + ":" + source.Session);
             if (seat != null) {
                 team.Sessions[firstRole] = seat;
+                team.Routes[seat.Tool + ":" + seat.Id] = firstRole;
                 team.Past.Add(seat);
             }
-            items.Add(team);
-            while (items.Count > Most) {
-                var drop = items.Where(t => t.State != "running" && t.State != "paused" && t.State != "choose").OrderBy(t => t.Created).FirstOrDefault() ?? items[0];
-                items.Remove(drop);
-            }
+            Register(team);
             Save();
         }
         Log(team, "目标", team.Goal);
@@ -1130,7 +1391,11 @@ public sealed partial class Teams {
             if (team == null) throw new ArgumentException("没有找到这个协作任务");
             busy = team.Awaited.Select(role => team.Members.ContainsKey(role) ? team.Members[role] : "").Where(x => x.Length > 0).ToArray();
             team.SendApproved = false; team.PendingSend = ""; team.OwnerMoved();
-            team.State = "stopped"; team.Note = "已停止"; team.Awaited.Clear(); team.Spent = false; team.Held.Clear();
+            team.Deferred.Clear();
+            team.State = "stopped"; team.Note = "已停止"; team.Confirm = false; team.Awaited.Clear(); team.Spent = false; team.Held.Clear();
+            foreach (var task in team.Tasks.Where(MemberRetry)) {
+                task.Remove("retry_at"); task["state"] = "cancelled"; task["cut"] = true;
+            }
             team.Reviewing.Clear();
             Save();
         }
@@ -1202,15 +1467,23 @@ public sealed partial class Teams {
     /// Goes on where it was cut: every member whose turn was awaited is told to go on. Work whose rounds were spent
     /// is given one more (`Extend`).
     public void Resume(string id) {
-        Team team; List<KeyValuePair<string, string>> again;
+        Team team; List<KeyValuePair<string, string>> again; string[] queued;
         lock (gate) {
             team = items.FirstOrDefault(t => t.Id == id);
             if (team == null) throw new ArgumentException("没有找到这个协作任务");
-            if (team.State != "paused") throw new InvalidOperationException("这个协作任务没有暂停");
+            if (team.State != "paused" && Due(team) == 0) throw new InvalidOperationException("这个协作任务没有暂停");
+            CheckRoom(team);
+            queued = team.Phase == "members" ? team.Tasks.Where(MemberRetry).Select(x => Word(x, "task_id")).ToArray() : new string[0];
+        }
+        if (queued.Length > 0) {
+            foreach (var task in queued) Say(id, GoOn, task);
+            return;
         }
         if (team.Mode == "panel") { ContinuePanel(team, "", null); return; }
         if (team.Spent) { Extend(team, ""); return; }
         lock (gate) {
+            if (team.State != "paused") throw new InvalidOperationException("这个协作任务没有暂停");
+            CheckRoom(team);
             team.State = "running"; team.Note = ""; team.OwnerMoved();
             if (team.Mode == "lead" && team.Phase == "decision") { team.SendApproved = team.PendingSend.Length > 0; team.Phase = ""; }
             ClearFailures(team);
@@ -1218,7 +1491,7 @@ public sealed partial class Teams {
             Save();
         }
         foreach (var one in again) {
-            DeliverOrReopen(team, one.Key, one.Value, GoOn + LiveStands(team, one.Key));
+            DeliverOrReopen(team, one.Key, one.Value, GoOn + LiveStands(team, one.Key), ownerReply: true);
         }
         Tell();
     }
@@ -1245,14 +1518,22 @@ public sealed partial class Teams {
     /// - after `done` or `stopped` (`review`): starts a new follow-up round.
     public Team Say(string id, string text, string target = "") { return Say(id, text, target, null); }
     public Team Say(string id, string text, string target, IList<Attachment> attachments) {
+        return Say(id, text, target, attachments, null, false);
+    }
+    internal Team Say(string id, string text, string target, IList<Attachment> attachments, Destination via, bool approved) {
         text = (text ?? "").Trim();
         target = (target ?? "").Trim();
         if ((text.Length == 0 && (attachments == null || attachments.Count == 0)) || text.Length > 4000)
             throw new ArgumentException("请输入文字或添加附件，文字最多 4000 字");
         Team team; string state, mode; List<string> targets = new List<string>();
         var stopTerminals = new List<string>();
-        lock (gate) team = items.FirstOrDefault(t => t.Id == id);
-        if (team != null && team.Mode == "lead") return SayToLead(team, text, target, attachments);
+        lock (gate) {
+            team = items.FirstOrDefault(t => t.Id == id);
+            if (team != null) CheckRoom(team);
+            if (via != null && (team == null || team.Phase == "decision" || team.Mode != "lead" || via.Team != id || via.Target != target))
+                throw new InvalidOperationException("原任务已变化，请重新核对目标");
+        }
+        if (team != null && team.Mode == "lead") return SayToLead(team, text, target, attachments, via, approved);
         if (team != null && team.Mode == "panel") {
             if (target.Length > 0) throw new ArgumentException("会审只接受整组补充要求");
             ContinuePanel(team, text, attachments);
@@ -1356,31 +1637,40 @@ public sealed partial class Teams {
     }
     /// The owner's word in a lead task: the leader hears it now where it is at work, else begins a turn with it; a task
     /// named by its number hears it itself, and takes it up where it was over.
-    Team SayToLead(Team team, string text, string target, IList<Attachment> attachments) {
+    Team SayToLead(Team team, string text, string target, IList<Attachment> attachments, Destination via, bool approved) {
         if (team.State == "failed") throw new InvalidOperationException("这个协作任务没有启动成功，请重新新建");
+        bool proxy = via != null;
+        if (proxy) {
+            var actual = Resolve(team.Id, via.Terminal, via.Tool, via.Session);
+            if (actual == null || actual.Key != via.Key || hands.StateOf != null && hands.StateOf(via.Terminal) == "confirm")
+                throw new InvalidOperationException("接收方已变化或正在等确认，未发送");
+        }
         if (target.Length > 0 && target != "leader") {
             string title, dir;
             lock (gate) { var one = team.Tasks.FirstOrDefault(t => Word(t, "task_id") == target); title = one == null ? null : Word(one, "title"); dir = one == null ? "" : Word(one, "dir"); }
             if (title == null) throw new ArgumentException("没有找到这个成员");
-            HearLive(team, text, dir.Length > 0 ? dir : team.Dir);       // (the member is told with the words: Delegations.Send)
             LeaderBack(team);
             if (hands.Tasks == null || !hands.Tasks.Given(team.Lead).Any(t => t.Id == target)) throw new InvalidOperationException("无法核验原子任务的归属或范围，请先恢复原领队并核对任务记录");
-            var back = hands.Tasks.Send(team.Lead, target, Attachments.WithText(text, attachments), true);
+            if (!proxy || approved) HearLive(team, text, dir.Length > 0 ? dir : team.Dir, proxy);
+            var back = hands.Tasks.Send(team.Lead, target, Attachments.WithText(text, attachments), !proxy);
             if (!true.Equals(back["ok"])) throw new InvalidOperationException(Word(back, "error"));
-            Running(team, false);
-            Log(team, "user", Attachments.WithText("@" + title + " " + text, attachments));
+            lock (gate) team.CancelRetry();
+            if (team.Phase != "decision") Running(team, false);
+            Log(team, proxy ? "代理跟进" : "user", Attachments.WithText("@" + title + " " + text, attachments));
             return Of(team.Id);
         }
-        string online = HearLive(team, text), terminal; bool paused;
+        CancelMemberRetries(team);
+        string online = proxy && !approved ? "" : HearLive(team, text, null, proxy), terminal; bool paused;
         lock (gate) {
             team.Members.TryGetValue("leader", out terminal); paused = team.State == "paused"; ClearFailures(team); team.OwnerMoved();
-            team.SendApproved = paused && team.Phase == "decision" && team.PendingSend.Length > 0 &&
+            team.SendApproved = !proxy && paused && team.Phase == "decision" && team.PendingSend.Length > 0 &&
                 Regex.IsMatch(text, @"\A(?:同意|确认|批准|可以|继续|允许|好|好的|按计划|按原计划|yes|ok)(?:发送|发出|执行|继续|跟进)?[。！!.\s]*\z", RegexOptions.IgnoreCase);
             if (!team.SendApproved) team.PendingSend = "";
         }
         Running(team, true);
-        Log(team, "user", Attachments.WithText(text, attachments));
-        DeliverOrReopen(team, "leader", terminal, (paused ? GoOn + "\n\n" : "") + "【用户补充】\n" + text + online, attachments);
+        Log(team, proxy ? "代理跟进" : "user", Attachments.WithText(text, attachments));
+        DeliverOrReopen(team, "leader", terminal, (paused ? GoOn + "\n\n" : "") + (proxy ? "【Agent 代理跟进】\n" : "【用户补充】\n") + text + online, attachments, proxy, !proxy);
+        if (proxy && team.State == "paused") throw new InvalidOperationException(team.Note);
         return Of(team.Id);
     }
     /// A lead task is at work: its leader (`leading`), or only the tasks it gave out.
@@ -1391,6 +1681,19 @@ public sealed partial class Teams {
             team.Awaited.Clear(); if (leading) team.Awaited.Add("leader");
             Save();
         }
+    }
+    void CancelMemberRetries(Team team) {
+        string[] ids; string parent;
+        lock (gate) {
+            ids = team.Tasks.Where(MemberRetry).Select(x => Word(x, "task_id")).ToArray();
+            if (ids.Length == 0) return;
+            parent = team.Lead;
+            foreach (var card in team.Tasks.Where(MemberRetry)) {
+                card.Remove("retry_at"); card["state"] = "cancelled"; card["cut"] = true;
+            }
+            Save();
+        }
+        if (hands.Tasks != null) foreach (var task in ids) hands.Tasks.Cancel(parent, task, "用户已接手，取消定时续跑");
     }
     public string DirectoryOf(string id) {
         lock (gate) {
@@ -1450,7 +1753,9 @@ public sealed partial class Teams {
         if (!String.IsNullOrEmpty(model) && !RemoteCli.Models.Valid(model)) throw new ArgumentException("模型名称无效");
         if (!String.IsNullOrEmpty(effort) && !RemoteCli.Models.ValidEffort(effort)) throw new ArgumentException("思考深度无效");
         Team led; lock (gate) led = items.FirstOrDefault(t => t.Id == id && t.Mode == "lead");
+        if (led != null) lock (gate) CheckRoom(led);
         if (led != null && role.Length > 0 && role != "leader") return SwapTask(led, role, newTool, model, effort, note);
+        if (led != null) CancelMemberRetries(led);
         // the same AI again: its own conversation is started anew rather than handed to a new one
         string same = null;
         lock (gate) {
@@ -1469,6 +1774,7 @@ public sealed partial class Teams {
             if (team == null) throw new ArgumentException("没有找到这个协作任务");
             if (team.State == "failed") throw new InvalidOperationException("这个协作任务没有启动成功，请重新新建");
             if (team.Mode == "compare") throw new InvalidOperationException("并行比稿不支持替换角色");
+            CheckRoom(team);
             mode = team.Mode; phase = team.Phase; prevState = team.State;
             resolved = role.Length > 0 ? ResolveRole(team, role) : DefaultSwapRole(team);
             if (resolved == null) throw new ArgumentException("没有找到这个角色");
@@ -1479,7 +1785,7 @@ public sealed partial class Teams {
             team.Members.TryGetValue(resolved, out oldTerminal);
             team.Pending.TryGetValue(resolved, out pending);
             ClearFailure(team, resolved, newTool);
-            if (resolved == "leader") team.OwnerMoved();
+            team.OwnerMoved();
             if (rosterMember == null) {
                 if (!String.IsNullOrEmpty(model)) team.Models[newTool] = model;
                 if (effort != null) {
@@ -1538,7 +1844,7 @@ public sealed partial class Teams {
 
         bool readOnly = resolved == "reviewer" || resolved.StartsWith("discuss:", StringComparison.Ordinal);
         string prompt = HandoffPrompt(team, resolved, oldTool, "用户指定切换", pending, note);
-        Open(team, resolved, newTool, prompt, readOnly, null);
+        if (Open(team, resolved, newTool, prompt, readOnly, null)) ClearHandoffDeferred(team);
         return Of(id);
     }
 
@@ -1548,14 +1854,22 @@ public sealed partial class Teams {
         if (hands.Tasks == null || !hands.Tasks.Given(team.Lead).Any(t => t.Id == task)) throw new ArgumentException("这个成员的任务已经结束，请把要求发给领队");
         var back = hands.Tasks.Swap(team.Lead, task, tool, model, effort, note);
         if (!true.Equals(back["ok"])) throw new InvalidOperationException(Word(back, "error"));
-        Running(team, false);
+        if (team.Phase != "decision") Running(team, false);
         Log(team, "切换", "「" + Word(back, "title") + "」改由 " + Label(tool) + " 做" + (note.Length > 0 ? "（" + Cut(note, 120) + "）" : ""));
         return Of(team.Id);
     }
     /// A leader whose conversation was closed after its task was done (`Tidy`) is opened again, without a word, where its
     /// owner gives one of its members more to do: what that one hands in is the leader's to hear.
     void LeaderBack(Team team) {
-        lock (gate) if (team.State != "done" || !team.Lead.StartsWith(Delegations.Absent, StringComparison.Ordinal)) return;
+        string terminal;
+        lock (gate) {
+            if (!team.Lead.StartsWith(Delegations.Absent, StringComparison.Ordinal)) return;
+            team.Members.TryGetValue("leader", out terminal);
+        }
+        if (!String.IsNullOrEmpty(terminal) && hands.StateOf != null && hands.StateOf(terminal) == "idle") {
+            Take(team, terminal, ToolOf(team, "leader"));
+            return;
+        }
         if (!Open(team, "leader", ToolOf(team, "leader"), "", false, null, null, true)) throw new InvalidOperationException(team.Note);
     }
     /// The leader is gone for now: its tasks go on and what they hand in is kept until another takes over (`Take`).
@@ -1573,7 +1887,27 @@ public sealed partial class Teams {
         }
         if (hands.Tasks == null) return;
         hands.Tasks.Adopt(from, terminal, tool);
-        if (saved != null) hands.Tasks.Restore(saved, terminal, tool);
+        if (saved == null) return;
+        if (saved.Sessions.ContainsKey("leader")) {
+            hands.Tasks.Restore(saved, terminal, tool);
+            return;
+        }
+        // A replacement leader has no session yet. Rebind only children that this process
+        // actually handed over. Learn supplies the new parent session once it is known.
+        var adopted = hands.Tasks.Given(terminal);
+        lock (gate) {
+            if (team.Lead != terminal) return;
+            Seat seat;
+            team.Sessions.TryGetValue("leader", out seat);
+            foreach (var task in adopted) {
+                Delegations.Binding b;
+                if (!team.Bindings.TryGetValue(task.Id, out b) || b == null || b.Team != team.Id ||
+                    b.Terminal != task.Child || b.Tool != task.Tool || b.Started != task.Started || task.Parent != terminal) continue;
+                b.ParentTool = tool;
+                b.ParentSession = seat != null && seat.Tool == tool ? seat.Id : null;
+            }
+            Save();
+        }
     }
 
     /// Restarts a member: its tool is started anew and goes on with the same conversation, so that what the tool reads
@@ -1610,7 +1944,8 @@ public sealed partial class Teams {
             team.Members.TryGetValue(role, out terminal);
             team.Sessions.TryGetValue(role, out seat);
             ClearFailure(team, role, tool);
-            go = team.Awaited.Contains(role) && (team.State == "running" || team.State == "paused" && !team.Spent);
+            go = team.Awaited.Contains(role) && team.Phase != "decision" &&
+                (team.State == "running" || team.State == "paused" && !team.Spent);
             if (go) { team.State = "running"; team.Note = ""; }
             read = role == "reviewer" || role.StartsWith("discuss:", StringComparison.Ordinal);
             if (team.Mode == "compare") team.Worktrees.TryGetValue(tool, out folder);
@@ -1675,7 +2010,8 @@ public sealed partial class Teams {
             team.Members[role] = terminal;
             if (!team.Opened.Contains(terminal)) team.Opened.Add(terminal);
             ClearFailure(team, role, tool);
-            bool resume = team.Mode != "panel" && team.Awaited.Contains(role) && (team.State == "running" || team.State == "paused" && !team.Spent && team.Phase != "decision");
+            bool resume = team.Mode != "panel" && team.Awaited.Contains(role) && (team.State == "running" ||
+                team.State == "paused" && !team.Spent && team.Phase != "decision" && (team.RetryAt == 0 || told) && !AtCapacity());
             if (resume) { team.State = "running"; team.Note = ""; }
             go = !told && resume;
             Save();
@@ -1691,15 +2027,18 @@ public sealed partial class Teams {
         if (String.IsNullOrEmpty(terminal)) return;
         Team team;
         lock (gate) {
-            team = items.FirstOrDefault(t => (t.State == "running" || t.Mode == "panel" && t.State == "paused") && t.Members.ContainsValue(terminal));
+            team = items.FirstOrDefault(t => (t.State == "running" || t.Mode == "panel" && t.State == "paused" ||
+                t.Mode == "lead" && t.State == "paused" && t.Phase == "decision") && t.Members.ContainsValue(terminal));
             if (team == null) return;
             string role = team.Members.First(p => p.Value == terminal).Key;
             if (team.Mode == "lead" && !team.Awaited.Contains(role)) team.Awaited.Add(role);
             if (!team.Awaited.Contains(role)) return;
             team.Reviewing.Remove(role);
             team.Restoring.Remove(terminal);
-            team.State = "paused"; team.Forget();
-            team.Note = Label(ToolOf(team, role)) + " 的对话已中断：点“继续”重新打开接着做";
+            bool decision = role == "leader" && team.Mode == "lead" && team.State == "paused" && team.Phase == "decision";
+            team.State = "paused";
+            if (!decision) team.Forget();
+            if (!decision) team.Note = Label(ToolOf(team, role)) + " 的对话已中断：点“继续”重新打开接着做";
             Save();
         }
         if (team.Mode == "lead") Park(team);
@@ -1710,11 +2049,13 @@ public sealed partial class Teams {
     public void OwnerSpoke(string terminal) {
         if (String.IsNullOrEmpty(terminal)) return;
         bool changed = false;
+        Team leader = null;
         lock (gate) {
             var team = items.FirstOrDefault(t => t.State != "failed" && t.Members.ContainsValue(terminal));
             if (team == null) return;
             string role = team.Members.First(p => p.Value == terminal).Key;
             if (team.Mode == "lead") {
+                leader = team;
                 team.SendApproved = false; team.PendingSend = ""; team.OwnerMoved();
                 team.State = "running"; team.Note = ""; team.Phase = ""; ClearFailures(team);
                 if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
@@ -1725,6 +2066,10 @@ public sealed partial class Teams {
                 Save();
                 changed = true;
             } else if (team.State == "done" && team.Ours.Remove(terminal)) Save();
+        }
+        if (leader != null) {
+            CancelMemberRetries(leader);
+            Take(leader, terminal, ToolOf(leader, "leader"));
         }
         if (changed) Tell();
     }
@@ -1760,10 +2105,13 @@ public sealed partial class Teams {
         if (team.Mode == "review" && role == "reviewer") {
             return ReviewerAsk(team, "原审查 AI（" + Label(fromTool) + "）未能完成本轮审查，请你接手只读审查。" + (String.IsNullOrEmpty(userNote) ? "" : "\n用户补充：" + userNote), changes);
         }
-        string board, recent;
+        string board, recent, deferred = "";
         lock (gate) {
             board = BoardWords(team);
             recent = String.Join("\n\n", team.Log.Skip(Math.Max(0, team.Log.Count - 10)).Select(s => "[" + s.Who + "] " + Cut(s.Text, 800)));
+            if (team.Phase == "decision" && team.Deferred.Count > 0)
+                deferred = "\n\n## 绛夊緟鐢ㄦ埛绛旀复鐨勯棶棰樹笌鏈彂缁撴灉\n" +
+                    String.Join("\n\n", team.Deferred.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Value));
         }
         string projects = "";
         if (team.AutoDir) {
@@ -1771,7 +2119,7 @@ public sealed partial class Teams {
             projects = TaskProjects.AutoGuide(team.Dir, hands.Workspaces(), paths);
             if (team.Dirs.Length == 0) projects += TaskProjects.OpenGuide(TaskProjects.Choose(team.Goal, hands.Workspaces().ToArray(), paths, hands.ProjectTitles == null ? null : hands.ProjectTitles()));
         }
-        return LeaderFirst(team, "", hands.Policy, projects) + extra + board
+        return LeaderFirst(team, "", hands.Policy, projects) + extra + deferred + board
             + (recent.Length > 0 ? "\n\n## 此前进展\n" + Cut(recent, 8000) : "")
             + (changes.Length > 0 ? "\n\n## 当前工作区改动\n" + Cut(changes, 16000) : "");
     }
@@ -1838,12 +2186,32 @@ public sealed partial class Teams {
             return team != null && team.Lead == terminal && team.State == "running" ? team.Autonomy : null;
         }
     }
-    internal bool PermitSend(string terminal, string tool, string session, string text) {
+    internal bool? CanRetryMember(string terminal) {
+        lock (gate) {
+            var t = LedBy(terminal);
+            if (t == null) return terminal.StartsWith(Delegations.Absent, StringComparison.Ordinal) ? (bool?)false : null;
+            return t.State == "running" && t.Lead == terminal && Automatic(t) && (Due(t) == 0 || !AtCapacity());
+        }
+    }
+    internal bool ClaimMemberRetry(string terminal, string id, long dueAt) {
+        lock (gate) {
+            if (CanRetryMember(terminal) != true) return false;
+            var team = LedBy(terminal);
+            var card = team.Tasks.FirstOrDefault(x => Word(x, "task_id") == id && MemberRetry(x));
+            if (card == null || Convert.ToInt64(card["retry_at"]) != dueAt) return false;
+            card.Remove("retry_at"); card["state"] = "running";
+            if (Save()) return true;
+            card["retry_at"] = dueAt; card["state"] = "queued";
+            Decision(team, "无法保存子任务的重试记录，请检查磁盘");
+            return false;
+        }
+    }
+    internal bool PermitSend(string terminal, string tool, string session, string text, string actual = "") {
         lock (gate) {
             var team = LedBy(terminal);
             if (team == null || team.Lead != terminal || team.State != "running") return false;
             if (team.Autonomy == "auto") return true;
-            string request = tool + " (" + session + ")\n" + text;
+            string request = tool + " (" + session + ")" + (actual.Length > 0 ? "\n接收方：" + actual : "") + "\n" + text;
             bool approved = team.SendApproved && team.PendingSend == request;
             team.SendApproved = false;
             team.PendingSend = approved ? "" : request;
@@ -1855,6 +2223,47 @@ public sealed partial class Teams {
         lock (gate) team = LedBy(terminal);
         if (team != null) Log(team, "指挥", "发给 " + target + "：" + Short(text, 160));
     }
+    // The driver and the team's record have different lifetimes. Persist undelivered results
+    // on entry to a decision and on each subsequent child completion, without waking the leader.
+    void SaveReports(Team team, string terminal) {
+        if (hands.Tasks == null) return;
+        var pending = hands.Tasks.PendingReports(terminal);
+        if (pending.Count == 0) return;
+        lock (gate) {
+            if (team.Phase != "decision" || team.State != "paused" || team.Lead != terminal) return;
+            foreach (var pair in pending) team.Deferred[pair.Key] = pair.Value;
+            Save();
+        }
+    }
+    internal string ReplyReports(string terminal, out Action accepted) {
+        Team team;
+        lock (gate) team = LedBy(terminal);
+        return ReplyReports(team, out accepted);
+    }
+    void ClearHandoffDeferred(Team team) {
+        lock (gate) {
+            if (team.Deferred.Count == 0) return;
+            team.Deferred.Clear();
+            Save();
+        }
+    }
+    string ReplyReports(Team team, out Action accepted) {
+        accepted = null;
+        Dictionary<string, string> sent;
+        lock (gate) {
+            if (team == null || team.Deferred.Count == 0) return "";
+            sent = new Dictionary<string, string>(team.Deferred);
+        }
+        accepted = () => {
+            if (hands.Tasks != null) hands.Tasks.ReportsSent(team.Lead, sent);
+            lock (gate) {
+                string value;
+                foreach (var pair in sent) if (team.Deferred.TryGetValue(pair.Key, out value) && value == pair.Value) team.Deferred.Remove(pair.Key);
+                Save();
+            }
+        };
+        return "\n\n" + String.Join("\n\n", sent.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Value));
+    }
     /// A task of a leader's moved on: its card is kept with the team, and said in the record where it began or ended.
     public void Board(string terminal, Dictionary<string, object> card) {
         Team team; string was = "", had = "", left = Word(card, "close_error"), state = Word(card, "state"), id = Word(card, "task_id"), who, text = "";
@@ -1862,11 +2271,16 @@ public sealed partial class Teams {
         lock (gate) {
             team = LedBy(terminal);
             if (team == null) return;
+            if (team.Archived) {
+                Reveal(team);
+                if (Ended(team)) team.FinishedAt = Seconds();
+            }
             IncludeProject(team, Word(card, "dir"));
             int at = team.Tasks.FindIndex(t => Word(t, "task_id") == id);
             var kept = new Dictionary<string, object>(card); kept.Remove("t"); kept.Remove("id");
             if (at >= 0) {
                 was = Word(team.Tasks[at], "state"); had = Word(team.Tasks[at], "close_error");
+                if (state == "cancelled" && team.Tasks[at].ContainsKey("cut")) kept["cut"] = true;
                 if (Word(team.Tasks[at], "session").Length > 0 && Word(team.Tasks[at], "terminal") == Word(card, "terminal")) kept["session"] = team.Tasks[at]["session"];
                 team.Tasks[at] = kept;
             } else team.Tasks.Add(kept);
@@ -1875,7 +2289,11 @@ public sealed partial class Teams {
                 binding.Team = team.Id;
                 if (team.Sessions.TryGetValue("leader", out seat) && binding.ParentTool == seat.Tool) binding.ParentSession = seat.Id;
                 if (String.IsNullOrEmpty(binding.Session)) binding.Session = Word(kept, "session");
-                else kept["session"] = binding.Session;
+                else {
+                    kept["session"] = binding.Session;
+                    team.Routes[binding.Tool + ":" + binding.Session] = id;
+                    if (!team.Past.Any(s => s.Tool == binding.Tool && s.Id == binding.Session)) team.Past.Add(new Seat { Tool = binding.Tool, Id = binding.Session });
+                }
                 team.Bindings[id] = binding;
             } else team.Bindings.Remove(id);
             while (team.Tasks.Count > 60) { team.Bindings.Remove(Word(team.Tasks[0], "task_id")); team.Tasks.RemoveAt(0); }
@@ -1883,6 +2301,7 @@ public sealed partial class Teams {
             if (child.Length > 0 && !team.Opened.Contains(child)) team.Opened.Add(child);
             Save();
         }
+        if (team.Phase == "decision" && !OpenTask(card)) SaveReports(team, terminal);
         who = Label(Word(card, "tool"));
         string title = "「" + Word(card, "title") + "」", note = Word(card, "note"), error = Word(card, "error");
         if (state != was || note.Length > 0 && state == "running") {
@@ -1908,7 +2327,7 @@ public sealed partial class Teams {
     }
     /// The leader's turn ended: the task is done where nothing it gave out is pending, else its members are at work.
     void Led(Team team, string terminal, string said) {
-        bool pending = hands.Tasks != null && hands.Tasks.Pending(terminal);
+        bool pending = Mark(said) != "WAIT" && hands.Tasks != null && hands.Tasks.Pending(terminal);
         lock (gate) {
             if (team.State != "running") return;        // (stopped or paused as its turn ended: that stays)
             if (pending) Running(team, false);
@@ -1933,6 +2352,7 @@ public sealed partial class Teams {
             if (wait) team.Awaited.Add("leader");
             Save();
         }
+        if (wait) SaveReports(team, terminal);
         Tell();
     }
     /// What the first line of the leader's answer says of its turn: "WAIT", "CONTINUE", or "" for neither.
@@ -1949,21 +2369,25 @@ public sealed partial class Teams {
     /// How often a leader goes on by itself before its owner is asked, and how often after an answer without a mark.
     public const int MostOnward = 10, MostUnmarked = 2;
     /// The leader's turn ended with nothing given out and the work not over. With full autonomy it is told to go on in
-    /// the same conversation (by Sweep); past the limits, when it says the same again, or with less autonomy, it waits.
+    /// the same conversation (by Sweep). A different leader gets one last attempt before a decision is needed.
     void Onward(Team team, string said, bool marked) {
         string report = Regex.Replace(said, @"[\s*_`#>-]", "");
+        string change = null;
         lock (gate) {
             if (team.State != "running") return;
             bool again = marked && team.Reports.Contains(report);
             string why = team.Autonomy != "auto" ? (marked ? "领队还有未完成的工作" : "领队还没有给出完成结果")
+                : team.TriedLeader ? "接手的领队仍未完成工作"
                 : again ? "领队重复了之前的进度，没有新进展"
                 : team.Onwards >= MostOnward ? "已自动续接 " + MostOnward + " 次，工作还没有完成"
                 : !marked && team.Unmarked >= MostUnmarked ? "领队多次没有给出完成结果" : "";
             team.PendingSend = ""; team.Phase = "";
             team.Awaited.Clear(); team.Awaited.Add("leader");
             if (why.Length > 0) {
-                team.Next = ""; team.State = "paused"; team.Note = why + "：点“继续”接着做";
-                AppendLogLocked(team, "结果", team.Note);
+                team.Next = "";
+                if (Automatic(team) && !team.TriedLeader) change = why;
+                else if (team.Autonomy == "auto") Decision(team, why);
+                else { team.State = "paused"; team.Note = why + "：点“继续”接着做"; AppendLogLocked(team, "结果", team.Note); }
             } else {
                 team.Onwards++; team.Unmarked = marked ? 0 : team.Unmarked + 1;
                 if (marked) team.Reports.Add(report);
@@ -1971,6 +2395,39 @@ public sealed partial class Teams {
             }
             Save();
         }
+        if (change != null) {
+            string tool = ToolOf(team, "leader"), backup = FallbackTool(team, tool);
+            if (backup != null) HandOver(team, tool, backup, change, true);
+            else lock (gate) if (team.State == "running") { Decision(team, change + "，没有其他可用领队"); Save(); }
+        }
+        Tell();
+    }
+    void Decision(Team team, string reason) {
+        team.State = "paused"; team.Phase = "decision"; team.RetryAt = 0; team.SentAuto = false;
+        team.Note = Short(reason, 80) + "。请决定补充要求、换 AI 继续，还是停止任务。";
+        team.Awaited.Clear(); team.Awaited.Add("leader");
+        AppendLogLocked(team, "待我拍板", team.Note);
+    }
+    void HandOver(Team team, string oldTool, string backup, string why, bool last) {
+        lock (gate) {
+            if (team.State != "running" || !Automatic(team) || ToolOf(team, "leader") != oldTool) return;
+            team.TriedLeader |= last;
+            team.SentAuto = true;
+            PromoteLeader(team, backup);
+            ClearFailure(team, "leader", backup);
+            team.Members.Remove("leader"); team.Sessions.Remove("leader");
+            team.Awaited.Clear(); team.Awaited.Add("leader");
+            team.Phase = ""; team.Note = "";
+            AppendLogLocked(team, "切换", Label(oldTool) + "（领队）" + why + "，已自动由 " + Label(backup) + " 接任领队继续");
+            if (!Save()) { Decision(team, "无法保存交接记录，请检查磁盘"); return; }
+        }
+        Park(team);
+        string words = HandoffPrompt(team, "leader", oldTool, why, "", "");
+        lock (gate) if (team.State != "running" || !team.SentAuto) return;
+        bool opened = Open(team, "leader", backup, words, false, null);
+        if (opened) ClearHandoffDeferred(team);
+        else if (last)
+            lock (gate) { Decision(team, team.Note); Save(); }
         Tell();
     }
     const string OnwardLimits = "\n这条消息由 Remote AI 自动发出，不是用户的回复，也不代表用户确认或授权了任何事。需要用户决定或涉及高风险红线时，首行只写 TEAM: WAIT 并列出待确认事项。";
@@ -1985,10 +2442,12 @@ public sealed partial class Teams {
         bool pending = hands.Tasks != null && hands.Tasks.Pending(terminal);
         lock (gate) {
             string now;
-            if (team.Next.Length == 0 || team.State != "running" || !team.Members.TryGetValue("leader", out now) || now != terminal) return;
+            if (team.Next.Length == 0 || team.State != "running" || !Automatic(team) || !team.Members.TryGetValue("leader", out now) || now != terminal) return;
             if (pending) { Running(team, false); return; }
             if (state.Length > 0 && state != "idle") return;
             words = team.Next + LiveStands(team, "leader"); team.Next = "";
+            team.SentAuto = true;
+            if (!Save()) { Decision(team, "无法保存续接记录，请检查磁盘"); return; }
         }
         bool told = state.Length > 0;
         if (told) try { TellMember(terminal, words, null); } catch (Exception) { told = false; }
@@ -2019,11 +2478,76 @@ public sealed partial class Teams {
         }
         Tell();
     }
+    // Claim a scheduled turn before opening or writing to a driver. A crash after this point leaves
+    // an ambiguous delivery for the owner, never a second copy of the same automatic request.
+    void Retry(Team t, Func<string, string> stateOf) {
+        long now = Seconds(), due; bool restart; string tool;
+        lock (gate) {
+            if (t.Mode == "panel" || t.State != "paused" || !Automatic(t) || t.RetryAt <= 0 || AtCapacity()) return;
+            due = t.RetryAt; restart = t.RestartDue;
+            if (restart && now < Math.Max(stable, due)) return;
+            tool = t.Mode == "lead" ? ToolOf(t, "leader") : "";
+        }
+        string backup = restart || now >= due ? null : FallbackTool(t, tool);
+        if (now < due && backup == null) return;
+        KeyValuePair<string, string>[] turns;
+        lock (gate) {
+            if (!items.Contains(t) || t.Mode == "panel" || t.State != "paused" || !Automatic(t) || t.RetryAt != due || AtCapacity()) return;
+            turns = t.Awaited.Select(role => new KeyValuePair<string, string>(role, t.Members.ContainsKey(role) ? t.Members[role] : "")).ToArray();
+        }
+        if (turns.Any(p => p.Value.Length > 0 && new[] { "busy", "confirm", "starting" }.Contains(stateOf(p.Value)))) return;
+        lock (gate) {
+            if (!items.Contains(t) || t.Mode == "panel" || t.State != "paused" || !Automatic(t) || t.RetryAt != due || AtCapacity()) return;
+            if (!restart && backup == null) t.Retries++;
+            t.RetryAt = 0; t.RestartDue = false; t.SentAuto = true;
+            t.State = "running"; t.Note = "";
+            AppendLogLocked(t, "继续", restart ? "电脑端重启后自动续接原会话" : backup == null ? "额度到点自动重试第 " + t.Retries + " 次" : "备用 AI 已可用");
+            if (!Save()) {
+                t.State = "paused"; t.SentAuto = false; t.Note = "无法保存续接记录，已暂停，请检查磁盘后继续";
+                return;
+            }
+        }
+        try {
+            if (backup != null) { HandOver(t, tool, backup, "额度用尽", false); return; }
+            if (restart && t.Phase == "members" && t.Tasks.Any(MemberRetry)) {
+                // Reconnect the parent without giving it a competing turn. Only a matching, durable
+                // child binding can re-enter the quota queue in Delegations.Restore.
+                string terminal = turns.First().Value;
+                if (stateOf(terminal) == "idle") Take(t, terminal, tool);
+                else if (!Open(t, "leader", tool, "", false, null, null, true)) return;
+                var restored = hands.Tasks.Given(t.Lead);
+                lock (gate) {
+                    t.SentAuto = false;
+                    if (t.Tasks.Where(MemberRetry).Any(x => !restored.Any(r => r.Id == Word(x, "task_id") && r.RetryAt > 0)))
+                        Decision(t, "无法核验原子任务的会话或范围");
+                    else t.Awaited.Clear();
+                    Save();
+                }
+                Tell();
+                return;
+            }
+            foreach (var turn in turns) {
+                lock (gate) if (t.State != "running" || !t.SentAuto) break;
+                string words = GoOn + LiveStands(t, turn.Key) + (turn.Key == "leader" ? OnwardLimits : "");
+                DeliverOrReopen(t, turn.Key, turn.Value, words, null, true);
+            }
+        } catch (Exception) {
+            lock (gate) if (t.State == "running" && t.SentAuto) {
+                t.State = "paused"; t.Note = "自动续接失败，请核对原会话后继续"; Save();
+            }
+        }
+        Tell();
+    }
     /// Now and then (`stateOf`: how a terminal stands): a leader with work left is told to go on; a
     /// leader spoken to in its own chat, or that took up words queued while its turn ended, is at work, so its task is.
     public void Sweep(Func<string, string> stateOf) {
-        Team[] done, next;
-        lock (gate) next = items.Where(t => t.Next.Length > 0).ToArray();
+        Team[] done, next, scheduled;
+        lock (gate) {
+            if (Expire()) Save();
+            next = items.Where(t => t.Next.Length > 0).ToArray();
+            scheduled = items.Where(t => t.RetryAt > 0).OrderBy(t => t.RetryAt).ToArray();
+        }
+        foreach (var team in scheduled) Retry(team, stateOf);
         foreach (var team in next) SendNext(team, stateOf);
         if (hands.Tasks != null) {
             string[] waiting;
@@ -2096,7 +2620,7 @@ public sealed partial class Teams {
         Tell();
         return true;
     }
-    Team Of(string id) { lock (gate) { var t = items.FirstOrDefault(x => x.Id == id); return t == null ? null : t.Copy(); } }
+    internal Team Of(string id) { lock (gate) { var t = items.FirstOrDefault(x => x.Id == id); return t == null ? null : t.Copy(); } }
 
     static string ResolveRole(Team team, string wanted) {
         if (String.IsNullOrEmpty(wanted)) return null;
@@ -2115,14 +2639,28 @@ public sealed partial class Teams {
         if (hands.SayWithAttachments != null) hands.SayWithAttachments(terminal, words, attachments);
         else hands.Say(terminal, Attachments.WithText(words, attachments));
     }
-    void DeliverOrReopen(Team team, string role, string terminal, string words, IList<Attachment> attachments = null) {
+    void DeliverOrReopen(Team team, string role, string terminal, string words, IList<Attachment> attachments = null, bool once = false, bool ownerReply = false) {
+        Action accepted = null;
+        if (ownerReply && role == "leader") words += ReplyReports(team, out accepted);
+        if (accepted != null) once = true;
         string cut = role == "leader" ? CutOff(team) : "";
         words += cut;
+        if (once && !String.IsNullOrEmpty(terminal) && hands.StateOf != null && hands.StateOf(terminal).Length == 0) terminal = null;
         if (!String.IsNullOrEmpty(terminal)) {
             try { TellMember(terminal, words, attachments); }
-            catch (Exception) { terminal = null; }
+            catch (Exception) {
+                if (once) {
+                    lock (gate) if (team.State == "running") {
+                        team.State = "paused"; team.Note = "无法确认消息是否送达，请核对原会话后继续"; Save();
+                    }
+                    Tell();
+                    return;
+                }
+                terminal = null;
+            }
             if (terminal != null) {
                 if (role == "leader") Take(team, terminal, ToolOf(team, role));
+                if (accepted != null) accepted();
                 if (cut.Length > 0) CutOff(team, true);
                 return;
             }
@@ -2131,8 +2669,11 @@ public sealed partial class Teams {
         string tool = ToolOf(team, role);
         string wt = null;
         if (team.Mode == "compare") lock (gate) team.Worktrees.TryGetValue(tool, out wt);
-        bool read = role == "reviewer" || role.StartsWith("discuss:", StringComparison.Ordinal);
-        if (Open(team, role, tool, words, read, wt, attachments, true) && cut.Length > 0) CutOff(team, true);
+        bool read = role == "reviewer" || role.StartsWith("discuss:", StringComparison.Ordinal) || team.Mode == "panel" && role != "writer";
+        if (Open(team, role, tool, words, read, wt, attachments, true)) {
+            if (accepted != null) accepted();
+            if (cut.Length > 0) CutOff(team, true);
+        }
     }
 
     // ---- the members' turns
@@ -2244,10 +2785,25 @@ public sealed partial class Teams {
         // a tool that has run out says so as its answer (Antigravity CLI: "Individual quota reached …") and ends the
         // turn as if it were done: that turn failed
         bool driverFailed = how == "failed";
-        if (how == "done" && QuotaStop(said)) how = "failed";
+        if (how == "done" && Mark(said) != "WAIT" && QuotaStop(said)) how = "failed";
+        // Old round-based lead archives may still have member terminals in Members.
+        // Today's delegate_task children belong to Delegations and never enter this branch.
+        lock (gate) team = items.FirstOrDefault(t => t.Mode == "lead" && t.Members.ContainsValue(terminal)
+            && !t.Members.Any(m => m.Key == "leader" && m.Value == terminal));
+        if (team != null) {
+            lock (gate) role = team.Members.FirstOrDefault(m => m.Value == terminal).Key;
+            if (role == null) return;
+            if (how == "failed") HandleFailure(team, role, said ?? "");
+            else Log(team, role, Cut(said ?? "", 4000));
+            return;
+        }
         bool stayPaused = false, restoreFailed = false;
         lock (gate) {
             team = items.FirstOrDefault(t => t.State == "running" && t.Members.ContainsValue(terminal));
+            if (team != null) {
+                team.SentAuto = false;
+                if (how == "done") team.Retries = 0;
+            }
             if (team != null && team.Lead == terminal) {
                 team.Forget();
                 if (team.SendApproved || how != "done") team.PendingSend = "";
@@ -2264,7 +2820,7 @@ public sealed partial class Teams {
                 team = items.FirstOrDefault(t => t.State != "failed" && t.Members.ContainsValue(terminal));
                 if (team == null) return;
                 // A late result from a turn already in flight cannot answer a decision for the owner.
-                if (team.Mode == "lead" && team.State == "paused" && team.Phase == "decision") return;
+                if (team.State == "paused" && (team.RetryAt > 0 || team.Mode == "lead" && team.Phase == "decision")) return;
                 role = team.Members.First(p => p.Value == terminal).Key;
                 if (how != "done") return;
                 bool cleared = ClearFailure(team, role, ToolOf(team, role));
@@ -2291,10 +2847,10 @@ public sealed partial class Teams {
                     team.Note = CodexChat.SteerTimeoutError;
                     if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
                     stayPaused = true;
-                } else if (restoring && driverFailed) {
+                } else if (restoring && driverFailed && !(role == "leader" && IsQuotaError(said))) {
                     restoreFailed = true;
                     team.State = "paused";
-                    team.Note = Label(ToolOf(team, role)) + " 未能在原对话中继续：" + FailureReason(said);
+            team.Note = Label(ToolOf(team, role)) + " 未能在原对话中继续：" + FailureReason(said);
                     if (!team.Awaited.Contains(role)) team.Awaited.Add(role);
                     stayPaused = true;
                 } else team.Awaited.Remove(role);
@@ -2340,6 +2896,25 @@ public sealed partial class Teams {
     void HandleFailure(Team team, string role, string said) {
         string failedTool = ToolOf(team, role);
         string reason = FailureReason(said);
+        if (team.Mode == "lead" && role != "leader") {
+            string notice = "【成员失败】" + role + "（" + Label(failedTool) + "）：" + reason;
+            string leader;
+            lock (gate) {
+                team.Failed[role] = reason;
+                team.Awaited.Remove(role);
+                AppendLogLocked(team, "成员", notice);
+                leader = team.Lead;
+                if (team.State != "running" || team.Confirm || team.Phase == "decision") leader = "";
+                if (team.Phase == "decision") team.Deferred["member:" + role] = notice;
+                Save();
+            }
+            if (leader.Length > 0 && !leader.StartsWith(Delegations.Absent, StringComparison.Ordinal)) {
+                try { TellMember(leader, notice, null); Told(leader); }
+                catch (Exception) { Log(team, "成员", "未能告知领队：" + notice); }
+            }
+            Tell();
+            return;
+        }
         string pending = "";
         lock (gate) {
             string failedKey = team.Roster.Length > 0 && reason != "额度已用尽" ? role : failedTool;
@@ -2356,29 +2931,24 @@ public sealed partial class Teams {
         }
 
         // The leader failed: its tasks go on, and another AI leads where there is one.
-        if (team.Mode == "lead") {
-            Park(team);
-            string backup = FallbackTool(team, failedTool);
-            if (backup != null) {
-                lock (gate) {
-                    PromoteLeader(team, backup);
-                    ClearFailure(team, "leader", backup);
-                    team.Members.Remove("leader");
-                    team.Sessions.Remove("leader");
-                    team.Awaited.Clear();
-                    team.Awaited.Add("leader");
-                    Save();
-                }
-                Log(team, "切换", Label(failedTool) + "（领队）失败（" + reason + "），已自动由 " + Label(backup) + " 接任领队继续");
-                Open(team, "leader", backup, HandoffPrompt(team, "leader", failedTool, "因 " + reason + " 中断", pending, ""), false, null);
-                return;
-            }
+        if (team.Mode == "lead" && role == "leader") {
+            string backup = Automatic(team) && !team.TriedLeader ? FallbackTool(team, failedTool) : null;
+            if (backup != null) { HandOver(team, failedTool, backup, "因 " + reason + " 中断", false); return; }
+            bool quota = IsQuotaError(said);
+            long due = quota ? RetryTime(SafeLimits(failedTool), Seconds()) : 0;
             lock (gate) {
+                if (team.State != "running") return;
                 team.State = "paused";
-                team.Note = Label(failedTool) + "（领队）失败（" + reason + "），没有可用备用 AI：可从右上角“⋯”重启或换 AI 接手，或稍后继续";
+                if (team.TriedLeader || quota && team.Retries >= 3) Decision(team, Label(failedTool) + " 领队" + reason + (team.TriedLeader ? "，接手后仍未完成" : "，已重试 3 次"));
+                else if (quota && Automatic(team)) {
+                    team.RetryAt = due;
+                    team.Note = Label(failedTool) + " 领队额度已用尽，" + When(due) + " 自动继续";
+                    AppendLogLocked(team, "暂停", team.Note);
+                } else team.Note = Label(failedTool) + "（领队）失败（" + reason + "），请重启或换 AI 接手，或稍后继续";
                 if (!team.Awaited.Contains("leader")) team.Awaited.Add("leader");
                 Save();
             }
+            Park(team);
             Tell();
             return;
         }
@@ -2386,7 +2956,7 @@ public sealed partial class Teams {
         // Review mode: auto-swap failed writer/reviewer to an available third AI if present; otherwise pause for manual swap.
         int slot = role == "writer" ? 0 : 1;
         string other = team.Tools[1 - slot];
-        string replacement = FallbackTool(team, failedTool, other);
+        string replacement = Automatic(team) ? FallbackTool(team, failedTool, other) : null;
         if (replacement != null) {
             lock (gate) {
                 team.Tools[slot] = replacement;

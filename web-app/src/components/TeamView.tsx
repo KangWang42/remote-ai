@@ -2,73 +2,33 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { fetchOverview, workAction } from '../runtime/api';
 import { teamToolsFor } from '../runtime/threads';
 import { formatExactTime, formatRelativeTime } from '../runtime/time';
-import { autonomyLabels, projectsOf, taskProject, teamAnswerFields, toolBadgeStyle, toolLabel, toolMeta, type Autonomy } from '../runtime/types';
+import { autonomyLabels, projectsOf, taskProject, teamAnswerFields, toolBadgeStyle, toolLabel, toolMeta, type Team, type TeamTask } from '../runtime/types';
+import { taskLabels, taskText, firstLine } from '../runtime/taskMessages';
+import { leaderMessage, workSubtasks, workTitle } from '../runtime/work';
+import { useWork } from './WorkProvider';
+import { Approval, RequestText } from './Approval';
 import { Composer } from './Composer';
 import { ContextMenu, type MenuState } from './ContextMenu';
 import { Dialog } from './Dialog';
 import { MarkdownView } from './MarkdownView';
 import { ProjectTags } from './NewThread';
-import { Dots } from './Sidebar';
-
-/** A piece of work the leader gave out (docs/PROTOCOL.md, `tasks` of a team). */
-interface TeamTask {
-  task_id: string;
-  ask_id?: string;
-  tool: string;
-  title: string;
-  state: string;
-  /** Which of the task's projects it works in, where there are several. */
-  dir?: string;
-  terminal?: string;
-  session?: string;
-  note?: string;
-  error?: string;
-  question?: string;
-  close_error?: string;
-  choices?: string[];
-  said?: string;
-}
-
-interface Team {
-  id: string;
-  dir: string;
-  dirs?: string[];
-  auto_dir?: boolean;
-  mode: string;
-  goal: string;
-  state: string;
-  autonomy?: Autonomy;
-  roster?: Array<{ role: string; tool: string }>;
-  note?: string;
-  phase?: string;
-  round?: number;
-  rounds?: number;
-  tools?: string[];
-  members?: Record<string, string>;
-  member_sessions?: Record<string, { id: string; tool: string }>;
-  awaited?: string[];
-  failed?: Record<string, string>;
-  candidates?: Array<{ tool: string; summary?: string }>;
-  picked?: string;
-  tasks?: TeamTask[];
-  log?: Array<{ at: number; who: string; text: string }>;
-}
 
 interface Props {
   id: string;
+  online: boolean;
   features: string[];
   onOpenMember: (tool: string, session: string, terminal: string) => void;
   onGone: () => void;
+  onToast: (text: string) => void;
   onChanged: () => void;
 }
 
 const MODE: Record<string, string> = { lead: '分工', review: '写审', compare: '比稿', panel: '会审' };
-const STATE: Record<string, string> = { running: '进行中', choose: '待选方案', paused: '已暂停', done: '已完成', stopped: '已停止', failed: '出错' };
 
-const TASK_STATE: Record<string, string> = { queued: '排队', running: '进行中', waiting: '等回答', completed: '已完成', failed: '没做成', cancelled: '已停止' };
 const isOpen = (task: TeamTask) => task.state === 'running' || task.state === 'waiting' || task.state === 'queued';
 
 function inferTool(team: Team, role: string): string {
+  if (role === 'leader' && team.leader?.tool) return team.leader.tool;
   const seat = team.member_sessions?.[role];
   if (seat?.tool) return seat.tool;
   const member = team.roster?.find((r) => r.role === role);
@@ -90,11 +50,12 @@ function roleName(role: string): string {
 
 function Report({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);
+  const given = /^(开始|收到)：/.exec(text.trim())?.[1];     // the words a member was given, not a report
   const long = text.length > 360 || text.split('\n').length > 7;
   return (
     <div class="team-report">
-      {long && !expanded ? <div class="report-preview">{text.slice(0, 360)}</div> : <MarkdownView text={text} />}
-      {long && <button type="button" class="link-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {given && !expanded ? <span class="muted">{given === '开始' ? '已派发' : '已收到'}</span> : long && !expanded ? <div class="report-preview">{text.slice(0, 360)}</div> : <MarkdownView text={text} />}
+      {(long || given) && <button type="button" class="link-btn" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {expanded ? '收起' : '展开全文'}
       </button>}
     </div>
@@ -135,7 +96,9 @@ export function TeamView(props: Props) {
   return <TeamDetail key={props.id} {...props} />;
 }
 
-function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
+function TeamDetail({ id, online, features, onOpenMember, onGone, onChanged, onToast }: Props) {
+  const { items } = useWork();
+  const item = items.find(i => i.team?.id === id);
   const [team, setTeam] = useState<Team | null>(null);
   const [problem, setProblem] = useState('');
   const [actionError, setActionError] = useState('');
@@ -161,7 +124,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
         setProblem('');
       }
     } catch (err: any) {
-      if (request.current === version) setProblem(err?.message || '读不到 Agent 任务');
+      if (request.current === version) setProblem(err?.message || '读不到任务');
     }
   };
 
@@ -195,22 +158,25 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
   }, [id, terminalState]);
 
   const doWork = async (action: string, more: Record<string, unknown> = {}) => {
-    if (busy) return;
+    if (busy) return false;
     setBusy(true);
     setActionError('');
     try {
       await workAction(action, { team: id, ...more });
+      if (action === 'team_answer') onToast('已送达');
       if (action === 'team_remove') onGone();
       else if (root.current) await load();
       onChanged();
+      return true;
     } catch (err: any) {
       setActionError(err?.message || '没有完成');
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  if (!team) return <main class="thread">{problem ? <div class="banner bad">{problem}</div> : <div class="pane-empty">正在读取 Agent 任务…</div>}</main>;
+  if (!team) return <main class="thread">{problem ? <div class="banner bad">{problem}</div> : <div class="pane-empty">正在读取任务…</div>}</main>;
 
   const running = team.state === 'running';
   const lead = team.mode === 'lead';
@@ -223,7 +189,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
   const panel = team.mode === 'panel';
   const decision = team.phase === 'decision' && team.state === 'paused';
   const name = (role: string) => panel && role === 'writer' ? '主笔' : panel && team.tools?.includes(role) ? `审查 · ${toolLabel(role)}` : roleName(role);
-  const tasks = team.tasks || [];
+  const tasks = workSubtasks(team, item?.children || []).map(t => t.card);
   const waiting = tasks.filter((task) => task.state === 'waiting');
   const openTask = (task: TeamTask) => onOpenMember(task.tool, task.session || '', task.terminal || '');
   const direct = (task: TeamTask) => {
@@ -236,20 +202,27 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
   const report = recent.find((step) =>
     step.who === (lead ? 'leader' : 'writer') && step.text.trim() && !/^(开始|收到)：/.test(step.text));
   const summary = report?.text || team.note || recent.find((step) => step.who === '结果')?.text;
-  // what is at work first, then what is over, the latest first
-  const work = tasks.filter(isOpen).concat(tasks.filter((t) => !isOpen(t)).reverse());
-  const members = Object.entries(team.members || {}).filter(([role]) => team.mode !== 'lead' || role === 'leader');
+  const seats = { ...team.members };
+  for (const role of Object.keys(team.member_sessions || {})) seats[role] ||= '';
+  if (team.leader) seats.leader = team.leader.terminal || seats.leader || '';
+  const members = Object.entries(seats).filter(([role, terminal]) => role === 'leader' || !tasks.some(t =>
+    (terminal && t.terminal === terminal) || (t.session && t.session === team.member_sessions?.[role]?.id)));
+  const status = RemoteWork.team({ ...team, confirm: !!(team.confirm || item?.requests.length || waiting.length) });
+  const accept = async () => {
+    if (features.includes('teams-status') && !team.archived && !await doWork('team_archive', { on: true })) return;
+    onGone();
+  };
+  const focusComposer = () => {
+    setTarget('leader');
+    root.current?.querySelector<HTMLTextAreaElement>('[data-composer-input]')?.focus();
+  };
 
   return (
     <main ref={root} class="thread team-detail">
       <header class="thread-head">
         <div class="head-main">
-          <span class="tool-mark team-mark">代</span>
-          <h1 class="head-title" title={team.goal}>
-            {team.goal || 'Agent 任务'}
-          </h1>
-          {waiting.length ? <span class="head-state st-bad">等你确认</span>
-            : <span class={`chip soft st-${team.state}`}>{STATE[team.state] || team.state}</span>}
+          <h1 class="head-title">{workTitle(team.title || team.goal)}</h1>
+          <span class={`head-state st-${status}`}>{RemoteWork.shelved({...team, status}) ? '已归档' : RemoteWork.label(status, team)}</span>
         </div>
         <div class="head-meta">
           <span class="chip soft">{MODE[team.mode] || team.mode}</span>
@@ -263,43 +236,37 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
           {panel && running && <span class="chip soft">{team.phase === 'inspect' ? '独立审查' : team.phase === 'brief' ? '交接中' : '主笔汇总'}</span>}
         </div>
         <div class="head-actions">
-          {running ? (
-            <button type="button" class="btn quiet small" disabled={busy} onClick={() => doWork('team_stop')}>
-              停止
-            </button>
-          ) : team.state === 'paused' && !decision ? (
-            <button type="button" class="btn quiet small" disabled={busy} onClick={() => doWork('team_resume')}>
-              继续
-            </button>
-          ) : null}
-          <button
-            type="button"
-            class="icon-btn"
-            title="更多"
-            disabled={busy}
-            onClick={(e) =>
+          <button class="link-btn" disabled={busy || !canSend} onClick={focusComposer}>补充</button>
+          <button class="link-btn" disabled={busy || !lead || !controls || !(running || team.state === 'paused')} onClick={() => setSwap({ role: 'leader', tool: leader, title: '领队' })}>换 AI</button>
+          <button class="btn quiet small" disabled={busy || (!running && team.state !== 'paused' && !canSend)}
+            onClick={() => running ? doWork('team_stop') : team.state === 'paused' && !decision ? doWork('team_resume') : focusComposer()}>
+            {running ? '停止' : '继续'}
+          </button>
+          <button type="button" class="link-btn" title="更多" aria-haspopup="menu" disabled={busy}
+            onClick={(e) => {
+              const anchor = e.currentTarget.getBoundingClientRect();
               setMenu({
-                x: (e as MouseEvent).clientX,
-                y: (e as MouseEvent).clientY,
+                x: anchor.left, y: anchor.bottom,
                 items: [
                   ...(lead && controls ? [
-                    { label: '换领队 AI', run: () => setSwap({ role: 'leader', tool: leader, title: '领队' }) },
                     { label: '重启领队', hint: toolLabel(leader), run: () => {
                       if (window.confirm(`用 ${toolLabel(leader)} 重新启动领队对话？`)) void doWork('team_swap', { role: 'leader', tool: leader });
                     } },
                   ] : []),
+                  ...(features.includes('teams-status') ? [{
+                    label: team.archived ? '取消归档' : '归档',
+                    disabled: running || tasks.some(isOpen) ? '先停止' : undefined,
+                    run: () => doWork('team_archive', { on: !team.archived }),
+                  }] : []),
                   {
-                    label: '删除 Agent 任务',
+                    label: '删除',
                     danger: true,
                     disabled: running ? '先停止' : false,
-                    run: () => window.confirm('删除这个 Agent 任务？成员的对话记录会保留。') && doWork('team_remove'),
+                    run: () => window.confirm('删除这个任务？成员的对话记录会保留。') && doWork('team_remove'),
                   },
                 ],
               })
-            }
-          >
-            <Dots />
-          </button>
+            }}>更多</button>
         </div>
       </header>
 
@@ -307,13 +274,20 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
       {actionError && <div class="banner bad" role="alert">{actionError}</div>}
 
       <div class="team-body">
+        <details class="team-goal"><summary>完整目标</summary><p>{team.goal}</p></details>
+        {item?.requests.map(t => <Approval key={`${t.key}:${t.terminal?.seq}`} thread={t} online={online}
+          onOpen={() => onOpenMember(t.tool, t.session, t.terminal?.id || '')} onChanged={() => { void load(); onChanged(); }} />)}
+        {decision && <section class="team-decision"><strong>等我拍板</strong><RequestText text={leaderMessage(team)} />
+          {canSend && lead && <div class="decision-actions">{RemoteWork.ANSWERS.map(([label, text], i) =>
+            <button key={label} type="button" class={`btn small ${i ? 'quiet' : 'primary'}`} disabled={busy || !online} onClick={() => doWork('team_say', { text })}>{label}</button>)}</div>}
+        </section>}
         {waiting.map((task) => (
           <section key={task.task_id} class="team-decision decision-question">
-            <strong>待你拍板 · {task.title} · {toolLabel(task.tool)}</strong>
+            <strong>等我拍板 · {task.title} · {toolLabel(task.tool)}</strong>
             <ProjectTags dirs={taskProject(team, task)} />
-            <p>{task.question || task.note || '请查看子对话并回复。'}</p>
+            <RequestText text={task.question || task.note || '请查看子对话并回复。'} />
             <div class="decision-actions">
-              {canAnswer && task.choices?.map((choice, index) => (
+              {online && canAnswer && task.task_id && task.question?.trim() && task.choices?.every(c => c?.trim()) && task.choices.map((choice, index) => (
                 <button type="button" key={`${task.ask_id || task.task_id}:${index}`} class="btn quiet small" disabled={busy}
                   onClick={() => doWork('team_answer', teamAnswerFields(task, index))}>{choice}</button>
               ))}
@@ -325,7 +299,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
         {review && (
           <section class="team-accept">
             <div class="accept-heading">
-              <h2>一屏验收</h2>
+              <h2>结果</h2>
               <div class="decision-actions">
                 {canSend && <button type="button" class="btn quiet small" onClick={() => {
                   setTarget('leader');
@@ -336,71 +310,14 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
                     candidates.current?.focus({ preventScroll: true });
                     candidates.current?.scrollIntoView({ block: 'start' });
                   }}>查看候选方案</button>
-                ) : <button type="button" class="btn primary small" onClick={onGone}>通过并结束</button>}
+                ) : <button type="button" class="btn primary small" disabled={busy} onClick={() => accept()}>{features.includes('teams-status') && !team.archived ? '通过并归档' : '返回'}</button>}
               </div>
             </div>
-            <div class="accept-guide">核对结果、证据、回滚点和未验证项</div>
             {summary ? <MarkdownView text={summary.replace(/^【(结果|改动与证据|证据|回滚点|未验证项?)】/gm, '**【$1】** ')} /> :
               <span class="muted">暂无汇报，请查看下方进展。</span>}
-            {choosing && <span class="muted">请在下方对比方案，点击“选用这一版”后合并。</span>}
           </section>
         )}
-        {team.note && (!review || summary !== team.note) && <div class="banner">{team.note}</div>}
-        <section class="team-sec">
-          <h2>{team.mode === 'lead' ? '分工' : '成员'}</h2>
-          <div class="team-members">
-            {members.map(([role, terminal]) => {
-              const seat = team.member_sessions?.[role];
-              const tool = inferTool(team, role);
-              const waiting = (team.awaited || []).includes(role);
-              const failed = team.failed?.[panel ? role : tool];
-              return (
-                <button
-                  key={role}
-                  type="button"
-                  class="member"
-                  disabled={!seat && !terminal}
-                  onClick={() => onOpenMember(tool, seat?.id || '', terminal)}
-                >
-                  <span class="tool-mark" style={toolBadgeStyle(tool)}>
-                    {toolMeta(tool).mono}
-                  </span>
-                  <span class="member-text">
-                    <strong>{panel && role !== 'writer' ? '只读审查' : name(role)}</strong>
-                    <span>
-                      {toolLabel(tool)}
-                      {failed ? ` · ${failed}` : waiting && running ? ' · 正在做' : ''}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-            {work.map((task) => {
-              const trouble = task.question || task.error || task.close_error || task.note;
-              return <div key={task.task_id} class={`task-member${task.state === 'failed' ? ' is-failed' : ''}`}>
-                <button type="button" class="member" disabled={!task.session && !task.terminal} onClick={() => openTask(task)}>
-                  <span class="tool-mark" style={toolBadgeStyle(task.tool)}>{toolMeta(task.tool).mono}</span>
-                  <span class="member-text">
-                    <strong title={task.title}>{task.title.split(' · ')[0]}</strong>
-                    <ProjectTags dirs={taskProject(team, task)} />
-                    <span title={trouble || task.said || ''}>
-                      {toolLabel(task.tool)} · {TASK_STATE[task.state] || task.state}
-                      {trouble ? ` · ${trouble}` : ''}
-                    </span>
-                  </span>
-                </button>
-                {lead && controls && (
-                  <div class="decision-actions">
-                    <button type="button" class="link-btn" onClick={() => direct(task)}>定向发消息</button>
-                    <button type="button" class="link-btn" disabled={busy}
-                      onClick={() => setSwap({ role: task.task_id, tool: task.tool, title: task.title })}>换 AI 接手</button>
-                  </div>
-                )}
-              </div>;
-            })}
-          </div>
-        </section>
-
+        {!review && !decision && !waiting.length && !item?.requests.length && team.note && <div class="banner">{team.note}</div>}
         {compare && (team.candidates || []).length > 0 && (
           <section ref={candidates} tabIndex={-1} class="team-sec">
             <h2>各自的方案</h2>
@@ -423,6 +340,75 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
             ))}
           </section>
         )}
+        <section class="team-sec">
+          <h2>成员与子任务</h2>
+          <div class="team-members">
+            {members.map(([role, terminal]) => {
+              const seat = team.member_sessions?.[role];
+              const session = (role === 'leader' && team.leader?.session) || seat?.id || '';
+              const tool = inferTool(team, role);
+              const waiting = (team.awaited || []).includes(role);
+              const failed = team.failed?.[panel ? role : tool];
+              return (
+                <button
+                  key={role}
+                  type="button"
+                  class="member"
+                  disabled={!session && !terminal}
+                  onClick={() => onOpenMember(tool, session, terminal)}
+                >
+                  <span class="tool-mark" style={toolBadgeStyle(tool)}>
+                    {toolMeta(tool).mono}
+                  </span>
+                  <span class="member-text">
+                    <strong>{panel && role !== 'writer' ? '只读审查' : name(role)}</strong>
+                    <span>
+                      {toolLabel(tool)}
+                      {failed ? ` · ${failed}` : waiting && running ? ' · 正在做' : ''}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+            {tasks.map((task) => {
+              const trouble = taskText(task);
+              return <div key={task.task_id} class={`task-member${task.state === 'failed' ? ' is-failed' : ''}`}>
+                <button type="button" class="member" disabled={!task.session && !task.terminal} onClick={() => openTask(task)}>
+                  <span class="tool-mark" style={toolBadgeStyle(task.tool)}>{toolMeta(task.tool).mono}</span>
+                  <span class="member-text">
+                    <strong title={task.title}>{workTitle(task.title)}</strong>
+                    <ProjectTags dirs={taskProject(team, task)} />
+                    <span>
+                      {toolLabel(task.tool)} · {taskLabels[task.state] || task.state}
+                      {trouble ? ` · ${firstLine(trouble)}` : ''}
+                    </span>
+                  </span>
+                </button>
+                {lead && controls && (
+                  <button type="button" class="link-btn" aria-label={`${task.title} 更多`} aria-haspopup="menu" disabled={busy} onClick={e => {
+                    const {left:x,bottom:y} = e.currentTarget.getBoundingClientRect();
+                    setMenu({x,y,items:[
+                      {label:'定向发消息', run:() => direct(task)},
+                      ...(isOpen(task) ? [{label:'换 AI 接手', run:() => setSwap({role: task.task_id, tool: task.tool, title: task.title})}] : []),
+                    ]});
+                  }}>更多</button>
+                )}
+              </div>;
+            })}
+          </div>
+        </section>
+
+        {!!team.former?.length && <details class="team-history">
+          <summary>前任领队（{team.former.length}）</summary>
+          <p>原对话保留在这里，补充要求发给现任领队。</p>
+          {team.former.map(f => <button class="link-btn" key={f.session} disabled={!f.session}
+            onClick={() => onOpenMember(f.tool, f.session, '')}>{toolLabel(f.tool)} · 打开原对话</button>)}
+        </details>}
+        {!!team.merged?.length && <details class="team-history">
+          <summary>已并入的重复任务（{team.merged.length}）</summary>
+          <p>这些任务的目标相同，后续进展统一在这里查看。</p>
+          {team.merged.map(m => <p key={m.id}>{m.title} · {RemoteWork.label(RemoteWork.team(m), m)}</p>)}
+        </details>}
 
         <section class="team-sec">
           <h2>进展</h2>
@@ -440,7 +426,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
         </section>
       </div>
 
-      {lead && controls && (
+      {lead && controls && target !== 'leader' && (
         <label class="team-target">
           发给：
           <select aria-label="发送目标" value={target} onChange={(e) => setTarget(e.currentTarget.value)}>
@@ -463,6 +449,7 @@ function TeamDetail({ id, features, onOpenMember, onGone, onChanged }: Props) {
           onSend={async (text, attachments) => {
             if (lead && target !== 'leader' && !tasks.some((t) => t.task_id === target)) throw new Error('请选择发送目标');
             await workAction('team_say', { team: id, text, ...(lead ? { target } : {}), ...(attachments.length ? { attachments } : {}) });
+            onToast('已送达');
             if (root.current) void load();
             onChanged();
           }}

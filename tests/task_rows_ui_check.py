@@ -22,7 +22,7 @@ if (monitoring) {
   worker.live = true;
   worker.status = 'busy';
   Object.assign(worker.child, {state:'running', task_id:worker.id, started:now-10000, said:'正在核对'});
-  sessions.push({...worker, id:'00000000-0000-4000-8000-000000000004', title:'检查图表', child:{...worker.child,task_id:'00000004'}});
+  sessions.push({...worker, id:'00000000-0000-4000-8000-000000000004', title:'检查图表', child:{...worker.child,title:'检查图表',task_id:'00000004'}});
   if (location.search.includes('mixed')) sessions[sessions.length-1].tool = 'agy';
   window.finishOne = () => {
     worker.live = false;
@@ -103,8 +103,9 @@ def check(b, origin, out):
         path = '/' if phone else '/console/'
         group, row, search, card, body, jump = ('#orphan-tasks','#recent-list .open','#query','.task','.task-details','.task-jump') if phone else (
             '.orphan-tasks','.th-row','.side-search','.task-card','.relayed-body','.relayed-body .link-btn')
+        shown = lambda: v('document.body.innerText.slice(0,1500)')
         def picture(name):
-            assert v('!__ux.errors.length && document.documentElement.scrollWidth <= innerWidth'), v('__ux.errors')
+            assert v('!__ux.errors.length && document.documentElement.scrollWidth <= innerWidth'), (v('__ux.errors'), shown())
             b.picture(out / (tag + '-' + name + '.png'))
         def find(text):
             v(f"(e=>{{e.value={json.dumps(text)};e.dispatchEvent(new Event('input',{{bubbles:true}}))}})(document.querySelector('{search}'))")
@@ -114,7 +115,7 @@ def check(b, origin, out):
             b.open(origin + path, f"document.querySelector('{group}')?.innerText.includes('历史子任务') && !!document.querySelector('{row}')", tag,
                    width=390 if phone else 1280,height=844,deviceScaleFactor=1,mobile=phone)
         open_page()
-        assert v(f"!document.querySelector('{group}').open && !document.body.innerText.includes('比对数字')")
+        assert v(f"!document.querySelector('{group}').open && [...document.querySelectorAll('.th-row, .card .open b')].every(e=>!e.innerText.includes('比对数字'))"), shown()
         picture('folded')
         click(group+' summary')
         wait("document.body.innerText.includes('早期核对')", 'orphan')
@@ -127,26 +128,26 @@ def check(b, origin, out):
         click(row)
         wait(f"!!document.querySelector('{card}')", tag+' history card')
         wait("document.body.innerText.includes('核对完毕')", 'history read')
-        assert v(f"document.querySelectorAll('{card}').length===1 && !document.querySelector('.relayed,.relayed-card')")
-        assert v(f"!!(document.querySelector('{card}').compareDocumentPosition(Array.from(document.querySelectorAll('*')).find(n=>n.children.length===0 && n.textContent.includes('核对完毕'))) & Node.DOCUMENT_POSITION_FOLLOWING)")
+        assert v(f"document.querySelectorAll('{card}').length===1 && !document.querySelector('.relayed,.relayed-card')"), shown()
+        assert v(f"!!(document.querySelector('{card}').compareDocumentPosition(Array.from(document.querySelectorAll('*')).find(n=>n.children.length===0 && n.textContent.includes('核对完毕'))) & Node.DOCUMENT_POSITION_FOLLOWING)"), shown()
         picture('card')
         click(card)
         wait(f"document.querySelector('{body}')?.innerText.includes('已核对表格')", tag+' details')
-        assert v(f"document.querySelector('{body}').innerText.includes('只读参考文件：refs/首页.png、refs/page.html')")
+        assert v(f"document.querySelector('{body}').innerText.includes('只读参考文件：refs/首页.png、refs/page.html')"), shown()
         picture('expanded')
         click(jump)
-        wait("document.body.innerText.includes('返回主对话') && document.body.innerText.includes('逐条比对数字')", tag+' worker')
+        wait("document.querySelector('#parent-bar, .parent-back')?.innerText.startsWith('返回') && document.body.innerText.includes('逐条比对数字')", tag+' worker')
         picture('worker')
-        click('.task-parent' if phone else '.banner .link-btn')
+        click('#parent-bar' if phone else '.parent-back')
         wait(f"!!document.querySelector('{card}') && document.body.innerText.includes('核对完毕')", 'return')
         open_page()
-        assert v("!document.body.innerText.includes('比对数字')")
+        assert v("[...document.querySelectorAll('.th-row, .card .open b')].every(e=>!e.innerText.includes('比对数字'))"), shown()
         picture('reload')
         if phone:
             b.open(origin + '/chat/?id=' + 'd'*32 + '&monitor-workers',
                    "document.querySelector('#standing')?.innerText.includes('等待 2 个 Codex 子任务')", 'phone monitoring count',
                    width=390,height=844,deviceScaleFactor=1,mobile=True)
-            assert v("!document.body.innerText.includes('读取失败') && document.querySelector('.task').innerText.includes('正在核对')")
+            assert v("!document.body.innerText.includes('读取失败') && document.querySelector('.task').innerText.includes('正在核对')"), shown()
             picture('monitoring')
             v('finishOne()')
             wait("document.querySelector('#standing').innerText.includes('等待 1 个 Codex 子任务')", 'one worker left')
@@ -155,7 +156,7 @@ def check(b, origin, out):
                    width=1280,height=844,deviceScaleFactor=1,mobile=False)
             click('.th-row')
             wait("document.body.innerText.includes('等待 2 个 Codex 子任务')", 'console monitoring count')
-            assert v("document.querySelector('.task-card').innerText.includes('正在核对')")
+            assert v("document.querySelector('.task-card').innerText.includes('正在核对')"), shown()
             picture('monitoring')
         if phone:
             b.open(origin + '/chat/?id=' + 'd'*32 + '&monitor-workers&mixed',
@@ -163,46 +164,48 @@ def check(b, origin, out):
                    width=390,height=844,deviceScaleFactor=1,mobile=True)
             v('finishOne()')
             wait("document.querySelector('#standing').innerText.includes('等待 1 个 AGY 子任务')", 'only AGY left')
-            assert v("document.body.innerText.includes('三处数字一致。')")
+            assert v("document.body.innerText.includes('三处数字一致。')"), shown()
         else:
             b.open(origin + path + '?monitor-workers&mixed', "!!document.querySelector('.th-row')", 'console mixed workers',
                    width=1280,height=844,deviceScaleFactor=1,mobile=False)
             click('.th-row')
             wait("document.body.innerText.includes('等待 2 个子任务')", 'mixed worker count')
-        assert v("document.body.innerText.includes('AGY · 检查图表') && document.body.innerText.includes('Codex')")
+            click('.subtask-bar-toggle')
+            wait("document.querySelector('.subtask-bar-list')?.innerText.includes('检查图表')", 'both workers listed')
+        assert v("document.body.innerText.includes('检查图表') && /AGY|Antigravity/i.test(document.body.innerText) && document.body.innerText.includes('Codex')"), shown()
         picture('mixed')
         b.open(origin + path + '?confirm-worker', "document.body.innerText.includes('子任务等待确认')", tag + ' confirmation',
                width=390 if phone else 1280,height=844,deviceScaleFactor=1,mobile=phone)
-        assert v("!document.body.innerText.includes('比对数字')")
+        assert v("[...document.querySelectorAll('.th-row, .card .open b')].every(e=>!e.innerText.includes('比对数字'))"), shown()
         picture('confirm')
         if phone:
-            assert v("['metric-needs','metric-active','metric-open','tab-count'].map(id=>document.getElementById(id).textContent).join()") == '1,0,0,1'
+            assert v("['metric-needs','metric-active','metric-paused','tab-count'].map(id=>document.getElementById(id).textContent).join()") == '1,0,0,1', shown()
         else:
-            assert v("document.querySelector('.th-row').innerText.split('等待确认').length") == 2
+            assert v("document.querySelector('.th-row').innerText.split('等待确认').length") == 2, shown()
         click('#needs-list .open' if phone else '.th-row')
-        wait("location.search.includes('b'.repeat(32))" if phone else "document.body.innerText.includes('返回主对话')", 'worker confirmation')
-        b.open(origin + path + '?busy-worker', "document.body.innerText.includes('1 个子任务进行中')", tag+' worker busy',
+        wait("location.search.includes('b'.repeat(32))" if phone else "document.querySelector('#parent-bar, .parent-back')?.innerText.startsWith('返回')", 'worker confirmation')
+        b.open(origin + path + '?busy-worker', f"document.body.innerText.includes('{'0/1 完成' if phone else '1 个子任务进行中'}')", tag+' worker busy',
                width=390 if phone else 1280,height=844,deviceScaleFactor=1,mobile=phone)
         if phone:
-            assert v("['metric-needs','metric-active','metric-open','tab-count'].map(id=>document.getElementById(id).textContent).join()") == '0,1,0,0'
+            assert v("['metric-needs','metric-active','metric-paused','tab-count'].map(id=>document.getElementById(id).textContent).join()") == '0,1,0,0', shown()
         else:
             click('.th-row')
             wait("document.querySelectorAll('.as-tab').length===1", 'one active parent tab')
         if phone:
             b.open(origin + '/chat/?session=00000000-0000-4000-8000-000000000001&dir=文档&tool=claude&many-tasks',
                    "!!document.querySelector('.past-tasks')", 'partial history',width=390,height=844,deviceScaleFactor=1,mobile=True)
-            assert v("document.querySelectorAll('.task').length===10 && document.querySelectorAll('.past-tasks .task').length===8")
-            assert v("document.body.innerText.indexOf('更新答复') < document.body.innerText.indexOf('中间内容') && !document.body.innerText.includes('旧答复')")
-            assert v("document.body.innerText.lastIndexOf('任务1') < document.body.innerText.indexOf('最后答复') && document.body.innerText.includes('任务1')")
+            assert v("document.querySelectorAll('.task').length===10 && document.querySelectorAll('.past-tasks .task').length===8"), shown()
+            assert v("document.body.innerText.indexOf('更新答复') < document.body.innerText.indexOf('中间内容') && !document.body.innerText.includes('旧答复')"), shown()
+            assert v("document.body.innerText.lastIndexOf('任务1') < document.body.innerText.indexOf('最后答复') && document.body.innerText.includes('任务1')"), shown()
             picture('many')
             b.open(origin + '/chat/?session=00000000-0000-4000-8000-000000000001&dir=文档&tool=claude&exec-worker',
                    "document.querySelector('.task')?.innerText.includes('进行中')", 'exec running',
                    width=390,height=844,deviceScaleFactor=1,mobile=True)
-            assert v("innerWidth===390 && document.documentElement.clientWidth===390 && document.body.scrollWidth<=390")
+            assert v("innerWidth===390 && document.documentElement.clientWidth===390 && document.body.scrollWidth<=390"), shown()
             picture('exec-running')
             v('window.finishWorker()')
             wait("document.querySelector('.task')?.innerText.includes('页面已更新')", 'exec completion without reload')
-            assert v("document.querySelectorAll('.task').length===1 && document.querySelector('.task').innerText.includes('已完成')")
+            assert v("document.querySelectorAll('.task').length===1 && document.querySelector('.task').innerText.includes('已完成')"), shown()
             picture('exec-completed')
         print(tag, 'main only, orphan group, ownership, merged result, details, source and return, reload passed')
 

@@ -237,7 +237,7 @@ def main():
             assert names('#unseen') == ['等待输入的终端']
             assert set(names('#opened')) == {sessions[3]['title'], retained['title']}
             assert names('#pinned') == [], 'a live pinned task stays in its state group'
-            assert value("document.querySelector('#project-list').textContent.includes('2 个正在运行')")
+            assert value("document.querySelector('#project-list').textContent.includes('2 个运行中')")
             assert value("document.querySelector('#active .chip').textContent") == PROJECT
             assert value("document.querySelector('#active').textContent.includes('Positron 的终端')")
             assert value("document.querySelectorAll('.end-session').length") == 1, 'only the verified CLI can be ended'
@@ -411,9 +411,13 @@ def main():
             until(stop_note + ".includes('已停止本次回答')")
             assert asked[-1]['transport'] == 'codex-desktop' and asked[-1]['turn'] == 'turn-7', asked[-1]
 
+            def more():
+                until("!!document.getElementById('new-more')")
+                value("document.getElementById('new-more').click()")
+                until("document.querySelector('#sheet[open] h3')?.textContent === '对话与终端'")
             # ---- a new conversation in a desktop application: each tool's own, offered alike
             ask('Page.navigate', url='http://127.0.0.1:%d/?new=1' % port)
-            until("document.querySelector('#sheet[open] h3')?.textContent === '新建对话'")
+            more()
             texts = lambda selector: value("Array.from(document.querySelectorAll(%s)).map(b => b.textContent)" % json.dumps(selector))
             assert texts('#sheet .seg button') == [] and texts('#sheet .tools button')[:2] == ['Codex 桌面版', 'Claude 桌面版'], texts('#sheet .tools button')
             picture('new-task.png')
@@ -434,7 +438,7 @@ def main():
             picture('claude-came.png')
             info['features'] = ['peek', 'reach', 'codex-desktop-open']
             ask('Page.navigate', url='http://127.0.0.1:%d/?new=1' % port)
-            until("document.querySelector('#sheet[open] h3')?.textContent === '新建对话'")
+            more()
             assert 'Codex 桌面版' in texts('#sheet .tools button') and 'Claude 桌面版' not in texts('#sheet .tools button'), 'only what the computer offers'
 
             # Settings remain useful without statistics or an online computer. Check real layout viewports.
@@ -561,8 +565,9 @@ def main():
             # Project page at 320px width: one list of the AIs, each begun as a conversation (the computer runs them so)
             ask('Emulation.setDeviceMetricsOverride', width=320, height=900, deviceScaleFactor=1, mobile=True)
             ask('Page.navigate', url='http://127.0.0.1:%d/?project=%s' % (port, PROJECT))
-            until("document.querySelectorAll('#launch button').length >= 3")
-            assert texts('#begin .seg button') == [] and texts('#launch button') == ['Codex', 'Claude', 'agy'], texts('#launch button')
+            until("!!document.querySelector('#begin button')")
+            value("document.querySelector('#begin button').click()"); more()
+            assert texts('#sheet .tools button')[:3] == ['Codex', 'Claude', 'Antigravity'], texts('#sheet .tools button')
             assert value("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
             picture('project-app-tab-320.png')
 

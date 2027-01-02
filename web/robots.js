@@ -8,7 +8,7 @@
   'use strict';
   const page = window.RemoteCliPage, { el, TOOLS, api, newId, toast } = page;
   const kit = window.RemoteSheet.ui, timing = window.RemoteTiming, defaults = window.RemoteTeamDefaults, words = window.RemoteRobotWords;
-  const mark = window.RemoteWork.mark, tint = tool => ['claude', 'agy'].includes(tool) ? tool : 'codex';
+  const mark = page.WorkActions.mark, tint = tool => ['claude', 'agy'].includes(tool) ? tool : 'codex';
   let robots = null, failure = '', actions = null, redraw = () => {}, catalog = null;
   const changing = new Set();
 
@@ -22,14 +22,14 @@
   // the AIs that can be a robot, and be given work by one: those this computer can hold a chat with
   const tools = () => actions.freshTools({ dir: true });
   const due = r => r.on && r.next > 0;
-  const atWork = r => r.state === 'running' || r.state === 'confirm';
+  const atWork = r => ['running', 'waiting'].includes(RemoteWork.robot(r));
   const modelSaid = r => [r.model && defaults.modelLabel(r.tool, r.model, catalog), r.effort && defaults.effortTag(r.effort)].filter(Boolean).join(' · ');
   const pressed = name => { if (!page.usable()) { toast('电脑离线，暂时不能' + name); return false; } if (!supported()) { toast('电脑端版本不支持自动任务，请更新电脑端'); return false; } return true; };
 
   // ---- what the computer keeps
   async function load() {
     if (!supported()) { robots = null; failure = ''; return; }
-    try { robots = (await work('robots')).robots || []; failure = ''; }
+    try { robots = [...new Map(((await work('robots')).robots || []).map(r => [r.id, r])).values()]; failure = ''; }
     catch (error) { failure = error.message; }
   }
   const keep = one => { if (one && robots) robots = robots.some(r => r.id === one.id) ? robots.map(r => r.id === one.id ? one : r) : robots.concat(one); };
@@ -55,16 +55,14 @@
 
   // ---- in the list
   function card(r) {
-    const run = r.last, busy = atWork(r);
-    const pill = r.state === 'confirm' ? ['confirm', '等你确认'] : busy ? ['busy', '执行中'] : due(r) ? ['starting', '下次 ' + timing.when(r.next)] : ['ended', r.kind === 'once' && r.runs ? '已执行' : '已停用'];
-    const meta = el('span', { className: 'meta' }, el('span', { className: 'pill ' + pill[0], textContent: pill[1] }), r.kind === 'once' ? '' : el('span', { textContent: timing.howOften(r) }));
-    if (hasV2() && !r.read && r.check) meta.append(el('span', { className: 'chip', textContent: '先预检' }));
+    const status = RemoteWork.robot(r);
+    const line = [TOOLS[r.tool], status === 'paused' && !r.on ? '已停用' : status === 'scheduled' && due(r) ? '下次 ' + timing.when(r.next) : RemoteWork.label(status),
+      r.kind !== 'once' && timing.howOften(r), window.RemoteTeams.projectLine(r)].filter(Boolean).join(' · ');
     const flip = kit.toggle(r.on, (on, button) => switchOn(r, button), r.on ? '停用' : '启用');
     flip.disabled = changing.has(r.id);
-    return el('li', { className: 'card rule' + (due(r) || busy ? '' : ' off') }, el('button', { type: 'button', className: 'open', onclick: () => show(r) },
+    return el('li', { className: 'card rule robot-card', 'data-robot': r.id }, el('button', { type: 'button', className: 'open', onclick: () => show(r) },
       el('span', { className: 'tool plain rs-tint-' + tint(r.tool), html: kit.icon(mark(r.tool), 20) }),
-      el('span', { className: 'text' }, el('b', { textContent: r.name }), meta,
-        el('span', { className: 'peek' + (run && run.state === 'failed' ? ' failed' : ''), textContent: run && run.state !== 'running' ? timing.ago(run.ended || run.at) + ' · ' + run.note : TOOLS[r.tool] }), window.RemoteTeams.projectTags(projectsOf(r), 2, r.auto_dir))),
+      el('span', { className: 'text' }, el('b', { textContent: RemoteWork.title(r.name || r.text) }), el('span', { className: 'work-line', textContent: line }))),
       el('span', { className: 'switch' }, flip));
   }
   async function switchOn(r, button) {
@@ -142,26 +140,27 @@
 
   // ---- setting one
   /* A new one begins from an example or from nothing. */
-  function begin(seed) {
+  function draft(seed) {
+    const offered = tools();
+    const tool = seed.leader || offered[0];
+    if (!tool || !offered.includes(tool)) throw new Error('请选择可执行自动任务的 AI');
+    return { ...seed, name: '', text: seed.goal, tool, crew: [], ...window.RemoteTeams.projectFields(seed.dirs),
+      auto_dir: autoProjects() && !seed.dirs.length };
+  }
+  async function schedule(seed) {
+    const r = draft(seed);
+    timing.check(r, null);
+    keep((await work('robot_set', { item: itemOf(r) })).robot);
+    toast('已安排'); await changed();
+  }
+  function begin(seed, sheet) {
     if (!pressed('设置自动任务')) return;
-    const offered = tools(), projects = page.data.device.workspaces || [];
-    if (!offered.length) return toast('电脑上没有可以执行自动任务的 AI');
-    if (!projects.length) { toast('请先添加一个项目'); return page.go('projects', true); }
-    const fresh = () => ({ id: newId(), name: '', tool: offered[0], model: '', effort: '', ...(autoProjects() ? { dir: '', auto_dir: true } : { dir: projects.includes(page.project) ? page.project : projects.length === 1 ? projects[0] : '' }), text: '', read: false, quiet: false, keep: false, crew: [] });
-    if (seed?.text) return form(null, null, { ...fresh(), text: seed.text, ...(projectsOf(seed).length ? { dir: projectsOf(seed)[0], auto_dir: false, ...(seed.dirs?.length > 1 ? { dirs: seed.dirs } : {}) } : {}), autonomy: seed.autonomy });
-    const others = offered.slice(1), icons = ['lines', 'play', 'eye', 'many', 'eye', 'clock'];
-    window.RemoteSheet.open({ title: '让 AI 自动做什么', build(p) {
-      p.body.append(kit.group(...words.examples.map((one, n) => {
-        if ((one.crew && !others.length) || (one.precheck && !hasV2())) return null;
-        return kit.row({ icon: icons[n] || 'spark', tint: 'codex', label: one.name, detail: one.hint, id: 'robot-example-' + n, go: () => form(p, null, words.begin(fresh(), one, others)) });
-      }).filter(Boolean)),
-        kit.group(kit.row({ icon: 'plus', tint: 'muted', label: '自己写', id: 'robot-blank', go: () => form(p, null, fresh()) })));
-    } });
+    return form(sheet ? { sheet } : null, null, draft(seed));
   }
   /* from: the page of a sheet it is opened from (it goes back there), or null for a sheet of its own */
   function edit(from, known) { if (pressed('设置自动任务')) form(from, known, known); }
   function form(from, known, given) {
-    const r = Object.assign({}, given, timing.begin(known), { crew: (given.crew || []).slice() });
+    const r = Object.assign({}, given, timing.begin(known || given), { crew: (given.crew || []).slice() });
     if (r.auto_dir) { r.dir = ''; delete r.dirs; }
     let confirmRemove = false;
     const made = {
@@ -241,10 +240,8 @@
   }
 
   window.RemoteRobots = {
-    connect(given, drawn) { actions = given; redraw = drawn; }, supported, autoProjects, load, show, begin, card, retry, atWork,
+    connect(given, drawn) { actions = given; redraw = drawn; }, supported, autoProjects, load, show, begin, schedule, card, retry, atWork,
     signature: () => [robots, [...changing], hasV2()],
-    count: () => robots && robots.length ? (robots.some(atWork) ? robots.filter(atWork).length + ' 个执行中 / ' : '') + robots.length + ' 个' : '',
-    status: () => failure ? '读取失败，请重试；显示上次读取的自动任务。' : robots === null ? '正在读取自动任务…' : robots.length ? '' : '还没有自动任务。到时间由 AI 自己开始做，并把结果发到手机。',
     get robots() { return robots; }, get failure() { return failure; }
   };
 })();

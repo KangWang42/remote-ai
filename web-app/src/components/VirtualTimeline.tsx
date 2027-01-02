@@ -1,3 +1,4 @@
+import { firstLine, taskText } from '../runtime/taskMessages';
 import { memo } from 'preact/compat';
 import type { TaskCard } from '../runtime/types';
 import { readConversation } from '../runtime/api';
@@ -84,6 +85,21 @@ function tookOf(started?: number, ended?: number): string {
 }
 
 /** On-demand streamed command output view subscribing to `CommandOutputHub` only while expanded. */
+function toolAction(item: ChatMessageItem) {
+  const name = item.title || '';
+  if (/^(bash|powershell|pwsh)$/i.test(name)) return item.description || '运行命令';
+  if (/edit|write|patch|修改|写入|编辑/i.test(name)) {
+    const files = new Set(Array.from(item.text.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm), m => m[1]));
+    const count = files.size || name.match(/(\d+)\s*(?:个文件|files?)/i)?.[1];
+    return count ? `修改 ${count} 个文件` : '修改文件';
+  }
+  if (/read|读取|查看文件/i.test(name)) return '读取文件';
+  if (/search|grep|glob|查找|搜索/i.test(name)) return '搜索';
+  if (/bash|exec|shell|command|终端|命令/i.test(name)) return '运行命令';
+  if (/派给|派出子任务|delegate_task/i.test(name)) return '派出子任务';
+  return '调用工具';
+}
+
 function ExpandedToolOutput({ threadKey, item }: { threadKey: string; item: ChatMessageItem }) {
   const [liveText, setLiveText] = useState<string | null>(null);
   const [truncated, setTruncated] = useState(false);
@@ -266,11 +282,14 @@ const TimelineRow = memo(function TimelineRow({
           <span class="tool-step-icon" aria-hidden="true">
             {item.status === 'error' ? '!' : item.status === 'running' ? '…' : '✓'}
           </span>
-          <span class="tool-card-title">{item.title || '工具调用'}</span>
-          <span class="tool-card-summary">{item.text}</span>
+          <span class="tool-card-title">{toolAction(item)}</span>
+          <span class="tool-card-summary">{item.status === 'error' ? '失败' : item.status === 'running' ? '运行中' : '已完成'}</span>
           <span class="caret">{expanded ? '▾' : '▸'}</span>
         </button>
-        {expanded && <ExpandedToolOutput threadKey={threadKey} item={item} />}
+        {expanded && <>
+          {item.title && <div class="tool-card-part">{item.title}</div>}
+          <ExpandedToolOutput threadKey={threadKey} item={item} />
+        </>}
       </div>
     );
   } else if (item.role === 'ask') {
@@ -317,14 +336,7 @@ const TimelineRow = memo(function TimelineRow({
     const took = tookOf(c.started, c.ended);
     const consult = c.kind === 'consult';
     const ticking = !c.ended && c.started && ['running', 'waiting', 'queued'].includes(c.state);
-    const line =
-      c.state === 'completed'
-        ? c.close_error || c.said || '已交回结果'
-        : c.state === 'waiting'
-          ? `在等回答：${c.question || ''}`
-          : c.state === 'running'
-            ? c.note || c.said || (c.worktree ? '在独立工作树里进行' : '正在进行')
-            : c.said || c.note || c.error || '展开查看结果';
+    const line = taskText(c) || (c.state === 'running' ? '正在进行' : TASK_STATES[c.state]);
     content = (
       <><button type="button" class={`task-card state-${c.state}`} aria-expanded={!!expanded}
         onClick={() => onToggleTool(item.id, !expanded)}>
@@ -333,9 +345,9 @@ const TimelineRow = memo(function TimelineRow({
         </span>
         <span class="task-card-body">
           <b>
-            {c.tool === 'agy' ? 'AGY' : m.label} · {c.title || '子任务'}
+            {c.tool === 'agy' ? 'AGY' : m.label} · {firstLine(c.title) || '子任务'}
           </b>
-          <span class="task-card-line">{line}</span>
+          <span class="task-card-line">{firstLine(line)}</span>
           {consult && expanded && <span class="consult-detail">{c.question}{'\n\n'}{line}</span>}
         </span>
         <span class="task-card-state">{(TASK_STATES[c.state] || c.state) + (took ? ` · ${took}` : '')}

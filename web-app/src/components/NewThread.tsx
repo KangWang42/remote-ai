@@ -3,6 +3,9 @@ import * as act from '../runtime/actions';
 import { fetchTeamModels, opId, workAction } from '../runtime/api';
 import { isChatTool, teamToolsFor } from '../runtime/threads';
 import { AUTO_PROJECT, MOST_PROJECTS, OPEN_PROJECT, TOOL_CATALOG, autoProjectLabel, autoProjects, autonomyLabels, projectFields, projectName, toolPolicy, toolBadgeStyle, toolLabel, toolMeta, type Autonomy, type DeviceInfo, type TeamCardEntry, type ToolModelOption } from '../runtime/types';
+import { normalizeMs } from '../runtime/time';
+import { workTitle } from '../runtime/work';
+import { projectsOf } from '../runtime/types';
 import { SelectPopover } from './SelectPopover';
 
 type Mode = 'full' | 'edit' | 'read';
@@ -35,11 +38,10 @@ export interface NewThreadDraft {
 }
 
 interface Props {
-  draft: { current: NewThreadDraft | null };
+  draft: { current: Partial<NewThreadDraft> | null };
   onBack: () => void;
   device: DeviceInfo | null;
   dir: string;
-  initialTogether?: boolean;
   onAddProject: () => void;
   onStarted: (terminal: string) => void;
   onTeamStarted: (team: string) => void;
@@ -49,22 +51,44 @@ type TeamMode = 'lead' | 'review' | 'compare' | 'panel';
 const ADD = '\u0000add';
 export const PROJECT_UNAVAILABLE = '原项目已不可用，请重新选择项目';
 
-/** The work request has its own transport ID. Keep the team's ID across uncertain deliveries. */
-export function useTeamStart(text: string, saved?: TeamAttempt) {
+type Duplicate = Pick<TeamCardEntry, 'id' | 'title' | 'status'>;
+
+export async function supplement(id: string, text: string) {
+  const { team } = await workAction<{ team?: TeamCardEntry }>('team_say', { team: id, text });
+  if (team?.id !== id) throw new Error('未能确认送达，请查看原任务');
+  if (['paused', 'failed'].includes(team.state)) throw new Error(team.note || '原任务已暂停，请查看原任务');
+}
+
+/** Keep the operation id on uncertain delivery. A duplicate response is never a successful start. */
+export function useTeamStart(text: string, device: DeviceInfo | null, saved?: TeamAttempt) {
+  const [duplicate, setDuplicate] = useState<Duplicate>();
   const attempt = useRef(saved);
   useLayoutEffect(() => {
     if (attempt.current?.goal !== text.trim()) attempt.current = undefined;
+    setDuplicate(undefined);
   }, [text]);
-
-  const startTeam = async (plan: Pick<TeamCardEntry, 'mode' | 'goal'> & ReturnType<typeof projectFields> & { tools: string[] }) => {
-    const payload = JSON.stringify(plan);
+  const startTeam = async (plan: Pick<TeamCardEntry, 'mode' | 'goal'> & ReturnType<typeof projectFields> & { tools: string[] }, separate = false) => {
+    const server = device?.features?.includes('teams-status');
+    if (!server && !separate) {
+      const dirs = plan.dirs || (plan.dir ? [plan.dir] : []);
+      const match = device?.team_cards?.find(c => !c.archived &&
+        (!['done', 'stopped', 'failed'].includes(c.state) || Date.now() - normalizeMs(c.updated) < 86400000) &&
+        (!dirs.length || !projectsOf(c).length || projectsOf(c).some(d => dirs.includes(d))) && RemoteWork.sameGoal(plan.goal, c.goal));
+      if (match) {
+        setDuplicate({ id: match.id, title: match.title || workTitle(match.goal), status: match.status });
+        return;
+      }
+    }
+    const request = { ...plan, ...(server ? { duplicate: separate ? 'separate' : 'ask' } : {}) };
+    const payload = JSON.stringify(request);
     if (attempt.current?.payload !== payload) attempt.current = { id: opId(), goal: plan.goal, payload };
-    const item = { id: attempt.current.id, ...plan };
-    const made = await workAction<{ team?: TeamCardEntry }>('team_start', { item });
+    const item = { id: attempt.current.id, ...request };
+    const made = await workAction<{ team?: TeamCardEntry; duplicate?: Duplicate }>('team_start', { item });
     attempt.current = undefined;
-    return made.team || { dir: '', ...item, state: 'running' };
+    setDuplicate(made.duplicate);
+    if (!made.duplicate) return made.team || { dir: '', ...item, state: 'running' };
   };
-  return { attempt, startTeam };
+  return { attempt, startTeam, duplicate, setDuplicate };
 }
 
 export function AutonomyPicker({ value, onChange }: { value: Autonomy; onChange: (value: Autonomy) => void }) {
@@ -244,7 +268,7 @@ export function leadPlan(features: string[], tools: string[], automatic: boolean
  * it may work sit on one line above it. An AI that has a chat mode is begun as a chat (it can be shown on its own
  * screen later); one that has none runs on its screen. "Agent 代理任务" gives the work to several AIs instead.
  */
-export function NewThread({ draft, onBack, device, dir: initialDir, initialTogether = false, onAddProject, onStarted, onTeamStarted }: Props) {
+export function NewThread({ draft, onBack, device, dir: initialDir, onAddProject, onStarted, onTeamStarted }: Props) {
   const features = device?.features || [];
   const workspaces = device?.workspaces || [];
   const tools = (device?.tools || []).filter((t) => t !== 'shell' && toolPolicy.visible(device, t));
@@ -262,7 +286,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const [selected, setTool] = useState(saved?.tool || '');
   const tool = tools.includes(selected) ? selected : tools.includes('claude') ? 'claude' : tools[0] || '';
   const [text, setText] = useState(saved?.text || '');
-  const { attempt, startTeam } = useTeamStart(text, saved?.teamAttempt);
+  const { attempt, startTeam, duplicate, setDuplicate } = useTeamStart(text, device, saved?.teamAttempt);
   const [model, setModel] = useState(saved?.model || '');
   const [depth, setEffort] = useState(saved?.effort || '');
   const [requestedMode, setMode] = useState<Mode | undefined>(saved?.mode);
@@ -276,7 +300,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const [worktree, setWorktree] = useState(saved?.worktree || false);
   const [branch, setBranch] = useState(saved?.branch || '');
   const [catalog, setCatalog] = useState<Record<string, ToolModelOption[]>>({});
-  const [wantTeam, setTogether] = useState(initialTogether || saved?.together || false);
+  const [wantTeam, setTogether] = useState(saved?.together || false);
   const together = wantTeam && teams;
   const automatic = teamTools.filter((t) => toolPolicy.automatic(device, t));
   const [advanced, setAdvanced] = useState(saved?.advanced ?? false);
@@ -292,6 +316,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
   const dir = dirs[0] || '';
   const projectMissing = dirs.some((one) => !workspaces.includes(one));
   const [selectedLeader, setLeader] = useState(saved?.leader || '');
+  useLayoutEffect(() => setDuplicate(undefined), [selectedDirs, wantTeam, teamMode, autoDir]);
   const [autoRoster, setAutoRoster] = useState(saved?.autoRoster ?? true);
   const automaticRoster = roster && autoRoster;
   const [autonomy, setAutonomy] = useState<Autonomy>(saved?.autonomy || 'auto');
@@ -354,9 +379,6 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
     if (initialDir && initialDir !== selectedDirs[0]) setDirs([initialDir]);
   }, [initialDir]);
   useEffect(() => {
-    if (initialTogether) setTogether(true);
-  }, [initialTogether]);
-  useEffect(() => {
     if (!selectedDirs.length && workspaces[0]) setDirs([workspaces[0]]);
   }, [workspaces.join('|')]);
   useEffect(() => {
@@ -412,7 +434,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
     };
   });
 
-  const start = async () => {
+  const start = async (separate = false) => {
     if (busy || blocked) return;
     if (!dir && !auto) {
       setProblem('先选一个项目');
@@ -424,6 +446,12 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
       if (together) {
         const goal = text.trim();
         if (!goal) throw new Error('写下要几个 AI 一起完成什么');
+        if (duplicate && !separate) {
+          await supplement(duplicate.id, goal);
+          draft.current = null;
+          onTeamStarted(duplicate.id);
+          return;
+        }
         const chosen =
           teamMode === 'panel' ? [writer, ...reviewers] : teamMode === 'review' ? [writer, reviewer] : teamMode === 'lead' ? crew : racers;
         if (chosen.some((t) => !t)) throw new Error('请选择 AI 工具');
@@ -433,7 +461,8 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
           mode: teamMode, ...projectFields(dirs, auto), goal,
           ...(teamMode === 'lead' ? leadPlan(features, chosen, automaticRoster, autonomy, rules) : { tools: chosen }),
           ...(flexibleRounds ? { rounds } : teamMode === 'review' ? { rounds: 3 } : {}),
-        });
+        }, separate);
+        if (!team) { setBusy(false); return; }
         draft.current = null;
         onTeamStarted(team.id);
         return;
@@ -483,16 +512,10 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
       <div class="new-inner">
         <div class="new-head-row">
           <button type="button" class="link-btn new-back" onClick={onBack}>
-            ← 返回总览
+            ← 返回任务
           </button>
         </div>
-        <h1 class="new-title">{together ? '新建 Agent 任务' : '新建对话'}</h1>
-        <p class="new-sub">
-          {together
-            ? expanded || summary ? '选好方式和成员，写下目标。' : '写下目标，AI 自动分工、选模型，额度用尽时换人接着做。'
-            : '选好项目和 AI 工具即可开始。'}
-        </p>
-
+        <h1 class="new-title">新任务</h1>
         <div class="new-line">
           <div class="new-field">
             <span>项目</span>
@@ -530,7 +553,7 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
                   一个 AI
                 </button>
                 <button type="button" class={together ? 'on' : ''} onClick={() => setTogether(true)}>
-                  Agent
+                  多个 AI
                 </button>
               </div>
             </div>
@@ -636,14 +659,16 @@ export function NewThread({ draft, onBack, device, dir: initialDir, initialToget
 
           {(blocked || problem) && <div class="banner bad" role="alert">{blocked || problem}</div>}
 
+          {duplicate && <strong>好像在说「{duplicate.title}」</strong>}
           <div class="new-foot">
             <span class="muted small">{asChat || together ? 'Ctrl+Enter 开始' : ''}</span>
             <span class="grow" />
             <button type="button" class="btn quiet" onClick={() => { draft.current = null; onBack(); }}>
               取消
             </button>
+            {duplicate && <button type="button" class="link-btn" disabled={busy} onClick={() => void start(true)}>仍然新建</button>}
             <button type="submit" class="btn primary" disabled={busy || !!blocked || (!dir && !auto) || (!together && !tool)}>
-              {busy ? '正在开始…' : together ? '派给 Agent' : '开始'}
+              {busy ? '正在开始…' : duplicate ? '补充到原任务' : '开始'}
             </button>
           </div>
         </form>

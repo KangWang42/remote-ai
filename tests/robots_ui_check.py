@@ -54,29 +54,35 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-robots-", ignore_cleanup_erro
         page = lambda query, ready, width=390: browser.open(played.origin + "/?tab=together" + query, ready, query or "collaboration", **phone(width))
 
         # listed with how each stands
-        page("", listed % 2)
+        page("", listed % 1)
         first = value("document.querySelector('#robots .card').innerText")
-        assert "夜间测试" in first and "工作日 02:00" in first and "导出脚本的 2 个用例失败" in first, first
-        assert value("document.querySelectorAll('#robots .card')[1].innerText.includes('已停用')")
+        assert "夜间测试" in first and "工作日 02:00" in first and "下次" in first, first
         look("list")
+        paused = "document.querySelector('[data-robot=\\\"%s\\\"]')" % ("2" * 32)
+        value("document.querySelector('[data-tab=tasks]').click()")
+        until(paused + "?.innerText.includes('已停用')", 'disabled work is paused')
 
-        # a new one from an example that gives work to others, with the AI and the project chosen
-        value("document.getElementById('add-robot').click()")
-        until(has("robot-example-3"), "what it may do"); look("new")
-        press("robot-blank"); until(has("robot-text"), "an empty form")
+        # The single entry carries timing and the selected example into the detailed form.
+        page("&do=robot", has("new-example-3")); look("new")
+        press("new-more"); until(has("robot-text"), "an empty form")
         press("robot-save"); until(live + "?.querySelector('.rs-said')?.textContent === '请写下要做的事'", "what to do is asked for")
         typed("robot-text", "看看依赖有没有更新，列出来")
         assert value(live + ".querySelector('#robot-name').placeholder") == "看看依赖有没有更新", "a name from its words"
-        value(live + ".querySelector('.rs-back').click()"); until(has("robot-example-3"), "back at the examples")
-        press("robot-example-3"); until(live + "?.querySelector('#robot-name')?.value === '分工完成'", "the example fills the form")
-        press("robot-save"); until(live + "?.querySelector('.rs-said')?.textContent === '请选择项目'", "a project is asked for")
+        value(live + ".querySelector('.rs-back').click()"); until(has("new-example-3"), "back at the examples")
+        press("new-example-3"); press("new-more")
+        until(live + "?.querySelector('#robot-text')?.value === RemoteRobotWords.examples[3].text", "the example fills the form")
+        typed("robot-name", "分工完成")
+        assert value(live + ".querySelector('#robot-dir').innerText.includes('web-shop')"), 'default workspace selected'
         press("robot-dir"); words("thesis"); until(has("robot-model"), "back at the form")
-        words("Antigravity"); until(live + "?.querySelector('.robot-whole')?.textContent.startsWith('每天 09:00，Antigravity CLI 在 thesis 里做，可指挥 ')", "said in a sentence")
+        words("Antigravity")
+        until(live + "?.querySelector('[aria-label=谁来做] [aria-pressed=true]')?.innerText.includes('Antigravity')", 'AI selected')
+        value(live + ".querySelectorAll('[aria-label=可以指挥] button').forEach(b=>b.click())")
+        until(live + "?.querySelector('.robot-whole')?.textContent.startsWith('每天 09:00，Antigravity CLI 在 thesis 里做，可指挥 ')", "said in a sentence")
         press("robot-model"); words("Gemini 4 Neon"); words("高"); look("model"); press("robot-model-done")
         until(has("robot-time"), "the time"); typed("robot-time", "07:15"); words("工作日")
         until(live + ".querySelector('.robot-whole').textContent.startsWith('工作日 07:15')", "the sentence follows the time")
         look("filled")
-        press("robot-save"); until(closed + " && " + (listed % 3), "saved and listed")
+        press("robot-save"); until(closed + " && " + (listed % 2), "saved and listed")
         made = played.robots[-1]
         assert (made["name"], made["tool"], made["model"], made["effort"], made["dir"], made["kind"], made["time"], made["days"], made["on"]) == ("分工完成", "agy", "gemini-4-neon", "high", "thesis", "daily", "07:15", [1, 2, 3, 4, 5], True), made
         assert sorted(made["crew"]) == ["claude", "codex"], made
@@ -104,19 +110,23 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-robots-", ignore_cleanup_erro
         assert played.robots[0]["read"] is True and played.robots[0]["crew"] == [] and played.robots[0]["days"] == [1, 2, 3, 4, 5], played.robots[0]
 
         # switched off in the list; removed on the second press
-        page("", listed % 3)
+        page("", listed % 2)
         value("document.querySelector('#robots .rs-switch').click()")
-        until("document.querySelector('#robots .card').innerText.includes('已停用')", "switched off")
+        until(listed % 1, "switched off")
         assert played.robots[0]["on"] is False
-        value("document.querySelectorAll('#robots .card .open')[1].click()"); until(has("robot-edit"), "the second"); press("robot-edit")
+        value("document.querySelector('[data-tab=tasks]').click()")
+        until(paused + "?.innerText.includes('已停用')", "paused robot")
+        value(paused + ".querySelector('.open').click()"); until(has("robot-edit"), "the second"); press("robot-edit")
         until(has("robot-remove"), "its form"); press("robot-remove")
         until(live + "?.querySelector('#robot-remove').innerText.includes('确认删除')", "asked once more"); press("robot-remove")
-        until(closed + " && " + (listed % 2), "removed")
+        until(closed + " && !" + paused, "removed")
 
         # every width, light and dark
         for width in (320, 390, 1440):
-            for name, query, ready in (("list", "", listed % 2), ("form", "&do=robot", has("robot-blank")), ("detail", "&do=robot&item=" + "1" * 32, has("robot-run"))):
+            for name, query, ready in (("list", "", listed % 1), ("form", "&do=robot", has("new-more")), ("detail", "&do=robot&item=" + "1" * 32, has("robot-run"))):
                 page(query + ("&skin=night" if width == 320 else "&skin=paper"), ready, width)
+                if name == "form":
+                    press("new-more"); until(has("robot-text"), "full schedule form")
                 time.sleep(.3)
                 metrics = value("""(() => { const p=document.documentElement, f=document.querySelector('dialog.rs[open] .rs-body'), ids=[...document.querySelectorAll('[id]')].map(n=>n.id);
                   return {scroll:Math.max(p.scrollWidth, document.body.scrollWidth), sheet:f ? f.scrollWidth - f.clientWidth : 0, duplicates:ids.filter((id,i)=>ids.indexOf(id)!==i), errors:window.__errors,
@@ -127,7 +137,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-robots-", ignore_cleanup_erro
         # a computer whose program does not know robots shows none of it
         played.info["features"].remove("robots")
         page("&skin=paper", "document.querySelectorAll('#schedules .card:not(.add)').length===1")
-        assert value("document.getElementById('robots').hidden && document.getElementById('add-robot').hidden")
+        assert value("document.getElementById('robots').hidden && !document.getElementById('add-robot') && document.getElementById('quick-when').hidden")
     finally:
         browser.close(); played.close()
 print("Robots on the phone: list, example, AI and project, runs, answer, begin, stop, read only, switch, removal, three widths and an older computer passed")

@@ -53,11 +53,20 @@ header.finding > :not(#find) { display: none; }
 #said [data-found]:not(.user) { border-radius: 8px; }
 #said .step[data-found] code { max-height: none; }
 ::highlight(chat-find) { background-color: #ffdf80; color: #2e2100; }
-#team-bar { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 14px; font-size: .83rem; font-weight: 600; color: var(--accent-ink, var(--accent)); background: var(--accent-soft); border-bottom: 1px solid color-mix(in srgb, var(--accent) 18%, var(--divider, var(--line))); text-align: left; transition: opacity .12s; }
-#team-bar:active { opacity: .8; }
-#team-bar .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-#team-bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#team-bar .team-bar-go { flex: none; font-size: .8rem; opacity: .9; }
+#child-bar { width: 100%; flex: none; border-bottom: 1px solid var(--divider, var(--line)); background: var(--chat-bg); }
+#child-bar > summary { min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 8px 14px; color: var(--ink); font-size: .84rem; font-weight: 600; cursor: pointer; list-style: none; }
+#child-bar > summary::-webkit-details-marker { display: none; }
+#child-bar > summary::after { content: "⌄"; margin-left: auto; color: var(--muted); font-size: 1rem; transform: translateY(-1px); }
+#child-bar[open] > summary::after { transform: rotate(180deg) translateY(-1px); }
+#child-list { max-height: 32dvh; overflow-y: auto; display: grid; gap: 1px; padding: 0 8px 8px; background: var(--chat-bg); }
+.child-task { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; min-height: 48px; padding: 6px 6px 6px 10px; border-radius: 10px; background: var(--surface-sub, var(--raised)); }
+.child-task-open { min-height: 44px; min-width: 0; display: grid; gap: 1px; text-align: left; color: var(--ink); }
+.child-task-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .86rem; font-weight: 600; }
+.child-task-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: .77rem; }
+.child-task-expand { width: 44px; height: 44px; border-radius: 10px; color: var(--muted); }
+.child-task-expand:active { background: var(--raised); }
+.child-task-detail { grid-column: 1 / -1; padding: 6px 8px 4px; border-top: 1px solid var(--divider, var(--line)); color: var(--ink); font-size: .86rem; overflow-wrap: anywhere; }
+.child-task-detail[hidden] { display: none; }
 #link { padding: 7px 14px; font-size: .8rem; color: var(--busy-ink, var(--busy)); background: var(--busy-soft); }
 
 /* ---- message stream */
@@ -237,3 +246,4 @@ html[data-skin="dawn"] .task[data-state="failed"] .state { color: #9c3350; }
 .past-tasks > summary { cursor: pointer; padding: 12px 0; font-size: 14px; }
 .task-details { min-width: 0; padding: 6px 4px; overflow-wrap: anywhere; }
 .task-jump, .task-parent { padding: 10px 2px; color: var(--accent); text-align: left; overflow-wrap: anywhere; }
+#parent-bar { width: 100%; min-height: 44px; padding: 8px 14px; border-bottom: 1px solid var(--divider, var(--line)); background: var(--chat-bg); font-size: .84rem; font-weight: 600; }

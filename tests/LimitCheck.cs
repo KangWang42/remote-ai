@@ -53,14 +53,19 @@ class LimitCheck {
     static void Test() {
         long reset = Now() + 60;
         bool automatic = scenario.StartsWith("auto");
-        if (automatic) Check(Op("settings_change", new Row { {"name", "limit_auto"}, {"value", true} }) == "", "setting");
+        Check(agent.LimitRecovery.Automatic, "fresh installation defaults to automatic");
+        if (!automatic) {
+            Check(Op("settings_change", new Row { {"name", "limit_auto"}, {"value", false} }) == "", "setting");
+            Check(!new LimitRecovery(folder).Automatic, "saved false must survive reload");
+        }
         if (scenario == "auto-manual" || scenario == "auto-off") agent.Policy.Change("codex", scenario.Substring(5));
-        if (scenario != "unknown") agent.Quotas.Note("claude", new[] {new Quotas.Window {Name="five_hour", Used=100, Resets=reset}});
+        if (scenario != "unknown" && scenario != "auto-none") agent.Quotas.Note("claude", new[] {new Quotas.Window {Name="five_hour", Used=100, Resets=reset}});
         if (scenario == "refresh") {
             agent.Quotas.Note("claude", new[] {new Quotas.Window {Name="five_hour", Used=95, Resets=reset}});
             typeof(Quotas).GetField("nextClaude", Hidden).SetValue(agent.Quotas, DateTime.UtcNow.AddMinutes(5));
         }
-        if (scenario != "auto-unknown") agent.Quotas.Note("codex", new[] {new Quotas.Window {Name="300m", Used=18, Resets=reset}});
+        if (scenario != "auto-unknown" && scenario != "auto-none" && scenario != "auto-disable")
+            agent.Quotas.Note("codex", new[] {new Quotas.Window {Name="300m", Used=18, Resets=reset}});
         string err = Op("start", new Row { {"tool", "claude"}, {"dir", "demo"}, {"form", "chat"}, {"mode", "edit"} });
         Check(err == "", err);
         var old = Live;
@@ -172,9 +177,34 @@ class LimitCheck {
             Check(Status() != "waiting", "timer not consumed"); return;
         }
         if (automatic) {
+            if (scenario == "auto-confirm" || scenario == "auto-question") {
+                typeof(Chat).GetProperty("Status").SetValue(old.Chat, scenario == "auto-confirm" ? "confirm" : "waiting", null);
+                Pump(Now()); Pump(reset + 1);
+                Check(Live == old && Status() == "paused" && old.Transfer == null, "no transfer during confirmation");
+                return;
+            }
+            if (scenario == "auto-stop") {
+                Check(Op("stop", new Row()) == "", "owner stop");
+                Pump(Now()); Pump(reset + 1);
+                Check(Live == old && State() == null, "owner stop disarms recovery");
+                return;
+            }
             Pump(Now());
-            if (scenario == "auto-manual" || scenario == "auto-off" || scenario == "auto-unknown") {
-                Thread.Sleep(200); Check(Live == old && Status() == "paused", "ineligible auto"); return;
+            if (scenario == "auto-none") {
+                Check(Live == old && Status() == "paused", "no backup or reset known"); return;
+            }
+            if (scenario == "auto-manual" || scenario == "auto-off" || scenario == "auto-unknown" || scenario == "auto-disable") {
+                var saved = new LimitRecovery(folder).Get(tid);
+                Check(Live == old && saved.State == "waiting" && saved.AutoWait && saved.ResetAtMs == reset * 1000, "automatic wait");
+                if (scenario == "auto-disable") {
+                    Check(Op("settings_change", new Row { {"name", "limit_auto"}, {"value", false} }) == "", "disable");
+                    Pump(reset + 1); Check(Status() == "paused" && !new LimitRecovery(folder).Automatic, "disable automatic wait"); return;
+                }
+                Pump(reset - 1); Check(Status() == "waiting", "early retry");
+                Pump(reset); Pump(reset + 1);
+                Wait(() => Live == old && old.Chat.Said.Contains("continued once"), "original session did not resume");
+                Check(State() == null, "automatic retry consumed");
+                return;
             }
         } else {
             Check((string)row["suggest"] == "codex" && Convert.ToInt32(row["remaining"]) == 82, "recommendation");
@@ -224,6 +254,12 @@ class LimitCheck {
         if (scenario == "approve" || scenario == "thinking" || scenario == "read-first")
             Check(Live.Chat.Said.Contains("接着处理"), "receiver did not finish");
         Check(File.Exists(Path.Combine(folder, "handovers.json")), "no link");
+        if (scenario == "auto") {
+            Check(agent.Handovers.GoneOn("claude", old.Chat.Session) && !agent.Handovers.GoneOn("codex", Live.Chat.Session) &&
+                agent.Handovers.PreviousSession("codex", Live.Chat.Session, "claude") == old.Chat.Session &&
+                agent.Handovers.ThreadId("codex", Live.Chat.Session) == agent.Handovers.ThreadId("claude", old.Chat.Session),
+                "one thread, old session superseded and reachable from receiver");
+        }
         if (scenario == "after") Check(Live.Chat.LastOutcome == "failed" && File.Exists(Path.Combine(argsRoot(), "new.txt")), "lost edit");
         if (scenario == "auto-second") {
             Wait(() => Status() == "paused", "second pause");

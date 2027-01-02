@@ -73,6 +73,28 @@ class PeersTest(unittest.TestCase):
                 return json.loads(peers.read_frame(client).decode("utf-8"))
         return self.peers.handle_request(payload)
 
+    def test_send_conversation_never_accepts_injected_approval_or_child(self):
+        calls = []
+        def dispatch(seat, tool, session, text):
+            calls.append((seat["terminal"], tool, session, text))
+            return dict(ok=False, requires_confirmation=True, error="等确认")
+        self.peers.conversation = dispatch
+        for child in (False, True):
+            mcp = self.peers.offer("claude", self.data, "source", child=child)
+            key = mcp.args[3]
+            tools = self._call(dict(op="list", token=key))["tools"]
+            self.assertEqual(peers.CONVERSATION in [t["name"] for t in tools], not child)
+            args = dict(tool="codex", session="verified-session", text="继续原任务")
+            req = dict(op="task", name=peers.CONVERSATION, token=key)
+            for extra in (dict(approved=True), dict(_recipient="x"), dict(text="a"*2001)):
+                self.assertFalse(self._call(dict(req, args=dict(args, **extra)))["ok"])
+            reply = self._call(dict(req, args=args))
+            self.assertFalse(reply["ok"])
+            self.assertEqual(bool(reply.get("requires_confirmation")), not child)
+            mcp.dispose()
+            self.assertFalse(self._call(dict(req, args=args))["ok"])
+        self.assertEqual(calls, [("source", "codex", "verified-session", "继续原任务")])
+
     def test_an_offer_writes_the_tools_mcp_config_and_the_seat_serves_it(self):
         mcp = self.peers.offer("claude", "/home/doro/demo")
         self.assertIsNotNone(mcp)

@@ -62,11 +62,11 @@
         <button type="button" class="icon" id="find-close" aria-label="关闭查找"></button>
       </div>
     </header>
-    <button type="button" id="team-bar" hidden>
-      <span class="dot" aria-hidden="true"></span>
-      <span id="team-bar-text">已加入 Agent 任务</span>
-      <span class="team-bar-go">查看任务 ›</span>
-    </button>
+    <details id="child-bar" hidden>
+      <summary id="child-bar-summary">子任务</summary>
+      <div id="child-list" role="list"></div>
+    </details>
+    <button type="button" id="parent-bar" class="task-parent" hidden>返回主对话</button>
     <p id="link" role="status" aria-live="polite" hidden></p>
     <div id="reads">
       <div id="said" aria-label="对话内容" tabindex="0"></div>

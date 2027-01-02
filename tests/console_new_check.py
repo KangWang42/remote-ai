@@ -7,7 +7,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from console_followup_check import Browser, RestartHandler, ROOT, SCRIPT
+from console_followup_check import Browser, QuietStatic, ROOT, SCRIPT
 
 
 DEVICE = SCRIPT + r"""
@@ -66,6 +66,7 @@ def check(browser, origin, out):
 
     def new_form():
         press('.new-btn')
+        press('.dispatch-more')
         until("!!document.querySelector('.new-page')", 'new form')
 
     open_case('late')
@@ -137,7 +138,7 @@ def check(browser, origin, out):
 def run_browser(script, test):
     out = Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
-    handler = functools.partial(RestartHandler, directory=str(ROOT / 'web'))
+    handler = functools.partial(QuietStatic, directory=str(ROOT / 'web'))
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler) as server, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         browser = Browser(sys.argv[1], tmp)

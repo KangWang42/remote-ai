@@ -77,7 +77,7 @@ def lines():
 # ---- Claude Code
 def in_team(text):
     """Whether the words are a collaboration's or a task's, where the check wants those answered at once."""
-    return bool(os.environ.get("STANDIN_TEAM_AUTO")) and any(mark in text for mark in ("【协作任务", "【子任务", "【用户"))
+    return bool(os.environ.get("STANDIN_TEAM_AUTO")) and any(mark in text for mark in ("【协作任务", "【子任务", "【用户", "【成员"))
 
 
 def robot_says(text):
@@ -94,6 +94,9 @@ def give_out(args, task):
         found = re.match(r"mcp_servers\.\w+\.(command|args)=(.*)", one, re.S)
         if found:
             given[found[1]] = re.findall(r"'([^']*)'", found[2])
+    if "--mcp-config" in args:      # Claude Code is given it in a file
+        server = json.loads(Path(args[args.index("--mcp-config") + 1]).read_text(encoding="utf-8"))["mcpServers"]["remote_ai"]
+        given = {"command": [server["command"]], "args": server["args"]}
     bridge = subprocess.Popen(given["command"] + given["args"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
     try:
         for number, method, params in ((1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "standin", "version": "1"}}),
@@ -104,6 +107,23 @@ def give_out(args, task):
         return answer["result"]["content"][0]["text"]
     finally:
         bridge.kill()
+
+
+def journey_leads(args, text, heard):
+    """A leader for tests/journey_check.py: gives two pieces out, asks its owner once both are in, then hands the work in."""
+    if "【协作任务 · 领队】" in text:
+        give_out(args, {"task": "核对切换线路时播放是否连续", "title": "核对播放连续性", "tool": "claude"})
+        give_out(args, {"task": "测试备用线路是否可用", "title": "测试备用线路", "tool": "claude"})
+        return "两项已派出：核对播放连续性、测试备用线路。"
+    if "同意" in text and heard.get("asked") and "【用户" in text:
+        return "已切换到 CF 线路，切换时播放不断流。\n\n改动：player.js\n证据：两项测试通过\n未验证：真机播放"
+    for title in ("核对播放连续性", "测试备用线路"):
+        if "【子任务结果】" in text and title in text:
+            heard[title] = True
+    if heard.get("核对播放连续性") and heard.get("测试备用线路") and not heard.get("asked"):
+        heard["asked"] = True
+        return "TEAM: WAIT\n两项都通过。是否切换到 CF 线路并执行 `git push origin main`？"
+    return "已记下，等子任务交回。"
 
 
 def claude(args):
@@ -227,6 +247,20 @@ def claude(args):
             return
         if in_team(text):
             record_standin("STANDIN_CLAUDE_LOG", {"event": "turn", "args": args, "text": text[:160]})
+            if os.getenv("STANDIN_JOURNEY") and "【子任务】" not in text:
+                reply = journey_leads(args, text, answers.setdefault("journey", {}))
+                said(reply)
+                put({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": session})
+                return
+            if os.getenv("STANDIN_JOURNEY"):        # its quota runs out on one piece; the other takes until the check has looked
+                if "测试备用线路" in text:
+                    why = "You've hit your 5-hour limit"
+                    put({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": why, "session_id": session})
+                    return
+                gate = Path(os.environ["STANDIN_JOURNEY"])
+                deadline = time.monotonic() + 90
+                while not gate.exists() and time.monotonic() < deadline:
+                    time.sleep(.05)
             reply = ("REVIEW: PASS\n已核对原稿。" if text.startswith("【协作任务 · 独立会审") else
                      "PANEL: DONE\n已在原对话汇总。" if text.startswith("【协作任务 · 会审主笔") else
                      "已完成执行成员子任务并自测通过。")
@@ -536,6 +570,8 @@ def codex(args):
                 reply = "PANEL: DONE\n已在原对话汇总。"
             elif robot_says(text):
                 reply = give_out(args, {"task": "实现并自测目标改动", "title": "实现", "tool": "agy"}) if "delegate_task" in text else robot_says(text)
+            elif os.getenv("STANDIN_JOURNEY") and "【子任务】" not in text:
+                reply = journey_leads(args, text, state.setdefault("journey", {}))
             elif text.startswith("【子任务结果】"):
                 reply = "成员的改动已合并，检查全部通过。"
             elif "【协作任务 · 领队】" in text or "【用户补充】" in text:

@@ -20,6 +20,7 @@ public static class DelegationsCheck {
         public readonly List<Dictionary<string, object>> Cards = new List<Dictionary<string, object>>();
         /// Conversations that stay when they are closed, and those whose closing fails.
         public readonly HashSet<string> Stuck = new HashSet<string>(), Jammed = new HashSet<string>();
+        public bool NoTerminalSlot;
         public Delegations.Opening Last;
         int next;
         public Delegations.Hands Hands() {
@@ -32,6 +33,7 @@ public static class DelegationsCheck {
                     Opened.Add(new[] { id, one.Tool, one.Words });
                     return new Delegations.Began { Terminal = id, Worktree = one.Worktree ? "C:/wt/" + id : "", Branch = one.Worktree ? "remote-ai/" + id : "" };
                 },
+                HasTerminalSlot = () => !NoTerminalSlot,
                 StateOf = t => States.ContainsKey(t) ? States[t] : "",
                 Say = (t, words) => { if (!States.ContainsKey(t) || States[t] == "") throw new InvalidOperationException("ended"); Said.Add(new[] { t, words }); },
                 Stop = t => Stopped.Add(t),
@@ -229,7 +231,7 @@ public static class DelegationsCheck {
     }
 
     /// Who does it where no tool is named: by the kind of work, the account and the load; another one takes over where
-    /// the account runs out, but not from a tool that was asked for by name.
+    /// the account runs out. A named member may be replaced only in fully managed work.
     static void Picking() {
         var used = new Dictionary<string, double>(); var stand = new Stand(); var hands = stand.Hands();
         hands.Available = () => new[] { "agy", "claude", "codex" };
@@ -258,7 +260,19 @@ public static class DelegationsCheck {
         Require((string)tasks.Status("parent", id)["state"] == "failed" && stand.Said.Last()[0] == "parent", "after all were tried it fails, and that is told");
         tasks = fresh(); id = Id(tasks.Start("parent", "claude", Args("tool", "codex", "task", "写")));
         tasks.Turned(tasks.Given("parent")[0].Child, "failed", "usage limit reached");
-        Require((string)tasks.Status("parent", id)["state"] == "failed", "a tool asked for by name is not replaced");
+        Require((string)tasks.Status("parent", id)["state"] == "failed", "independent chat keeps a named tool");
+        hands.AutoTeam = p => true;
+        hands.Available = () => new[] { "codex" };
+        tasks = fresh(); long tick = tasks.Seconds(); tasks.Seconds = () => tick;
+        id = Id(tasks.Start("parent", "claude", Args("tool", "codex", "task", "写")));
+        child = tasks.Given("parent")[0].Child;
+        stand.States[child] = "idle";
+        tasks.Turned(child, "failed", "quota exceeded");
+        Require(tasks.Given("parent")[0].State == "queued" && tasks.Given("parent")[0].RetryAt == tick + 1800, "queue instead of failing");
+        int opened = stand.Opened.Count;
+        tasks.Sweep(); Require(stand.Opened.Count == opened, "queued member waits");
+        tick += 1800; tasks.Sweep(); tasks.Sweep();
+        Require(stand.Opened.Count == opened + 1 && stand.Last.Session == "session-" + child && tasks.Given("parent")[0].Id == id, "member retries once in original session");
     }
 
     static void AutoProjects() {
@@ -1007,9 +1021,20 @@ public static class DelegationsCheck {
         Require(stand.Cards.Count(c => c["state"].Equals("completed")) == 2 && stand.Cards.Last().ContainsKey("closed"), "an older card does not come after a newer one");
     }
 
+    static void TerminalCapacity() {
+        var stand = new Stand(); stand.NoTerminalSlot = true;
+        var tasks = With(stand, Catalogue(One("opus", "Opus", true)));
+        var back = tasks.Start("parent", "codex", Args("tool", "claude", "task", "绛夌粓绔┖闂?"));
+        string id = Id(back);
+        var queued = tasks.Given("parent").Single(t => t.Id == id);
+        Require(queued.State == "queued" && queued.Note == "等空闲终端" && stand.Opened.Count == 0, "terminal capacity keeps a new task queued");
+        stand.NoTerminalSlot = false; tasks.Sweep();
+        Require(tasks.Given("parent").Single(t => t.Id == id).State == "running" && stand.Opened.Count == 1, "queued task starts after a terminal is free");
+    }
+
     public static int Main() {
         try {
-            References();
+            References(); TerminalCapacity();
             ModelSelection(); DefaultModels(); DefaultModelRefused(); Progress(); Picking(); Projects(); AutoProjects(); Ordering(); ReferencePaths(); Continuing(); Watchdog(); RetriedAlerts(); DeliveryRetry(); ParentExcerpt(); Closing(); CardsInOrder();
             var stand = new Stand();
             var tasks = new Delegations(stand.Hands());

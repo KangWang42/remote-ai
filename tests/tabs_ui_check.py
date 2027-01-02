@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
         assert value(current) == "tasks" and value("document.getElementById('heading').textContent") == "任务"
         assert shown("#sections") and not shown("#projects") and not shown("#together") and not shown("#me") and shown("#new-task") and not shown("#settings")
         assert value("document.getElementById('tab-count').textContent") == "1", "what waits for an answer is counted on its tab"
-        assert value("Array.from(document.querySelectorAll('#sections > section')).map(n=>n.id).join(',')") == 'needs,active,replies,unseen,opened,pinned,recent'
+        assert value("Array.from(document.querySelectorAll('#sections > section')).map(n=>n.id).join(',')") == 'needs,active,paused,failed,unseen,replies,opened,pinned,recent'
         # Retained desktop conversations stay easy to find even among many phone-created idle terminals.
         saved_terminals = value("window.RemoteCliPage.data.terminals")
         value("window.RemoteCliPage.data.terminals = Array.from({length:30}, (_,i)=>({id:'idle-'+i, tool:'shell', title:'手机空闲 '+i, state:'running', phase:'idle', created:Date.now(), dir:'thesis'})); document.getElementById('query').dispatchEvent(new Event('input'))")
@@ -87,7 +87,10 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
         until("document.querySelectorAll('#chains .card').length === 2 && document.querySelectorAll('#schedules .card').length === 2", "what the computer keeps, and the two cards that add")
         assert "整理第三章的参考文献 → 核对回归表的系数" in value("document.querySelector('#chains .card b').textContent") and "还剩 2 次" in value("document.querySelector('#chains .card').textContent")
         assert "每天 08:30" in value("document.querySelector('#schedules .card').textContent")
-        assert value("[...document.querySelectorAll('.collaboration-actions .act:not([hidden])')].map(b => b.id)") == ['add-robot', 'handoff', 'ask-many', 'add-schedule', 'add-chain']
+        assert value("[...document.querySelectorAll('.collaboration-actions .act:not([hidden])')].map(b => b.id)") == ['handoff', 'ask-many', 'add-schedule', 'add-chain']
+        assert value("document.getElementById('heading').textContent") == '派任务'
+        assert not value("document.querySelector('#more-tools').open") and not shown('#teams') and not shown('#busy-talks')
+        value("document.querySelector('#more-tools summary').click()")
         browser.picture(out / "together.png")
         # 接力: refused while both ends are one conversation; then set, changed, removed
         value("document.querySelector('#chains .card.add button').click()")
@@ -275,7 +278,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
                 if width == 320:
                     browser.picture(out / ("narrow-%s.png" % name))
                     if name == "together":
-                        value("document.documentElement.style.fontSize='19px'; scrollTo(0,0)")
+                        value("document.getElementById('more-tools').open=true;document.documentElement.style.fontSize='19px'; scrollTo(0,0)")
                         assert value("""[...document.querySelectorAll('.collaboration-actions .act:not([hidden])')].every(b=>{
                             const r=b.getBoundingClientRect(), icon=b.querySelector('.tool').getBoundingClientRect();
                             return r.width>=48 && r.height>=48 && icon.width===38 && b.scrollWidth<=b.clientWidth

@@ -139,7 +139,7 @@ def main():
             # the list: the conversation that gave the task out, not the task's
             ask("Page.navigate", url=base)
             until("document.body.innerText.includes('检查结算页')", "the giver in the list", 20)
-            assert not value("document.body.innerText.includes('核对条文')"), "the task is listed on its own"
+            assert value("![...document.querySelectorAll('.card .open b')].some(n => n.textContent.includes('核对条文')) && document.querySelectorAll('.child-preview-row').length === 1 && document.querySelector('.child-preview-row').textContent.includes('核对条文')"), "the task is a line of its giver's card"
             picture("tasks-list.png")
 
             # the card, running

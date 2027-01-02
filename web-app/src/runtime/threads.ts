@@ -253,10 +253,10 @@ export function buildThreads(
         if (!known.team && s.team) known.team = s.team;
         if (s.pinned) known.pinned = true;
         if (known.runtime === 'idle' || (known.terminal && !LIVE(known.terminal))) applyRecord(known, s, seenAt, now);
-        if (!known.title || known.title === toolShort(known.tool)) known.title = s.title || known.title;
+        if (!known.title || known.title === toolShort(known.tool)) known.title = named(s.title) || known.title;
       } else {
         if (!known.pinned && s.pinned) known.pinned = true;
-        if (!known.title || known.title === toolShort(known.tool)) known.title = s.title || known.title;
+        if (!known.title || known.title === toolShort(known.tool)) known.title = named(s.title) || known.title;
       }
       if (!known.chain?.length && s.chain?.length) known.chain = s.chain;
       bySessionKey.set(skey, known);
@@ -266,7 +266,7 @@ export function buildThreads(
     if (canonicalTid) thread.threadId = canonicalTid;
     if (s.chain?.length) thread.chain = s.chain;
     thread.record = s;
-    thread.title = s.title || toolShort(s.tool);
+    thread.title = named(s.title) || toolShort(s.tool);
     thread.project = s.dir || '';
     thread.folder = s.folder || '';
     thread.pinned = Boolean(s.pinned);
@@ -390,10 +390,13 @@ function isFresh(at: number, now: number): boolean {
   return at <= 1e12 || now <= 0 || now - at <= DONE_MAX_AGE_MS;
 }
 
+/** A leader's conversation begins with the words for the program; its name is the goal after them. */
+const named = (title?: string) => (title || '').replace(/^【协作任务[^】]*】\s*(?:目标\s*[:：])?\s*/, '');
+
 function fromTerminal(key: string, t: TerminalEntry, seenAt: number, now: number): Thread {
   const thread = blank(key, t.tool, t.session || '');
   thread.terminal = t;
-  thread.title = t.title || toolShort(t.tool);
+  thread.title = named(t.title) || toolShort(t.tool);
   thread.project = t.dir || '';
   thread.folder = t.folder || '';
   thread.branch = t.branch || '';

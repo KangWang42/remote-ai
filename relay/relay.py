@@ -259,11 +259,42 @@ def _reported_dirs(item):
         return [str(item.get("dir") or "")[:60]]
 
 
-def _team_cards(items):
+def _team_status(card, source):
+    def seat(value, current=False):
+        if not isinstance(value, dict) or value.get("tool") not in TEAM_TOOLS:
+            return None
+        session = value.get("session")
+        if not isinstance(session, str) or not (current and not session or _safe_session.fullmatch(session)):
+            return None
+        result = {"tool": value["tool"], "session": session}
+        if current:
+            result["terminal"] = _team(value.get("terminal"))
+        return result
+
+    if isinstance(source.get("title"), str):
+        card["title"] = source["title"][:24]
+    if source.get("status") in ("waiting", "running", "paused", "failed", "done"):
+        card["status"] = source["status"]
+    if type(source.get("retry_at")) is int and 0 < source["retry_at"] < 253402300800:
+        card["retry_at"] = source["retry_at"]
+    if type(source.get("archived")) is bool:
+        card["archived"] = source["archived"]
+    if isinstance(source.get("merged"), list):
+        card["merged"] = [{"id": m["id"], "title": m["title"][:24], "state": m["state"]}
+                          for m in source["merged"][:60] if isinstance(m, dict) and _team(m.get("id"))
+                          and isinstance(m.get("title"), str) and m.get("state") in TEAM_STATES]
+    leader = seat(source.get("leader"), True)
+    if leader:
+        card["leader"] = leader
+    if isinstance(source.get("former"), list):
+        card["former"] = [s for s in map(seat, source["former"][:60]) if s]
+
+
+def _team_cards(items, status=True):
     """The computer's collaboration tasks in short (agent-windows/Teams.cs, agent-linux/teams.py), for the lists:
     what each is, how it stands, whom it waits for, and whether one of them asks for a confirmation."""
     cards = []
-    for c in items[:10] if isinstance(items, list) else []:
+    for c in items[:60] if isinstance(items, list) else []:
         if not (isinstance(c, dict) and isinstance(c.get("id"), str) and _id.fullmatch(c["id"]) and c.get("mode") in ("review", "lead", "compare", "panel")
                 and c.get("state") in TEAM_STATES and type(c.get("updated")) is int and c["updated"] >= 0):
             continue
@@ -294,9 +325,10 @@ def _team_cards(items):
             if isinstance(question, dict) and _task_text(question.get("task_id"), 64) and question.get("tool") in TEAM_TOOLS:
                 choices = question.get("choices")
                 ask_id = question.get("ask_id", "")
-                if (isinstance(choices, list) and choices and all(isinstance(choice, str) for choice in choices)
+                if (isinstance(choices, list) and 0 < len(choices) <= 40 and all(_task_text(choice, 400) for choice in choices)
                         and isinstance(ask_id, str) and len(ask_id) <= 80 and "\0" not in ask_id
-                        and isinstance(question.get("title"), str) and isinstance(question.get("question"), str)):
+                        and isinstance(question.get("title"), str) and len(question["title"]) <= 400
+                        and isinstance(question.get("question"), str) and len(question["question"]) <= 4000):
                     card["waiting_question"] = {k: question[k] for k in ("task_id", "ask_id", "title", "tool", "question", "choices") if k in question}
         if c["mode"] == "lead" and "roster" in c:
             try:
@@ -304,8 +336,12 @@ def _team_cards(items):
                 card["auto_roster"] = c.get("auto_roster") is True
             except RemoteError:
                 pass
+        if status:
+            _team_status(card, c)
         cards.append(card)
-    return cards
+    active = [c for c in cards if not c.get("archived")]
+    history = sorted((c for c in cards if c.get("archived")), key=lambda c: c["updated"], reverse=True)
+    return active + history[:30]
 
 
 def _team(value):
@@ -694,7 +730,7 @@ _GIT_PATH = re.compile(r"^[^\x00-\x1f]{1,260}$")
 # it, the questions set to be asked at a time, and one conversation handed over to another.
 WORK_ACTIONS = ("stats", "schedules", "schedule_set", "schedule_remove", "handoff", "brief",
                 "robots", "robot_set", "robot_remove", "robot_run", "robot_stop", "robot_runs", "chains", "chain_set", "chain_remove",
-                "teams", "team_start", "team_stop", "team_resume", "team_remove", "team_say", "team_answer", "team_pick", "team_swap", "team_models")
+                "teams", "team_start", "team_stop", "team_resume", "team_remove", "team_archive", "team_say", "team_answer", "team_pick", "team_swap", "team_models")
 # What the phone can do to a conversation that a program on the computer has open, where its tool lets it be reached.
 REACH = ("say", "answer", "stop")
 # What is done to a terminal that runs a conversation through its tool's structured mode (form "chat"; docs/PROTOCOL.md,
@@ -721,7 +757,7 @@ ALLOWED_FEATURES = frozenset(
         "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work",
         "chains", "brief", "schedule-days", "robots", "robots-v2", "teams-autonomy", "teams-answer", "codex-desktop-control", "agy-desktop-control",
         "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-models", "teams-grouped",
-        "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote",
+        "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "teams-status",
         "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy", "limit-handover", "task-links",
     )
     + tuple(CHAT_FEATURES.values())
@@ -2622,6 +2658,10 @@ class Relay:
                 if from_terminal and discuss:
                     raise RemoteError("对话转为协作不支持先议后写")
                 question["item"] = {"id": item["id"], "mode": mode, "dir": "" if auto else dirs[0], "dirs": dirs, "goal": goal.strip(), "tools": tools, "rounds": rounds}
+                if "duplicate" in item and "teams-status" in features:
+                    if item["duplicate"] not in ("ask", "separate"):
+                        raise RemoteError("查重选项无效")
+                    question["item"]["duplicate"] = item["duplicate"]
                 if auto:
                     question["item"]["auto_dir"] = True
                 if "autonomy" in item:
@@ -2650,10 +2690,16 @@ class Relay:
                     question["tool"] = payload["tool"]
                 if payload.get("refresh") is True:
                     question["refresh"] = True
-            elif action in ("team_stop", "team_resume", "team_remove", "team_answer"):
+            elif action in ("team_stop", "team_resume", "team_remove", "team_answer", "team_archive"):
                 if not isinstance(payload.get("team"), str) or not _id.fullmatch(payload["team"]):
                     raise RemoteError("协作任务无效")
                 question["team"] = payload["team"]
+                if action == "team_archive":
+                    if "teams-status" not in self._device.get("features", []):
+                        raise RemoteError("电脑端不支持归档，请更新电脑端")
+                    if type(payload.get("on")) is not bool:
+                        raise RemoteError("归档选项无效")
+                    question["on"] = payload["on"]
                 if action == "team_answer":
                     task, answer = payload.get("task"), payload.get("answer")
                     if not _task_text(task, 64):
@@ -2871,7 +2917,7 @@ class Relay:
                            workspaces=[x for x in info.get("workspaces", []) if isinstance(x, str) and 0 < len(x) <= 60],
                            projects=_folders(info.get("projects"), 60), candidates=_folders(info.get("candidates"), 40),
                            quotas=_quotas(info.get("quotas")) if info.get("enabled") is True else [],
-                           team_cards=_team_cards(info.get("team_cards")) if info.get("enabled") is True else [],
+                           team_cards=_team_cards(info.get("team_cards"), "teams-status" in info.get("features", [])) if info.get("enabled") is True else [],
                            routes=_routes(info.get("routes")) if info.get("enabled") is True else [])
             if not was_online or was_enabled != self._device["enabled"]:
                 wrote = True

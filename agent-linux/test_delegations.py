@@ -93,6 +93,46 @@ class ClosingTest(unittest.TestCase):
         for _ in range(times):
             self.tasks.sweep()
 
+    def test_full_terminal_queues_before_worktree_and_starts_once(self):
+        begin = self.hands.begin
+        self.hands.begin = mock.Mock(side_effect=delegations.NoTerminal())
+        result = self.tasks.start("parent", "codex", dict(tool="claude", task="改接口", isolation="worktree"))
+        self.assertEqual((result["state"], result["note"]), ("queued", "等空闲终端"))
+        self.sweep(3)
+        self.assertEqual(self.stand.children, [])
+        self.assertEqual(self.hands.begin.call_count, 4)
+        self.hands.begin = begin
+        self.sweep(2)
+        self.assertTrue(self.stand.last["worktree"])
+        self.assertEqual(len(self.stand.children), 1)
+        self.assertEqual(self.of(result["task_id"])["state"], "running")
+
+    def test_full_terminal_preserves_followup_and_session(self):
+        task = self.give()
+        child = self.end(task)
+        begin = self.hands.begin
+        self.hands.begin = mock.Mock(side_effect=delegations.NoTerminal())
+        self.assertEqual(self.tasks.send("parent", task, "补充甲")["state"], "queued")
+        self.tasks.send("parent", task, "补充乙")
+        self.sweep(2)
+        self.hands.begin = begin
+        self.sweep(2)
+        self.assertEqual(self.stand.last["session"], "s-" + child)
+        for text in ("补充甲", "补充乙"):
+            self.assertEqual(self.stand.last["words"].count(text), 1)
+        self.assertEqual(self.of(task)["state"], "running")
+        self.assertEqual(len(self.stand.children), 2)
+
+    def test_report_receipt_matches_content(self):
+        task = self.give()
+        self.hands.delivery_allowed = lambda _: False
+        self.end(task)
+        self.tasks.reports_sent("parent", {task: "旧内容"})
+        self.assertTrue(self.tasks.pending("parent"))
+        self.tasks.reports_sent("parent", self.tasks.pending_reports("parent"))
+        self.assertFalse(self.tasks.pending("parent"))
+        self.assertFalse(self.tasks.retries)
+
     def test_what_a_result_leaves_open(self):
         for said in ("结果如下。\n\n需要用户决定：导出用 CSV 还是 Excel", "TEAM: WAIT\n请确认方案", "阻塞：缺少登录凭据", "改好了。要不要也改手机页？",
                      "已改完，待用户确认后再删除旧文件。"):

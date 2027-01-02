@@ -175,6 +175,7 @@
   let standbyMode = !!standbySessionParam, standbyCanChat = chatFeatureOk(standbyToolParam, null), startingChat = false, standbyMetaPromise = null;
   // ---- what was said: the items by their id, in the order they came
   const said = $('said');
+  const childBar = $('child-bar'), childBarSummary = $('child-bar-summary'), childList = $('child-list'), parentBar = $('parent-bar');
   const reader = new RemoteConversation.Reader(said);
   const draftScope = standbyMode ? 's:' + standbyToolParam + ':' + standbySessionParam : idParam;
   const draft = new RemoteConversation.Draft(location.pathname + ':' + draftScope);
@@ -211,6 +212,8 @@
     $('asks').hidden = true;
     said.replaceChildren();
     mine.forEach(p => { p.node = null; });
+    if (childBar) childBar.hidden = true;
+    if (parentBar) parentBar.hidden = true;
   }
   // What the user said: the words, then the pictures the computer named in lines of their own (ui/attach.js).
   const HANDOVER_SEP = '\n\n【现在的要求】\n';
@@ -288,7 +291,8 @@
     }
   }
   function visitTask(record, id) {
-    const query = id ? { id } : { session: record.id, tool: record.tool, dir: record.dir, title: record.title };
+    const query = id ? { id } : record ? { session: record.id, tool: record.tool, dir: record.dir, title: record.title } : {};
+    if (!Object.keys(query).length) return;
     location.href = '?' + new URLSearchParams({ ...query, from: 'task' });
   }
   async function showResult(card) {
@@ -317,10 +321,12 @@
     if (link || terminal.parent || own?.kind === '子任务') {
       const parent = records.find(s => s.id === link?.parent_session && s.tool === link?.parent_tool);
       const t = live.find(t => t.id === terminal.parent || (t.session && t.session === link?.parent_session && t.tool === link.parent_tool));
-      if (!said.querySelector('.task-parent')) said.prepend(el('button', { type: 'button', className: 'task-parent',
-        textContent: t || parent ? '返回主对话 · ' + (t?.title || parent.title) : '历史子任务', disabled: !t && !parent,
-        onclick: () => visitTask(parent, t?.id) }));
-    }
+      if (parentBar) {
+        parentBar.hidden = !t && !parent;
+        parentBar.textContent = t || parent ? '返回 ' + ((t?.title || parent?.title || '').replace(/^【协作任务[^】]*】\s*(?:目标\s*[:：])?\s*/, '') || '主对话') : '返回主对话';
+        parentBar.onclick = () => visitTask(parent, t?.id);
+      }
+    } else if (parentBar) parentBar.hidden = true;
     if (!terminal.session) return;
     for (const s of records) {
       const c = s.child;
@@ -343,6 +349,60 @@
     const end = e.ended || (['running', 'queued', 'waiting'].includes(e.state) && Date.now());
     card.state.textContent = (TASK_STATES[e.state] || e.state) + (end && e.started ? ' · ' + worked(end - e.started) : '');
   }
+  function childLabel(state) {
+    return { waiting: '等回答', running: '运行中', queued: '排队中', completed: '已完成', done: '已完成', failed: '失败', cancelled: '已停止', interrupted: '已中断', paused: '暂停' }[state] || state || '已安排';
+  }
+  function childCards() {
+    return Array.from(tasks.values()).filter(card => {
+      const e = card.event || {};
+      return !!e.task_id && e.kind !== 'consult';
+    });
+  }
+  function childResultText(card) {
+    const e = card.event || {};
+    return e.state === 'completed' ? (e.close_error || e.said || e.note || '已完成') : e.state === 'waiting' ? (e.question || e.note || '等待回答') : (e.said || e.note || e.error || (e.state === 'running' ? '正在处理' : childLabel(e.state)));
+  }
+  async function childDetail(card, detail) {
+    const e = card.event || {};
+    let text = childResultText(card);
+    if (e.record && e.state === 'completed') {
+      try {
+        const reply = await work.api('api/conversation', { id: newId(), session: e.record.id });
+        text = reply.messages?.slice().reverse().find(m => m.role === 'assistant' && m.text)?.text || text;
+      } catch (_) { /* keep the cached progress */ }
+    }
+    setText(detail, text, false);
+  }
+  function renderChildBar() {
+    if (!childBar || !childList) return;
+    const cards = childCards();
+    if (!cards.length) { childBar.hidden = true; childList.replaceChildren(); return; }
+    const rank = { waiting: 0, failed: 1, running: 2, queued: 3, paused: 4, completed: 5, cancelled: 6, interrupted: 6 };
+    cards.sort((a, b) => (rank[a.event.state] ?? 7) - (rank[b.event.state] ?? 7));
+    const stands = new Map();
+    for (const c of cards) { const label = childLabel(c.event.state); stands.set(label, (stands.get(label) || 0) + 1); }
+    childBarSummary.textContent = ['子任务 ' + cards.length, ...[...stands].map(([label, n]) => label + ' ' + n)].join(' · ');
+    const signature = JSON.stringify(cards.map(({ event: e }) => [e.task_id, e.state, e.title, e.tool, e.terminal, e.record?.id, e.record?.terminal, e.closed, e.session, childResultText({ event: e })]));
+    if (childList.childElementCount && childList.dataset.signature === signature) return;
+    childList.dataset.signature = signature;
+    const oldOpen = new Map(Array.from(childList.querySelectorAll('.child-task')).map(n => [n.dataset.taskId, { open: n.querySelector('.child-task-detail')?.hidden === false }]));
+    childList.replaceChildren(...cards.map(card => {
+      const e = card.event, title = e.title || '子任务';
+      const row = el('div', { className: 'child-task', role: 'listitem' }); row.dataset.taskId = e.task_id;
+      const open = el('button', { type: 'button', className: 'child-task-open',
+        onclick: () => visitTask(e.record || (e.session && { id: e.session, tool: e.tool, title, dir: terminal.dir }), e.record?.terminal || (!e.closed && e.terminal)) },
+        el('span', { className: 'child-task-title', textContent: title }),
+        el('span', { className: 'child-task-meta', textContent: (TOOLS[e.tool] || e.tool || 'AI') + ' · ' + childLabel(e.state) + ' · ' + childResultText(card).split(/\r?\n/)[0] }));
+      const detail = el('div', { className: 'child-task-detail', hidden: !oldOpen.get(String(e.task_id))?.open });
+      const toggle = el('button', { type: 'button', className: 'child-task-expand', ariaLabel: '展开结果', ariaExpanded: String(!detail.hidden), textContent: '⌄',
+        onclick: event => { event.stopPropagation(); const next = detail.hidden; detail.hidden = !next; toggle.setAttribute('aria-expanded', String(next)); if (next) childDetail(card, detail); } });
+      row.append(open, toggle, detail);
+      if (!detail.hidden) childDetail(card, detail);
+      return row;
+    }));
+    childBar.hidden = false;
+  }
+
   function taskCard(e) {
     const key = e.task_id || e.id;
     let card = tasks.get(key);
@@ -400,6 +460,7 @@
       if (card.open) card.line.textContent = e.question + '\n\n' + card.line.textContent;
     }
     taskTime(card);
+    renderChildBar();
   }
   const shotsOf = names => RemoteAttach.shots(names, { base: '../', dir: terminal ? terminal.dir : '', from: 'terminal' });
   function userNode(text) {
@@ -783,11 +844,7 @@
     $('where-text').textContent = [TOOLS[terminal.tool] || terminal.tool, model, terminal.dir || base(terminal.folder)].filter(Boolean).join(' · ');
     $('dot').className = device.online ? 'on' : 'off';
     $('files').hidden = !terminal.dir;
-    const teamBar = $('team-bar');
-    if (teamBar) {
-      teamBar.hidden = !terminal.team;
-      if (terminal.team) $('team-bar-text').textContent = 'Agent 任务进行中 · 当前对话已加入';
-    }
+    renderChildBar();
     canPicture();
     ensureModelCatalog();
     if (terminal.error && terminal.error !== lastError) { lastError = terminal.error; if (drawn) toast(terminal.error); }
@@ -1234,7 +1291,6 @@
       busy: () => state === 'busy' || state === 'confirm' || sendingPictures || handingOver || mine.size ? '这一轮结束后再切换' : ''
     }), '切换 AI 与模型');
   };
-  if ($('team-bar')) $('team-bar').onclick = () => { if (terminal && terminal.team) openTeam(terminal.team); };
 
   // The same conversation in a new terminal of the phone's: closed here, and gone on with there once the computer has
   // let it go. `form`: 'chat' to go on with it as a conversation (restarted: its tool started anew, `more` the model,
@@ -1333,7 +1389,7 @@
         { id: 'menu-copy', icon: 'copy', tint: 'copy', label: '复制全文', say: toast, act: async () => { p.sheet.close(null); toast(await RemoteSheet.copy(said.innerText.trim()) ? '已复制整段对话' : '没能复制，请长按选择文字'); } }]));
       const rows = [];
       if (terminal.team) {
-        rows.push(ui.row({ icon: 'relay', tint: 'agy', id: 'menu-team', label: '查看 Agent', value: '已加入', go: () => { p.sheet.close(null, true); openTeam(terminal.team); } }));
+        rows.push(ui.row({ icon: 'relay', tint: 'agy', id: 'menu-team', label: '查看任务', value: '已加入', go: () => { p.sheet.close(null, true); openTeam(terminal.team); } }));
       } else if (terminal.session && work.has('work') && work.takersOf(terminal.session).length > 0) {
         rows.push(ui.row({ icon: 'hand', tint: 'muted', id: 'menu-forward', label: '转发给其他对话', detail: '把当前进展摘要发给另一段开着的对话', go: () => work.handoff(p.sheet, of()) }));
       }

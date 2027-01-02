@@ -45,7 +45,7 @@ SAID = """[
 
 def fixture():
     head, rest = FIXTURE.split("const messages = ", 1)
-    return head + "const messages = " + SAID + ";\n" + rest[rest.index("const original = "):].replace("signed_in:false", "signed_in:true")
+    return head + "const messages = " + SAID + ";\n" + rest[rest.index("const original = "):].replace("signed_in:!location.pathname.startsWith('/console/')", "signed_in:true")
 
 
 def press(browser, selector, touch=False):

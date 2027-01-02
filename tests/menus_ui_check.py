@@ -377,42 +377,6 @@ def main():
             assert len(again) == 1 and again[0]["form"] == "chat" and again[0]["model"] == "gpt-6.2-astra" and again[0]["effort"] == "xhigh" and not again[0].get("text"), again
             restarted = value("new URLSearchParams(location.search).get('id')")
 
-            # ---- promote the conversation in-place to a collaboration task, then verify live team banner
-            until("!document.querySelector('#promote').hidden", "quick collaboration entry")
-            value("document.getElementById('box').value='先核对表 2'; document.getElementById('box').dispatchEvent(new Event('input'))")
-            press("#promote", "open collaboration from chat")
-            until("document.querySelectorAll('[aria-label=会审成员] [aria-pressed=true]').length===2", "default panel reviewers")
-            value("[...document.querySelectorAll('dialog[open] .rs-chip')].find(b=>b.innerText.trim()==='论文精修').click()")
-            until("document.querySelector('#promote-goal').value.includes('当前论文')", "paper goal")
-            picture("quick-panel.png")
-            value("[...document.querySelectorAll('dialog[open] .rs-chip')].find(b=>b.innerText.trim()==='使用输入框草稿').click()")
-            assert value("document.querySelector('#promote-goal').value") == '先核对表 2'
-            press(".rs-close", "cancel promotion")
-            until("!document.querySelector('dialog.rs')", "sheet closed")
-            assert value("document.getElementById('box').value") == "先核对表 2"
-            assert not any(op["action"] == "work_team_start" for op in computer.seen)
-            press("#menu", "the menu for promote")
-            until(sheet_title + " === '对话'", "the menu opens")
-            press("#menu-promote", "promote to collaboration")
-            until(sheet_title + " === '转为协作'", "the promote page opens")
-            assert value("document.getElementById('promote-goal').value").startswith("继续当前对话")
-            value("(() => { const box = document.getElementById('promote-goal'); box.value = '修复结算页金额小数问题'; box.dispatchEvent(new Event('input')); })()")
-            picture("menu-promote.png")
-            value("[...document.querySelectorAll('dialog[open] button')].find(b=>b.innerText.trim()==='会审').click()")
-            until("document.querySelectorAll('[aria-label=会审成员] [aria-pressed=true]').length===2", "panel reviewers")
-            picture("menu-panel.png")
-            value("[...document.querySelectorAll('dialog[open] button')].find(b=>b.innerText.trim()==='分工协作').click()")
-            press("#promote-go", "confirm promote")
-            until("location.search.includes('do=team&item=')", "navigates to the promoted collaboration task", 20)
-            promoted_ops = [op for op in computer.seen if op["action"] == "work_team_start"]
-            assert len(promoted_ops) == 1 and promoted_ops[0]["item"]["from_terminal"] == restarted and promoted_ops[0]["item"]["goal"] == "修复结算页金额小数问题" and promoted_ops[0]["item"]["mode"] == "lead" and promoted_ops[0]["item"]["auto_roster"] is True, promoted_ops
-            ask("Page.navigate", url=base + "chat/?id=" + restarted)
-            until("document.getElementById('team-bar') && !document.getElementById('team-bar').hidden", "promoted chat shows live collaboration banner")
-            press("#menu", "menu after promotion")
-            until("document.getElementById('menu-team') && !document.getElementById('menu-promote')", "menu offers 查看协作任务 once promoted")
-            press(".rs-close", "closed")
-            until("!document.querySelector('dialog.rs')", "sheet closed")
-
             # ---- a plain terminal's menu: no conversation to hand over
             shell = phone.call("/api/terminal", {"id": secrets.token_hex(16), "action": "start", "tool": "shell", "dir": "web-shop"})["terminal"]
             ask("Page.navigate", url=base + "terminal/?id=" + shell)

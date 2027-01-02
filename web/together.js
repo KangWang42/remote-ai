@@ -10,7 +10,6 @@
   const kit = window.RemoteSheet.ui;
   const box = $('together'), APP = 'codex-desktop', MOST_ROUNDS = [1, 2, 3, 5, 10];
   const CLOCK = svg('<circle cx="12" cy="12" r="8.6"/><path d="M12 7.300V12l3.1 2"/>');
-  const TUNE = svg('<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>');
   const HAND = svg('<path d="M4 8.500h11.500M12 5l3.500 3.500L12 12M20 15.500H8.500M12 12l-3.500 3.500L12 19"/>'), MANY = svg('<path d="M4.500 6.500h15M4.500 12h15M4.500 17.500h9"/><circle cx="18" cy="17.500" r="1.6"/>');
   const TEMPLATES = [['审查改动', '审查上述改动，指出影响正确性和使用体验的问题，并给出具体修改建议。'], ['补充测试', '根据上述实现补充有意义的测试，验证关键行为和失败路径。'], ['整理文档', '根据上述工作更新使用说明，写清功能、操作步骤和必要限制。']];
   let chains = null, schedules = null, asked = 0, asking = false, reload = false;
@@ -33,9 +32,9 @@
   // whether something can be said to it now: a terminal that asks nothing, a conversation its tool lets be told
   const sayable = c => c.t ? page.phaseOf(c.t) !== 'confirm' : !!page.wayOf(c.s, 'say') && !c.s.ask;
   const titled = (id, kept) => { const now = page.data ? conversations().find(c => c.id === id) : null; return now ? now.title : kept || '已不在列表里的对话'; };
-  const actions = new window.RemoteWork({ base: '', toast, data: () => page.data, reload: () => page.refresh(), list: conversations, sayable });
+  const actions = new page.WorkActions({ base: '', toast, data: () => page.data, reload: () => page.refresh(), list: conversations, sayable });
   const robots = window.RemoteRobots, teams = window.RemoteTeams;
-  robots.connect(actions, () => draw());
+  robots.connect(actions, page.redraw);
   const ready = what => {
     if (!page.usable()) { toast('电脑离线，暂时不能' + what); return false; }
     if (!page.has('work')) { toast('电脑端版本不支持' + what + '，请更新电脑端'); return false; }
@@ -59,17 +58,19 @@
   }
 
   // ---- one question put to several conversations at once
-  async function sayTo(c, text) {
+  async function sayTo(c, text, id = newId()) {
     if (c.t) {
-      const op = { id: newId(), action: 'say', terminal: c.t.id, text };
+      const op = { id, action: 'say', terminal: c.t.id, text };
       let result = await api('api/terminal', op);
       for (let n = 0; n < 40 && result.state === 'queued'; n++) { await new Promise(done => setTimeout(done, n < 3 ? 150 : 400)); result = await api('api/terminal', op); }
       if (result.error) throw new Error(result.error);
       if (result.state === 'queued') throw new Error('电脑没有响应');
       return;
     }
-    const payload = { id: newId(), session: c.id, action: 'say', text };
-    if (page.wayOf(c.s, 'say') === APP) payload.transport = APP;
+    const payload = { id, session: c.id, action: 'say', text };
+    const way = page.wayOf(c.s, 'say');
+    if (!way) throw new Error('请打开原对话继续');
+    if (way.endsWith('-desktop')) payload.transport = way;
     const result = await api('api/conversation', payload);
     if (result.status === 'unknown') throw new Error('结果未知，请查看这段对话');
   }
@@ -198,7 +199,7 @@
     } catch (error) { failures.chains = failures.schedules = error.message; }
     asking = false; asked = Date.now();
     if (reload) { reload = false; return load(true); }
-    draw(); launchWanted();
+    page.redraw(); launchWanted();
   }
   const how = last => el('span', { className: last.ok ? '' : 'failed', textContent: page.ago(last.at) + ' · ' + last.note });
   function chainCard(c) {
@@ -211,8 +212,8 @@
   }
   function scheduleCard(s) {
     const due = s.on && s.next > 0;
-    const meta = el('span', { className: 'meta' }, el('span', { className: 'pill ' + (due ? 'starting' : 'ended'), textContent: due ? '下次 ' + window.RemoteWork.when(s.next) : s.kind === 'once' && s.last ? '已问过' : '已停用' }),
-      s.kind === 'once' ? '' : el('span', { textContent: window.RemoteWork.howOften(s) }));
+    const meta = el('span', { className: 'meta' }, el('span', { className: 'pill ' + (due ? 'starting' : 'ended'), textContent: due ? '下次 ' + page.WorkActions.when(s.next) : s.kind === 'once' && s.last ? '已问过' : '已停用' }),
+      s.kind === 'once' ? '' : el('span', { textContent: page.WorkActions.howOften(s) }));
     const flip = kit.toggle(s.on, (on, button) => flipSchedule(s, button), s.on ? '停用' : '启用');
     flip.disabled = changing.has(s.id);
     return el('li', { className: 'card rule' + (due ? '' : ' off') }, el('button', { type: 'button', className: 'open', onclick: () => editSchedule(s) },
@@ -225,188 +226,39 @@
   const parts = {};
   const act = (id, label, icon, run, name = label) => el('button', { type: 'button', id, className: 'act', ariaLabel: name, onclick: run },
     el('span', { className: 'tool', html: icon }), el('small', { textContent: label }));
-  // What is to be done, where, and how freely: one card. Its one button gives it to the Agents.
-  // The projects chosen here. Until there are any the computer finds them from the words; where it cannot, the open
-  // project stands in, and stays once something is written.
-  let picked = null;
-  const mayAuto = () => page.has('teams') ? teams.autoProjects() : robots.autoProjects();
-  const projectsNow = () => {
-    const projects = (page.data.device || {}).workspaces || [];
-    if (mayAuto()) return picked || [];
-    const dirs = picked || [projects.includes(page.project) ? page.project : projects[0]].filter(Boolean);
-    return teams.manyProjects() ? dirs : dirs.slice(0, 1);
-  };
-  const goneProjects = () => projectsNow().filter(dir => !(page.data.device.workspaces || []).includes(dir));
-  function quickDispatch() {
-    const goal = el('textarea', { id: 'quick-goal', rows: 2, maxLength: 4000, ariaLabel: '任务内容', placeholder: '要 Agent 完成什么？', oninput: () => {
-      send.textContent = window.RemoteFollowUp.address(goal.value) ? '发送到原目标' : '派给 Agent';
-      if (mayAuto()) drawProject(); else if (!picked && goal.value) picked = projectsNow();
-      goal.style.height = 'auto'; goal.style.height = goal.scrollHeight + 'px';
-    } });
-    const send = el('button', { type: 'submit', id: 'quick-send', textContent: '派给 Agent' });
-    const levels = Object.keys(teams.autonomy);
-    const level = parts.level = el('button', { type: 'button', id: 'quick-autonomy', value: 'auto', textContent: teams.autonomy.auto,
-      title: '切换自治档位', onclick: () => {
-        level.value = levels[(levels.indexOf(level.value) + 1) % levels.length];
-        level.textContent = teams.autonomy[level.value];
-      } });
-    parts.projectName = el('span');
-    parts.project = el('button', { type: 'button', id: 'quick-project', onclick: () => {
-      if (!(page.data.device.workspaces || []).length) { toast('请先添加一个项目'); return page.go('projects', true); }
-      window.RemoteSheet.open(teams.projectsPage({ value: projectsNow(), multi: teams.manyProjects(), auto: mayAuto(), changed: dirs => { picked = mayAuto() && !dirs.length ? null : dirs; drawDispatch(page.usable()); } }));
-    } }, el('span', { className: 'glyph', html: ICON.folder }), parts.projectName);
-    const seed = () => ({ dirs: projectsNow(), auto_dir: mayAuto() && !projectsNow().length, goal: goal.value.trim(), autonomy: level.hidden ? 'auto' : level.value });
-    const beginRobot = () => {
-      const { goal: text, dirs, autonomy } = seed();
-      return robots.begin(text ? { text, ...teams.projectFields(dirs), autonomy } : undefined);
-    };
-    parts.addRobot = act('add-robot', '定时执行', CLOCK, beginRobot, '新建自动任务');
-    parts.addTeam = act('add-team', '高级方式', TUNE, () => teams.begin(seed()), '用高级方式新建 Agent 任务');
-    const form = el('form', { id: 'quick-dispatch', ariaLabel: '派任务' }, goal,
-      el('div', { className: 'dispatch-options' }, parts.project, level, send));
-    // Retrying the same request after a lost reply must not start a second team.
-    let last = null;
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      if (send.disabled || !ready('派任务')) return;
-      const draft = seed();
-      if (!draft.goal) { goal.focus(); return toast('请先写下要做的事'); }
-      const follow = window.RemoteFollowUp.address(draft.goal);
-      if (!follow) {
-        if (!draft.dirs.length && !draft.auto_dir) return toast((page.data.device.workspaces || []).length ? '请选择项目' : '请先添加一个项目');
-        if (goneProjects().length) return toast('原项目已不可用，请重新选择项目');
-        if (!page.has('teams')) return beginRobot();
-        if (!page.has('teams-roster')) return teams.begin(draft);
-      }
-      const key = JSON.stringify(draft);
-      if (last?.key !== key) last = { key, id: newId() };
-      send.disabled = goal.readOnly = true;
-      send.textContent = '正在派出…';
-      try {
-        await teams.dispatch({ ...draft, id: last.id });
-        goal.value = ''; goal.style.height = '';
-        last = picked = null;
-        draw();
-      } catch (error) { toast(error.message); }
-      finally { send.disabled = goal.readOnly = false; send.textContent = goal.value && follow ? '发送到原目标' : '派给 Agent'; }
-    });
-    goal.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
-    });
-    parts.goal = goal;
-    return el('div', { className: 'dispatch' }, form, el('div', { className: 'dispatch-more collaboration-actions' }, parts.addRobot, parts.addTeam));
-  }
-
-  function drawDispatch(online) {
-    parts.addTeam.hidden = !page.has('teams');
-    parts.addRobot.hidden = !robots.supported();
-    parts.level.hidden = !page.has(parts.addTeam.hidden ? 'robots-v2' : 'teams-autonomy');
-    parts.quick.hidden = !online || (parts.addTeam.hidden && parts.addRobot.hidden);
-    drawProject();
-  }
-  function drawProject() {
-    const dirs = projectsNow(), auto = mayAuto() && teams.autoLabel(parts.goal.value), gone = goneProjects().length > 0, names = dirs.map(dir => dir.split(/[\\/]/).pop());
-    parts.projectName.textContent = !dirs.length ? auto || '选择项目' : (dirs.length > 1 ? dirs.length + ' 个项目' : names[0]) + (gone ? '（不可用）' : '');
-    parts.project.classList.toggle('gone', gone);
-    parts.project.ariaLabel = '项目：' + (names.join('、') || auto || '未选择') + (gone ? '，有项目不可用' : '');
-  }
-
-  function decision(title, status, note, open, ...actions) {
-    return el('li', { className: 'decision' },
-      el('button', { type: 'button', className: 'decision-open', onclick: open },
-        el('b', { textContent: title }), el('span', { textContent: status }), el('span', { className: 'chev', html: ICON.chev })),
-      note ? el('p', { textContent: note }) : '', ...actions);
-  }
-  // The conversations beside the tasks, as the list of 任务 knows them (`things`: each once, members of a task and
-  // subtasks with what they belong to). One that a robot at work holds is told by the robot.
-  function ordinary() {
-    const runs = (robots.robots || []).filter(robots.atWork).map(r => r.last || {});
-    const held = x => runs.some(run => (run.terminal && x.t?.id === run.terminal) || (run.session && (x.s?.id || x.t?.session) === run.session));
-    return page.things().filter(x => !x.team && !x.twice && x.tool !== 'shell' && !held(x));
-  }
-  const waits = x => !!x.confirmChild || x.live && x.phase === 'confirm';
-  const works = x => !waits(x) && !x.t?.team && !x.s?.team && (!!x.workers || x.live && ['busy', 'starting'].includes(x.phase));
-  const openThing = x => x.t ? page.open(x.t.id, x.t.form) : page.openSession(x.s);
-  function busyCard(x) {
-    const phase = x.live && x.phase === 'starting' ? '正在启动' : x.live && x.phase === 'busy' ? '正在执行' : x.workers + ' 个子任务进行中';
-    return el('li', { className: 'card rule' }, el('button', { type: 'button', className: 'open', onclick: () => openThing(x) },
-      el('span', { className: 'tool plain rs-tint-' + (x.tool === 'agy' ? 'agy' : tint(x)), html: kit.icon(window.RemoteWork.mark(x.tool), 20) }),
-      el('span', { className: 'text' }, el('b', { textContent: x.title }),
-        el('span', { className: 'meta' }, el('span', { className: 'pill busy', textContent: phase }), el('span', { textContent: page.whereOf(x) })),
-        teams.projectTags(x.place ? [x.place] : [])),
-      el('span', { className: 'chev', html: ICON.chev })));
-  }
-  function drawBusy(list) {
-    const busy = page.usable() ? list.filter(works) : [];
-    parts.busy.hidden = !busy.length;
-    parts.busyCount.textContent = busy.length + ' 段';
-    fill(parts.busyList, busy.map(busyCard), JSON.stringify(busy.map(x => [x.t?.id, x.s?.id, x.title, x.phase, x.workers, x.place, page.whereOf(x)])));
-  }
-  function drawDecisions(list, talks) {
-    const cards = [], signature = [page.has('teams-answer')];
-    for (const team of parts.working.hidden ? [] : list) {
-      const pending = teams.questions(team);
-      const open = () => teams.show(team);
-      if (pending.length) {
-        signature.push([team.id, team.goal, pending]);
-        for (const task of pending) {
-          const options = teams.answers(team, task, draw);
-          cards.push(decision(team.goal, options ? '等你回答' : '查看问题', [task.title, task.question].filter(Boolean).join(' · '), open, options));
-        }
-      } else if (team.confirm || ['confirm', 'paused', 'choose', 'failed'].includes(team.state) || teams.waitingWithoutDetails(team)) {
-        const status = teams.waitingWithoutDetails(team) ? '查看问题' : teams.stateInfo(team)[0];
-        const note = typeof team.confirm === 'string' ? team.confirm : team.confirm?.text || team.confirm?.ask || team.note;
-        signature.push([team.id, team.goal, status, note]);
-        cards.push(decision(team.goal, status, note, open));
-      }
-    }
-    for (const robot of parts.standing.hidden ? [] : robots.robots || []) {
-      const confirm = robot.state === 'confirm';
-      if (!confirm && (robots.atWork(robot) || robot.last?.state !== 'failed')) continue;
-      const retry = !confirm && el('button', { type: 'button', className: 'robot-retry', textContent: '重试',
-        onclick: event => robots.retry(robot, event.currentTarget) });
-      signature.push([robot.id, robot.name, robot.state, robot.last?.note]);
-      cards.push(decision(robot.name, confirm ? '等你确认' : '执行失败', robot.last?.note, () => robots.show(robot), retry));
-    }
-    for (const x of talks.filter(waits)) {
-      const c = x.confirmChild || x, asked = c.t ? c.t.asks?.join('\n') || c.t.ask : c.s.ask?.text;
-      const note = [x.confirmChild && '子任务：' + c.title, asked || page.whereOf(c)].filter(Boolean).join('\n');
-      signature.push([c.t?.id, c.s?.id, x.title, note]);
-      cards.push(decision(x.title, '等你确认', note, () => openThing(c)));
-    }
-    parts.decisions.hidden = !cards.length;
-    parts.decisionCount.textContent = cards.length + ' 项';
-    fill(parts.pending, cards, JSON.stringify(signature));
+  function drawDecisions() {
+    const work = page.things().filter(x => x.status === 'waiting' && !x.twice && !x.hidden);
+    const cards = work.map(page.card);
+    const count = page.totals(work).waiting;
+    parts.decisions.hidden = !count;
+    parts.decisionCount.textContent = count + ' 项';
+    fill(parts.pending, cards, JSON.stringify([work.map(x => [x.title, x.team, x.robot, x.t?.id, x.s?.id, x.confirmChild?.title]), page.has('teams-answer'), cards.map(c => c.textContent)]));
   }
 
   function build() {
-    parts.quick = quickDispatch();
+    parts.quick = page.begin.composer('', false, 'quick');
     parts.pending = el('ul');
     parts.decisionCount = el('p');
     parts.decisions = el('section', { id: 'needs-decision', hidden: true },
-      el('div', { className: 'section-head' }, el('h2', { textContent: '待我拍板' }), parts.decisionCount), parts.pending);
-    parts.busyList = el('ul', { className: 'cards' }); parts.busyCount = el('p');
-    parts.busy = el('section', { id: 'busy-talks', hidden: true },
-      el('div', { className: 'section-head' }, el('h2', { textContent: '进行中的对话' }), parts.busyCount), parts.busyList);
+      el('div', { className: 'section-head' }, el('h2', { textContent: '等我拍板' }), parts.decisionCount), parts.pending);
     parts.notice = el('section', { className: 'notice plain', hidden: true });
     parts.chains = el('ul', { className: 'cards' }); parts.schedules = el('ul', { className: 'cards' });
     parts.chainCount = el('p'); parts.scheduleCount = el('p');
     parts.chainStatus = el('p', { className: 'hint', role: 'status' }); parts.scheduleStatus = el('p', { className: 'hint', role: 'status' });
     parts.passing = el('section', { id: 'chains' }, el('div', { className: 'section-head' }, el('h2', { textContent: '自动接力' }), parts.chainCount), parts.chainStatus, parts.chains);
-    parts.teams = el('ul', { className: 'cards' }); parts.teamCount = el('p'); parts.teamStatus = el('p', { className: 'hint', role: 'status' });
-    parts.working = el('section', { id: 'teams' }, el('div', { className: 'section-head' }, el('h2', { textContent: 'Agent 任务' }), parts.teamCount), parts.teamStatus, parts.teams);
     parts.robots = el('ul', { className: 'cards' }); parts.robotCount = el('p'); parts.robotStatus = el('p', { className: 'hint', role: 'status' });
-    parts.standing = el('section', { id: 'robots' }, el('div', { className: 'section-head' }, el('h2', { textContent: '自动任务' }), parts.robotCount), parts.robotStatus, parts.robots);
-    const more = el('section', { id: 'more-tools' },
-      el('h2', { textContent: '对话工具' }),
+    parts.standing = el('section', { id: 'robots' }, el('div', { className: 'section-head' }, el('h2', { textContent: '已安排的自动任务' }), parts.robotCount), parts.robotStatus, parts.robots);
+    const more = el('details', { id: 'more-tools' },
+      el('summary', { textContent: '更多' }),
       el('div', { className: 'tool-links collaboration-actions' },
         act('handoff', '转发对话', HAND, () => handoff(), '转发给其他对话'),
         act('ask-many', '同时提问', MANY, askMany),
         act('add-schedule', '定时提问', CLOCK, () => editSchedule()),
         act('add-chain', '自动接力', ICON.together, () => editChain())));
     parts.asking = el('section', { id: 'schedules' }, el('div', { className: 'section-head' }, el('h2', { textContent: '定时提问' }), parts.scheduleCount), parts.scheduleStatus, parts.schedules);
-    parts.lists = el('div', null, parts.decisions, parts.busy, parts.working, parts.standing, parts.asking, parts.passing, more);
-    box.append(parts.quick, parts.notice, parts.lists);
+    more.append(parts.asking, parts.passing);
+    parts.lists = el('div', null, parts.decisions, parts.standing, more);
+    box.append(parts.quick.form, parts.notice, parts.lists);
   }
   function fill(list, cards, signature) {
     if (list.dataset.signature === signature) return;
@@ -415,7 +267,7 @@
   }
   function draw() {
     if (!parts.lists) build();
-    $('heading').textContent = 'Agent';
+
     const supported = page.has('work'), online = page.usable();
     if (supported && online && Date.now() - asked > 15000) load();
     const errors = Object.entries(failures).filter(([, error]) => error).map(([key, error]) => (key === 'chains' ? '接力：' : '定时提问：') + error).join('；');
@@ -426,25 +278,18 @@
     // the rules of earlier versions take room only where there are some; what adds one is among the tools below
     parts.passing.hidden = !page.has('chains') || !(chains?.length || failures.chains);
     parts.asking.hidden = !(schedules?.length || failures.schedules);
-    parts.working.hidden = !page.has('teams');
-    parts.standing.hidden = !robots.supported();
-    drawDispatch(online);
-    const list = teams.listed();
-    const talks = ordinary();
-    drawDecisions(list, talks);
-    drawBusy(talks);
-    const robotsFirst = robots.robots?.some(robots.atWork) && !list.some(t => t.state === 'running');
-    const first = robotsFirst ? parts.standing : parts.working;
-    if (parts.busy.nextElementSibling !== first) parts.busy.after(first);
-    fill(parts.teams, teams.cards(list), JSON.stringify([list, page.data.device.tools, page.data.device.features]));
-    parts.teamCount.textContent = teams.count(); parts.teamStatus.textContent = teams.status(); parts.teamStatus.hidden = !parts.teamStatus.textContent;
+    parts.quick.update();
+    drawDecisions();
     // (the minute is part of what a card is known by: "3 分钟前" and "下次 今天 14:30" move on)
     const tick = Math.floor(Date.now() / 60000), names = (page.data.sessions || []).map(s => s.id + s.title).join();
     fill(parts.chains, (chains || []).map(chainCard).concat(adding('添加接力', () => editChain(), 'chain-new')), JSON.stringify([chains, tick, names]));
     fill(parts.schedules, (schedules || []).map(scheduleCard).concat(adding('添加定时提问', () => editSchedule(), 'schedule-new')), JSON.stringify([schedules, tick, names, [...changing]]));
-    const ordered = (robots.robots || []).slice().sort((a, b) => robots.atWork(b) - robots.atWork(a));
-    fill(parts.robots, ordered.map(robots.card).concat(adding('添加自动任务', () => robots.begin(), 'robot-new')), JSON.stringify([robots.signature(), tick, page.data.device.tools]));
-    parts.robotCount.textContent = robots.count(); parts.robotStatus.textContent = robots.status(); parts.robotStatus.hidden = !parts.robotStatus.textContent;
+    const ordered = [...new Map((robots.robots || []).map(r => [r.id, r])).values()].filter(r => RemoteWork.robot(r) === 'scheduled');
+    const count = RemoteWork.counts(ordered.map(r => ({ status: RemoteWork.robot(r) }))).scheduled;
+    parts.standing.hidden = !robots.supported() || !count && !robots.failure;
+    fill(parts.robots, ordered.map(robots.card), JSON.stringify([robots.signature(), tick, page.data.device.tools]));
+    parts.robotCount.textContent = count + ' 个';
+    parts.robotStatus.textContent = robots.failure; parts.robotStatus.hidden = !robots.failure;
     parts.chainCount.textContent = chains && chains.length ? chains.filter(c => c.left > 0).length + ' 条待触发 / ' + chains.length + ' 条' : '';
     parts.scheduleCount.textContent = schedules && schedules.length ? schedules.filter(s => s.on && s.next > 0).length + ' 个待执行 / ' + schedules.length + ' 个' : '';
     parts.chainStatus.textContent = failures.chains ? '读取失败，请重试；显示上次读取的规则。' : '';
@@ -455,7 +300,7 @@
 
   // ?do=<name> comes from the app's own 代理任务, which lists every computer: what was pressed there is begun here at
   // once, on this computer. (?newchain=1 is how the app of an earlier version asks for a new rule.)
-  const DO = { handoff: () => handoff(), many: askMany, chain: () => editChain(), schedule: () => editSchedule(), team: () => window.RemoteTeams.begin(), robot: () => robots.begin() };
+  const DO = { handoff: () => handoff(), many: askMany, chain: () => editChain(), schedule: () => editSchedule(), team: () => page.begin.anywhere(), robot: () => page.begin.anywhere('', true) };
   const asks = new URLSearchParams(location.search);
   let wanted = asks.get('do') || (asks.get('newchain') === '1' ? 'chain' : '');
   const wantedItem = asks.get('item');
@@ -470,12 +315,15 @@
       if (list === null || asking || failed) return;
       wanted = '';
       const known = list.find(item => item.id === wantedItem);
-      if (!known) return toast(action === 'team' ? '这个 Agent 任务已不存在，请刷新列表' : '这条安排已不存在，请刷新列表');
+      if (!known) return toast(action === 'team' ? '这个任务已不存在，请刷新列表' : '这条安排已不存在，请刷新列表');
       show(known);
     } else { wanted = ''; DO[action](); }
   }
+  page.sayTo = sayTo;
   page.view('together', { open: () => {
     load();
     launchWanted();
-  }, draw, handoff, hasTakers });
+  }, draw, handoff, hasTakers, sync() {
+    if ((page.has('teams') || robots.supported()) && Date.now() - asked > 15000) load();
+  } });
 })();

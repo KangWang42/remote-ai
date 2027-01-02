@@ -41,11 +41,9 @@ final class Workbench {
         final boolean marks;        // the computer keeps what is said of single conversations: pinned, hidden
         final Set<String> can = new HashSet<>();        // what else the computer says it does: "delete", "projects"
         final List<String> workspaces = new ArrayList<>(), chatTools = new ArrayList<>();
-        final Map<String, String> confirmations = new HashMap<>(), questions = new HashMap<>();
-        final Map<String, String> teamSignatures = new HashMap<>();
-        /** Conversations beside the Agent tasks that ask or are at work, and what of them is shown (to tell a change). */
-        final List<AggregateSessions.Entry> chats = new ArrayList<>();
-        final List<String> chatMarks = new ArrayList<>();
+        JSONArray teams = new JSONArray(), robots = new JSONArray();
+        long fetched;
+        String inventory = "";
         String origin;
         final List<Long> agyStarts = new ArrayList<>();
         final List<QuotaLines.Reading> quotas = new ArrayList<>();      // how much of each tool's limits is used (device.quotas)
@@ -72,28 +70,34 @@ final class Workbench {
         Snapshot one = snapshots.get(url);
         return one == null ? null : "on".equals(one.state) ? "" : one.line;
     }
-    boolean teamNeedsConfirmation(String url, String id, String state) {
-        Snapshot one = snapshots.get(url);
-        return one != null && state.equals(one.confirmations.get(id));
+    void invalidateWork(String url) {
+        Snapshot snap = snapshots.get(url);
+        if (snap != null) snap.fetched = 0;
+        if (pending.contains(url)) activity.ticker.postDelayed(() -> invalidateWork(url), 300);
+        else refresh();
     }
-    String questionOf(String url, String id) {
-        Snapshot one = snapshots.get(url);
-        return one == null ? "" : one.questions.getOrDefault(id, "");
+    JSONArray robotsOf(String url) {
+        Snapshot snap = snapshots.get(url);
+        return snap == null ? new JSONArray() : snap.robots;
     }
-    /** The conversations of a computer that answers which wait for a confirmation or are at work; none of an Agent task's. */
-    List<AggregateSessions.Thing> activeChatsOf(String url) {
-        Snapshot one = snapshots.get(url);
-        if (one == null || !"on".equals(one.state)) return Collections.emptyList();
-        List<AggregateSessions.Thing> chats = new ArrayList<>();
-        for (AggregateSessions.Entry entry : one.chats) chats.add(new AggregateSessions.Thing(url, "", entry, entry.kind(null)));
-        return Collections.unmodifiableList(chats);
+    List<AggregateSessions.Thing> workOf(String url, String name) {
+        List<AggregateSessions.Thing> items = new ArrayList<>();
+        Snapshot snap = snapshots.get(url);
+        if (snap == null) return items;
+        Map<String, Long> looked = seen(url);
+        for (AggregateSessions.Project project : snap.projects) {
+            for (List<AggregateSessions.Entry> rows : java.util.Arrays.asList(project.active, project.ended, project.history, project.children)) {
+                for (AggregateSessions.Entry entry : rows) {
+                    if (rows == project.history && entry.live && !entry.team) continue;
+                    String kind = rows == project.ended ? "ended" : entry.kind(looked);
+                    AggregateSessions.Thing item = new AggregateSessions.Thing(url, name, entry, kind);
+                    item.offline = !"on".equals(snap.state);
+                    items.add(item);
+                }
+            }
+        }
+        return items;
     }
-    /** What a waiting conversation asks, or last said. */
-    static String chatNote(AggregateSessions.Entry entry) {
-        AggregateSessions.Entry asks = entry.confirmChild != null ? entry.confirmChild : entry;
-        return !asks.askText.isEmpty() ? asks.askText : !asks.said.isEmpty() ? asks.said : "打开对话确认";
-    }
-    void openChat(AggregateSessions.Thing chat) { openTask(chat); }
     private boolean shown() { return activity.showing("home") || activity.showing("projects"); }
     /** The computers that answer now; all of them while none has been heard of yet. */
     List<String> reachable() {
@@ -110,7 +114,7 @@ final class Workbench {
         return snapshots.isEmpty() ? all : on;
     }
     /** A new conversation: on the computer that is online, or on the one that is chosen. Its page asks the rest (web/begin.js). */
-    private void newConversation() { activity.pick("新建对话", reachable(), activity::startNew); }
+    private void newConversation() { activity.pick("新任务", reachable(), activity::startNew); }
 
     private void organize() {
         List<String> computers = new ArrayList<>();
@@ -127,7 +131,7 @@ final class Workbench {
     /** How many things wait for an answer, on every computer: said on the tab of 任务. */
     private int waiting() {
         int waiting = 0;
-        for (Map.Entry<String, Snapshot> one : snapshots.entrySet()) if ("on".equals(one.getValue().state)) waiting += AggregateSessions.counts(one.getValue().projects, seen(one.getKey()))[0];
+        for (Map.Entry<String, Snapshot> one : snapshots.entrySet()) waiting += AggregateSessions.counts(one.getValue().projects, seen(one.getKey()))[0];
         return waiting;
     }
     private static final int SHOWN = 4, TASKS = 12, TALKS = 16, RECENT = 2, RECENT_ALL = 20, FOUND = 30;
@@ -141,9 +145,8 @@ final class Workbench {
     private final Runnable tick = this::refresh;
     private JSONObject seen;
     private LinearLayout attention, recent, statusPillHost;
-    private static final String[] FOCUS_KEYS = {"needs", "active", "opened"};
-    private LinearLayout monitorCard, shortcut;
-    private TextView shortcutTitle, shortcutDetail;
+    private static final String[] FOCUS_KEYS = {"needs", "active", "paused"};
+    private LinearLayout monitorCard;
     private LinearLayout[] metricCells;
     private TextView[] metricLabels, metrics;
     private TextView summary, pillName, pillState;
@@ -340,7 +343,7 @@ final class Workbench {
         JSONArray list = activity.computers();
         LinearLayout page = kit.page(16);
         holders.clear(); marks.clear(); attentionMark = null; filtersMark = null; filters = null; attention = null; recent = null;
-        monitorCard = shortcut = null; shortcutTitle = shortcutDetail = null;
+        monitorCard = null;
         metrics = null; metricCells = null; metricLabels = null; external = null;
         summary = null; statusPillHost = null; pillName = null; pillState = null; pillDotWrap = null; searchBox = null;
         organizeButton = null; taskRows.clear(); taskScroll = null; peeks.clear();
@@ -357,8 +360,8 @@ final class Workbench {
                 topBar.addView(pillHolder, new LinearLayout.LayoutParams(0, -2, 1));
                 View searchBtn = kit.circleAction(R.drawable.ic_search, "搜索对话、终端和项目", false, this::toggleSearch);
                 topBar.addView(searchBtn);
-                topBar.addView(kit.circleAction(R.drawable.ic_tab_together, "派给 Agent", false, () -> activity.appPage("together")));
-                View addBtn = kit.circleAction(R.drawable.ic_plus, "新建对话", true, this::newConversation);
+                topBar.addView(kit.circleAction(R.drawable.ic_tab_together, "派任务", false, () -> activity.appPage("together")));
+                View addBtn = kit.circleAction(R.drawable.ic_plus, "新任务", true, this::newConversation);
                 LinearLayout.LayoutParams addLp = (LinearLayout.LayoutParams) addBtn.getLayoutParams();
                 addLp.leftMargin = kit.dp(2);
                 topBar.addView(addBtn, addLp);
@@ -401,7 +404,7 @@ final class Workbench {
             monitorCard = kit.cardBox(18);
             monitorCard.setPadding(kit.dp(5), kit.dp(5), kit.dp(5), kit.dp(5));
             LinearLayout monitor = kit.row();
-            String[] labels = {"待处理", "运行中", "已打开"};
+            String[] labels = {"等我拍板", "运行中", "暂停"};
             metrics = new TextView[labels.length];
             metricCells = new LinearLayout[labels.length];
             metricLabels = new TextView[labels.length];
@@ -439,22 +442,7 @@ final class Workbench {
                 monitor.addView(cell, new LinearLayout.LayoutParams(0, -2, 1));
             }
             monitorCard.addView(monitor);
-            shortcut = kit.column();
-            shortcut.setPadding(kit.dp(11), 0, kit.dp(11), 0);
-            shortcut.addView(kit.insetDivider(0));
-            LinearLayout pendingRow = kit.row();
-            pendingRow.setMinimumHeight(kit.dp(52));
-            pendingRow.setPadding(0, kit.dp(6), 0, kit.dp(6));
-            LinearLayout description = kit.column();
-            shortcutDetail = kit.line("", 12.5f, kit.accentInk(), false);
-            shortcutTitle = kit.line("", 15, kit.INK, true);
-            description.addView(shortcutDetail);
-            description.addView(shortcutTitle, kit.below(2));
-            pendingRow.addView(description, new LinearLayout.LayoutParams(0, -2, 1));
-            pendingRow.addView(kit.icon(R.drawable.ic_chevron, kit.MUTED, 16));
-            shortcut.addView(pendingRow);
-            shortcut.setVisibility(View.GONE);
-            monitorCard.addView(shortcut);
+
             page.addView(monitorCard, kit.below(8));
             external = kit.medium("", 13, kit.accentInk());
             external.setMinHeight(kit.dp(48)); external.setGravity(Gravity.CENTER_VERTICAL);
@@ -541,7 +529,7 @@ final class Workbench {
         LinearLayout wrap = kit.row();
         wrap.setMinimumHeight(kit.dp(48));
         LinearLayout pill = kit.row();
-        pill.setMinimumHeight(kit.dp(42));
+        pill.setMinimumHeight(kit.dp(48));
         pill.setPadding(kit.dp(12), kit.dp(6), kit.dp(12), kit.dp(6));
         pill.setBackground(kit.shape(kit.PANEL, kit.cardBorder(), 99));
         pillDotWrap = kit.haloDot(kit.MUTED, kit.RAISED);
@@ -655,6 +643,7 @@ final class Workbench {
             final String url = computer.optString("url");
             final String recordId = computer.optString("id");
             if (!pending.add(url)) continue;
+            Snapshot previous = snapshots.get(url);
             activity.net.execute(() -> {
                 String state = "off", line = "无法连接：电脑未开机，或地址已变更";
                 JSONObject data = null;
@@ -701,7 +690,7 @@ final class Workbench {
                 }
                 // Parse and group the inventory on the network worker. Read marks belong to the UI thread.
                 Set<String> alive = new HashSet<>();
-                Snapshot answer = data == null ? new Snapshot(state, line, Collections.emptyList(), false) : read(data, alive);
+                Snapshot answer = inventory(data, alive, previous, origin, state, line);
                 answer.origin = origin;
                 activity.runOnUiThread(() -> {
                     pending.remove(url);
@@ -712,12 +701,7 @@ final class Workbench {
                     if (activity.showing("together")) {
                         boolean reload = before == null || !before.state.equals(answer.state) || !before.can.equals(answer.can)
                             || !answer.origin.equals(before.origin);
-                        boolean teamsChanged = !reload && !before.teamSignatures.equals(answer.teamSignatures);
-                        if (reload || teamsChanged || !before.workspaces.equals(answer.workspaces) || !before.chatTools.equals(answer.chatTools)
-                                || !before.confirmations.equals(answer.confirmations) || !before.questions.equals(answer.questions)
-                                || !before.chatMarks.equals(answer.chatMarks)) {
-                            activity.appPages.deviceChanged(url, reload, teamsChanged);
-                        }
+                        activity.appPages.deviceChanged(url, reload);
                     }
                     if (!shown()) return;
                     drawComputer(computer); draw();
@@ -728,40 +712,46 @@ final class Workbench {
     }
     void stop() { activity.ticker.removeCallbacks(tick); }
 
-    /** Compare by team ID and fixed field order so reordering cards or count keys cannot trigger a reload. */
-    private static String teamSignature(JSONObject card, boolean confirm) {
-        JSONArray values = new JSONArray().put(card.optString("state")).put(card.optString("phase"))
-            .put(confirm).put(card.optLong("updated"));
-        JSONObject counts = card.optJSONObject("task_counts");
-        for (String key : new String[]{"running", "waiting", "failed", "done", "total"}) {
-            values.put(counts == null ? -1 : counts.optInt(key, -1));
+    // The overview has counts only. Read the full lists once per computer on change, never per card.
+    private Snapshot inventory(JSONObject data, Set<String> alive, Snapshot previous, String origin, String state, String line) {
+        JSONObject device = data == null ? null : data.optJSONObject("device");
+        if (device == null || !device.optBoolean("online") || !device.optBoolean("enabled")) {
+            Snapshot gone = data == null ? new Snapshot(state, line, Collections.emptyList(), false) : read(data, alive);
+            if (previous == null || "key".equals(gone.state)) return gone;
+            Snapshot kept = new Snapshot(gone.state, gone.line, previous.projects, false);
+            kept.teams = previous.teams; kept.robots = previous.robots;
+            return kept;
         }
-        JSONObject question = card.optJSONObject("waiting_question");
-        if (question != null) {
-            values.put(question.optString("task_id")).put(question.optString("ask_id"))
-                .put(question.optString("question")).put(question.optJSONArray("choices"));
+        String mark = device.optString("instance") + device.optString("team_cards");
+        long now = System.currentTimeMillis();
+        boolean fetch = previous == null || !mark.equals(previous.inventory) || now - previous.fetched > 15000;
+        JSONArray teams = previous == null ? new JSONArray() : previous.teams;
+        JSONArray robots = previous == null ? new JSONArray() : previous.robots;
+        List<String> can = strings(device.optJSONArray("features"));
+        boolean retry = false;
+        for (String action : new String[]{"teams", "robots"}) {
+            if (!fetch || !can.contains(action)) continue;
+            try {
+                JSONObject op = new JSONObject().put("id", UUID.randomUUID().toString().replace("-", "")).put("action", action);
+                JSONArray list = post(origin + "/api/work", CookieManager.getInstance().getCookie(origin), op).getJSONArray(action);
+                if ("teams".equals(action)) teams = list; else robots = list;
+            } catch (Exception error) { retry = true; }
         }
-        return values.toString();
+        Snapshot snap = read(data, alive, teams, robots);
+        snap.inventory = mark; snap.fetched = retry ? 0 : fetch ? now : previous.fetched;
+        snap.teams = teams; snap.robots = robots;
+        return snap;
     }
-
-    /** The groups already leave out children, and a saved conversation that a terminal of the phone's runs. */
-    private static void keepChats(Snapshot read, List<AggregateSessions.Entry> entries) {
-        Set<String> members = new HashSet<>();
-        for (AggregateSessions.Entry entry : entries) {
-            if (!entry.team && !entry.teamId.isEmpty() && !entry.conversation().isEmpty()) members.add(entry.tool + ':' + entry.conversation());
-        }
-        for (AggregateSessions.Project project : read.projects) for (AggregateSessions.Entry entry : project.active) {
-            if (entry.team || !entry.teamId.isEmpty() || members.contains(entry.tool + ':' + entry.conversation())) continue;
-            String kind = entry.kind(null);
-            boolean asks = "confirm".equals(kind);
-            if ("shell".equals(entry.displayTool()) || !asks && !AggregateSessions.working(kind)) continue;
-            read.chats.add(entry);
-            // What a conversation at work says changes all the time and is not shown.
-            read.chatMarks.add(String.join("\n", entry.id, kind, entry.shownTitle(), entry.place(), entry.toolName(), asks ? chatNote(entry) : ""));
-        }
+    private static void seat(AggregateSessions.Entry owner, JSONObject seat, String role) {
+        if (seat == null) return;
+        String session = seat.optString("session"), terminal = seat.optString("terminal");
+        if (!session.isEmpty()) owner.roles.put(seat.optString("tool") + ":" + session, role);
+        if (!terminal.isEmpty()) owner.roles.put(terminal, role);
     }
-
     private static Snapshot read(JSONObject data, Set<String> alive) {
+        return read(data, alive, new JSONArray(), new JSONArray());
+    }
+    private static Snapshot read(JSONObject data, Set<String> alive, JSONArray full, JSONArray robots) {
         JSONObject device = data.optJSONObject("device");
         List<AggregateSessions.Project> none = Collections.emptyList();
         if (device == null || !device.optBoolean("online")) return new Snapshot("off", "电脑端程序没有在运行", none, false);
@@ -791,10 +781,15 @@ final class Workbench {
                     entry.optBoolean("done"), entry.optLong("phase_at"));
                 JSONObject link = entry.optJSONObject("child");
                 made.ownerTerminal = entry.optString("parent");
-                made.child = link != null || !made.ownerTerminal.isEmpty() || !entry.optString("task").isEmpty() || "子任务".equals(entry.optString("kind"));
+                made.taskId = entry.optString("task_id", entry.optString("task"));
+                JSONObject limit = entry.optJSONObject("limit");
+                if (limit != null) { made.limitState = limit.optString("state"); made.limitReset = limit.optLong("resets"); }
+                made.child = link != null || !made.ownerTerminal.isEmpty() || !made.taskId.isEmpty() || "子任务".equals(entry.optString("kind"));
                 if (link != null) {
                     made.ownerSession = link.optString("parent_tool") + ":" + link.optString("parent_session");
                     made.result = link.optString("said");
+                    made.taskId = link.optString("task_id", made.taskId);
+                    made.childState = link.optString("state"); made.childTitle = link.optString("title");
                 }
                 made.seenAt = terminal ? entry.optLong("seen_at") : 0L;
                 made.said = entry.optString(terminal ? "said" : "last");
@@ -847,16 +842,25 @@ final class Workbench {
                 entries.add(made);
             }
         }
-        Map<String, String> teamSignatures = new HashMap<>();
+        Map<String, JSONObject> details = new java.util.LinkedHashMap<>(), cards = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < full.length(); i++) {
+            JSONObject t = full.optJSONObject(i);
+            if (t != null) details.put(t.optString("id"), t);
+        }
         JSONArray teamCards = device.optJSONArray("team_cards");
         for (int i = 0; teamCards != null && i < teamCards.length(); i++) {
             JSONObject card = teamCards.optJSONObject(i);
             if (card == null || card.optString("id").isEmpty()) continue;
+            cards.put(card.optString("id"), card);
+        }
+        if (cards.isEmpty()) cards.putAll(details);
+        for (JSONObject card : cards.values()) {
+            JSONObject detail = details.getOrDefault(card.optString("id"), card);
             Object rawConfirm = card.opt("confirm");
             boolean confirm = rawConfirm instanceof Boolean ? (Boolean) rawConfirm
                 : rawConfirm instanceof String ? !((String) rawConfirm).isEmpty()
                 : rawConfirm instanceof JSONObject;
-            teamSignatures.put(card.optString("id"), teamSignature(card, confirm));
+            confirm |= card.optJSONObject("waiting_question") != null;
             Map<String, String> models = new java.util.LinkedHashMap<>();
             JSONObject rawModels = card.optJSONObject("models");
             if (rawModels != null) {
@@ -866,11 +870,72 @@ final class Workbench {
                     if (!k.isEmpty() && !v.isEmpty()) models.put(k, v);
                 }
             }
-            entries.add(AggregateSessions.Entry.teamCard(
+            AggregateSessions.Entry team = AggregateSessions.Entry.teamCard(
                 card.optString("id"), card.optString("dir"), card.optString("goal"),
                 card.optString("mode"), card.optString("state"), card.optString("phase"),
                 card.optString("note"), card.optLong("updated"), confirm,
-                strings(card.optJSONArray("tools")), models, strings(card.optJSONArray("awaited"))));
+                strings(card.optJSONArray("tools")), models, strings(card.optJSONArray("awaited")));
+            team.workStatus = card.optString("status");
+            team.shortTitle = card.optString("title", team.shortTitle);
+            seat(team, card.optJSONObject("leader"), "领队");
+            JSONArray former = card.optJSONArray("former");
+            for (int f = 0; former != null && f < former.length(); f++) seat(team, former.optJSONObject(f), "前任领队");
+            JSONArray log = detail.optJSONArray("log");
+            if ("done".equals(team.state) || "decision".equals(team.teamPhase)) {
+                for (int j = log == null ? -1 : log.length() - 1; j >= 0; j--) {
+                    JSONObject step = log.optJSONObject(j);
+                    if (step == null || !step.optString("who").matches("leader|结果|验收")) continue;
+                    String text = step.optString("text").trim();
+                    if (text.isEmpty() || text.startsWith("开始：") || text.startsWith("收到：")) continue;
+                    team.said = "done".equals(team.state) ? text.split("(?<=[。！？])|\n", 2)[0] : text;
+                    break;
+                }
+            }
+            JSONArray pieces = detail.optJSONArray("tasks");
+            for (int j = 0; pieces != null && j < pieces.length(); j++) {
+                JSONObject part = pieces.optJSONObject(j);
+                if (part == null || part.optString("task_id").isEmpty()) continue;
+                String tid = part.optString("terminal"), sid = part.optString("session"), tool = part.optString("tool");
+                AggregateSessions.Entry child = null;
+                for (AggregateSessions.Entry e : entries) if (!e.team && (e.terminal ? !tid.isEmpty() && tid.equals(e.id) : !sid.isEmpty() && sid.equals(e.id) && tool.equals(e.tool))) {
+                    child = e; if (e.running()) break;
+                }
+                if (child == null) {
+                    boolean live = !tid.isEmpty() && !part.optBoolean("closed");
+                    child = new AggregateSessions.Entry(live, live ? tid : sid, part.optString("dir", team.project), part.optString("title"), tool,
+                        live ? "running" : "closed", "", "", false, "", "", sid, false, part.optLong("started"));
+                    child.chat = true; entries.add(child);
+                }
+                child.child = true; child.teamId = team.id; child.taskId = part.optString("task_id");
+                child.childState = part.optString("state"); child.childTitle = part.optString("title").split(" · ", 2)[0];
+                child.result = part.optString("said", part.optString("question", part.optString("note")));
+                seat(team, part, "子任务");
+            }
+            JSONObject taskCounts = card.optJSONObject("task_counts");
+            team.teamWaiting = taskCounts == null ? 0 : taskCounts.optInt("waiting", 0);
+            team.retryAt = card.optLong("retry_at");
+            team.archived = card.optBoolean("archived");
+            entries.add(team);
+            JSONArray merged = card.optJSONArray("merged");
+            for (int j = 0; merged != null && j < merged.length(); j++) {
+                JSONObject old = merged.optJSONObject(j);
+                if (old == null || cards.containsKey(old.optString("id"))) continue;
+                AggregateSessions.Entry archived = AggregateSessions.Entry.teamCard(old.optString("id"), team.project, old.optString("title"), team.teamMode, old.optString("state"), "", "", 0, false, null, null, null);
+                archived.archived = true; entries.add(archived);
+            }
+        }
+        for (int i = 0; i < robots.length(); i++) {
+            JSONObject robot = robots.optJSONObject(i);
+            if (robot == null) continue;
+            JSONObject last = robot.optJSONObject("last");
+            String status = WorkState.robot(robot.optString("state"), last == null ? "" : last.optString("state"), robot.optBoolean("on"));
+            AggregateSessions.Entry run = AggregateSessions.Entry.teamCard(robot.optString("id"), robot.optString("dir"), robot.optString("name", robot.optString("text")), "robot", status, "", last == null ? "" : last.optString("note"), robot.optLong("next"), false, Collections.singletonList(robot.optString("tool")), null, null);
+            run.robot = true; run.workStatus = status;
+            if (last != null) {
+                seat(run, last, "自动任务");
+                if (!last.optString("session").isEmpty()) run.roles.put(run.tool + ":" + last.optString("session"), "自动任务");
+            }
+            entries.add(run);
         }
         Map<String, AggregateSessions.Entry> saved = new HashMap<>();
         for (AggregateSessions.Entry entry : entries) if (!entry.terminal && !entry.team) saved.put(entry.tool + ':' + entry.id, entry);
@@ -879,6 +944,9 @@ final class Workbench {
             if (original == null) continue;
             if (original.child) {
                 entry.child = true;
+                if (entry.taskId.isEmpty()) entry.taskId = original.taskId;
+                if (entry.childState.isEmpty()) entry.childState = original.childState;
+                if (entry.childTitle.isEmpty()) entry.childTitle = original.childTitle;
                 if (entry.ownerSession.isEmpty()) entry.ownerSession = original.ownerSession;
                 if (entry.result.isEmpty()) entry.result = original.result;
             } else if (entry.child) {
@@ -912,8 +980,7 @@ final class Workbench {
         if (counts[2] > 0) parts.add(counts[2] + " 个在执行");
         String line = !parts.isEmpty() ? android.text.TextUtils.join(" · ", parts) : counts[3] > 0 ? "在线 · " + counts[3] + " 个终端等待输入" : "在线 · 没有任务在运行";
         Snapshot read = new Snapshot("on", line, groups, marks);
-        read.teamSignatures.putAll(teamSignatures);
-        keepChats(read, entries);
+
         JSONArray starts = device.optJSONArray("agy_external");
         for (int i = 0; starts != null && i < starts.length(); i++) {
             long at = starts.optLong(i);
@@ -930,14 +997,6 @@ final class Workbench {
             JSONObject policy = policies == null ? null : policies.optJSONObject(tool);
             if (policy != null && (!"auto".equals(policy.optString("mode")) || !"ready".equals(policy.optString("state")))) continue;
             if (!read.chatTools.contains(tool)) read.chatTools.add(tool);
-        }
-        // Windows reports member approvals on team_cards, separately from the full work_teams list.
-        for (AggregateSessions.Entry entry : entries) {
-            if (entry.team && entry.teamConfirm) read.confirmations.put(entry.id, entry.state);
-            if (!entry.askText.isEmpty() && entry.open() && "confirm".equals(entry.kind(null))) {
-                if (entry.terminal) read.questions.put(entry.id, entry.askText);
-                if (!entry.teamId.isEmpty()) read.questions.put(entry.teamId, entry.askText);
-            }
         }
         JSONArray quotas = device.optJSONArray("quotas");
         for (int i = 0; quotas != null && i < quotas.length(); i++) {
@@ -983,6 +1042,7 @@ final class Workbench {
             Snapshot snapshot = snapshots.get(url);
             if (snapshot == null) continue;
             known++;
+            if (attention != null) things.addAll(workOf(url, name));
             if (!"on".equals(snapshot.state)) continue;
             online++;
             organizes |= snapshot.can.contains("organize");
@@ -991,13 +1051,6 @@ final class Workbench {
             Map<String, Long> looked = seen(url);
             int[] counts = AggregateSessions.counts(snapshot.projects, looked);
             for (int k = 0; k < 4; k++) total[k] += counts[k];
-            if (attention == null) continue;
-            for (AggregateSessions.Project project : snapshot.projects) {
-                for (AggregateSessions.Entry entry : project.children) things.add(new AggregateSessions.Thing(url, name, entry, entry.kind(looked)));
-                for (AggregateSessions.Entry entry : project.active) things.add(new AggregateSessions.Thing(url, name, entry, entry.kind(looked)));
-                for (AggregateSessions.Entry entry : project.ended) things.add(new AggregateSessions.Thing(url, name, entry, "ended"));
-                for (AggregateSessions.Entry entry : project.history) if (!entry.live) things.add(new AggregateSessions.Thing(url, name, entry, entry.team ? entry.kind(looked) : "history"));
-            }
         }
         if (known > 0 && summary != null) {
             List<String> parts = new ArrayList<>();
@@ -1042,35 +1095,27 @@ final class Workbench {
     private void drawMonitor(AggregateSessions.Board board) {
         monitorCard.setVisibility(board.searched ? View.GONE : View.VISIBLE);
         if (board.searched) return;
-        int[] counts = {board.pendingCount(), board.active.size(), board.opened.size()};
+        int[] counts = {board.counts.waiting, board.counts.running, board.counts.paused};
         for (int i = 0; i < counts.length; i++) {
             boolean picked = FOCUS_KEYS[i].equals(focusState);
             metricCells[i].setSelected(picked);
             metricLabels[i].setTextColor(picked ? kit.accentInk() : kit.MUTED);
             metrics[i].setTextColor(picked || (i == 0 && counts[i] > 0) ? kit.accentInk() : kit.INK);
-            if (onlineCount == 0) metrics[i].setText("—");
+            if (knownCount == 0) metrics[i].setText("—");
             else Motion.countTo(metrics[i], counts[i]);
         }
-        AggregateSessions.Thing next = focusState.isEmpty() ? board.nextPending() : null;
-        shortcut.setVisibility(next == null ? View.GONE : View.VISIBLE);
-        if (next == null) return;
-        AggregateSessions.Entry entry = next.entry;
-        String action = AggregateSessions.needs(next.kind) ? "等你确认" : "waiting".equals(next.kind) ? "等你回复" : "查看回复";
-        String place = entry.place();
-        shortcutDetail.setText(action + (computerCount > 1 ? " · " + next.computer : "") + (place.isEmpty() ? "" : " / " + place));
-        shortcutTitle.setText(entry.shownTitle());
-        kit.press(shortcut, () -> press(next));
     }
 
     private void drawTasks() {
         if (taskIndex == null) return;
         AggregateSessions.Board board = taskIndex.filter(query, tool, source, followOnly);
+        board.groupHistory();
         drawMonitor(board);
         drawFilters(board, supportsOrganize, board.followCount);
         boolean several = computerCount > 1;
         boolean showNeeds = focusState.isEmpty() || "needs".equals(focusState);
         boolean showActive = focusState.isEmpty() || "active".equals(focusState);
-        boolean showOpened = focusState.isEmpty() || "opened".equals(focusState);
+        boolean showOpened = focusState.isEmpty();
         int shown = Math.min(recentOpen ? RECENT_ALL : RECENT, board.recent.size());
         int lastPage = board.lastPage(FOUND);
         int page = Math.min(foundPage, lastPage);
@@ -1079,10 +1124,15 @@ final class Workbench {
         List<AggregateSessions.Thing> visible = new ArrayList<>();
         if (board.searched) visible.addAll(board.page(page, FOUND));
         else {
-            if (showNeeds) {
-                visible.addAll(board.needs);
+            if (showNeeds) visible.addAll(board.needs);
+            if (focusState.isEmpty()) {
                 visible.addAll(board.replies);
                 visible.addAll(board.unseen);
+            }
+            if (focusState.isEmpty() || "paused".equals(focusState)) visible.addAll(board.paused);
+            if (focusState.isEmpty()) {
+                visible.addAll(board.failed); visible.addAll(board.offline);
+                if (!folded("archived")) visible.addAll(board.archived);
             }
             if (showActive && !folded("active")) visible.addAll(board.active.subList(0, Math.min(board.active.size(), TASKS)));
             if (showOpened && !folded("opened")) visible.addAll(board.opened.subList(0, Math.min(board.opened.size(), TASKS)));
@@ -1094,12 +1144,14 @@ final class Workbench {
         }
         long now = System.currentTimeMillis();
         StringBuilder mark = new StringBuilder();
-        for (List<AggregateSessions.Thing> part : java.util.Arrays.asList(board.needs, board.replies, board.unseen, board.pinned, board.active, board.opened, board.recent, board.orphans, board.found)) {
+        for (List<AggregateSessions.Thing> part : java.util.Arrays.asList(board.needs, board.replies, board.unseen, board.pinned, board.active, board.opened, board.recent, board.orphans, board.paused, board.failed, board.offline, board.archived, board.found)) {
             mark.append(part.size()).append('|');
         }
         taskPreviews.clear();
         for (AggregateSessions.Thing task : visible) {
             AggregateSessions.Entry entry = task.entry;
+            mark.append(task.work()).append(task.offline).append(entry.retryAt).append(entry.limitReset).append(entry.said).append(folded("archived"));
+            for (AggregateSessions.Entry m : entry.members) mark.append(m.id).append(m.taskId).append(m.childTitle).append(m.childStatus()).append(m.result);
             String preview = board.preview(entry);
             taskPreviews.put(task, preview);
             mark.append(taskKey(task)).append('\n').append(entry.id).append('\n').append(task.kind).append('\n').append(entry.shownTitle()).append('\n').append(entry.taskDetail()).append('\n').append(task.computer).append('\n')
@@ -1110,7 +1162,7 @@ final class Workbench {
             if ("done".equals(task.kind)) mark.append(entry.at).append('\n');
             if (!task.running()) mark.append(AggregateSessions.ago(AggregateSessions.recent(entry), now)).append('\n');
         }
-        mark.append(folded("orphans")).append(recentOpen).append(folded("active")).append(folded("opened")).append(folded("recent")).append(board.searched)
+        mark.append(folded("archived")).append(folded("orphans")).append(recentOpen).append(folded("active")).append(folded("opened")).append(folded("recent")).append(board.searched)
             .append(page).append(followOnly).append(query.trim().isEmpty()).append(several).append(tool).append('|').append(source).append('|').append(focusState).append(onlineCount).append('/').append(knownCount).append('/').append(computerCount);
         if (mark.toString().equals(attentionMark)) {
             for (AggregateSessions.Thing task : visible) {
@@ -1150,16 +1202,18 @@ final class Workbench {
             return;
         }
         if (showNeeds) {
-            heroSection(attention, "等你确认", board.needs.size() + " 个", board.needs, board.needs.size(), several, null);
+            heroSection(attention, "等我拍板", board.counts.waiting + " 个", board.needs, board.needs.size(), several, null);
         }
         if (showActive) {
-            heroSection(attention, "正在运行", board.active.size() + " 个", board.active, TASKS, several, "active");
+            heroSection(attention, "运行中", board.counts.running + " 个", board.active, TASKS, several, "active");
             if (!folded("active") && board.active.size() > TASKS) attention.addView(kit.text("另外 " + (board.active.size() - TASKS) + " 个在各自的项目里。", 12.5f, kit.MUTED), kit.below(8));
         }
-        if (showNeeds) {
+        if (focusState.isEmpty() || "paused".equals(focusState)) heroSection(attention, "暂停", board.counts.paused + " 个", board.paused, board.paused.size(), several, null);
+        if (focusState.isEmpty()) {
+            heroSection(attention, "失败", board.counts.failed + " 个", board.failed, board.failed.size(), several, null);
+            heroSection(attention, "已完成", board.counts.done + " 个", board.unseen, board.unseen.size(), several, null);
+            groupedSection(attention, "电脑离线", "上次内容", board.offline, board.offline.size(), true, null, null);
             groupedSection(attention, "等你回复", board.replies.size() + " 个", board.replies, board.replies.size(), several, null, null);
-            Object[] clearUnseen = board.unseen.size() > 0 ? new Object[]{"全部标为已读", (Runnable) () -> markAllUnseen(board.unseen)} : null;
-            groupedSection(attention, "刚完成 · 未看", board.unseen.size() + " 个", board.unseen, board.unseen.size(), several, null, clearUnseen);
         }
         if (showOpened) {
             groupedSection(attention, "已打开", "等待输入的排在前面", board.opened, TASKS, several, "opened", null);
@@ -1167,12 +1221,12 @@ final class Workbench {
         }
         if (!focusState.isEmpty()) {
             if (attention.getChildCount() == 0 && onlineCount > 0) {
-                String empty = "needs".equals(focusState) ? "没有待处理的任务" : "active".equals(focusState) ? "没有正在运行的任务" : "没有已打开的空闲任务";
+                String empty = "needs".equals(focusState) ? "没有等我拍板的任务" : "active".equals(focusState) ? "没有正在运行的任务" : "没有暂停的任务";
                 attention.addView(kit.text(empty, 14, kit.MUTED), kit.below(14));
             }
             TextView resetFocus = kit.semibold("显示全部任务与历史", 13.5f, kit.accentInk());
             resetFocus.setGravity(Gravity.CENTER);
-            resetFocus.setMinHeight(kit.dp(44));
+            resetFocus.setMinHeight(kit.dp(48));
             resetFocus.setBackground(kit.shape(kit.PANEL, kit.cardBorder(), 14));
             kit.press(resetFocus, () -> { focusState = ""; drawTasks(); });
             attention.addView(resetFocus, kit.below(14));
@@ -1186,6 +1240,7 @@ final class Workbench {
         if (!board.recent.isEmpty() && !folded("recent") && recentOpen && board.recent.size() > shown) {
             recent.addView(kit.text("另外 " + (board.recent.size() - shown) + " 个可以搜索到，也在对应的项目里。", 12.5f, kit.MUTED), kit.below(6));
         }
+        groupedSection(recent, "已归档", board.counts.archived + " 个", board.archived, board.archived.size(), several, "archived", null);
         if (attention.getChildCount() > 0 || recent.getChildCount() > 0) return;
         if (!tool.isEmpty() || !source.isEmpty()) {
             LinearLayout empty = kit.cardBox(22);
@@ -1202,7 +1257,7 @@ final class Workbench {
             empty.addView(kit.text("新建一段对话，或在电脑上打开 AI 工具即可同步到这里", 12.5f, kit.MUTED), kit.below(4));
             LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(-2, -2);
             middle.gravity = Gravity.CENTER_HORIZONTAL; middle.topMargin = kit.dp(16);
-            empty.addView(kit.button("新建对话", 0, this::newConversation), middle);
+            empty.addView(kit.button("新任务", 0, this::newConversation), middle);
             attention.addView(empty, kit.below(18));
         } else if (knownCount == computerCount) {
             LinearLayout empty = kit.cardBox(22);
@@ -1350,8 +1405,68 @@ final class Workbench {
         return wrap;
     }
 
+    private View childPreview(AggregateSessions.Thing task) {
+        List<AggregateSessions.Entry> children = task.entry.children();
+        List<AggregateSessions.Entry> members = new ArrayList<>();
+        for (AggregateSessions.Entry member : task.entry.members) if (!member.child && !task.entry.robot) members.add(member);
+        if (children.isEmpty() && members.isEmpty()) return null;
+        LinearLayout box = kit.column();
+        box.setPadding(kit.dp(10), kit.dp(7), kit.dp(10), kit.dp(4));
+        box.setBackground(kit.shape(kit.RAISED, 0, 12));
+        LinearLayout more = kit.column();
+        int shown = Math.min(3, children.size());
+        for (int i = 0; i < children.size(); i++) {
+            AggregateSessions.Entry child = children.get(i);
+            LinearLayout row = kit.row();
+            row.setMinimumHeight(kit.dp(48));
+            TextView title = kit.medium(child.childTitle.isEmpty() ? child.shownTitle() : child.childTitle, 13.5f, kit.INK);
+            title.setSingleLine(true); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout texts = kit.column();
+            texts.addView(title);
+            String childWork = child.childStatus();
+            String status = "waiting".equals(childWork) ? "等回答" : "queued".equals(childWork) ? "排队中" : "cancelled".equals(childWork) ? "已停止" : WorkState.label(childWork);
+            String note = !child.result.isEmpty() ? child.result : child.said;
+            long childRetry = child.retryAt > 0 ? child.retryAt : "waiting".equals(child.limitState) ? child.limitReset : 0;
+            if ("paused".equals(childWork) && childRetry > 0) {
+                String time = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                    .format(new java.util.Date(childRetry * 1000L));
+                note = time + " 自动继续" + (note.isEmpty() ? "" : " · " + note);
+            }
+            String meta = child.toolName() + " · " + status + (note.isEmpty() ? "" : " · " + note);
+            TextView detail = kit.line(meta, 12, kit.MUTED, false);
+            detail.setSingleLine(true); detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            texts.addView(detail, kit.below(1));
+            row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+            final AggregateSessions.Entry picked = child;
+            kit.press(row, () -> openTask(picked.id.isEmpty() ? task : new AggregateSessions.Thing(task.url, task.computer, picked, picked.kind(null))));
+            (i < shown ? box : more).addView(row);
+        }
+        if (children.size() > shown) {
+            more.setVisibility(View.GONE);
+            TextView toggle = kit.medium("还有 " + (children.size() - shown) + " 个", 12.5f, kit.accentInk());
+            toggle.setGravity(Gravity.CENTER_VERTICAL); toggle.setMinHeight(kit.dp(48));
+            kit.press(toggle, () -> { boolean open = more.getVisibility() != View.VISIBLE; more.setVisibility(open ? View.VISIBLE : View.GONE); toggle.setText(open ? "收起子任务" : "还有 " + (children.size() - shown) + " 个"); });
+            box.addView(toggle);
+        }
+        box.addView(more);
+        if (!members.isEmpty()) {
+            LinearLayout rows = kit.column(); rows.setVisibility(View.GONE);
+            TextView toggle = kit.medium("成员与前任领队", 13, kit.accentInk());
+            toggle.setMinHeight(kit.dp(48)); toggle.setGravity(Gravity.CENTER_VERTICAL);
+            kit.press(toggle, () -> rows.setVisibility(rows.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
+            for (AggregateSessions.Entry m : members) {
+                TextView row = kit.medium(m.role + " · " + m.toolName() + " · " + m.place(), 13, kit.INK);
+                row.setMinHeight(kit.dp(48)); row.setGravity(Gravity.CENTER_VERTICAL);
+                kit.press(row, () -> openTask(new AggregateSessions.Thing(task.url, task.computer, m, m.kind(null))));
+                rows.addView(row);
+            }
+            box.addView(toggle); box.addView(rows);
+        }
+        return box;
+    }
+
     /** Hero elevated card for running & needs-confirmation sessions, faithful to the design. */
-    private View heroTaskCard(AggregateSessions.Thing task, boolean several) {
+    View heroTaskCard(AggregateSessions.Thing task, boolean several) {
         final AggregateSessions.Entry entry = task.entry;
         boolean confirm = AggregateSessions.needs(task.kind);
         boolean closing = ending.contains(task.url + '\n' + entry.id);
@@ -1393,7 +1508,16 @@ final class Workbench {
         ((LinearLayout.LayoutParams) dot.getLayoutParams()).rightMargin = kit.dp(8);
         Motion.pulse(dot, 0.32f, 1.28f, 1500);
         stripTop.addView(dot);
-        stripTop.addView(kit.semibold(closing ? "正在结束" : !entry.taskDetail().isEmpty() ? entry.taskDetail() : AggregateSessions.label(task.kind), 13, stripFg), new LinearLayout.LayoutParams(0, -2, 1));
+        String work = entry.work(task.kind);
+        String retry = "";
+        long retryAt = entry.retryAt > 0 ? entry.retryAt : "waiting".equals(entry.limitState) ? entry.limitReset : 0;
+        if ("paused".equals(work) && retryAt > 0) {
+            retry = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                .format(new java.util.Date(retryAt * 1000L)) + " 自动继续";
+        }
+        String stripLabel = task.offline ? "电脑离线" : closing ? "正在结束" : !retry.isEmpty() ? retry : entry.robot && "paused".equals(work) ? "已停用" : WorkState.label(work);
+        if (!entry.taskDetail().isEmpty()) stripLabel += " · " + entry.taskDetail();
+        stripTop.addView(kit.semibold(stripLabel, 13, stripFg), new LinearLayout.LayoutParams(0, -2, 1));
         String when = AggregateSessions.ago(AggregateSessions.recent(entry), System.currentTimeMillis());
         if (!when.isEmpty()) stripTop.addView(kit.mono(when, 12, stripFg));
         strip.addView(stripTop);
@@ -1402,30 +1526,48 @@ final class Workbench {
             String teamPeek = !entry.said.isEmpty() ? entry.said : ("team-verify".equals(task.kind) ? "领队正在验收成员改动与结果" : "");
             if (!teamPeek.isEmpty()) {
                 TextView peek = kit.text(teamPeek, 12, confirm ? kit.BAD : kit.busyInk());
-                peek.setSingleLine(true);
+                peek.setSingleLine(!confirm);
                 peek.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 strip.addView(peek, kit.below(6));
             }
         } else if (entry.terminal || entry.reached) {
             String snippet = confirm && !entry.askText.isEmpty() ? entry.askText : entry.said;
             TextView peek = kit.mono(snippet, 12, confirm ? kit.BAD : kit.busyInk());
-            peek.setSingleLine(true);
+            peek.setSingleLine(!confirm);
             peek.setEllipsize(android.text.TextUtils.TruncateAt.END);
             peek.setVisibility(snippet.isEmpty() ? View.GONE : View.VISIBLE);
             strip.addView(peek, kit.below(6));
-            peeks.put(task.url + '\n' + entry.id, peek);
+            if (!confirm) peeks.put(task.url + '\n' + entry.id, peek);
         }
         card.addView(strip, kit.below(14));
+        View children = childPreview(task);
+        if (children != null) card.addView(children, kit.below(12));
 
         // Bottom action bar: inline Allow/Deny for confirm tasks when supported, or primary open/say/stop controls
         LinearLayout actions = kit.row();
-        boolean inlineApprove = confirm && entry.confirmChild == null && !entry.team && entry.canAnswer && !entry.askId.isEmpty();
+        if (confirm && entry.team && !task.offline) {
+            Snapshot snap = snapshots.get(task.url);
+            for (int i = 0; snap != null && i < snap.teams.length(); i++) {
+                JSONObject team = snap.teams.optJSONObject(i);
+                if (team == null || !entry.id.equals(team.optString("id"))) continue;
+                JSONArray pieces = team.optJSONArray("tasks");
+                for (int j = 0; pieces != null && j < pieces.length(); j++) {
+                    JSONObject part = pieces.optJSONObject(j);
+                    if (part != null && "waiting".equals(part.optString("state"))) activity.appPages.choices(card, task.url, entry.id, part);
+                }
+            }
+        }
+        AggregateSessions.Entry approval = entry;
+        for (AggregateSessions.Entry m : entry.members) if (m.canAnswer && !m.askId.isEmpty() && "confirm".equals(m.kind(null))) { approval = m; break; }
+        final AggregateSessions.Thing answer = approval == entry ? task : new AggregateSessions.Thing(task.url, task.computer, approval, "confirm");
+        boolean inlineApprove = !task.offline && confirm && approval.canAnswer && !approval.askId.isEmpty() && !approval.askText.isEmpty();
+        if (inlineApprove && approval != entry) card.addView(kit.medium(approval.askText, 14, kit.INK), kit.below(8));
         if (inlineApprove) {
             TextView allowBtn = kit.semibold("允许一次", 14, kit.onSolidInk());
             allowBtn.setGravity(Gravity.CENTER);
             allowBtn.setMinHeight(kit.dp(48));
             allowBtn.setBackground(kit.shape(kit.solidInk(), 0, 14));
-            kit.press(allowBtn, () -> answerRemote(task, true));
+            kit.press(allowBtn, () -> answerRemote(answer, true));
             Motion.springPress(allowBtn, 0.97f);
             actions.addView(allowBtn, new LinearLayout.LayoutParams(0, kit.dp(48), 1));
 
@@ -1434,7 +1576,7 @@ final class Workbench {
             denyBtn.setMinHeight(kit.dp(48));
             denyBtn.setPadding(kit.dp(16), 0, kit.dp(16), 0);
             denyBtn.setBackground(kit.shape(kit.badSoft(), 0, 14));
-            kit.press(denyBtn, () -> answerRemote(task, false));
+            kit.press(denyBtn, () -> answerRemote(answer, false));
             Motion.springPress(denyBtn, 0.96f);
             LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(-2, kit.dp(48));
             dLp.leftMargin = kit.dp(8);
@@ -1451,7 +1593,7 @@ final class Workbench {
             actions.addView(viewBtn, vLp);
         } else {
             String primaryLabel = entry.team
-                ? ("confirm".equals(task.kind) ? "去确认 ›" : "team-choose".equals(task.kind) ? "去选方案 ›" : "查看 Agent ›")
+                ? ("confirm".equals(task.kind) ? "去确认 ›" : "team-choose".equals(task.kind) ? "去选方案 ›" : "查看任务 ›")
                 : (confirm ? "去确认 ›" : "打开会话 ›");
             TextView openBtn = kit.semibold(primaryLabel, 14, kit.onSolidInk());
             openBtn.setGravity(Gravity.CENTER);
@@ -1518,6 +1660,8 @@ final class Workbench {
         texts.addView(kit.line(android.text.TextUtils.join(" · ", metaParts), 12.5f, kit.MUTED, false), kit.below(3));
         String preview = taskPreviews.getOrDefault(task, entry.organizeSummary);
         if (!preview.isEmpty()) texts.addView(kit.line(preview, 12, kit.MUTED, false), kit.below(3));
+        View children = childPreview(task);
+        if (children != null) texts.addView(children, kit.below(6));
 
         if (entry.team) {
             if (!entry.said.isEmpty()) texts.addView(kit.line(entry.said, 12, kit.MUTED, false), kit.below(3));
@@ -1578,7 +1722,7 @@ final class Workbench {
         android.widget.FrameLayout box = new android.widget.FrameLayout(activity);
         box.addView(kit.icon(R.drawable.ic_more, kit.MUTED, 18), new android.widget.FrameLayout.LayoutParams(kit.dp(18), kit.dp(18), Gravity.CENTER));
         box.setContentDescription("对话操作：" + task.entry.shownTitle());
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(kit.dp(32), kit.dp(44));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(kit.dp(32), kit.dp(48));
         size.setMarginStart(kit.dp(2));
         box.setLayoutParams(size);
         kit.press(box, () -> manage(task));
@@ -1587,10 +1731,12 @@ final class Workbench {
 
     private void openTask(AggregateSessions.Thing task) {
         AggregateSessions.Entry entry = task.entry;
+        if (task.offline || !"".equals(connectionProblem(task.url))) return;
         if (entry.confirmChild != null) {
             openTask(new AggregateSessions.Thing(task.url, task.computer, entry.confirmChild, "confirm"));
             return;
         }
+        if (entry.robot) { activity.together(task.url, "robot", entry.id); return; }
         if (entry.team) { activity.together(task.url, "team", entry.id); return; }
         if (!entry.terminal) {
             Snapshot snapshot = snapshots.get(task.url);
@@ -1610,7 +1756,7 @@ final class Workbench {
         boolean marks = snapshot != null && snapshot.marks && !entry.conversation().isEmpty();
         final List<String> labels = new ArrayList<>(), does = new ArrayList<>();
         labels.add("多选"); does.add("select");
-        if (entry.team) { labels.add("查看 Agent"); does.add("open"); }
+        if (entry.team) { labels.add("查看任务"); does.add("open"); }
         if (canOrganize(task)) {
             labels.add(entry.followUp ? "移出待跟进" : "加入待跟进");
             does.add("follow_up");
@@ -2053,7 +2199,7 @@ final class Workbench {
         FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(kit.dp(12), kit.dp(12), Gravity.BOTTOM | Gravity.END);
         dotLp.setMargins(0, 0, -kit.dp(1), -kit.dp(1));
         iconWrap.addView(dot, dotLp);
-        hero.addView(iconWrap, new LinearLayout.LayoutParams(kit.dp(44), kit.dp(44)));
+        hero.addView(iconWrap, new LinearLayout.LayoutParams(kit.dp(48), kit.dp(48)));
 
         LinearLayout texts = kit.column();
         texts.setPadding(kit.dp(12), 0, kit.dp(6), 0);
@@ -2313,6 +2459,7 @@ final class Workbench {
             row.addView(stop);
         }
         kit.press(row, () -> {
+            if (entry.robot) { activity.together(url, "robot", entry.id); return; }
             if (entry.team) { activity.together(url, "team", entry.id); return; }
             if (!entry.terminal) {
                 Snapshot snapshot = snapshots.get(url);

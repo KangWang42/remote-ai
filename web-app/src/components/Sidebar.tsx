@@ -1,41 +1,30 @@
-import { useRobotStatus } from './Home';
+import { useWork } from './WorkProvider';
+import { groupLabel, workGroups, type WorkItem } from '../runtime/work';
+import { RobotDialog } from './Robots';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { AgentAttentionState } from '@remote-ai/contracts';
-import { formatExactTime, formatRelativeTime, getRecencyTier, startOfToday } from '../runtime/time';
+import { formatExactTime, formatRelativeTime, getRecencyTier } from '../runtime/time';
 import { SearchResults } from './SearchResults';
 import { PagedGrid } from './PagedGrid';
 import {
   canArchive,
   canEnd,
   canStop,
-  isRunningThread,
   runtimeLabel,
-  type ProjectGroup,
   type Thread,
   type ThreadModel,
 } from '../runtime/threads';
-import { projectsOf, teamNeedsAttention, toolBadgeStyle, toolMeta, type DeviceInfo, type TeamCardEntry } from '../runtime/types';
-import { consoleWorkingGrace, useOrderHeldWhileEngaged } from '../runtime/uiPrimitives';
+import { toolBadgeStyle, toolMeta, type DeviceInfo, type TeamCardEntry, type RobotEntry } from '../runtime/types';
+import { useOrderHeldWhileEngaged } from '../runtime/uiPrimitives';
 
-function toAttentionState(t: Thread): AgentAttentionState {
-  if (t.needs === 'confirm') return 'permission';
-  if (t.needs === 'failed') return 'failed';
-  if (t.busy) return 'working';
-  if (t.needs === 'done') return 'done';
-  if (t.runtime !== 'idle') return 'idle';
-  return 'idle';
-}
-
-export type SideFilter = 'all' | 'attention' | 'running';
+type SideFilter = 'all' | 'waiting' | 'running';
 export type SideGroupMode = 'project' | 'status';
-export type SideNavSection = 'overview' | 'board' | 'hub' | '';
 
 interface Props {
   device: DeviceInfo | null;
   model: ThreadModel;
   selectedKey: string;
   teamOpen: string;
-  activeNav: SideNavSection;
+  activeNav: boolean;
   groupMode: SideGroupMode;
   selectMode: boolean;
   picked: Record<string, boolean>;
@@ -54,18 +43,14 @@ interface Props {
   onProjectMenu: (name: string, e: MouseEvent) => void;
   onOpenTeam: (card: TeamCardEntry) => void;
   onNew: (dir?: string) => void;
-  onDispatch: () => void;
   onAddProject: () => void;
   onSeenAll: () => void;
   onSettings: () => void;
   onHome: () => void;
-  onOpenBoard: () => void;
-  onOpenHub: () => void;
   onPalette: () => void;
 }
 
-const HISTORY_SHOWN = 3;
-const STATUS_HISTORY_SHOWN = 8;
+const HISTORY_SHOWN = 5;
 
 export function Sidebar(p: Props) {
   const [query, setQuery] = useState('');
@@ -74,7 +59,8 @@ export function Sidebar(p: Props) {
   const [filterFolded, setFilterFolded] = useState<Record<string, boolean>>({});
   const [statusFolded, setStatusFolded] = useState<Record<string, boolean>>(() => loadMap(STATUS_FOLD_KEY));
   const [more, setMore] = useState<Record<string, boolean>>({});
-  const [moreStatusSaved, setMoreStatusSaved] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [editing, setEditing] = useState<RobotEntry>();
   const [listEngaged, setListEngaged] = useState(false);
   const searchBox = useRef<HTMLInputElement>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -89,30 +75,25 @@ export function Sidebar(p: Props) {
     setFilterFolded({});
   };
 
-  const teamCards = p.device?.team_cards || [];
-  const attentionTeams = useMemo(() => teamCards.filter(teamNeedsAttention), [teamCards]);
-  // A running team waiting for an answer belongs to the inbox only once.
-  const runningTeams = teamCards.filter((c) => c.state === 'running' && !teamNeedsAttention(c)).length;
-  const robots = useRobotStatus();
-  const hubCount = attentionTeams.length + runningTeams + robots.active;
-  const needsDecision = attentionTeams.length > 0 || robots.pending;
-
-  const today = startOfToday(now);
-  const matchesFilter = (t: Thread) => {
-    if (filter === 'attention') return !!t.needs;
-    if (filter === 'running') return isRunningThread(t);
-    return true;
-  };
-
-  const runningTotal = p.model.running.length;
-  const openTotal = p.model.open.length;
-
+  const { items, owner, counts, reload } = useWork();
+  const ordered = useOrderHeldWhileEngaged(items, item => item.key, listEngaged);
+  const matchesFilter = (t: Thread) => filter === 'all' || owner.get(t.key)?.status === filter;
   const q = query.trim().toLowerCase();
   const found = useMemo(() => {
     if (!q) return null;
-    const results = p.model.search(q);
-    return filter === 'all' ? results : results.filter(matchesFilter);
-  }, [p.model, q, filter]);
+    const tasks = items.filter(i => !i.thread && (filter === 'all' || i.status === filter) &&
+      q.split(/\s+/).every(term => [i.title, i.goal, i.project, i.tool, i.team?.id].join('\n').toLowerCase().includes(term)));
+    return [...tasks, ...p.model.search(q).filter(matchesFilter)];
+  }, [p.model, items, q, filter]);
+  const visible = useMemo(() => ordered.filter(i => !RemoteWork.shelved(i) && (filter === 'all' || i.status === filter)), [ordered, filter]);
+  const byProject = useMemo(() => {
+    const map = new Map<string, WorkItem[]>();
+    for (const item of visible) {
+      if (!map.has(item.project)) map.set(item.project, []);
+      map.get(item.project)!.push(item);
+    }
+    return map;
+  }, [visible]);
 
   const isProjectFolded = (name: string) => (filter === 'all' ? !!folded[name] : !!filterFolded[name]);
 
@@ -144,11 +125,9 @@ export function Sidebar(p: Props) {
   const pickedArchivable = useMemo(() => pickedList.filter((t) => canArchive(t).ok).length, [pickedList]);
   const pickedEndable = useMemo(() => pickedList.filter((t) => canEnd(t).ok).length, [pickedList]);
 
-  const allEndable = useMemo(() => p.model.all.filter((t) => t.runtime !== 'idle' && canEnd(t).ok), [p.model.all]);
-  const scopedThreads = useMemo(
-    () => found ?? (filter === 'all' ? p.model.all : p.model.all.filter(matchesFilter)),
-    [found, p.model.all, filter],
-  );
+  const allEndable = useMemo(() => p.model.all.filter((t) => t.runtime !== 'idle' && !t.team && !t.terminal?.robot && !t.record?.robot && canEnd(t).ok), [p.model.all]);
+  const scopedThreads = useMemo(() => found ? found.filter((t): t is Thread => 'runtime' in t)
+    : visible.flatMap(i => i.thread ? [i.thread] : i.children.filter(t => !t.child)), [visible, found]);
   const scopedEndable = useMemo(() => {
     if (!allEndable.length) return allEndable;
     if (scopedThreads === p.model.all) return allEndable;
@@ -167,11 +146,9 @@ export function Sidebar(p: Props) {
     !pickingActive &&
     (allEndable.length >= 2 || (filter === 'running' && scopedEndable.length >= 1));
 
-  const { urgent, done: doneThreads, attention } = p.model;
-  const urgentTotal = urgent.length + attentionTeams.length;
   const groups: Thread[][] = [];
   const selectionOrder = () => {
-    if (found) return found.map((item) => item.key);
+    if (found) return scopedThreads.map(t => t.key);
     return groups.flatMap((items) => items.map((t) => t.key));
   };
 
@@ -216,7 +193,9 @@ export function Sidebar(p: Props) {
     const meta = toolMeta(t.tool);
     const active = p.selectedKey === t.key;
     const picked = !!p.picked[t.key];
-    const state = t.needs || (t.busy ? 'busy' : t.runtime !== 'idle' ? 'open' : 'idle');
+    const item = owner.get(t.key);
+    const paused = item?.thread === t && item.status === 'paused';
+    const state = paused ? 'paused' : t.needs || (t.busy ? 'busy' : t.runtime !== 'idle' ? 'open' : 'idle');
     const tier = getRecencyTier(t.at, now);
     const todayHit = tier === 'recent' || tier === 'today';
     const exact = formatExactTime(t.at);
@@ -285,7 +264,7 @@ export function Sidebar(p: Props) {
               : t.activeTasks ? <span class="th-sub">{t.activeTasks} 个子任务进行中</span> : null}
             {showSub && (statusWord || t.preview || (showProject && projLabel)) ? (
               <span class="th-sub">
-                {t.waitingTask ? null : t.needs ? (
+                {paused ? <span class="th-state">暂停</span> : t.waitingTask ? null : t.needs ? (
                   <span class={`th-need need-${t.needs}`}>{NEED_WORD[t.needs]}</span>
                 ) : t.busy ? (
                   <span class="th-state st-busy">运行中</span>
@@ -294,7 +273,7 @@ export function Sidebar(p: Props) {
                 ) : null}
                 {showProject && projLabel ? <span class="th-proj-tag">{projLabel}</span> : null}
                 <span class="th-preview">
-                  {t.preview || (!t.needs && t.runtime !== 'idle' && !t.busy ? '等待下一条消息' : '')}
+                  {paused ? item.retry_at ? `${formatExactTime(item.retry_at).slice(11, 16)} 自动继续` : '额度用完' : t.preview || (!t.needs && t.runtime !== 'idle' && !t.busy ? '等待下一条消息' : '')}
                 </span>
               </span>
             ) : null}
@@ -325,162 +304,66 @@ export function Sidebar(p: Props) {
     if (items.length <= 12) return items.map(render);
     return <PagedGrid key={filter} className="side-page" items={items} render={render} />;
   };
-  const teamRow = (card: TeamCardEntry, members: Thread[]) => {
-    const active = p.teamOpen === card.id;
-    const tc = card.task_counts;
-    const state = teamNeedsAttention(card) ? 'confirm' : card.state === 'running' ? 'busy' : 'idle';
-    const aiCount = Math.max(members.length, card.tools?.length || 0, card.roster?.length || 0);
-    const progress = tc && tc.total > 0
-      ? card.state === 'done' && tc.running === 0
-        ? `已完成 (${tc.total}子线)`
-        : `${tc.running}进行中/${tc.total}子线${tc.waiting ? ` · ${tc.waiting}待拍板` : ''}${tc.failed ? ` · ${tc.failed}失败` : ''}`
-      : aiCount ? `${aiCount} 位 AI` : '';
-    const projects = projectsOf(card).length;
-    const summary = [TEAM_MODE[card.mode], projects > 1 && `${projects} 个项目`, progress, card.confirm && '待确认', card.state === 'paused' && '已暂停']
-      .filter(Boolean).join(' · ');
-    const tier = getRecencyTier(card.updated, now);
-    const todayHit = tier === 'recent' || tier === 'today';
-    return (
-      <div key={`team:${card.id}`} class="th-team">
-        <button
-          type="button"
-          class={`th-row${active ? ' active' : ''}${todayHit ? ` is-${tier}` : ''}`}
-          onClick={() => p.onOpenTeam(card)}
-          title={card.goal}
-        >
-          <span class={`th-dot st-${state}`} aria-hidden="true" />
-          <span class="tool-mark team-mark">代</span>
-          <span class="th-main">
-            <span class="th-top">
-              <span class="th-title">{card.goal || 'Agent 任务'}</span>
-              <span class={`th-time is-${tier}`}>{card.updated ? formatRelativeTime(card.updated, now) : ''}</span>
-            </span>
-            <span class="th-sub">
-              <span class="th-preview" title={summary}>{summary}</span>
-            </span>
-          </span>
-        </button>
-        {members.length > 0 && <div class="th-members">{rows(members)}</div>}
-      </div>
-    );
+  const openTask = (item: WorkItem) => {
+    if (item.team) p.onOpenTeam(item.team);
+    if (item.robot) setEditing(item.robot);
   };
-
+  const workRow = (item: WorkItem, search = false) => {
+    const { key, thread, children, team, status } = item;
+    const subtasks = item.subtasks;
+    const active = team && p.teamOpen === team.id;
+    const state = status === 'waiting' ? 'confirm' : status === 'running' ? 'busy' : status || 'idle';
+    const main = thread ? row(thread) : (
+      <button type="button" class={`th-row${active ? ' active' : ''}`} onClick={() => openTask(item)} title={item.title}>
+        <span class={`th-dot st-${state}`} aria-hidden="true" />
+        <span class="th-title">{item.title}</span>
+        {RemoteWork.shelved(item) && <span class="th-time">已归档</span>}
+      </button>
+    );
+    if (search || (!children.length && !subtasks.length)) return main;
+    return <div key={key} class="th-team">
+      <div class="side-owner">{main}<button class="work-toggle" aria-expanded={!!expanded[key]} aria-label={`成员与子任务 ${subtasks.length}`}
+        onClick={() => setExpanded(prev => ({ ...prev, [key]: !prev[key] }))}>{expanded[key] ? '▾' : '›'}{subtasks.length || ''}</button></div>
+      {expanded[key] && <div class="th-members">{rows(children.filter(t => !t.child && !subtasks.some(s => s.thread === t)))}
+        {subtasks.map(({card,thread:child}) => child ? row(child) : <button key={card.task_id} class="th-row" onClick={() => openTask(item)}>{card.title}</button>)}</div>}
+    </div>;
+  };
   const visibleProjectNames: string[] = [];
-
-  const group = (g: ProjectGroup) => {
-    const isFolded = isProjectFolded(g.name);
-    const members = new Map<string, Thread[]>(g.teams.map((c) => [c.id, []]));
-    const live: Thread[] = [], history: Thread[] = [];
-    let todayInProj = 0;
-    for (const t of g.threads) {
-      if (t.at >= today) todayInProj++;
-      if (!matchesFilter(t)) continue;
-      const team = t.team && members.get(t.team);
-      if (team) team.push(t);
-      else if (t.runtime !== 'idle' || t.needs) live.push(t);
-      else history.push(t);
-    }
-    const filteredTeams = g.teams.filter((card) => {
-      if (filter === 'all' || members.get(card.id)?.length) return true;
-      if (filter === 'attention') return teamNeedsAttention(card);
-      return card.state === 'running';
-    });
-    if (filter !== 'all' && !live.length && !history.length && !filteredTeams.length) return null;
-
-    visibleProjectNames.push(g.name);
-
-    const showAllHistory = filter !== 'all' || !!more[g.name];
-    const shownHistory = showAllHistory ? history : history.slice(0, Math.max(0, HISTORY_SHOWN - live.length));
-    const hidden = history.length - shownHistory.length;
-    const projTitle = g.latestAt ? `${g.name} · 最近活跃：${formatRelativeTime(g.latestAt, now)}` : g.name;
-    const projSelectable = pickingActive && filter !== 'all' ? g.threads.filter(matchesFilter) : g.threads;
-    const projectUrgent = g.urgent + g.teams.filter(teamNeedsAttention).length;
-
-    return (
-      <section key={g.name} class={`proj${todayInProj > 0 ? ' has-today' : ''}`}>
-        <div
-          class="proj-head"
-          onContextMenu={(e) => {
-            e.preventDefault();
-            p.onProjectMenu(g.name, e);
-          }}
-        >
-          {groupCheck(projSelectable, g.name)}
-          <button
-            type="button"
-            class="proj-toggle"
-            aria-expanded={!isFolded}
-            onClick={() => toggleFold(g.name)}
-            title={projTitle}
-          >
-            <span class={`fold${isFolded ? '' : ' open'}`} aria-hidden="true" />
-            <span class="proj-name">{g.name}</span>
-            {g.pinned ? <span class="proj-pin" aria-label="已置顶">●</span> : null}
-            <span class="proj-badges">
-              {todayInProj > 0 ? (
-                <span class="proj-today" title={`今日有 ${todayInProj} 段对话更新`}>
-                  今日 {todayInProj}
-                </span>
-              ) : null}
-              {projectUrgent > 0 ? (
-                <span class="proj-count need" title={`${projectUrgent} 项待处理`}>
-                  {projectUrgent}
-                </span>
-              ) : g.busy > 0 ? (
-                <span class="proj-count busy" title={`${g.busy} 段正在运行`}>
-                  {g.busy}
-                </span>
-              ) : g.done > 0 ? (
-                <span class="proj-count done" title={`${g.done} 段刚完成`}>
-                  {g.done}
-                </span>
-              ) : g.open > 0 ? (
-                <span class="proj-count open" title={`${g.open} 段已打开`}>
-                  {g.open}
-                </span>
-              ) : null}
-            </span>
-          </button>
-          <button type="button" class="proj-act" title={`在 ${g.name} 中新建对话`} onClick={() => p.onNew(g.name)}>
-            <Plus />
-          </button>
-          <button
-            type="button"
-            class="proj-act"
-            title="项目操作"
-            onClick={(e) => p.onProjectMenu(g.name, e as unknown as MouseEvent)}
-          >
-            <Dots />
-          </button>
-        </div>
-        {!isFolded && (
-          <div class="proj-body">
-            {filteredTeams.map((card) => teamRow(card, members.get(card.id)!))}
-            {rows(live.concat(shownHistory))}
-            {hidden > 0 && (
-              <button type="button" class="th-more" onClick={() => setMore((m) => ({ ...m, [g.name]: true }))}>
-                更早的 {hidden} 个对话
-              </button>
-            )}
-            {filter === 'all' && more[g.name] && history.length > Math.max(0, HISTORY_SHOWN - live.length) && (
-              <button type="button" class="th-more" onClick={() => setMore((m) => ({ ...m, [g.name]: false }))}>
-                收起
-              </button>
-            )}
-            {filter === 'all' && g.threads.length === 0 && g.teams.length === 0 && (
-              <button type="button" class="th-more" onClick={() => p.onNew(g.name)}>
-                还没有对话，新建一个
-              </button>
-            )}
-          </div>
-        )}
-      </section>
-    );
+  const group = (name: string, entries: WorkItem[], pinned = false, shelf = false, title = name, count?: number) => {
+    if (!entries.length && (filter !== 'all' || shelf)) return null;
+    if (!shelf) visibleProjectNames.push(name);
+    const folded = shelf ? !!statusFolded[name] : isProjectFolded(name);
+    const scope = `${p.groupMode}:${name}`;
+    const shown = more[scope] ? entries : entries.slice(0, HISTORY_SHOWN);
+    const selectable = entries.flatMap(i => i.thread ? [i.thread] : i.children.filter(t => !t.child));
+    if (!folded) groups.push(selectable);
+    return <section key={scope} class={shelf ? 'status-shelf' : 'proj'}>
+      <div class="proj-head" onContextMenu={e => { if (name && !shelf) { e.preventDefault(); p.onProjectMenu(name, e); } }}>
+        {groupCheck(selectable, title)}
+        <button class="proj-toggle" aria-expanded={!folded} onClick={() => shelf ? toggleStatusFold(name) : toggleFold(name)}>
+          <span class={`fold${folded ? '' : ' open'}`} aria-hidden="true" />
+          <span class="proj-name">{title || '其它文件夹'}</span>
+          {pinned && <span class="proj-pin" aria-label="已置顶">●</span>}
+          {count !== undefined && <span class="proj-count">{count}</span>}
+        </button>
+        {!shelf && name && <>
+          <button class="proj-act" title={`在 ${name} 中新建任务`} onClick={() => p.onNew(name)}><Plus /></button>
+          <button class="proj-act" title="项目操作" onClick={e => p.onProjectMenu(name, e)}><Dots /></button>
+        </>}
+        {shelf && (name === 'done' || name === 'failed') && <button class="link-btn" onClick={p.onSeenAll}>全部已读</button>}
+      </div>
+      {!folded && <div class="proj-body">
+        {shown.length > 12 ? <PagedGrid className="side-page" items={shown} render={item => workRow(item)} /> : shown.map(item => workRow(item))}
+        {entries.length > HISTORY_SHOWN && <button class="th-more" onClick={() => setMore(prev => ({ ...prev, [scope]: !prev[scope] }))}>
+          {more[scope] ? '收起' : `更早的 ${entries.length - HISTORY_SHOWN} 个`}
+        </button>}
+      </div>}
+    </section>;
   };
-
-  const showProjects = !found && p.groupMode === 'project';
-  const renderedProjects = showProjects ? p.model.projects.map(group).filter(Boolean) : [];
-  const filteredLoose = showProjects ? p.model.loose.filter(matchesFilter) : [];
+  const renderedProjects = !found && p.groupMode === 'project' ? [
+    ...p.model.projects.map(g => group(g.name, byProject.get(g.name) || [], g.pinned)),
+    ...[...byProject].filter(([name]) => !p.model.projects.some(g => g.name === name)).map(([name, entries]) => group(name, entries)),
+  ].filter(Boolean) : [];
   const allVisibleFolded = visibleProjectNames.length > 0 && visibleProjectNames.every((name) => isProjectFolded(name));
 
   const toggleAllVisibleProjects = () => {
@@ -501,114 +384,17 @@ export function Sidebar(p: Props) {
     }
   };
 
-  // Action-oriented lifecycle shelves with 2000ms Working exit grace (pierced immediately by confirm/failed)
-  // and hover/pointer-down sort freeze so rows never jump out from under the cursor.
-  const rawStatusBuckets = useMemo(() => {
-    const stamp = Date.now();
-    const filtered = !found && p.groupMode === 'status' ? scopedThreads : [];
-    const urg: Thread[] = [];
-    const run: Thread[] = [];
-    const don: Thread[] = [];
-    const opn: Thread[] = [];
-    const pin: Thread[] = [];
-    const sav: Thread[] = [];
-    for (const t of filtered) {
-      const shelf = consoleWorkingGrace.classifyShelf(t.key, toAttentionState(t), stamp);
-      if (shelf === 'needs_you') urg.push(t);
-      else if (shelf === 'working') run.push(t);
-      else if (t.needs === 'done') don.push(t);
-      else if (t.runtime !== 'idle') opn.push(t);
-      else if (t.pinned) pin.push(t);
-      else sav.push(t);
-    }
-    return { urg, run, don, opn, pin, sav, total: filtered.length };
-  }, [scopedThreads, found, p.groupMode, now]);
-
-  const statusTeams = filter === 'all' || filter === 'attention' ? attentionTeams : [];
-  const statusBuckets = {
-    urg: useOrderHeldWhileEngaged(rawStatusBuckets.urg, (t) => t.key, listEngaged),
-    run: useOrderHeldWhileEngaged(rawStatusBuckets.run, (t) => t.key, listEngaged),
-    don: useOrderHeldWhileEngaged(rawStatusBuckets.don, (t) => t.key, listEngaged),
-    opn: useOrderHeldWhileEngaged(rawStatusBuckets.opn, (t) => t.key, listEngaged),
-    pin: useOrderHeldWhileEngaged(rawStatusBuckets.pin, (t) => t.key, listEngaged),
-    sav: useOrderHeldWhileEngaged(rawStatusBuckets.sav, (t) => t.key, listEngaged),
-    total: rawStatusBuckets.total + statusTeams.length,
-  };
-
-  const statusShelf = (
-    key: string,
-    title: string,
-    items: Thread[],
-    tone: 'need' | 'busy' | 'done' | 'open' | 'pin' | 'saved',
-    opts: { limit?: number; action?: { label: string; danger?: boolean; onClick: () => void } } = {},
-  ) => {
-    const teams = key === 'attention' ? statusTeams : [];
-    if (!items.length && !teams.length) return null;
-    const isFolded = !!statusFolded[key];
-    const shown = opts.limit && !moreStatusSaved ? items.slice(0, opts.limit) : items;
-    const hidden = items.length - shown.length;
-    return (
-      <section key={key} class={`status-shelf tone-${tone}`}>
-        <div class="proj-head">
-          {groupCheck(items, title)}
-          <button
-            type="button"
-            class="proj-toggle"
-            aria-expanded={!isFolded}
-            onClick={() => toggleStatusFold(key)}
-          >
-            <span class={`fold${isFolded ? '' : ' open'}`} aria-hidden="true" />
-            <span class="proj-name">{title}</span>
-            <span class="proj-badges">
-              <span class={`proj-count ${tone === 'need' ? 'need' : tone === 'busy' ? 'busy' : tone === 'done' ? 'done' : tone === 'open' ? 'open' : 'muted'}`}>
-                {items.length + teams.length}
-              </span>
-            </span>
-          </button>
-          {!pickingActive && opts.action && (
-            <button
-              type="button"
-              class={`link-btn shelf-act${opts.action.danger ? ' danger-link' : ''}`}
-              onClick={opts.action.onClick}
-            >
-              {opts.action.label}
-            </button>
-          )}
-        </div>
-        {!isFolded && (
-          <div class="proj-body">
-            {teams.map((card) => teamRow(card, []))}
-            {rows(shown, { withPreview: tone === 'need' || tone === 'busy' || tone === 'done', showProject: true })}
-            {hidden > 0 && (
-              <button type="button" class="th-more" onClick={() => setMoreStatusSaved(true)}>
-                更早的 {hidden} 个对话
-              </button>
-            )}
-            {opts.limit && moreStatusSaved && items.length > opts.limit && (
-              <button type="button" class="th-more" onClick={() => setMoreStatusSaved(false)}>
-                收起
-              </button>
-            )}
-          </div>
-        )}
-      </section>
-    );
-  };
-
   const allScopedPicked = pickingActive && scopedThreads.length > 0 && scopedThreads.every((t) => p.picked[t.key]);
   const allIdlePicked = pickingActive && scopedIdleEndable.length > 0 && scopedIdleEndable.every((t) => p.picked[t.key]);
   const allActivePicked = pickingActive && scopedActiveEndable.length > 0 && scopedActiveEndable.every((t) => p.picked[t.key]);
 
-  const statusRunEndable = useMemo(() => statusBuckets.run.filter((t) => canEnd(t).ok), [statusBuckets.run]);
-  const statusOpenEndable = useMemo(() => statusBuckets.opn.filter((t) => canEnd(t).ok), [statusBuckets.opn]);
-
   const filters: { key: SideFilter; name: string; count?: number }[] = [
     { key: 'all', name: '全部' },
-    { key: 'attention', name: '待处理', count: attention.length + attentionTeams.length },
-    { key: 'running', name: '运行中', count: runningTotal },
+    { key: 'waiting', name: '等我拍板', count: counts.waiting },
+    { key: 'running', name: '运行中', count: counts.running },
   ];
   const filterHeading =
-    filter === 'attention' ? '待处理' : filter === 'running'
+    filter === 'waiting' ? '等我拍板' : filter === 'running'
       ? '正在运行'
       : p.groupMode === 'status'
         ? '对话分类'
@@ -616,62 +402,9 @@ export function Sidebar(p: Props) {
 
   return (
     <aside class="sidebar" data-focus-region="sidebar" data-console-idle={query || filter !== 'all' ? 'keep' : undefined}>
-      <nav class="side-nav" aria-label="工作区导航">
-        <button
-          type="button"
-          class={`nav-item${p.activeNav === 'overview' ? ' on' : ''}`}
-          aria-current={p.activeNav === 'overview' ? 'page' : undefined}
-          onClick={p.onHome}
-        >
-          <HomeIcon />
-          <span class="nav-label">总览</span>
-          {urgentTotal > 0 ? (
-            <span class="nav-badge is-bad" title={`${urgentTotal} 项待处理`}>
-              {urgentTotal}
-            </span>
-          ) : doneThreads.length > 0 ? (
-            <span class="nav-badge is-good" title={`${doneThreads.length} 段刚完成`}>
-              {doneThreads.length}
-            </span>
-          ) : null}
-        </button>
-
-        <button
-          type="button"
-          class={`nav-item${p.activeNav === 'board' ? ' on' : ''}`}
-          aria-current={p.activeNav === 'board' ? 'page' : undefined}
-          onClick={p.onOpenBoard}
-          title="同屏查看多个进行中与已打开的对话，快速批准确认与追问"
-        >
-          <BoardIcon />
-          <span class="nav-label">并行看板</span>
-          {runningTotal > 0 ? (
-            <span class="nav-badge is-busy" title={`${runningTotal} 段正在运行`}>
-              {runningTotal}
-            </span>
-          ) : openTotal > 0 ? (
-            <span class="nav-badge" title={`${openTotal} 段已打开`}>
-              {openTotal}
-            </span>
-          ) : null}
-        </button>
-
-        <button
-          type="button"
-          class={`nav-item nav-hub${p.activeNav === 'hub' ? ' on' : ''}`}
-          aria-current={p.activeNav === 'hub' ? 'page' : undefined}
-          onClick={p.onOpenHub}
-          title={`${attentionTeams.length} 个待拍板，${runningTeams} 个进行中，${robots.active} 个自动任务已启用`}
-        >
-          <TeamIcon />
-          <span class="nav-label">Agent</span>
-          {hubCount > 0 && <span class={`nav-badge ${needsDecision ? 'is-bad' : 'is-busy'}`}>{hubCount}</span>}
-        </button>
-      </nav>
-
       <div class="side-top">
         <div class="side-brand-row">
-          <button type="button" class="brand" onClick={p.onHome} title="返回总览 (Ctrl+0)">
+          <button type="button" class="brand" onClick={p.onHome} title="返回任务 (Ctrl+0)">
             <img class="brand-mark" src="../apple-touch-icon.png" alt="" />
             <span class="brand-name">Remote AI</span>
           </button>
@@ -682,17 +415,25 @@ export function Sidebar(p: Props) {
         </div>
 
         <div class="side-cta-row">
-          <button type="button" class="new-btn" onClick={() => p.onNew()} title="新建对话 (Ctrl+N)">
+          <button type="button" class="new-btn" onClick={() => p.onNew()} title="新任务 (Ctrl+N)">
             <Plus />
-            <span>新建对话</span>
+            <span>新任务</span>
             <kbd class="btn-kbd">Ctrl+N</kbd>
           </button>
-          <button type="button" class="side-sub-cta" onClick={p.onDispatch} aria-haspopup="dialog"
-            title="派任务 (Ctrl+Shift+N)">
-            <TeamIcon />
-            <span>派任务</span>
-          </button>
         </div>
+
+        <nav class="side-nav" aria-label="工作区导航">
+          <button
+            type="button"
+            class={`nav-item${p.activeNav ? ' on' : ''}`}
+            aria-current={p.activeNav ? 'page' : undefined}
+            onClick={p.onHome}
+          >
+            <HomeIcon />
+            <span class="nav-label">任务</span>
+            {counts.waiting > 0 && <span class="nav-badge is-bad" title={`${counts.waiting} 项等我拍板`}>{counts.waiting}</span>}
+          </button>
+        </nav>
 
         <div class={`side-search-wrap${query ? ' has-query' : ''}`}>
           <SearchIcon />
@@ -717,8 +458,10 @@ export function Sidebar(p: Props) {
               } else if (found?.length && (e.key === 'ArrowDown' || e.key === 'Enter')) {
                 e.preventDefault();
                 if (e.key === 'Enter') {
-                  if (pickingActive) p.onPick(found[0], false);
-                  else p.onOpen(found[0]);
+                  const first = found[0];
+                  if (!('runtime' in first)) openTask(first);
+                  else if (pickingActive) p.onPick(first, false);
+                  else p.onOpen(first);
                 } else {
                   e.currentTarget.closest('aside')?.querySelector<HTMLElement>('.search-scroll .th-row')?.focus();
                 }
@@ -737,8 +480,8 @@ export function Sidebar(p: Props) {
 
         <div class="side-filters" role="group" aria-label="对话筛选">
           {filters.map(({ key, name, count }) => {
-            const urgentTone = key === 'attention' && urgentTotal > 0;
-            const busyTone = key === 'running' && runningTotal > 0;
+            const urgentTone = key === 'waiting' && counts.waiting > 0;
+            const busyTone = key === 'running' && counts.running > 0;
             return (
               <button key={key} type="button" aria-pressed={filter === key}
                 class={`filter-pill${filter === key ? ' on' : ''}${urgentTone ? ' has-urgent' : busyTone ? ' has-busy' : ''}`}
@@ -779,7 +522,7 @@ export function Sidebar(p: Props) {
             >
               <span class={`side-live-dot${scopedActiveEndable.length > 0 ? ' is-busy' : ''}`} aria-hidden="true" />
               {filter === 'running'
-                ? `运行中 ${scopedEndable.length}`
+                ? `可关闭 ${scopedEndable.length}`
                 : q
                   ? `可关闭 ${scopedEndable.length}`
                   : `运行对话 ${allEndable.length}`}
@@ -907,7 +650,7 @@ export function Sidebar(p: Props) {
           key={`${filter}:${q}`}
           items={found}
           onReturn={() => searchBox.current?.focus()}
-          renderRow={(t) => row(t, { withPreview: true, showProject: true })}
+          renderRow={(t) => !('runtime' in t) ? workRow(t, true) : row(t, { withPreview: true, showProject: true })}
         />
       ) : (
         <div
@@ -916,9 +659,6 @@ export function Sidebar(p: Props) {
           onPointerLeave={() => setListEngaged(false)}
           onPointerDown={() => setListEngaged(true)}
         >
-            {filter === 'attention' && p.groupMode === 'project' && (doneThreads.length || urgent.some(t => t.needs === 'failed')) ? (
-              <button type="button" class="link-btn" onClick={p.onSeenAll}>全部已读</button>
-            ) : null}
             <section class="side-sec">
               <div class="side-label side-list-head">
                 <span>{filterHeading}</span>
@@ -936,7 +676,7 @@ export function Sidebar(p: Props) {
                       type="button"
                       class={p.groupMode === 'status' ? 'on' : ''}
                       onClick={() => p.onGroupMode('status')}
-                      title="按运行状态分组（待处理 / 运行中 / 已打开 / 历史）"
+                      title="按运行状态分组（等我拍板 / 运行中 / 已打开 / 历史）"
                     >
                       按状态
                     </button>
@@ -969,74 +709,19 @@ export function Sidebar(p: Props) {
                 </span>
               </div>
 
-              {p.groupMode === 'status' ? (
-                statusBuckets.total === 0 ? (
-                  <div class="side-empty">
-                    {filter === 'attention' ? '没有待处理的对话' : filter === 'running' ? '当前没有正在运行的对话' : '还没有对话记录'}
-                  </div>
-                ) : (
-                  <div class="status-shelves">
-                    {statusShelf('attention', statusTeams.length || statusBuckets.urg.some((t) => t.needs === 'failed') ? '需要你处理' : '需要确认', statusBuckets.urg, 'need', {
-                      action: statusBuckets.urg.some((t) => t.needs === 'failed')
-                        ? { label: '全部已读', onClick: p.onSeenAll }
-                        : undefined,
-                    })}
-                    {statusShelf('running', '运行中', statusBuckets.run, 'busy', {
-                      action:
-                        statusRunEndable.length > 0
-                          ? {
-                              label: '全部结束',
-                              danger: true,
-                              onClick: () => p.onRequestBatchEnd(statusRunEndable, '结束运行中的对话'),
-                            }
-                          : undefined,
-                    })}
-                    {statusShelf('done', '刚完成', statusBuckets.don, 'done', {
-                      action: { label: '全部已读', onClick: p.onSeenAll },
-                    })}
-                    {statusShelf('open', '已打开', statusBuckets.opn, 'open', {
-                      action:
-                        statusOpenEndable.length > 0
-                          ? {
-                              label: '全部关闭',
-                              onClick: () => p.onRequestBatchEnd(statusOpenEndable, '关闭已打开的对话'),
-                            }
-                          : undefined,
-                    })}
-                    {statusShelf('pinned', '已置顶', statusBuckets.pin, 'pin')}
-                    {statusShelf('saved', '最近记录', statusBuckets.sav, 'saved', { limit: STATUS_HISTORY_SHOWN })}
-                  </div>
-                )
-              ) : p.model.projects.length === 0 ? (
-                <button type="button" class="th-more" onClick={p.onAddProject}>
-                  添加第一个项目文件夹
-                </button>
-              ) : renderedProjects.length === 0 && !filteredLoose.length ? (
-                <div class="side-empty">
-                  {filter === 'attention' ? '没有待处理的对话' : '当前没有正在运行的对话'}
-                </div>
-              ) : (
-                renderedProjects
-              )}
+              {p.groupMode === 'status' ? <div class="status-shelves">
+                {workGroups.map(key => group(key, visible.filter(item => item.status === key), false, true, groupLabel(key), counts[key]))}
+                {group('history', visible.filter(item => !item.status), false, true, '最近对话')}
+              </div> : renderedProjects.length ? renderedProjects : <div class="side-empty">{filter === 'all' ? '还没有项目' : '没有匹配的任务'}</div>}
             </section>
-
-            {p.model.orphans.length > 0 && filter === 'all' && (
-              <details class="side-sec orphan-tasks">
-                <summary>历史子任务（{p.model.orphans.length}）</summary>
-                {rows(p.model.orphans, { showProject: true })}
-              </details>
-            )}
-            {p.groupMode === 'project' && filteredLoose.length > 0 && (
-              <section class="side-sec">
-                <div class="side-label">
-                  <span>其它文件夹</span>
-                </div>
-                {rows(filteredLoose, { showProject: true })}
-              </section>
-            )}
+            {filter === 'all' && p.model.orphans.some(t => !owner.has(t.key)) && <details class="side-sec orphan-tasks">
+              <summary>历史子任务</summary>{rows(p.model.orphans.filter(t => !owner.has(t.key)), { showProject: true })}
+            </details>}
         </div>
       )}
 
+      {editing && <RobotDialog device={p.device} editing={editing} onClose={() => setEditing(undefined)}
+        onSaved={() => { setEditing(undefined); void reload(); }} />}
       <div class="side-foot">
         <button type="button" class="foot-btn" onClick={p.onSettings} title="外观、版本更新、连接与 AI 工具">
           <Gear />
@@ -1058,7 +743,6 @@ export function Sidebar(p: Props) {
 }
 
 const NEED_WORD: Record<string, string> = { confirm: '等你确认', failed: '出错', done: '已完成' };
-const TEAM_MODE: Record<string, string> = { lead: '分工', review: '写审', panel: '会审', race: '比稿', compare: '比稿', discuss: '讨论' };
 
 const FOLD_KEY = 'rcli-console-folded-v1';
 const STATUS_FOLD_KEY = 'rcli-console-status-folded-v1';
@@ -1113,20 +797,5 @@ const HomeIcon = () => (
     <rect x="11" y="3" width="6" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" />
     <rect x="3" y="11" width="6" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" />
     <rect x="11" y="11" width="6" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" />
-  </svg>
-);
-const TeamIcon = () => (
-  <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
-    <circle cx="7.5" cy="7" r="2.5" fill="none" stroke="currentColor" stroke-width="1.5" />
-    <path d="M3.2 15.5c.6-2.2 2.1-3.3 4.3-3.3s3.7 1.1 4.3 3.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-    <circle cx="13.8" cy="7.5" r="2" fill="none" stroke="currentColor" stroke-width="1.5" />
-    <path d="M13 12.5c1.7.2 3 1.2 3.6 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-  </svg>
-);
-const BoardIcon = () => (
-  <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true">
-    <rect x="2.8" y="3.5" width="6.2" height="13" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" />
-    <rect x="11" y="3.5" width="6.2" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" />
-    <rect x="11" y="11.5" width="6.2" height="5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5" />
   </svg>
 );

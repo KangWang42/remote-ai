@@ -2785,7 +2785,7 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
         bot.sessions.open_outside.return_value = False
         bot.open_member = mock.Mock()
         session = str(uuid.uuid4())
-        with mock.patch.object(agent, "read_config", return_value={}):
+        with mock.patch.object(agent, "read_config", return_value={"RemoteEnabled": True}):
             bot.begin_member_in("codex", "demo", "继续", True, session=session)
             self.assertEqual(bot.open_member.call_args.args[5:9], (session, True, "read", None))
             bot.open_member.reset_mock()
@@ -3147,7 +3147,8 @@ class LeadWiring(unittest.TestCase):
             self.mode, self.mcp, self.resume, self.words, self.cards = mode, mcp, resume, [], []
             self.model, self.effort = model, effort
             self.gate, self.closed, self.closing_at, self.created = threading.RLock(), False, None, 0
-            self.limit_failure = False
+            self.limit_failure = self.halting = False
+            self.asks, self.request_number = {}, 1
             self.turned = self.on_ask = self.on_session = self.on_close = None
 
         def say(self, text, attachments=None):
@@ -3185,7 +3186,7 @@ class LeadWiring(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         place = os.path.join(folder.name, "demo")
         os.makedirs(place)
-        for name, stand in (("open_chat", self.Spoken), ("Live", self.Typed), ("find_tool", lambda tool: sys.executable if tool in ("claude", "codex", "opencode") else None)):
+        for name, stand in (("read_config", lambda _: {"RemoteEnabled": True}), ("open_chat", self.Spoken), ("Live", self.Typed), ("find_tool", lambda tool: sys.executable if tool in ("claude", "codex", "opencode") else None)):
             before = getattr(agent, name)
             setattr(agent, name, stand)
             self.addCleanup(setattr, agent, name, before)

@@ -2,6 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using RemoteCli;
 
 /// Work several AIs do together (agent-windows/Teams.cs), with its members played: what each is told and when, how
@@ -421,7 +425,75 @@ public static class TeamsCheck {
         Require(shut == Closer.MostTries && log.Length == 1 && log[0].Text.Contains("拒绝访问"), "tried again, and said once in the record");
     }
 
-    public static int Main() {
+    static void Goals(string cases, string folder) {
+        var json = new JavaScriptSerializer();
+        var rows = json.Deserialize<Dictionary<string, object[][]>>(File.ReadAllText(cases, Encoding.UTF8));
+        foreach (var row in rows["title"]) Require(TaskGoals.Title((string)row[0]) == (string)row[1], "title " + row[0]);
+        foreach (var row in rows["same"]) Require(TaskGoals.Same((string)row[0], (string)row[1]) == (bool)row[2], "same " + row[0]);
+        string point = Char.ConvertFromUtf32(0x20000);
+        Require(TaskGoals.Title(String.Concat(Enumerable.Repeat(point, 25))) == String.Concat(Enumerable.Repeat(point, 23)) + "…", "24 code points");
+        Require(!TaskGoals.Same(String.Concat(Enumerable.Repeat(point, 10)) + "a", String.Concat(Enumerable.Repeat(point, 10)) + "b"), "minimum length counts code points");
+        var hands = Hands(); hands.Workspaces = () => new[] { "web-shop" };
+        var teams = new Teams(null, hands);
+        Func<int, Dictionary<string, object>> item = i => new Dictionary<string, object> {
+            { "id", i.ToString("x16") }, { "dir", "web-shop" }, { "goal", "检查 web-shop 结算" }, { "mode", "lead" }, { "tools", new[] { "codex", "claude" } } };
+        var phone = item(1); phone.Remove("dir"); phone.Add("auto_dir", true);
+        var desktop = item(2);
+        var barrier = new System.Threading.Barrier(2);
+        int before = made;
+        var both = new[] { phone, desktop }.Select(x => Task.Run(() => { barrier.SignalAndWait(); return teams.Start(x); })).ToArray();
+        Task.WaitAll(both);
+        string id = both[0].Result.Id; bool duplicate;
+        Require(id == both[1].Result.Id && made == before + 1 && teams.All().Length == 1, "phone and console share a single launch");
+        var ask = item(3); ask["goal"] = "检查WEB-SHOP结算！"; ask["duplicate"] = "ask";
+        Require(teams.Start(ask, out duplicate).Id == id && duplicate, "ask compares normalized goals");
+        var from = new Dictionary<string, object>(ask) { { "from_terminal", "source" } };
+        string prompt;
+        var source = new Teams.SourceChat { Terminal = "source", Tool = "codex", Dir = "web-shop" };
+        Require(teams.Promote(from, source, out prompt, out duplicate).Id == id && duplicate && prompt == "" && teams.All().Length == 1,
+            "team_start from an existing conversation checks before promoting it");
+        var separate = item(4); separate["duplicate"] = "separate";
+        var other = teams.Start(separate, out duplicate);
+        Require(!duplicate && other.Id != id && teams.Start(separate).Id == other.Id && teams.All().Length == 2, "separate remains idempotent");
+        bool refused = false;
+        try { teams.Archive(id, true); } catch (InvalidOperationException) { refused = true; }
+        Require(refused, "no archive during a run");
+        teams.Stop(id); teams.Stop(other.Id);
+        Require(teams.Start(ask, out duplicate) != null && duplicate, "recently stopped tasks still match ask");
+        var third = teams.Start(item(5)); Require(third.Id == 5.ToString("x16"), "legacy client after completion starts a new task");
+        long now = teams.Seconds(); teams.Seconds = () => now + 86400;
+        teams.Sweep(t => "");
+        Require(teams.All().Count(t => t.Archived) == 2, "one day after stop");
+        teams.Say(id, "继续");
+        Require(!Team(teams, id).Archived, "follow-up unarchives");
+        teams.Archive(other.Id, false);
+        Require(!Team(teams, other.Id).Archived, "manual unarchive");
+
+        string file = Path.Combine(folder, "legacy.dat");
+        var old = Enumerable.Range(1, 4).Select(i => {
+            var x = item(i); x["state"] = i <= 2 ? "running" : "paused";
+            x["created"] = now * 1000 + i; x["members"] = new { leader = "member-" + i };
+            x["log"] = Enumerable.Range(0, 200).Select(j => new { at = now * 1000 + i, who = "leader", text = j == 0 ? "原记录" + i : "进展" + j }).ToArray();
+            return x;
+        }).ToArray();
+        File.WriteAllBytes(file, ProtectedData.Protect(Encoding.UTF8.GetBytes(json.Serialize(old)), null, DataProtectionScope.CurrentUser));
+        for (int pass = 0; pass < 2; pass++) {
+            teams = new Teams(file, hands);
+            Require(teams.All().Length == 4 && teams.All().All(t => t.Log.First().Text == "原记录" + Convert.ToInt32(t.Id, 16)), "merge preserves originals");
+            Require(Team(teams, 2.ToString("x16")).Merged.Count == 2 && teams.All().Count(t => t.Archived) == 2 &&
+                Team(teams, 1.ToString("x16")).Log.Any(s => s.Who == "待处理"), "merge once, preserve both interrupted runs");
+        }
+        teams = new Teams(null, hands);
+        for (int i = 1; i <= 60; i++) { var t = teams.Start(item(i)); teams.Stop(t.Id); }
+        refused = false;
+        try { teams.Start(item(61)); } catch (InvalidOperationException) { refused = true; }
+        Require(refused && teams.All().Length == 60, "capacity never drops visible tasks");
+        teams.Archive(3.ToString("x16"), true); teams.Seconds = () => now + 10;
+        teams.Archive(2.ToString("x16"), true); teams.Start(item(61));
+        Require(teams.All().Length == 60 && !teams.All().Any(t => t.Id == 3.ToString("x16")), "only oldest archive is evicted");
+        Console.WriteLine("goals: " + rows["title"].Length + " titles, " + rows["same"].Length + " comparisons, concurrent start, migration and retention ok");
+    }
+    public static int Main(string[] args) {
         string folder = Path.Combine(Path.GetTempPath(), "remote-ai-teams-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         string file = Path.Combine(folder, "teams.dat");
@@ -658,6 +730,7 @@ public static class TeamsCheck {
             Promoting(folder);
             Panel(folder);
             Closing();
+            Goals(args[0], folder);
         } catch (Exception problem) {
             Console.Error.WriteLine("teams check failed: " + problem.Message + "\n" + problem.StackTrace);
             return 1;

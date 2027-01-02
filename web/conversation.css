@@ -10,7 +10,7 @@
 .team-answers small[role="alert"] { flex-basis: 100%; color: var(--bad); }
 .team-acceptance { display: grid; gap: 8px; min-width: 0; padding-top: 10px; border-top: 1px solid var(--divider, var(--line)); overflow-wrap: anywhere; }
 .team-acceptance b { font-size: .86rem; color: var(--good-ink, var(--good)); }
-.team-acceptance p { font-size: .92rem; white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.team-acceptance p { font-size: .92rem; white-space: pre-line; max-height: 40vh; overflow-y: auto; }
 .team-acceptance button { flex: 1 1 90px; }
 .team-acceptance button:first-child { color: var(--on-accent); background: var(--accent); }
 

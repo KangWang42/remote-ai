@@ -38,7 +38,8 @@ DISPATCH = ("跟进已有工作时先核对原目标，本对话的子任务用 
 CONSULT = "只需另一位 AI 提供意见或只读复核时用 ask_ai，按返回提示用 ask_result 取回。"
 TOOL_NAME = "ask_ai"
 RESULT_NAME = "ask_result"
-TASK_TOOLS = (delegations_mod.DELEGATE, delegations_mod.SEND, delegations_mod.STATUS, delegations_mod.CANCEL, delegations_mod.ANSWER, delegations_mod.LIVE)
+CONVERSATION = "send_to_conversation"
+TASK_TOOLS = (CONVERSATION, delegations_mod.DELEGATE, delegations_mod.SEND, delegations_mod.STATUS, delegations_mod.CANCEL, delegations_mod.ANSWER, delegations_mod.LIVE)
 TOOL_NAMES = (TOOL_NAME, RESULT_NAME) + TASK_TOOLS
 MCP_FLAG = "--mcp"
 DEFAULT_TIMEOUT_SECONDS = 240       # how long one call waits
@@ -101,6 +102,8 @@ def step_of(tool, given):
         if len(title) > 60:
             title = title[:60] + "…"
         return ("派给 " + peers_label(word("tool")) if word("tool") else "派出子任务") + ("：" + title if title else ""), word("task")
+    if tool == CONVERSATION:
+        return "跟进对话 " + word("session"), word("text")
     if tool == delegations_mod.SEND:
         return "续派子任务 " + word("task_id"), word("message")
     if tool == delegations_mod.STATUS:
@@ -213,7 +216,7 @@ class Peers:
     """The seats of this machine, and the Unix-domain socket that serves them."""
 
     def __init__(self, sock_path, policy, quota_of=None, config_dir="", labels=None,
-                 open_read_only=None, chat_tools=("claude", "codex"), bridge_script=None, delegations=None):
+                 open_read_only=None, chat_tools=("claude", "codex"), bridge_script=None, delegations=None, conversation=None):
         self.path = sock_path
         self.policy = policy
         self.quota_of = quota_of or (lambda tool: [])
@@ -222,7 +225,7 @@ class Peers:
         self.open_read_only = open_read_only      # (tool, launcher, folder) -> a Chat without MCP
         self.chat_tools = tuple(chat_tools)
         self.bridge_script = os.path.abspath(bridge_script or sys.argv[0])
-        self.delegations = delegations
+        self.delegations, self.conversation = delegations, conversation
         self.timeout_seconds, self.quiet_seconds = DEFAULT_TIMEOUT_SECONDS, QUIET_SECONDS
         self.gate = threading.RLock()
         self.seats = {}
@@ -356,6 +359,12 @@ class Peers:
     def tool_definitions(self, seat):
         live = bool(seat.get("leads")) or self.can_check_live(seat)
         tasks = self.task_tool_definitions(self.crew_of(seat), live) if self.can_delegate(seat) else []
+        if self.conversation and seat.get("terminal") and not seat.get("child"):
+            tasks.append({"name": CONVERSATION,
+                          "description": "向已有对话发送跟进指令。原领队地址转给现任领队，原成员地址沿用原子任务。普通对话每次需用户确认，不可代为确认。",
+                          "inputSchema": {"type": "object", "properties": {k: {"type": "string", "maxLength": n}
+                                          for k, n in (("tool", 32), ("session", 128), ("text", 2000))},
+                                          "required": ["tool", "session", "text"], "additionalProperties": False}})
         if live:
             tasks.append(self.live_tool_definition())
         peers = self.available_peers(seat["caller_tool"])
@@ -461,6 +470,14 @@ class Peers:
              "annotations": marks("回答子任务的问题", False, False)}]
 
     def task_call(self, seat, name, args):
+        if name == CONVERSATION:
+            if not self.conversation or not seat.get("terminal") or seat.get("child") or seat.get("closed"):
+                return self._fail("这段对话不能发送指令")
+            if not isinstance(args, dict) or set(args) != {"tool", "session", "text"} or any(
+                    not isinstance(args[k], str) or not args[k].strip() or len(args[k]) > n
+                    for k, n in (("tool", 32), ("session", 128), ("text", 2000))):
+                return self._fail("接收方或指令无效")
+            return self.conversation(seat, args["tool"], args["session"], args["text"])
         if name == delegations_mod.LIVE:
             return self.delegations.live_check(seat["terminal"], args) if self.can_check_live(seat) else self._fail("缺少授权：只有协作任务可以使用 live_check")
         if not self.can_delegate(seat):

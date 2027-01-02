@@ -404,7 +404,7 @@ const device = {
 }
 
 const tasksBundle = await esbuild.build({entryPoints:[path.join(root,'web-app/src/runtime/taskMessages.ts')],bundle:true,format:'esm',write:false});
-const { taskMessages } = await import('data:text/javascript;base64,'+Buffer.from(tasksBundle.outputFiles[0].text).toString('base64'));
+const { taskMessages, taskSnapshot } = await import('data:text/javascript;base64,'+Buffer.from(tasksBundle.outputFiles[0].text).toString('base64'));
 const workers = Array.from({length:10}, (_,i) => ({tool:'claude',key:`w${i}`,title:`校验${i}`,child:{task_id:`0000000${i}`,state:'completed'}}));
 const returned = (i, text) => ({role:'relayed',id:`r${text}`,text:`【子任务结果】\n## 子任务 0000000${i}（Claude · 校验${i}）已完成\n${text}`});
 const last = {role:'assistant',id:'end',text:'最新回复'};
@@ -419,4 +419,27 @@ assert.equal(full[0].task.result,'新结果');
 assert.equal(full[1].task.task_id,'00000009');
 assert.equal(full.at(-1),last);
 assert.equal(new Set(full.slice(0,10).map(x=>x.task.task_id)).size,10);
-console.log('console_threads_check: thread suites, 10 tasks, repeated returns and partial history passed');
+const merged = taskSnapshot([
+  { role:'task', id:'event', text:'', task:{ task_id:'00000000', title:'事件标题', tool:'claude', state:'completed', terminal:'', kind:'delegate' } },
+  returned(0,'持久化结果'),
+], [{ tool:'codex', key:'saved', title:'保存的子对话', child:{ task_id:'00000000', state:'running', said:'旧进展' } }]);
+assert.equal(merged.length, 1, 'event and saved child with same task_id must merge');
+assert.equal(merged[0].card.result, '持久化结果');
+assert.equal(merged[0].card.title, '事件标题');
+assert.equal(merged[0].thread.key, 'saved');
+const stale = taskSnapshot([{role:'task',task:{task_id:'00000000',state:'running'}}],workers);
+assert.equal(stale.find(x => x.card.task_id === '00000000').card.state,'completed','saved completion survives an old event');
+const parserBundle = await esbuild.build({entryPoints:[path.join(root,'web-app/src/runtime/chatParser.ts')],bundle:true,format:'esm',write:false});
+const { ChatTimelineReducer } = await import('data:text/javascript;base64,'+Buffer.from(parserBundle.outputFiles[0].text).toString('base64'));
+const parse = (...events) => new ChatTimelineReducer().reset([{seq:1,data:events.map(ev=>JSON.stringify(ev)+'\n').join('')}]);
+for (const name of ['mcp__remote_ai__delegate_task','remote_ai_delegate_task','delegate_task']) {
+  const items = parse({t:'item',kind:'step',name,id:'call'}, {t:'task',task_id:'aa123456',id:'task',state:'completed'});
+  assert.deepEqual(items.map(x=>x.role), ['task'], name);
+}
+for (const name of ['Bash', 'PowerShell']) {
+  const event = {t:'item',kind:'step',name,detail:'git status --short'};
+  assert.equal(parse({...event, text:name+'：检查状态'})[0].description, '检查状态');
+  assert.equal(parse({...event, text:name+'：git status'})[0].description, undefined);
+  assert.equal(parse({...event, description:'读取状态'})[0].description, '读取状态');
+}
+console.log('console_threads_check: threads, 10 tasks, saved results, delegation names and tool descriptions passed');

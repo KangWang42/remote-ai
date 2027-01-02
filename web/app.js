@@ -26,7 +26,7 @@
   let relayVersion = '';
   // The tabs at the foot. The one last used is kept while the app is open (a terminal's page leads back to it);
   // ?tab=<name> opens one by a link. A project in detail belongs to 项目: `project` is set only there.
-  const TABS = { tasks: '任务', projects: '项目', together: '协作', me: '我的' };
+  const TABS = { tasks: '任务', projects: '项目', together: '派任务', me: '我的' };
   let tab = 'tasks';
   try { tab = sessionStorage.getItem('rcli-tab') || tab; } catch (error) { /* no storage */ }
   tab = new URLSearchParams(location.search).get('tab') || tab;
@@ -289,6 +289,7 @@
       : { id: newId(), action: 'seen', terminals: ids.slice(0, 200) };
     fetch('api/terminal', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive: true }).catch(() => {});
   }
+  const askedBy = t => (t.asks || []).join('\n') || t.ask || '';     // what a terminal or a conversation in one waits on
   function phaseOf(t) {
     // A terminal that has ended is never shown as working, whatever phase it was last recorded in.
     if (t.state !== 'running' && t.state !== 'starting') return t.phase === 'failed' ? 'failed' : 'ended';
@@ -415,6 +416,8 @@
     const d = window.RemoteTeamDefaults;
     const saved = d ? d.savedParams(tool, data && data.device && data.device.max_mode) : {};
     const chosen = Object.assign({}, saved, params || {});
+    if (params?.operation) payload.id = params.operation;
+    if (params?.text && payload.form === 'chat') payload.text = params.text;
     if (chosen.model) payload.model = chosen.model;
     if (chosen.effort) payload.effort = chosen.effort;
     if (chosen.mode && tool !== 'agy' && pageHost.has('chat-params')) payload.mode = chosen.mode;
@@ -463,7 +466,7 @@
     const payload = { action: 'start', tool, dir, history: false, form: 'chat' };
     if (session) Object.assign(payload, { session, takeover: !!takeover });
     if (!session) applyParams(payload, tool, params);
-    else if (params && params.text) payload.text = params.text;
+    else if (params && params.text) { payload.text = params.text; if (params.operation) payload.id = params.operation; }
     const result = await run(payload, takeover && params && params.text ? '正在接管并发送…' : '正在电脑上启动 ' + TOOLS[tool] + '…');
     if (result) open(result.terminal, 'chat', extra);
     return !!result;
@@ -1196,38 +1199,62 @@
     if (card.mode === 'compare') return list.map(t => TOOLS[t] || t).join(' vs ');
     return (TOOLS[list[0]] || list[0] || '') + (list.length > 1 ? ' 带 ' + summarizeTeamTools(list.slice(1)) : card.auto_roster ? ' 自动组队' : '');
   };
-  const teamStatusOf = x => {
-    const c = x.team;
-    if (x.teamConfirm) return ['confirm', '等你确认'];
-    if (c.state === 'choose') return ['confirm', '待选方案'];
-    if (c.state === 'running') return ['busy', window.RemoteTeams?.phaseLabel?.(c.phase) || '进行中'];
-    if (c.state === 'paused') return ['waiting', '已暂停'];
-    if (c.state === 'done') return ['ended', '已完成'];
-    if (c.state === 'stopped') return ['ended', c.mode === 'lead' && (c.phase === 'verify' || c.last) ? '未完成' : '已停止'];
-    if (c.state === 'failed') return ['failed', '没有开始'];
-    return ['ended', c.state || '已结束'];
-  };
+  // The work list, the dispatch page and the navigation badge share the same ownership graph.
+  const chatStatus = x => RemoteWork.chat({ needs: x.confirmChild ? 'confirm' : x.phase || x.s?.needs,
+    busy: x.live && ['starting', 'busy'].includes(x.phase), activeTasks: x.workers,
+    limit: x.limit || x.s?.limit || x.t?.limit });
+  const totals = items => RemoteWork.counts(items.filter(x => !x.twice && !x.hidden));
+  const visibleWork = x => !RemoteWork.shelved(x);
   function things(children = []) {
-    const sessions = data.sessions || [], saved = {};
+    const sessions = data.sessions || [], saved = {}, out = [];
     sessions.forEach(s => { saved[s.tool + ':' + s.id] = s; });
-    const rawCards = Array.isArray(data.device && data.device.team_cards) ? data.device.team_cards : [];
-    const teamCards = [], teamIds = new Set();
-    rawCards.forEach(c => { if (c && c.id && !teamIds.has(c.id)) { teamIds.add(c.id); teamCards.push(c); } });
-    const sessionTeam = new Map();
-    sessions.forEach(s => { if (s.team && teamIds.has(s.team)) sessionTeam.set(s.tool + ':' + s.id, s.team); });
-    const teamChildConfirm = new Map();
-    (data.terminals || []).forEach(t => {
-      const tid = (t.team && teamIds.has(t.team)) ? t.team : (t.session ? sessionTeam.get(t.tool + ':' + t.session) : '');
-      if (tid && running(t) && phaseOf(t) === 'confirm') {
-        teamChildConfirm.set(tid, (t.asks && t.asks.join('\n')) || t.ask || '成员正在等你确认');
-      }
-    });
-    sessions.forEach(s => {
-      if (s.team && teamIds.has(s.team) && s.live && reachPhase(s) === 'confirm') {
-        teamChildConfirm.set(s.team, (s.ask && s.ask.text) || '成员正在等你确认');
-      }
-    });
-    const out = [];
+    const teamCards = window.RemoteTeams?.listed() || data.device.team_cards || [];
+    const groups = new Map(), bySession = new Map(), byTerminal = new Map();
+    function member(owner, m) {
+      owner.members ||= [];     // a conversation of its own that gave work out
+      const link = m.s?.child || m.t?.child;
+      if (link?.task_id) Object.assign(m, { role: '子任务', taskId: link.task_id, state: link.state, title: link.title || m.s?.title || m.t?.title, result: link.said });
+      const key = m.session && m.tool + ':' + m.session;
+      const old = owner.members.find(v => (m.taskId && v.taskId === m.taskId) ||
+        (key && v.session === m.session && v.tool === m.tool) || (m.terminal && v.terminal === m.terminal));
+      if (!old) owner.members.push(m);
+      else for (const [k, v] of Object.entries(m)) if (v && !old[k]) old[k] = v;
+      if (key) bySession.set(key, owner);
+      if (m.terminal) byTerminal.set(m.terminal, owner);
+    }
+    for (const c of teamCards) {
+      if (!c.id || groups.has(c.id)) continue;
+      const owner = { team: c, members: [] };
+      groups.set(c.id, owner);
+      for (const m of RemoteTeams.members(c)) member(owner, m);
+    }
+    const jobs = [];
+    // what was folded into another task has no card of its own; its conversations stay with it
+    const merged = new Map(teamCards.flatMap(c => (c.merged || []).map(m => [m.id, m])));
+    for (const [id, item] of merged) if (!groups.has(id)) groups.set(id, { team: item, members: [], gone: true });
+    for (const robot of new Map((window.RemoteRobots?.robots || []).map(r => [r.id, r])).values()) {
+      const tool = robot.tool;
+      const owner = { robot, tool, members: [], title: RemoteWork.title(robot.name || robot.text), project: robot.dir,
+        place: robot.dir, source: 'app', rank: 1, at: robot.last?.at || 0 };
+      if (robot.last) member(owner, { tool, terminal: robot.last.terminal, session: robot.last.session, role: '自动任务' });
+      jobs.push(owner);
+    }
+    // A previous leader or a member in a different folder may have no `team` field.
+    for (const s of sessions) {
+      const owner = groups.get(s.team) || bySession.get(s.tool + ':' + s.id);
+      if (owner) member(owner, { tool: s.tool, session: s.id, terminal: s.terminal, s });
+    }
+    const owned = (tool, id, parent, child) => bySession.get(tool + ':' + id) || byTerminal.get(parent) ||
+      (child && bySession.get(child.parent_tool + ':' + child.parent_session));
+    const terms = data.terminals || [];
+    for (const t of terms) {
+      const owner = groups.get(t.team) || byTerminal.get(t.id) || owned(t.tool, t.session, t.parent, t.child);
+      if (owner) member(owner, { tool: t.tool, terminal: t.id, session: t.session, t });
+    }
+    for (const s of sessions) {
+      const owner = owned(s.tool, s.id, '', s.child);
+      if (owner && s.child) member(owner, { tool: s.tool, session: s.id, role: '子任务', s });
+    }
     const seenLogical = new Set();
     const logicalOf = (tool, session, threadId, fallbackId) => {
       if (threadId) return String(threadId).toLowerCase();
@@ -1237,8 +1264,7 @@
     const orderedTerms = (data.terminals || []).slice().sort((a, b) => Number(running(b)) - Number(running(a)) || (b.created || 0) - (a.created || 0));
     orderedTerms.forEach(t => {
       const s = t.session ? saved[t.tool + ':' + t.session] || null : null;
-      const belongs = (t.team && teamIds.has(t.team)) || (s && s.team && teamIds.has(s.team));
-      if (belongs) return;
+      if (byTerminal.has(t.id) || bySession.has(t.tool + ':' + t.session)) return;
       const threadId = t.thread_id || (s && s.thread_id) || '';
       const lkey = logicalOf(t.tool, t.session, threadId, t.id);
       const skey = t.session ? (t.tool + ':' + String(t.session).toLowerCase()) : '';
@@ -1253,11 +1279,11 @@
       }
       // an ended terminal whose conversation is listed is found there, to be gone on with: it is not listed twice
       out.push({ t, s, tool, title: t.title, place: t.dir || base(t.folder), project: t.dir, apart: !t.dir, live, phase, rank: PHASE[phase][1], at: t.phase_at || t.created,
-        source: t.form === 'chat' ? 'app' : 'term', pinned: !!(s && s.pinned), hidden: false, state: live ? 'active' : 'ended',
+        limit: t.limit || s?.limit, source: t.form === 'chat' ? 'app' : 'term', pinned: !!(s && s.pinned), hidden: false, state: live ? 'active' : 'ended',
         threadId, chain, twice });
     });
     sessions.filter(s => !s.terminal).forEach(s => {
-      if (s.team && teamIds.has(s.team)) return;
+      if (bySession.has(s.tool + ':' + s.id)) return;
       const lkey = logicalOf(s.tool, s.id, s.thread_id, '');
       const skey = s.tool + ':' + String(s.id || '').toLowerCase();
       if ((lkey && seenLogical.has(lkey)) || seenLogical.has(skey)) return;
@@ -1265,25 +1291,26 @@
       seenLogical.add(skey);
       const phase = !s.live || s.now === false ? '' : reachPhase(s) || (sessionHost(s) === 'cli' ? (s.status === 'busy' ? 'busy' : s.status === 'confirm' ? 'confirm' : s.status === 'waiting' ? 'waiting' : 'idle') : '');
       out.push({ s, tool: s.tool, title: s.title, place: s.dir || base(s.folder), project: s.dir, apart: !s.dir, live: !!s.live, phase, rank: phase ? PHASE[phase][1] : 6, at: s.updated,
-        source: sourceOf(s), pinned: !!s.pinned, hidden: !!s.hidden && !s.live, state: sessionActivity(s),
+        limit: s.limit, source: sourceOf(s), pinned: !!s.pinned, hidden: !!s.hidden && !s.live, state: sessionActivity(s),
         threadId: s.thread_id || '', chain: Array.isArray(s.chain) ? s.chain : [] });
     });
-    teamCards.forEach(c => {
-      const rosterTools = Array.isArray(c.roster) ? c.roster.filter(r => r && r.tool).map(r => r.tool) : [];
-      const tools = [...new Set(rosterTools.length ? rosterTools : (Array.isArray(c.tools) ? c.tools : []))];
-      const confirmRaw = c.confirm;
-      const teamConfirm = !!confirmRaw || teamChildConfirm.has(c.id);
-      const confirmText = typeof confirmRaw === 'string' ? confirmRaw : (confirmRaw && typeof confirmRaw === 'object' ? (confirmRaw.text || confirmRaw.ask || '') : '') || teamChildConfirm.get(c.id) || '';
-      const isChoose = c.state === 'choose', isRunning = c.state === 'running', isPaused = c.state === 'paused';
-      const live = teamConfirm || isChoose || isRunning || isPaused;
-      const phase = teamConfirm || isChoose ? 'confirm' : isRunning ? 'busy' : isPaused ? 'waiting' : (c.state === 'failed' ? 'failed' : 'ended');
-      out.push({
-        team: c, teamTools: tools, teamConfirm, teamConfirmText: confirmText,
-        tool: tools[0] || '', title: c.goal || '协作任务', place: c.dir || '', project: c.dir || '', apart: !c.dir,
-        live, phase, rank: PHASE[phase] ? PHASE[phase][1] : 6, at: teamUpdatedMs(c.updated),
-        source: 'app', pinned: false, hidden: false, state: live ? 'active' : 'history'
-      });
-    });
+    const confirming = x => x.members.some(m => (m.t && phaseOf(m.t) === 'confirm') || (m.s?.live && m.s.status === 'confirm') || (isChild(m) && childState(m) === 'waiting'));
+    for (const x of jobs) {
+      x.status = RemoteWork.robot(confirming(x) ? { ...x.robot, state: 'confirm' } : x.robot);
+      x.live = ['waiting', 'running'].includes(x.status);
+      if (x.status !== 'scheduled') out.push(x);     // what only waits for its time is listed on its own page
+    }
+    for (const x of groups.values()) {
+      if (x.gone) continue;
+      const c = x.team, tools = [...new Set([c.leader?.tool, ...(c.tools || []), ...x.members.map(m => m.tool)].filter(Boolean))];
+      let status = RemoteTeams.statusOf(c, confirming(x));
+      if ((c.archived || merged.has(c.id)) && status !== 'waiting' && x.members.some(m => m.t && ['starting', 'busy'].includes(phaseOf(m.t)))) status = 'running';
+      const live = ['waiting', 'running', 'paused'].includes(status);
+      Object.assign(x, { status, archived: c.archived || merged.has(c.id), teamTools: tools,
+        tool: tools[0] || '', title: c.title || RemoteWork.title(c.goal), place: c.dir || '', project: c.dir || '', apart: !c.dir,
+        live, rank: RemoteWork.STATES.indexOf(status), at: teamUpdatedMs(c.updated), source: 'app', state: live ? 'active' : 'history' });
+      out.push(x);
+    }
     for (const x of out) {
       if (!x.s) continue;
       x.organize = x.s.organize;
@@ -1292,6 +1319,7 @@
     }
     const owners = new Map(), main = [];
     for (const x of out) {
+      if (!x.team && !x.robot) x.status = chatStatus(x);
       x.child = x.t?.child || x.s?.child || (x.t?.parent || x.t?.task || x.s?.kind === '子任务' ? {} : null);
       if (x.child) {
         if (!x.twice) children.push(x);
@@ -1305,15 +1333,22 @@
       const parent = owners.get(x.child.parent_tool + ':' + x.child.parent_session) || owners.get(x.t?.parent);
       if (!parent || parent.twice || parent.hidden) continue;
       x.belongs = parent.title;
-      if (needsYou(x)) {
-        parent.confirmChild = x;
-        parent.rank = PHASE.confirm[1];
-      } else if (working(x) || (x.live && x.child.state === 'running')) parent.workers = (parent.workers || 0) + 1;
+      member(parent, { role: '子任务', tool: x.tool, t: x.t, s: x.s, title: x.title,
+        taskId: x.child.task_id || x.t?.task || '', state: x.child.state || x.status || '', result: x.child.said || x.s?.last || x.s?.said || '' });
+
+    }
+    for (const x of main) {
+      x.subtasks = (x.members || []).filter(isChild).sort((a,b) => childRank(a) - childRank(b));
+      if (!x.team && !x.robot && x.subtasks.length) {
+        x.workers = x.subtasks.filter(m => childState(m) === 'running').length;
+        x.confirmChild = x.subtasks.find(m => childState(m) === 'waiting');
+        x.status = chatStatus(x);
+      }
     }
     return main;
   }
-  const needsYou = x => !!x.confirmChild || x.live && x.phase === 'confirm';
-  const working = x => !needsYou(x) && (!!x.workers || x.live && (x.phase === 'busy' || x.phase === 'starting'));
+  const needsYou = x => x.status === 'waiting';
+  const working = x => x.status === 'running';
   const byRank = (a, b) => a.rank - b.rank || b.at - a.at, byTime = (a, b) => b.at - a.at;
   const byOpen = (a, b) => (b.pinned - a.pinned) || byRank(a, b);
   const byOpened = (a, b) => (b.pinned - a.pinned) || (Number(!!a.t) - Number(!!b.t)) || byTime(a, b);
@@ -1322,6 +1357,7 @@
   // that a program has open, that program (a desktop app by its own name, which names the tool too; a command
   // line; an editor, and whether it is the editor's terminal); for one that is only saved, by what it was started.
   const whereOf = x => {
+    if (x.robot) return TOOLS[x.tool] + ' · 自动任务';
     if (x.team) return '协作 · ' + (TEAM_MODES[x.team.mode] || x.team.mode || '协作') + ' · ' + teamWho(x.team);
     const tool = TOOLS[x.tool];
     if (x.t) return tool + (x.live ? ' · ' + (x.t.form === 'chat' ? PHONE_CHAT : PHONE) : '');
@@ -1333,15 +1369,15 @@
   // what a search looks through
   const wordsOf = x => {
     if (x.team) {
-      const c = x.team, [, label] = teamStatusOf(x), models = c.models && typeof c.models === 'object' ? Object.values(c.models).join('\n') : '';
+      const c = x.team, label = RemoteWork.label(x.status, c), models = c.models && typeof c.models === 'object' ? Object.values(c.models).join('\n') : '';
       const rosterModels = Array.isArray(c.roster) ? c.roster.map(r => [r && r.model, r && r.effort].filter(Boolean).join('\n')).filter(Boolean).join('\n') : '';
-      return [x.title, x.place, '协作任务', TEAM_MODES[c.mode] || c.mode || '', c.auto_roster ? '自动组队' : '', label, c.note || '', x.teamConfirmText || '', (x.teamTools || []).map(t => TOOLS[t] || t).join('\n'), models, rosterModels, SOURCE.app].join('\n').toLowerCase();
+      return [x.title, x.place, '协作任务', TEAM_MODES[c.mode] || c.mode || '', c.auto_roster ? '自动组队' : '', label, c.note || '', c.goal || '', (x.teamTools || []).map(t => TOOLS[t] || t).join('\n'), models, rosterModels, SOURCE.app].join('\n').toLowerCase();
     }
     return [x.title, x.originalTitle, x.child?.said, x.child?.title, x.belongs, x.organize?.summary, ...(x.organize?.tags || []), x.place, TOOLS[x.tool], SOURCE[x.source] || '', x.t && x.live ? (x.t.form === 'chat' ? PHONE_CHAT : PHONE) : '', x.s && x.s.origin || '', x.s && x.s.kind || '', x.apart ? '未加入项目' : '', x.pinned ? '置顶' : '', x.hidden ? '已隐藏' : ''].join('\n').toLowerCase();
   };
   // what a card shows: it is built again when any of this changes
-  const signed = x => x.team ? ['team', x.team.id, x.team.state, x.team.phase, !!x.team.last, x.team.goal, x.team.dir, x.team.note, x.team.updated, x.teamConfirm, x.teamConfirmText, x.teamTools, x.team.models || null, x.team.roster || null, !!x.team.auto_roster, x.team.awaited || null]
-    : x.t ? [x.t.id, x.phase, x.title, x.t.phase_at, x.pinned, x.place, x.apart, x.organize]
+  const signed = x => x.robot ? [x.robot] : x.team ? [x.team, x.status, x.members.map(m => [m.role, m.tool, m.terminal, m.session, m.title, childState(m), m.t ? askedBy(m.t) : m.s?.ask])]
+    : x.t ? [x.t.id, x.phase, x.title, x.t.phase_at, askedBy(x.t), x.pinned, x.place, x.apart, x.organize]
     : [x.s.id, x.phase, x.s.now, x.s.status, x.title, x.s.host, x.s.origin, (x.s.reach || ['-']).join(), canEnd(x.s), endingSessions.has(x.s.id), x.s.ask || null, x.s.last || '', x.pinned, x.hidden, x.place, !!x.apart, x.state, x.source, x.organize];
 
   // ---- the filters: by tool, and by where a thing runs. They last as long as the page is kept open.
@@ -1353,7 +1389,7 @@
   const passTasks = x => pass(x) && (!filter.follow || !!x.organize?.follow_up);
   const taskWords = () => $('query').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matchesTask = (x, asked) => asked.every(word => wordsOf(x).includes(word));
-  const listKey = x => x.team ? 'team:' + x.team.id : (x.threadId ? 'thread:' + x.threadId : (x.s ? 'session:' + x.s.tool + ':' + x.s.id : 'terminal:' + x.t.id));
+  const listKey = x => x.robot ? 'robot:' + x.robot.id : x.team ? 'team:' + x.team.id : (x.threadId ? 'thread:' + x.threadId : (x.s ? 'session:' + x.s.tool + ':' + x.s.id : 'terminal:' + x.t.id));
   const storedPosition = key => 'rcli-list:' + location.pathname + ':' + key;
   function saveListPosition() {
     const key = history.state?.listKey || newId();
@@ -1562,15 +1598,72 @@
     meta.append(el('span', { className: 'chip' + (x.apart ? ' apart' : ''), textContent: x.place, title: x.place, ariaLabel: (x.apart ? '文件夹：' : '项目：') + x.place }));
     if (x.apart) meta.append(el('span', { textContent: '未加入项目' }));
   }
+  const isChild = m => !!(m.taskId || m.task || m.role === '子任务');
+  function childState(m) {
+    if ((m.t && phaseOf(m.t) === 'confirm') || (m.s?.live && m.s.ask)) return 'waiting';     // it asks, whatever its task card last said
+    if (m.t && ['starting', 'busy'].includes(phaseOf(m.t))) return 'running';
+    const state = m.task?.state || m.state || m.s?.child?.state || m.t?.child?.state;
+    return ({ completed: 'done', confirm: 'waiting' })[state] || state || (m.t && running(m.t) ? 'running' : 'done');
+  }
+  const childRank = m => ({ waiting: 0, failed: 1, running: 2, queued: 3, paused: 4 })[childState(m)] ?? 5;
+  const progress = children => children?.length ? children.filter(m => childState(m) === 'done').length + '/' + children.length + ' 完成' : '';
   const card = x => {
-    const made = x.team ? teamCard(x) : x.t ? terminalCard(x) : sessionCard(x);
+    const made = x.robot ? RemoteRobots.card(x.robot) : x.team ? teamCard(x) : x.t ? terminalCard(x) : sessionCard(x);
     made.dataset.listKey = listKey(x);
-    if (x.team) return made;
-    const detail = x.child ? (x.belongs ? '属于：' + x.belongs : '历史子任务') : x.confirmChild ? '子任务等待确认' : x.workers ? x.workers + ' 个子任务进行中' : '';
+    const children = x.subtasks || [];
+    const otherMembers = (x.members || []).filter(m => !isChild(m));
+    const childStatus = m => ({ waiting: '等回答', queued: '排队中', cancelled: '已停止', interrupted: '已中断' })[childState(m)] || RemoteWork.label(childState(m));
+    const childNote = m => String(m.task?.result || m.task?.said || m.task?.note || m.result || m.s?.last || m.s?.said || m.t?.said || '').split(/\r?\n/)[0];
+    const childRow = m => {
+      const row = el('button', {
+        type: 'button', className: 'child-preview-row',
+        textContent: [m.title || m.task?.title || '子任务', SHORT_AI[m.tool] || m.tool || 'AI', childStatus(m), childNote(m)].filter(Boolean).join(' · '),
+        onclick: () => openMember(m, x.team)
+      });
+      const taskId = m.taskId || m.task?.task_id || m.task_id || '';
+      if (taskId) row.dataset.subtask = taskId;
+      return row;
+    };
+    if (children.length) {
+      made.classList.add('with-members');
+      const shown = Math.min(3, children.length);
+      const moreRows = el('div', { className: 'child-preview-more', hidden: true });
+      children.slice(shown).forEach(m => moreRows.append(childRow(m)));
+      const preview = el('div', { className: 'child-preview' }, ...children.slice(0, shown).map(childRow));
+      if (children.length > shown) {
+        const toggle = el('button', { type: 'button', className: 'child-preview-toggle', textContent: '还有 ' + (children.length - shown) + ' 个',
+          onclick: () => { const open = moreRows.hidden; moreRows.hidden = !open; toggle.textContent = open ? '收起子任务' : '还有 ' + (children.length - shown) + ' 个'; } });
+        preview.append(toggle, moreRows);
+      }
+      made.append(preview);
+    }
+    if (otherMembers.length && !x.robot) {
+      const key = made.dataset.listKey;
+      const toggle = el('button', { type: 'button', className: 'member-toggle', ariaLabel: '成员与前任领队', textContent: '成员与前任领队' });
+      const rows = el('div', { className: 'member-rows' }, ...otherMembers.map(m => el('button', {
+        type: 'button', textContent: [m.role || '成员', TOOLS[m.tool] || m.tool, m.title || m.s?.dir || m.t?.dir].filter(Boolean).join(' · '),
+        onclick: () => openMember(m, x.team)
+      })));
+      function expand(on) {
+        if (on) expanded.add(key); else expanded.delete(key);
+        rows.hidden = !on; toggle.setAttribute('aria-expanded', String(on));
+        toggle.textContent = on ? '收起成员与前任领队' : '成员与前任领队';
+      }
+      toggle.onclick = () => expand(rows.hidden);
+      expand(expanded.has(key)); made.classList.add('with-members'); made.append(toggle, rows);
+    }
+    if (x.team || x.robot) return made;
+    if (x.status === 'paused' && x.limit) {
+      const meta = made.querySelector('.meta');
+      if (meta) meta.textContent = RemoteToolPolicy.limitText(x.limit, t => SHORT_AI[t] || t);
+    }
+    const detail = x.child ? (x.belongs ? '属于：' + x.belongs : '历史子任务') : x.confirmChild ? '子任务等待确认' : progress(children);
     if (detail) made.querySelector('.open .text')?.append(el('span', { className: 'task-owner', textContent: detail }));
     if (x.confirmChild) {
       const c = x.confirmChild;
-      made.querySelector('.open').onclick = () => c.t ? open(c.t.id, c.t.form) : takeOver(c.s);
+      const look = () => c.t ? open(c.t.id, c.t.form) : takeOver(c.s), text = c.t ? askedBy(c.t) : c.s?.ask?.text;
+      made.querySelector('.open').onclick = look;
+      if (text) made.append(el('div', { className: 'ask' }, el('pre', { textContent: text }), el('div', { className: 'answers' }, el('button', { type: 'button', className: 'yes', textContent: '去确认', onclick: look }))));
     }
     const summary = x.organize?.summary;
     const query = taskWords();
@@ -1586,23 +1679,75 @@
     if (!x.t && canEnd(x.s)) made.insertBefore(el('button', { type: 'button', className: 'side end-session', ariaLabel: '结束电脑上的这段对话', title: '结束对话', html: ICON.stop, disabled: !usable() || endingSessions.has(x.s.id), onclick: () => endConversation(x.s) }), made.querySelector('.ask'));
     return held(made, () => manage(x));
   };
+  const expanded = new Set();
+  function openMember(m, team) {
+    if (!usable()) return toast('电脑离线，暂时无法打开');
+    const t = m.t || data.terminals?.find(t => t.id === m.terminal);
+    if (t && running(t)) return open(t.id, t.form, { ...(team && !m.t && !m.s ? { team: team.id } : {}) });
+    const s = m.s || data.sessions?.find(s => s.tool === m.tool && s.id === m.session);
+    if (s || m.session) return openSavedChat(s || { id: m.session, tool: m.tool, dir: team?.dir }, { ...(team && !m.t && !m.s ? { team: team.id } : {}) });
+    if (t) return open(t.id, t.form);
+    if (team) RemoteTeams.open(team.id, team);
+  }
   function teamCard(x) {
-    const c = x.team, [kind, label] = teamStatusOf(x);
-    const meta = el('span', { className: 'meta' }, pill(kind, label));
-    placed(meta, x);
-    meta.append(el('span', { textContent: whereOf(x) + (x.at ? ' · ' + ago(x.at) : '') }));
-    const peekText = x.teamConfirmText || c.note || (c.state === 'running' && c.phase === 'verify' ? '领队正在验收执行成员改动与结果' : '');
-    const iconHtml = (window.RemoteTeams && window.RemoteTeams.TEAM) || ICON.together;
-    const openTeam = () => {
-      if (!usable()) return toast('电脑离线，暂时无法打开');
-      if (window.RemoteTeams && window.RemoteTeams.open) window.RemoteTeams.open(c.id, c);
-      else go('together', true);
-    };
-    return el('li', { className: 'card team-card ' + (x.live ? (kind === 'waiting' ? 'done' : kind) : 'ended'), 'data-team': c.id },
-      el('button', { type: 'button', className: 'open', onclick: openTeam },
-        el('span', { className: 'tool team', html: iconHtml }),
-        el('span', { className: 'text' }, named(x), meta, peekText ? el('span', { className: 'peek', textContent: peekText }) : ''),
-        el('span', { className: 'chev', html: ICON.chev })));
+    const c = x.team, time = c.retry_at && new Date(c.retry_at * 1000).toTimeString().slice(0, 5);
+    const what = x.status === 'paused' && time ? time + ' 自动继续' :
+      (x.status === 'running' && RemoteTeams.phaseLabel(c.phase)) || RemoteWork.label(x.status, c);
+    const who = c.mode === 'lead' ? (TOOLS[x.tool] || x.tool || 'AI') + ' 领队' : teamWho(c);
+    const line = [who, progress(x.subtasks), what, x.place].filter(Boolean).join(' · ');
+    const made = el('li', { className: 'card team-card ' + (needsYou(x) ? 'confirm' : working(x) ? 'busy' : 'ended'), 'data-team': c.id },
+      el('button', { type: 'button', className: 'open', onclick: () => usable() ? RemoteTeams.open(c.id, c) : toast('电脑离线，暂时无法打开') },
+        el('span', { className: 'tool team', html: RemoteTeams.TEAM }),
+        el('span', { className: 'text' }, named(x), el('span', { className: 'work-line', textContent: line }))));
+    const last = RemoteTeams.outcome(c);
+    if (x.status === 'done' && last) made.querySelector('.text').append(el('span', { className: 'work-result', textContent: last.split(/(?<=[。！？])|\n/)[0] }));
+    if (needsYou(x)) made.append(decisionBody(x));
+    else if (usable() && !x.archived && pageHost.has('teams-v2') && ['running', 'paused'].includes(x.status)) {
+      const acts = el('div', { className: 'card-acts' });
+      if (x.status === 'paused') {
+        const go = el('button', { type: 'button', textContent: '继续', onclick: async () => {
+          go.disabled = true;
+          try { await api('api/work', { id: newId(), action: 'team_resume', team: c.id }); toast('已继续'); await RemoteTeams.load(); await refresh(); }
+          catch (error) { toast(error.message); go.disabled = false; }
+        } });
+        acts.append(go);
+      }
+      acts.append(el('button', { type: 'button', textContent: '补充', onclick: () => replyTo(x) }));
+      made.append(acts);
+    }
+    return made;
+  }
+  function decisionBody(x) {
+    const c = x.team, questions = RemoteTeams.questions(c);
+    const box = el('div', { className: 'ask' });
+    for (const task of questions) box.append(el('pre', { textContent: task.question }), RemoteTeams.answers(c, task, draw));
+    for (const m of x.members || []) {
+      if (m.s?.ask?.text && m.s.live) box.append(el('pre', { textContent: m.s.ask.text }), approvalActions(m.s));
+      else if (m.t && askedBy(m.t) && phaseOf(m.t) === 'confirm') box.append(el('pre', { textContent: askedBy(m.t) }), el('button', { type: 'button', textContent: '去确认', onclick: () => openMember(m, c) }));
+    }
+    if (!box.childElementCount || c.phase === 'decision') {
+      const text = (c.phase === 'decision' && RemoteWork.asked(RemoteTeams.outcome(c))) || c.note || (typeof c.confirm === 'string' && c.confirm);
+      if (text) box.append(el('pre', { textContent: text }));
+    }
+    const approvals = RemoteTeams.approvals(c);
+    if (approvals) box.append(approvals);
+    if (pageHost.has('teams-v2')) box.append(el('button', { type: 'button', textContent: '补充回复', onclick: () => replyTo(x) }));
+    return box;
+  }
+  function replyTo(x) {
+    const c = x.team;
+    RemoteSheet.open({ title: x.title, build(p) {
+      const kit = RemoteSheet.ui, input = kit.area({ id: 'team-reply', label: '回复', placeholder: '回复领队', rows: 3, max: 4000 }, () => {});
+      let previous, receipt;
+      p.body.append(input);
+      const send = kit.go('发送', async () => {
+        const text = input.box.value.trim();
+        if (!text) throw new Error('请填写回复');
+        if (text !== previous) { previous = text; receipt = newId(); }
+        await RemoteTeams.supplement(c, text, receipt); p.sheet.close('sent');
+      });
+      p.foot.append(...send.nodes);
+    } });
   }
   // A terminal opened from the phone.
   function terminalCard(x) {
@@ -1619,10 +1764,10 @@
     if (running(t)) made.append(el('button', { type: 'button', className: 'side', ariaLabel: '结束这个终端', html: ICON.stop, onclick: () => endTerminal(t) }));
     // A question the program waits on is answered here, under what it asks: the question is on the card, so nothing
     // is allowed unseen. The two keys are the ones Claude Code and Codex take for "yes" and "no".
-    if (phase === 'confirm' && (t.asks || []).length) {
+    if (phase === 'confirm' && askedBy(t)) {
       made.classList.add('asking');
       // (a conversation answers with its own buttons, on its page)
-      made.append(el('div', { className: 'ask' }, el('pre', { textContent: t.asks.join('\n') }), el('div', { className: 'answers' },
+      made.append(el('div', { className: 'ask' }, el('pre', { textContent: askedBy(t) }), el('div', { className: 'answers' },
         el('button', { type: 'button', className: 'yes', textContent: t.form === 'chat' ? '去确认' : '选择授权范围', onclick: () => open(t.id, t.form) }),
         t.form === 'chat' ? '' : el('span', { className: 'there', textContent: '在原终端选择一次、会话内或长期允许' }))));
     }
@@ -1686,7 +1831,7 @@
   }
   function toggleProjectFold(key) { projectFolds[key] = !projectFolds[key]; applyProjectFold(key); }
   // one list of things: its cards, and what they are known by
-  const show = (list, shown, more) => fill(list, shown.map(card), JSON.stringify([shown.map(x => [signed(x), x.belongs, x.workers, x.confirmChild?.t?.id, x.confirmChild?.s?.id]), more, data.device.features, usable()]));
+  const show = (list, shown, more) => fill(list, shown.map(card), JSON.stringify([shown.map(x => [signed(x), x.limit, x.subtasks, x.belongs, x.workers, x.confirmChild?.t?.id, x.confirmChild?.t?.ask, x.confirmChild?.s?.id, x.confirmChild?.s?.ask]), more, data.device.features, usable()]));
   const stamp = minutes => Math.floor(Date.now() / (minutes * 60000));
   function peeks() {
     const said = {};
@@ -1707,7 +1852,7 @@
     if (!ready) offline.replaceChildren(el('b', { textContent: device.online ? '电脑端暂停了手机访问' : '电脑离线' }),
       el('span', { textContent: device.online ? '在电脑上的 Remote AI“设置”里打开“允许手机访问”。' : '请确认电脑已开机且 Remote AI 正在运行。使用公网隧道时，退出程序或重启电脑后地址会变更，需要重新扫码。' }));
     if (project && !names.includes(project)) { project = ''; }
-    const children = [], everything = things(children), mine = everything.filter(x => !x.twice && (x.live || needsYou(x) || working(x))), lists = tab === 'tasks' || tab === 'projects';
+    const children = [], everything = things(children), mine = everything.filter(x => visibleWork(x) && !x.twice && (x.live || needsYou(x) || working(x))), lists = tab === 'tasks' || tab === 'projects';
     $('overview').hidden = !!project || !lists; $('project').hidden = !project;
     $('together').hidden = tab !== 'together'; $('me').hidden = tab !== 'me';
     $('home').dataset.tab = tab;
@@ -1716,21 +1861,19 @@
     $('back').setAttribute('aria-label', project ? '返回全部项目' : '返回全部电脑');
     $('heading').textContent = project || TABS[tab];
     document.querySelector('#home .top').classList.toggle('large', !project);
-    $('new-task').hidden = tab !== 'tasks'; $('settings').hidden = tab !== 'me';
+    $('new-task').hidden = !lists || !!project; $('settings').hidden = tab !== 'me';
     $('organize').hidden = tab !== 'tasks' || !pageHost.has('organize');
     $('organize').disabled = !ready;
     document.querySelectorAll('#tabs button').forEach(button => { if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current'); });
     // conversations open on the computer are counted with the terminals, by how they stand
-    const visible = everything.filter(x => !x.twice && passTasks(x));
-    const waiting = visible.filter(needsYou).length, busy = visible.filter(working).length;
-    const opened = visible.filter(x => x.live && !needsYou(x) && !working(x) && (x.team || !['waiting', 'done'].includes(x.phase))).length;
+    const { waiting, running: busy, paused } = totals(everything);
     // (inside the app, which lists several computers, the line says first which one this is)
     $('device-text').textContent = (computerName ? computerName + ' · ' : '') + (!ready ? (device.online ? '已暂停访问' : '电脑离线')
       : '电脑在线');
     $('monitor').hidden = !!project || tab !== 'tasks';
-    $('metric-needs').textContent = ready ? waiting : '—';
-    $('metric-active').textContent = ready ? busy : '—';
-    $('metric-open').textContent = ready ? opened : '—';
+    $('metric-needs').textContent = waiting;
+    $('metric-active').textContent = busy;
+    $('metric-paused').textContent = paused;
     $('metric-needs').toggleAttribute('data-active', ready && waiting > 0);
     $('metric-active').toggleAttribute('data-active', ready && busy > 0);
     const external = $('external-agy'), starts = ready ? device.agy_external || [] : [];
@@ -1741,11 +1884,11 @@
       external.querySelector('ul').replaceChildren(...starts.map(at => el('li', { textContent: new Date(at).toLocaleString() + ' 启动' })));
     }
     // what waits for an answer is counted on its tab, whichever tab is open
-    $('tab-count').hidden = !waiting; $('tab-count').textContent = waiting > 9 ? '9+' : waiting;
+    $('tab-count').hidden = !waiting; $('tab-count').textContent = waiting;
     if (!lists) { if (views[tab]) views[tab].draw(); return; }
 
     if (!project) {
-      const tasks = tab === 'tasks', all = everything.filter(tasks ? passTasks : pass), asked = taskWords();
+      const tasks = tab === 'tasks', all = everything.filter(x => visibleWork(x) && (tasks ? passTasks(x) : pass(x))), asked = taskWords();
       const searching = asked.length > 0 || tasks && filter.follow, tick = [stamp(1), ready];
       $('find').hidden = tasks ? !everything.length && !children.length : names.length < 2;
       $('query').placeholder = tasks && pageHost.has('organize') ? '搜索标题、主题或项目' : tasks ? '搜索对话、终端和项目' : '搜索项目';
@@ -1761,35 +1904,35 @@
         $('results-summary').textContent = found.length ? found.length + ' 个' : '没有找到';
         $('more-results').hidden = found.length <= resultsShown;
       } else {
-        const listed = all.filter(x => !x.twice), needs = listed.filter(needsYou).sort(byOpen);
-        const replies = listed.filter(x => !needsYou(x) && !working(x) && x.live && x.phase === 'waiting' && !x.team).sort(byOpen);
-        const unseen = listed.filter(x => !needsYou(x) && !working(x) && x.live && x.phase === 'done' && !x.team).sort(byOpen);
-        const rest = listed.filter(x => !needsYou(x) && !replies.includes(x) && !unseen.includes(x));
-        const pinned = rest.filter(x => x.pinned && !x.live && !working(x)).sort(byTime), free = rest.filter(x => !x.pinned || x.live || working(x));
-        const active = free.filter(working).sort(byOpen);
-        const opened = free.filter(x => x.live && !working(x)).sort(byOpened);
-        const recent = free.filter(x => !x.live && !working(x) && ((x.state === 'history' && !x.hidden) || x.state === 'ended'))
+        const listed = all.filter(x => !x.twice && !x.hidden), counts = totals(listed);
+        const groups = { waiting: 'needs', running: 'active', paused: 'paused', failed: 'failed', done: 'unseen' };
+        for (const status of RemoteWork.STATES) {
+          const section = $(groups[status]), rows = listed.filter(x => x.status === status).sort(byOpen);
+          section.hidden = !rows.length;
+          section.querySelector('p').textContent = counts[status] + ' 个';
+          show(section.querySelector('ul'), rows, tick);
+        }
+        const unread = listed.filter(x => x.t && x.status === 'done');
+        $('unseen-clear').hidden = !unread.length;
+        $('unseen-clear').onclick = () => { markTerminalsSeen(unread.map(x => x.t)); draw(); };
+        const archived = everything.filter(x => RemoteWork.shelved(x) && passTasks(x));
+        $('archived').hidden = !archived.length;
+        $('archived').querySelector('summary').textContent = '已归档 ' + totals(archived).archived;
+        show($('archived').querySelector('ul'), archived, tick);
+        const rest = listed.filter(x => !x.status);
+        const replies = rest.filter(x => x.live && x.phase === 'waiting').sort(byOpen);
+        const opened = rest.filter(x => x.live && x.phase !== 'waiting').sort(byOpened);
+        const pinned = rest.filter(x => !x.live && x.pinned).sort(byTime);
+        const recent = rest.filter(x => !x.live && !x.pinned && ['history', 'ended'].includes(x.state))
           .sort((a, b) => (Number(!!b.organize?.follow_up) - Number(!!a.organize?.follow_up)) || byTime(a, b));
-        $('needs').hidden = !needs.length;
-        show($('needs-list'), needs, tick);
-        $('needs-summary').textContent = needs.length + ' 个等你确认';
         $('replies').hidden = !replies.length;
         show($('replies').querySelector('ul'), replies, tick);
-        $('unseen').hidden = !unseen.length;
-        show($('unseen').querySelector('ul'), unseen, tick);
-        if ($('unseen-clear')) {
-          $('unseen-clear').hidden = !unseen.length;
-          $('unseen-clear').onclick = () => { markTerminalsSeen(unseen.map(x => x.t).filter(Boolean)); draw(); };
-        }
         $('pinned').hidden = !pinned.length;
         show($('pinned-list'), pinned, tick);
         $('pinned-summary').textContent = pinned.length + ' 个';
-        $('active').hidden = !active.length;
-        show($('active-list'), active, tick);
-        $('active-summary').textContent = active.length + ' 个';
         $('opened').hidden = !opened.length;
         show($('opened-list'), opened, tick);
-        $('opened-summary').textContent = opened.length + ' 个 · 等待输入或已闲置';
+        $('opened-summary').textContent = opened.length + ' 个';
         const orphans = children.filter(x => !x.belongs && !x.hidden && passTasks(x)).sort(byRank);
         $('orphan-tasks').hidden = !orphans.length;
         $('orphan-label').textContent = '历史子任务（' + orphans.length + '）' + (orphans.some(needsYou) ? ' · 有待确认' : '');
@@ -1811,16 +1954,17 @@
         // a project says by what it is used, in the words of the filters: by what its folder is used for, and by what is in it now
         const uses = new Set((folder.kinds || []).map(sourceOfKind).concat(everything.filter(x => x.project === name).map(x => x.source)).filter(Boolean));
         const source = Object.keys(SOURCE).filter(key => uses.has(key)).map(key => SOURCE[key]).join(' · ');
-        const need = own.filter(needsYou).length, work = own.filter(working).length, opened = own.length - need - work;
+        const { waiting: need, running: work } = totals(own), opened = own.filter(x => !x.status).length;
         const meta = el('span', { className: 'meta' });
-        if (need) { const c = el('span', { className: 'count count-confirm', textContent: need + ' 个等你确认' }); c.prepend(el('i')); c.style.setProperty('--c', 'var(--bad)'); c.style.color = 'var(--bad)'; meta.append(c); }
-        if (work) { const c = el('span', { className: 'count count-busy', textContent: work + ' 个正在运行' }); c.prepend(el('i')); c.style.setProperty('--c', 'var(--busy-dot, var(--busy))'); c.style.color = 'var(--busy-ink, var(--busy))'; meta.append(c); }
+        if (need) { const c = el('span', { className: 'count count-confirm', textContent: need + ' 个等我拍板' }); c.prepend(el('i')); c.style.setProperty('--c', 'var(--bad)'); c.style.color = 'var(--bad)'; meta.append(c); }
+        if (work) { const c = el('span', { className: 'count count-busy', textContent: work + ' 个运行中' }); c.prepend(el('i')); c.style.setProperty('--c', 'var(--busy-dot, var(--busy))'); c.style.color = 'var(--busy-ink, var(--busy))'; meta.append(c); }
         if (opened) meta.append(el('span', { textContent: opened + ' 个已打开' }));
         meta.append(el('span', { textContent: (source ? source + ' · ' : '') + (count ? count + ' 段对话' : '还没有对话') }));
         const folderTone = need ? ' confirm' : work ? ' busy' : opened ? ' active' : '';
         const made = held(el('li', { className: 'card' }, el('button', { type: 'button', className: 'open', onclick: () => enter(name) },
           el('span', { className: 'tool folder' + folderTone, html: ICON.folder }), el('span', { className: 'text' }, el('b', { textContent: name }), meta), el('span', { className: 'chev', html: ICON.chev }))),
           () => manageProject(name, folder));
+        if (ready) made.append(el('button', { type: 'button', className: 'side', ariaLabel: '新任务', html: ICON.plus, onclick: () => pageHost.begin.anywhere(name) }));
         return { name, card: made, sign: [name, need, opened, work, own.length, count, folder.path, source] };
       });
       const cardsP = list.map(x => x.card);
@@ -1836,12 +1980,12 @@
     const folder = (device.projects || []).find(p => p.name === project);
     $('project-path').textContent = folder ? '\u200e' + folder.path : '';      // read from the left although it is cut at the left
     window.RemoteCliPage.begin.draw(project);
-    const inside = everything.filter(x => x.project === project), tick = [stamp(1), ready];
+    const inside = everything.filter(x => visibleWork(x) && x.project === project), tick = [stamp(1), ready];
     const own = inside.filter(working).sort(byOpen), confirms = inside.filter(needsYou).sort(byOpen);
     $('p-needs').hidden = !confirms.length;
     show($('p-needs').querySelector('ul'), confirms, tick);
     $('p-active').hidden = !own.length;
-    $('p-active').querySelector('p').textContent = own.length + ' 个';
+    $('p-active').querySelector('p').textContent = totals(own).running + ' 个';
     applyProjectFold('active');
     show($('p-active').querySelector('ul'), own, tick);
     const here = inside.filter(x => !x.t), open2 = inside.filter(x => x.live && !working(x) && !needsYou(x)).sort(byOpened);
@@ -1882,6 +2026,7 @@
     if (!TABS[name]) return;
     if (window.RemoteSelect) window.RemoteSelect.stop();
     if (!own && appTabs.includes(name)) { native.appPage(name); return; }
+    if (window.RemoteSheet.current) return;
     const left = project;
     if (left) { project = ''; cameFrom = 'projects'; if (history.state && history.state.project) history.back(); }
     if (name !== tab || left) scrollTo(0, 0);
@@ -1896,6 +2041,7 @@
   let cameFrom = 'projects';
   function enter(name) { cameFrom = tab; tab = 'projects'; project = name; shown = 16; endedShown = 8; hiddenShown = false; Object.keys(projectFolds).forEach(key => { projectFolds[key] = false; }); $('search').value = ''; history.pushState({ project: name }, ''); scrollTo(0, 0); draw(); }
   window.addEventListener('popstate', event => {
+    if (event.state?.rs || window.RemoteSheet.current) return;
     const left = project;
     project = event.state && event.state.project || '';
     if (project) tab = 'projects'; else if (left && tab === 'projects') { tab = cameFrom; cameFrom = 'projects'; }
@@ -1955,6 +2101,10 @@
           draw();
         }
       } else {
+        if (data && !reply.device.online) {
+          reply.device = { ...data.device, ...reply.device, team_cards: data.device.team_cards, features: data.device.features };
+          reply.sessions = data.sessions; reply.terminals = data.terminals;
+        }
         data = reply;
         lastRev = Number(data && data.rev) || 0;
         if (data.device.shell) TOOLS.shell = data.device.shell;
@@ -1965,6 +2115,7 @@
         peeks();
         if (window.RemoteTeams && window.RemoteTeams.sync) window.RemoteTeams.sync();
       }
+      if (usable()) views.together?.sync?.();
       if (wantedTeam && tab !== 'together') {
         const id = wantedTeam;
         wantedTeam = '';
@@ -2023,6 +2174,7 @@
   // What the views of their own work with: the page's helpers, what the computer last said, and the ways into a
   // conversation. A view names its tab and says how it is opened (asked for what it shows) and drawn.
   const pageHost = window.RemoteCliPage = {
+    WorkActions: window.RemoteWork, redraw: draw, totals, openMember, decisionBody, card,
     $, el, svg, ICON, TOOLS, api, newId, toast, openSheet, closeReader, ask, ago, base, things, whereOf, wayOf, usable, running, phaseOf, go, takeOver, open, start, chat, chatOk, canEnd, held, saved, keep, loadMarkdown, markdownNode,
     openSession: s => { if (!usable()) return toast('电脑离线，暂时无法打开'); return s.live ? takeOver(s) : readHistory(s); },
     get data() { return data; },

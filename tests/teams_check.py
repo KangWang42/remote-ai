@@ -11,4 +11,4 @@ from agent_build import ROOT, compile_check
 with tempfile.TemporaryDirectory(prefix="remote-ai-teams-") as folder:
     exe = Path(folder) / "check.exe"
     compile_check("TeamsCheck", exe, [ROOT / "tests" / "TeamsCheck.cs"])
-    subprocess.run([str(exe)], check=True, timeout=120)
+    subprocess.run([str(exe), str(ROOT / "tests/work_state_cases.json")], check=True, timeout=120)

@@ -12,6 +12,9 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+from types import SimpleNamespace
+import limit_recovery as limits
+
 import agent
 
 
@@ -26,6 +29,55 @@ def clean_folder(path):
             if error.errno != errno.ENOTEMPTY or attempt == attempts:
                 raise
             time.sleep(.02)
+
+
+class RecoveryRules(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.journal = limits.Journal(folder.name)
+        self.chat = SimpleNamespace(tool="codex", session="session-id", limit_session="session-id", closed=False,
+                                    status="idle", asks={}, asking="", auto_hop=False, closing_at=None, stopped_request=-1, request_number=1)
+        self.row = dict(state="paused", resets=0, tried=False, run="r", tool="codex", prompt="继续", at=1)
+
+    def test_new_automatic_and_saved_false(self):
+        self.assertTrue(self.journal.automatic)
+        self.journal.set_automatic(False)
+        self.assertFalse(limits.Journal(os.path.dirname(self.journal.path)).automatic)
+
+    def test_known_remaining_then_reset_then_pause(self):
+        data = {"codex": [dict(used=100, resets=100), dict(used=100, resets=600, group="extra")], "claude": []}
+        quotas = SimpleNamespace(of=data.get)
+        policy = SimpleNamespace(allows=lambda t, auto: True)
+        self.assertEqual(limits.automatic_action(self.chat, self.row, 10), "")
+        self.row["resets"] = limits.reset_at(quotas, "codex", 10)
+        self.assertEqual(self.row["resets"], 100)
+        self.assertEqual(limits.best(policy, quotas, data, "codex"), ("", 0))
+        self.assertEqual(limits.automatic_action(self.chat, self.row, 10), "wait")
+        data["claude"] = [dict(used=24)]
+        self.row["suggest"], remaining = limits.best(policy, quotas, data, "codex")
+        self.assertEqual((self.row["suggest"], remaining), ("claude", 76))
+        self.assertEqual(limits.automatic_action(self.chat, self.row, 10), "switch")
+
+    def test_no_replay_hop_stop_or_pending(self):
+        self.row.update(suggest="claude", resets=100)
+        for change in (dict(asks={"ask": {}}), dict(asking="许可"), dict(status="confirm"), dict(auto_hop=True), dict(stopped_request=1)):
+            chat = SimpleNamespace(**dict(vars(self.chat), **change))
+            self.assertEqual(limits.automatic_action(chat, self.row, 10), "")
+        for change in (dict(fired=True), dict(tried=True), dict(state="switching")):
+            self.assertEqual(limits.automatic_action(self.chat, dict(self.row, **change), 10), "")
+
+    def test_user_stop_and_disabling_automatic_wait(self):
+        self.row.update(state="waiting", auto_wait=True)
+        self.journal.put(self.chat, self.row)
+        self.journal.set_automatic(False)
+        self.assertIsNone(self.journal.waiting(self.chat))
+        self.row.update(state="waiting", auto_wait=False)
+        self.journal.set_automatic(False)
+        self.assertIs(self.journal.waiting(self.chat), self.row)
+        self.assertTrue(self.journal.stop(self.chat))
+        self.assertTrue(limits.blocked(self.chat))
+        self.assertIsNone(self.journal.waiting(self.chat))
 
 
 class LimitChecks(unittest.TestCase):
@@ -167,7 +219,28 @@ class LimitChecks(unittest.TestCase):
         self.wait(lambda: not self.bot.replacing and not self.bot.limits.folders)
         self.assertIs(self.bot.terminals[self.tid], self.old)
 
+    def test_default_auto_wait_and_stop(self):
+        self.bot.quotas.of = lambda tool: [dict(name="five_hour", used=100, resets=self.reset)] if tool == "claude" else []
+        self.pause()
+        with self.bot.work:
+            self.bot.recover_limits(self.cfg, self.dirs, time.time())
+        self.assertTrue(self.bot.limits.waiting(self.old)["auto_wait"])
+        self.assertFalse(self.op("stop"))
+        self.pump(1)
+        self.assertEqual(self.old.request_number, 1)
+
+    def test_default_auto_wait_resumes_once(self):
+        self.bot.quotas.of = lambda tool: [dict(name="five_hour", used=100, resets=self.reset)] if tool == "claude" else []
+        self.pause()
+        with self.bot.work:
+            self.bot.recover_limits(self.cfg, self.dirs, time.time())
+        self.pump(1)
+        self.pump(2)
+        self.assertEqual(self.old.request_number, 2)
+        self.assertTrue(self.old.auto_hop)
+
     def test_refresh(self):
+        self.bot.limits.set_automatic(False)
         self.bot.quotas.note("claude", [dict(name="five_hour", used=95, resets=self.reset)])
         self.pause()
         self.wait(lambda: self.ask_claude.called)
@@ -373,7 +446,7 @@ class CheckpointTests(unittest.TestCase):
             head = git("rev-parse", "HEAD")
             for ref in refs + other:
                 subprocess.run(["git", "-C", tmp, "update-ref", ref, head], check=True)
-            result = agent.limits.snapshot(tmp)
+            result = limits.snapshot(tmp)
             self.assertIn("pending.txt", result)
             newest = result.split()[1]
             self.assertEqual(git("show", newest + ":pending.txt"), "pending edit")

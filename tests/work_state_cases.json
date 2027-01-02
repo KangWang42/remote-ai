@@ -1,0 +1,49 @@
+{
+  "team": [
+    [{"state": "running"}, "running"],
+    [{"state": "running", "confirm": true, "status": "running"}, "waiting"],
+    [{"state": "running", "task_counts": {"waiting": 1}}, "waiting"],
+    [{"state": "choose"}, "waiting"],
+    [{"state": "paused", "phase": "decision"}, "waiting"],
+    [{"state": "paused"}, "paused"],
+    [{"state": "paused", "status": "waiting"}, "waiting"],
+    [{"state": "paused", "status": "paused", "retry_at": 1798830000}, "paused"],
+    [{"state": "failed"}, "failed"],
+    [{"state": "done"}, "done"],
+    [{"state": "stopped"}, "done"]
+  ],
+  "robot": [
+    [{"on": true, "state": "confirm"}, "waiting"],
+    [{"on": true, "state": "running", "last": {"state": "running"}}, "running"],
+    [{"on": true, "state": "idle", "last": {"state": "failed"}}, "failed"],
+    [{"on": true, "state": "idle", "last": {"state": "done"}}, "scheduled"],
+    [{"on": false, "state": "idle", "last": null}, "paused"]
+  ],
+  "chat": [
+    [{"needs": "confirm", "busy": false}, "waiting"],
+    [{"needs": null, "busy": true}, "running"],
+    [{"needs": null, "busy": false, "activeTasks": 2}, "running"],
+    [{"needs": "failed", "busy": false}, "failed"],
+    [{"needs": "done", "busy": false}, "done"],
+    [{"needs": null, "busy": false}, null],
+    [{"needs": null, "busy": false, "limit": {"state": "paused"}}, "paused"],
+    [{"needs": "done", "busy": false, "limit": {"state": "waiting", "resets": 1798830000}}, "paused"],
+    [{"needs": null, "busy": false, "limit": {"state": "switching"}}, "running"],
+    [{"needs": null, "busy": false, "limit": {"state": "failed"}}, "failed"],
+    [{"needs": "confirm", "busy": false, "limit": {"state": "paused"}}, "waiting"],
+    [{"needs": null, "busy": true, "limit": {"state": "paused"}}, "running"]
+  ],
+  "title": [
+    ["目标：修复登录页白屏", "修复登录页白屏"],
+    ["请帮我优化观影线路，要求切换时不断流，并写好回滚", "优化观影线路"],
+    ["目前在线观影存在以下的问题 1不同服的差异很大，按什么顺序推荐 2 增加一个CF线路", "在线观影存在以下的问题 1不同服的差异很大"],
+    ["", "未命名任务"]
+  ],
+  "same": [
+    ["优化观影线路，切换时不断流", "优化观影线路 切换时不断流。", true],
+    ["优化观影线路，切换时不断流并写好回滚", "优化观影线路，切换时不断流，写好回滚方案", true],
+    ["优化观影线路", "优化游戏线路", false],
+    ["给登录页加上验证码并补测试用例", "给注册页加上邀请码并补测试用例", false],
+    ["", "", false]
+  ]
+}

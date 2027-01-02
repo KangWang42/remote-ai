@@ -50,7 +50,47 @@ export interface QuotaEntry {
 export const autonomyLabels = { auto: '全托管', semi: '半托管', manual: '手动' } as const;
 export type Autonomy = keyof typeof autonomyLabels;
 
+export interface WorkSession { tool: string; session: string; terminal?: string }
+
+/** A piece of work the leader gave out (docs/PROTOCOL.md, `tasks` of a team). */
+export interface TeamTask {
+  task_id: string;
+  ask_id?: string;
+  tool: string;
+  title: string;
+  state: string;
+  /** Which of the task's projects it works in, where there are several. */
+  dir?: string;
+  terminal?: string;
+  session?: string;
+  note?: string;
+  error?: string;
+  question?: string;
+  close_error?: string;
+  choices?: string[];
+  result?: string;
+  said?: string;
+}
+
+export interface Team extends TeamCardEntry {
+  members?: Record<string, string>;
+  member_sessions?: Record<string, { id: string; tool: string }>;
+  awaited?: string[];
+  failed?: Record<string, string>;
+  candidates?: Array<{ tool: string; summary?: string }>;
+  picked?: string;
+  tasks?: TeamTask[];
+  log?: Array<{ at: number; who: string; text: string }>;
+}
+
 export interface TeamCardEntry {
+  title?: string;
+  status?: 'waiting' | 'running' | 'paused' | 'failed' | 'done';
+  retry_at?: number;
+  archived?: boolean;
+  merged?: Array<{ id: string; title: string; state: string }>;
+  leader?: WorkSession;
+  former?: WorkSession[];
   id: string;
   mode: string;
   phase?: string;
@@ -150,10 +190,6 @@ export function taskProject(whole: InProjects, task: { dir?: string }): string[]
 /** `dirs` is only sent for several projects, so a computer that knows one project is asked as before. */
 export function projectFields(dirs: string[], auto = false): { dir?: string; dirs?: string[]; auto_dir?: boolean } {
   return auto ? { auto_dir: true } : { dir: dirs[0] || '', ...(dirs.length > 1 ? { dirs } : {}) };
-}
-
-export function teamNeedsAttention(card: TeamCardEntry): boolean {
-  return !!(card.confirm || card.waiting_question || card.task_counts?.waiting || ['paused', 'choose', 'failed'].includes(card.state));
 }
 
 export function teamAnswerFields({ task_id, ask_id }: { task_id: string; ask_id?: string }, index: number) {
@@ -284,6 +320,10 @@ export interface DeviceInfo {
 }
 
 export interface TaskLink {
+  result?: string;
+  note?: string;
+  question?: string;
+  error?: string;
   parent_tool?: string;
   parent_session?: string;
   task_id: string;
@@ -295,6 +335,7 @@ export interface TaskLink {
 }
 
 export interface TerminalEntry {
+  robot?: string;
   child?: TaskLink;
   limit?: LimitStatus;
   empty?: boolean;
@@ -338,6 +379,8 @@ export interface TerminalEntry {
 }
 
 export interface SessionAsk {
+  risk?: string;
+  risk_reason?: string;
   id: string;
   text: string;
   kind?: string;
@@ -345,6 +388,7 @@ export interface SessionAsk {
 }
 
 export interface SessionEntry {
+  robot?: string;
   child?: TaskLink;
   id: string;
   tool: string;
@@ -400,6 +444,7 @@ export interface ChatMessageItem {
   tool?: string;
   /** role `task`: a task this conversation gave out, as its last `task` event says it stands. */
   task?: TaskCard;
+  description?: string;
   text: string;
   title?: string;
   detail?: string;
@@ -416,6 +461,13 @@ export interface ChatMessageItem {
 }
 
 export interface TaskCard {
+  model?: string;
+  default_model?: string;
+  effort?: string;
+  session?: string;
+  dir?: string;
+  ask_id?: string;
+  choices?: string[];
   references?: string[];
   record?: { key: string; session: string; project: string; folder: string };
   result?: string;

@@ -55,7 +55,7 @@ public static class PeersCheck {
     static string Denied(Process bridge, string name, object arguments) {
         bool error;
         string text = CallText(Rpc(bridge, new { jsonrpc = "2.0", id = 43, method = "tools/call", @params = new { name, arguments } }), out error);
-        Require(error && text.Length > 0, "expected refusal from " + name + ": " + text);
+        Require(error && text.Length > 0, "expected refusal from " + name + " for " + Json.Serialize(arguments) + ": " + text);
         return text;
     }
     sealed class SampleChat : Chat {
@@ -216,7 +216,8 @@ public static class PeersCheck {
                 Denied(b, "read_conversation", new { tool = "codex", session = "unknown" });
                 Denied(b, "read_conversation", new { tool = "codex", session = file });
                 Denied(b, "read_conversation", new { tool = "shell", session = archived });
-                Denied(b, "send_to_conversation", new { tool = "codex", session = archived, text = "关闭" });
+                Require(Denied(b, "send_to_conversation", new { tool = "codex", session = archived, text = "关闭" }).Contains("没有找到这个对话")
+                    && !live.Values.Any(t => t.Session == archived), "a cached file outside the actual scan cannot authorize resume");
                 Require(TerminalAgent.FindTool("codex") == Path.Combine(Path.GetDirectoryName(selfExe), "codex.cmd"), "isolated Codex stand-in");
                 // Its file names the folder in the short form (peers_check.py). Scan replaces the list `saved` points at, so nothing is added there.
                 Require(agent.Scan(agent.ProjectFolders()).Any(s => s.Id == resumeId && s.Dir == "demo"), "saved session is listed under its project, its folder in the short form");
@@ -326,6 +327,39 @@ public static class PeersCheck {
                 Require(agent.Teams.All().Single(t => t.Id == directId).Live != null && ((SampleChat)direct.Chat).ReceivedText == "可以上线", "given in the leader's own conversation, the words as they were written");
                 phone("先不要上线");
                 Require(agent.Teams.All().Single(t => t.Id == directId).Live == null, "and taken back there");
+                var current = add("replacement-01"); current.Tool = "claude";
+                var currentChat = (SampleChat)current.Chat;
+                var teamHands = Private<Teams.Hands>(agent.Teams, "hands");
+                teamHands.Begin = one => current.Id;
+                agent.Teams.Swap(directId, "leader", "claude");
+                agent.Teams.Learn(current.Id, current.Tool, current.Session);
+                var via = new { tool = direct.Tool, session = direct.Session, text = "核查通过即可上线" };
+                currentChat.StatusIs("confirm");
+                Denied(b, "send_to_conversation", via);
+                currentChat.StatusIs("idle");
+                Require(Call(b, "send_to_conversation", via).Contains("现任领队") && currentChat.ReceivedText == "【Agent 代理跟进】\n" + via.text &&
+                    ((SampleChat)direct.Chat).ReceivedText == "先不要上线" && agent.Teams.All().Single(t => t.Id == directId).Live == null,
+                    "former address goes only to current leader and an AI cannot grant live access");
+                var half = add("limited-02");
+                string halfId = promote("semi", half);
+                using (var halfSeat = server.Offer("codex", workDir, half.Id, "demo", coordinator: true))
+                using (var bridge = OpenBridge(halfSeat)) {
+                    currentChat.ReceivedText = "";
+                    Denied(bridge, "send_to_conversation", via);
+                    Require(currentChat.ReceivedText == "", "semi cannot relay without approval");
+                    agent.Teams.Turned(half.Id, "done", "TEAM: WAIT\n请确认发送");
+                    agent.Teams.Resume(halfId);
+                    Denied(bridge, "send_to_conversation", new { tool = current.Tool, session = current.Session, text = via.text });
+                    Require(currentChat.ReceivedText == "", "approving the former address cannot authorize a different address");
+                    bridge.StandardInput.Close();
+                }
+                child = add("member-002");
+                tasks["cabb1234"] = new Delegations.Task { Id = "cabb1234", Parent = current.Id, Child = child.Id, Tool = child.Tool };
+                agent.Teams.Board(current.Id, new Dictionary<string, object> { { "task_id", "cabb1234" }, { "terminal", child.Id },
+                    { "state", "running" }, { "tool", child.Tool }, { "title", "核对" } });
+                agent.Teams.Learn(child.Id, child.Tool, child.Session);
+                Require(Call(b, "send_to_conversation", new { tool = child.Tool, session = child.Session, text = "补充核对" }).Contains("cabb1234") &&
+                    ((SampleChat)child.Chat).ReceivedText.Contains("补充核对"), "team member resolves to original task_id");
                 tasks.Clear();
                 b.StandardInput.Close(); c.StandardInput.Close();
             }

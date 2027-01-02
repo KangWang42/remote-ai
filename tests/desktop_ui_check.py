@@ -217,9 +217,14 @@ def main():
                     time.sleep(.1)
                 raise AssertionError(code)
 
+            def more():
+                until("!!document.getElementById('new-more')")
+                value("document.getElementById('new-more').click()")
+                until("document.querySelector('#sheet[open] h3')?.textContent === '对话与终端'")
+
             def navigate():
                 ask('Page.navigate', url='http://127.0.0.1:%d/?new=1' % port)
-                until("document.querySelector('#sheet[open] h3')?.textContent === '新建对话'")
+                more()
 
             def composer():
                 # Codex's desktop app stands first and chosen (the computer runs no conversations): a press on the project asks for the first words
@@ -404,20 +409,23 @@ def main():
 
             def project_page():
                 ask('Page.navigate', url='http://127.0.0.1:%d/?project=%s' % (port, urllib.parse.quote(info['workspaces'][0])))
-                until("Array.from(document.querySelectorAll('#launch button')).map(b => b.textContent).join(',') === 'Codex,Claude,Antigravity,终端'")
+                until("!!document.querySelector('#begin button')")
+                value("document.querySelector('#begin button').click()"); more()
+                assert value("Array.from(document.querySelectorAll('#sheet .tools button')).map(b => b.textContent).join()") == 'Codex,Claude,Antigravity,Codex 桌面版,Claude 桌面版,Antigravity 桌面版,终端'
 
-            def held(name):
-                value("Array.from(document.querySelectorAll('#launch button')).find(b => b.textContent === %s).dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}))" % json.dumps(name))
+            def in_app(name):
+                value("Array.from(document.querySelectorAll('#sheet .tools button')).find(b => b.textContent === %s).click()" % json.dumps(name + ' 桌面版'))
+                value("document.querySelector('#sheet .anywhere button.choice').click()")
 
             project_page()
             picture('project-app-tiles-390.png')
             # Claude draft sheet offers the secondary fallback to phone chat when chat is enabled.
-            held('Claude')
+            in_app('Claude')
             until("document.querySelector('#desktop-draft') !== null")
             assert value("document.querySelector('#sheet .desktop-fallback')?.textContent") == '改为在手机直接新建（同步历史）'
             # Antigravity direct create & send: idempotent receipt retry on 503, then directly enters live reader.
             project_page()
-            held('Antigravity')
+            in_app('Antigravity')
             until("document.querySelector('#desktop-draft') !== null")
             assert value("document.getElementById('desktop-draft').maxLength") == 8000
             assert value("document.querySelector('#sheet button.solid').textContent") == '在 Antigravity 中新建'

@@ -101,7 +101,7 @@ def check(browser, origin, out):
     regressions(browser, origin)
     console()
     until("document.querySelector('.home-quota-strip')?.innerText.includes('建议改用 Codex')", 'visible quota fallback')
-    assert value("document.querySelector('.home-quota-strip').innerText.includes('建议改用 Codex（剩余不足 1%）')"), 'fallback quota rounded up'
+    assert value("document.querySelector('.home-quota-strip').innerText.includes('不足 1%')"), 'fallback quota rounded up'
     value("document.querySelector('.foot-btn').click()")
     until("document.querySelectorAll('.settings-tool-policy select').length===5", 'policy settings')
     shot('console-settings', '.settings-tool-policy')
@@ -219,10 +219,15 @@ def regressions(browser, origin):
     until("!!document.querySelector('.policy-row + .policy-row')", 'rows')
     expect("(e=>getComputedStyle(e,'::before').left===getComputedStyle(e).paddingLeft)(document.querySelector('.policy-row + .policy-row'))", 'divider aligned with text')
 
-    browser.open(origin+'/?tab=together&do=team&case=roster', "!!document.querySelector('#team-goal')", 'team form')
+    browser.open(origin+'/?tab=together&do=team&case=roster', "!!document.querySelector('#new-more')", 'new task')
+    value("document.querySelector('#new-more').click()")
+    until("!!document.querySelector('#add-team')", 'more choices')
+    value("document.querySelector('#add-team').click()")
+    until("!!document.querySelector('#team-goal')", 'team form')
     for label in ('分工协作', '指定成员'):
         value(f"[...document.querySelectorAll('dialog[open] button')].find(e=>e.innerText.trim()==='{label}').click()")
-    value("document.querySelector('#team-roster-add').click()")
+    for _ in range(2):
+        value("document.querySelector('#team-roster-add').click()")
     time.sleep(.4)
     expect("requests.some(r=>r.tool==='opencode')", 'read manual model for added member')
     browser.open(origin+'/?tab=together&case=swap', "!!window.RemoteCliPage?.data", 'team detail')

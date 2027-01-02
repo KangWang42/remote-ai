@@ -86,7 +86,7 @@ def snapshot(folder):
 
 
 def reset_at(quotas, tool, now):
-    exhausted_windows = [w["resets"] for w in quotas.of(tool) if tool_policy.exhausted(w["used"])]
+    exhausted_windows = [(w.get("resets") or 0) for w in quotas.of(tool) if not w.get("group") and tool_policy.exhausted(w.get("used"))]
     return max(exhausted_windows) if exhausted_windows and min(exhausted_windows) > now else 0
 
 
@@ -104,11 +104,27 @@ def best(policy, quotas, tools, current):
     return tool, 100 - used
 
 
+def blocked(chat):
+    return bool(chat.asks or chat.asking or chat.status == "confirm" or chat.closed or chat.closing_at is not None
+                or chat.stopped_request == chat.request_number)
+
+
+def automatic_action(chat, row, now):
+    if (blocked(chat) or chat.status != "idle" or chat.auto_hop or row["state"] != "paused" or row.get("tried")
+            or row.get("fired") or not 0 <= now - row["at"] <= DAY):
+        return ""
+    if row.get("suggest"):
+        return "switch"
+    return "wait" if row["resets"] > now else ""
+
+
 class Journal:
     def __init__(self, data):
         self.path = os.path.join(data, "limit-recovery.json")
         self.rows = {}
-        self.automatic = False
+        # New installations opt in. An existing file, including an explicit false,
+        # keeps its saved preference.
+        self.automatic = not os.path.exists(self.path)
         self.folders = set()
         try:
             with open(self.path, encoding="utf8") as stream:
@@ -124,6 +140,23 @@ class Journal:
             if row["state"] == "switching":
                 row.update(state="failed", tried=True, error="电脑端已重启，请重试")
             self.rows[key] = row
+
+    def set_automatic(self, enabled):
+        self.automatic = enabled
+        if not enabled:
+            for row in self.rows.values():
+                if row.get("auto_wait") and row["state"] == "waiting":
+                    row.update(auto_wait=False, state="paused", tried=True)
+        self.save()
+
+    def stop(self, chat):
+        chat.stopped_request = chat.request_number
+        row = self.waiting(chat) or self.get(chat)
+        if row and row["state"] in ("waiting", "paused"):
+            row.update(state="paused", tried=True, auto_wait=False)
+            self.save()
+            return True
+        return False
 
     def save(self):
         stream = tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(self.path), encoding="utf-8", delete=False)

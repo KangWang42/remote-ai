@@ -5,7 +5,7 @@ import { canSteer, chatOutbox, usePending } from '../runtime/chatOutbox';
 import { buildConversationOutline } from '../runtime/composerHelpers';
 import { isQuotaErrorText, pickHealthyPeerTool, remainingLabel, summarizeToolQuota } from '../runtime/quota';
 import { normalizeMs } from '../runtime/time';
-import { taskMessages } from '../runtime/taskMessages';
+import { firstLine, taskLabels, taskText, taskMessages, taskSnapshot, type TaskSnapshot } from '../runtime/taskMessages';
 import { canAutoTakeOver, canReopen, canRestart, canSay, canStop, canTakeOver, type Thread } from '../runtime/threads';
 import { useConversation } from '../runtime/useConversation';
 import { modalOpen } from '../runtime/useModal';
@@ -16,6 +16,7 @@ import { Composer } from './Composer';
 import { PagedGrid } from './PagedGrid';
 import { Dots } from './Sidebar';
 import { VirtualTimeline } from './VirtualTimeline';
+import { MarkdownView } from './MarkdownView';
 import { ToolSwitch, type PendingSwitch } from './ToolSwitch';
 import { Elapsed, RunStatus, workingLabel } from './RunStatus';
 
@@ -41,6 +42,47 @@ function filterByActivity(messages: ChatMessageItem[], level: ActivityLevel): Ch
     if (m.role === 'tool') return m.status === 'running' || m.status === 'error';
     return true;
   });
+}
+
+function SubtaskBar({ tasks, onOpen }: { tasks: TaskSnapshot[]; onOpen: (terminal: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  if (!tasks.length) return null;
+  const states = new Map<string, number>();
+  for (const {card} of tasks) {
+    const label = taskLabels[card.state] || card.state;
+    states.set(label, (states.get(label) || 0) + 1);
+  }
+  return <section class="subtask-bar" data-subtask-bar="1" aria-label="子任务">
+    <button type="button" class="subtask-bar-toggle" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+      <span>子任务 {tasks.length}</span>
+      {[...states].map(([label, count]) => <span key={label}>· {label} {count}</span>)}
+      <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+    </button>
+    {open && <div class="subtask-bar-list">
+      {tasks.map(({ card, thread }) => {
+        const result = taskText(card);
+        const label = taskLabels[card.state] || card.state;
+        const target = thread?.key || card.terminal;
+        const isExpanded = expanded.has(card.task_id);
+        return <div class={`subtask-row${card.state === 'waiting' ? ' is-waiting' : ''}`} key={card.task_id}>
+          <button type="button" class="subtask-open" disabled={!target} onClick={() => target && onOpen(target)}>
+            <span class="subtask-title">{card.title}</span>
+            <span class="subtask-meta">{toolLabel(card.tool)} · {label}</span>
+            {result && <span class="subtask-summary">{firstLine(result)}</span>}
+          </button>
+          {result && (card.state === 'completed' || result.length > 20 || result.includes('\n')) && (
+            <button type="button" class="subtask-result-toggle" onClick={() => setExpanded(prev => {
+              const next = new Set(prev);
+              if (next.has(card.task_id)) next.delete(card.task_id); else next.add(card.task_id);
+              return next;
+            })}>{isExpanded ? '收起结果' : '展开结果'}</button>
+          )}
+          {isExpanded && <div class="subtask-result"><MarkdownView text={result} /></div>}
+        </div>;
+      })}
+    </div>}
+  </section>;
 }
 
 interface Props {
@@ -118,7 +160,6 @@ export function ThreadView(p: Props) {
   const [recallInsert, setRecallInsert] = useState<{ nonce: number; text: string; mode?: 'cite' | 'return' } | null>(null);
   const [editingPending, setEditingPending] = useState<{ id: string; text: string; pictures: string[] } | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
-  const [workerDockOpen, setWorkerDockOpen] = useState(false);
   const owner = useRef<HTMLElement>(null);
   const searchBox = useRef<HTMLInputElement | null>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
@@ -143,7 +184,6 @@ export function ThreadView(p: Props) {
     setRecallInsert(null);
     setEditingPending(null);
     setPendingSwitch(null);
-    setWorkerDockOpen(false);
   }, [t.key]);
 
   // Notify parent (e.g. ChangesPanel auto-refresh) when a live turn finishes.
@@ -225,6 +265,7 @@ export function ThreadView(p: Props) {
     () => filterByActivity(taskMessages(conv.messages, p.childTasks || []), displayLevel),
     [conv.messages, displayLevel, p.childTasks],
   );
+  const subtaskSnapshot = useMemo(() => taskSnapshot(conv.messages, p.childTasks || []), [conv.messages, p.childTasks]);
   const hasFilterableSteps = useMemo(
     () => conv.messages.some((m) => m.role === 'tool' || m.role === 'thought' || m.role === 'note'),
     [conv.messages],
@@ -282,7 +323,6 @@ export function ThreadView(p: Props) {
   };
 
   const childTasks = p.childTasks || [];
-  const waitingChildConfirm = childTasks.find((c) => c.needs === 'confirm') || null;
   const activeChildren = childTasks.filter((c) => c.busy || c.needs === 'confirm' || ['queued', 'running', 'waiting'].includes(c.child?.state || ''));
   const activeChildCount = activeChildren.length;
   const oneTool = activeChildCount && activeChildren.every(c => c.tool === activeChildren[0].tool) ? activeChildren[0].tool : '';
@@ -506,9 +546,10 @@ export function ThreadView(p: Props) {
   return (
     <main ref={owner} class="thread" data-focus-region="thread"
       data-console-idle={switching || restarting || stoppingNow || flushingNow ? 'busy'
-        : editingPending || pendingSwitch || searching || outlineOpen || activityLevel !== 'all' || workerDockOpen ? 'keep' : undefined}>
+        : editingPending || pendingSwitch || searching || outlineOpen || activityLevel !== 'all' ? 'keep' : undefined}>
       <header class={`thread-head${toolsOpen ? ' tools-open' : ' tools-closed'}`}>
         <div class="head-main">
+          {t.parentThread && <button type="button" class="link-btn parent-back" title={t.parentThread.title} onClick={() => p.onOpenTerminal(t.parentThread!.key)}>返回上级</button>}
           {p.onBackToList && (
             <button type="button" class="back-to-list" onClick={p.onBackToList} aria-label="返回对话列表">
               <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
@@ -620,7 +661,7 @@ export function ThreadView(p: Props) {
                 </button>
               )}
               {p.onOpenTeam && (
-                <button type="button" class="link-btn head-secondary head-team" onClick={p.onOpenTeam}>查看 Agent</button>
+                <button type="button" class="link-btn head-secondary head-team" onClick={p.onOpenTeam}>查看任务</button>
               )}
               {p.onRestart && (t.runtime === 'chat' || t.runtime === 'screen') && (
                 <button
@@ -674,22 +715,7 @@ export function ThreadView(p: Props) {
         </div>
       </header>
 
-      {t.child && <div class="banner">
-        <span>{t.parentThread ? `属于：${t.parentThread.title}` : '历史子任务'}</span>
-        {t.parentThread && <button type="button" class="link-btn" onClick={() => p.onOpenTerminal(t.parentThread!.key)}>返回主对话</button>}
-      </div>}
-      {waitingChildConfirm && (
-        <div class="banner bad security-surface" data-security-surface="1">
-          <span>子任务“{waitingChildConfirm.title}”正在等待确认</span>
-          <button
-            type="button"
-            class="primary-btn compact"
-            onClick={() => p.onOpenTerminal(waitingChildConfirm.key)}
-          >
-            前往确认
-          </button>
-        </div>
-      )}
+      <SubtaskBar tasks={subtaskSnapshot} onOpen={p.onOpenTerminal} />
 
       {problem && (
         <div class="banner bad">
@@ -783,42 +809,6 @@ export function ThreadView(p: Props) {
               <button type="button" class="btn quiet small" onClick={() => p.onTakeOver().catch((e) => setProblem(e?.message || '接管失败'))}>
                 接管到这里
               </button>
-            </div>
-          )}
-          {childTasks.length > 0 && (
-            <div class="worker-dock">
-              <button
-                type="button"
-                class={`worker-dock-pill${waitingChildConfirm ? ' is-alert' : ''}`}
-                aria-expanded={workerDockOpen}
-                onClick={() => setWorkerDockOpen((v) => !v)}
-              >
-                <span>子任务 {childTasks.length}</span>
-                {activeChildCount > 0 && <span class="wd-live">进行中 {activeChildCount}</span>}
-                <span>{workerDockOpen ? '▾' : '▸'}</span>
-              </button>
-              {workerDockOpen && (
-                <div class="worker-dock-list">
-                  {childTasks.map((ct) => (
-                    <button
-                      key={ct.key}
-                      type="button"
-                      class="worker-dock-item"
-                      onClick={() => p.onOpenTerminal(ct.key)}
-                    >
-                      <span class="tool-mark tiny" style={toolBadgeStyle(ct.tool)}>
-                        {toolMeta(ct.tool).mono}
-                      </span>
-                      <span class="wd-title">{ct.title}</span>
-                      <span class={`wd-state${ct.needs === 'confirm' ? ' is-bad' : ''}`}>
-                        {ct.needs === 'confirm' ? '待确认' : ct.busy ? <>运行中 <Elapsed since={normalizeMs(ct.terminal?.phase_at || ct.terminal?.created)} /></>
-                          : ct.terminal?.outcome === 'failed' ? '未完成' : ct.terminal?.outcome === 'stopped' ? '已停止'
-                          : ct.terminal?.outcome === 'done' ? '已完成' : '已结束'}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           )}
           {limit && <div class="quota-recovery-banner limit-notice" data-limit={limit.state} role="status">

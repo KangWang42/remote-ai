@@ -11,17 +11,6 @@ from pathlib import Path
 from console_ux_check import Browser, FIXTURE, QuietStatic, ROOT
 
 
-class RestartHandler(QuietStatic):
-    def handle_one_request(self):
-        try:
-            super().handle_one_request()
-        except ConnectionResetError:
-            # Closing Chromium for the cold-start test can drop a speculative socket before its first GET.
-            if hasattr(self, "raw_requestline"):
-                raise
-            self.close_connection = True
-
-
 SCRIPT = FIXTURE + r"""
 const fetchFixture = window.fetch;
 const target = terminals[1];
@@ -116,16 +105,14 @@ def snapshot(b, output, width):
 def open_thread(b, url):
     b.open(url, "!!document.querySelector('.home-quota-strip')", "home",
            width=1440, height=900, deviceScaleFactor=1, mobile=False)
-    b.value("Array.from(document.querySelectorAll('.nav-item')).find(e => e.textContent.includes('并行看板')).click()")
-    b.until("!!document.querySelector('.board-tile.is-busy .board-tile-title')", "busy tile")
-    b.value("document.querySelector('.board-tile.is-busy .board-tile-title').click()")
+    b.value("document.querySelector('[data-group=running] .work-open').click()")
     b.until("!!document.querySelector('.composer .stop')", "busy composer")
 
 
 def main():
     chrome, output = sys.argv[1], Path(sys.argv[2])
     output.mkdir(exist_ok=True, parents=True)
-    handler = functools.partial(RestartHandler, directory=str(ROOT / "web"))
+    handler = functools.partial(QuietStatic, directory=str(ROOT / "web"))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}/console/"
@@ -142,8 +129,8 @@ def main():
                 title:'只读请教',question:'核对当前项目的规则',started:Date.now()-70000,state:'running',note:'第 2 步 · 读取文档'})""")
             b.until("document.querySelector('.pending-panel')?.innerText.includes('等待压缩完成') && document.querySelector('.pending-panel [role=timer]')?.innerText !== '0:00'", "compression and pending timer")
             b.until("document.querySelector('.task-card-state')?.innerText.includes('进行中 · 1:')", "consultation clock")
-            b.value("document.querySelector('.task-card').click(); document.querySelector('.worker-dock-pill').click()")
-            b.until("document.querySelector('.consult-detail')?.innerText.includes('核对当前项目') && document.querySelector('.worker-dock-item')?.innerText.includes('核对条文')", "consultation and hidden worker")
+            b.value("document.querySelector('.task-card').click(); document.querySelector('.subtask-bar-toggle').click()")
+            b.until("document.querySelector('.consult-detail')?.innerText.includes('核对当前项目') && document.querySelector('.subtask-row')?.innerText.includes('核对条文')", "consultation and hidden worker")
             for width in (1440, 390):
                 snapshot(b, output, width)
                 b.picture(output / f"progress-{width}.png")

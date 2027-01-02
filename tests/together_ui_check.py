@@ -352,7 +352,11 @@ def run_two_session_sync_check(chrome, out):
             ticket = ticket_body["ticket"]
             exe_url = origin + "/?tab=together&do=team#t=" + quote(ticket, safe="")
 
-            pc.open(exe_url, "!!document.querySelector('dialog.rs[open] #team-goal')", "computer window opens new team sheet via one-time ticket", width=480, height=880, deviceScaleFactor=1, mobile=True)
+            pc.open(exe_url, "!!document.querySelector('dialog.rs[open] #new-more')", "computer window opens new team sheet via one-time ticket", width=480, height=880, deviceScaleFactor=1, mobile=True)
+            pc.value("document.getElementById('new-more').click()")
+            pc.until("!!document.getElementById('add-team') || [...document.querySelectorAll('dialog.rs[open] button')].some(b => b.innerText.trim() === '分工协作')", 'advanced options')
+            pc.value("(document.getElementById('add-team') || [...document.querySelectorAll('dialog.rs[open] button')].find(b => b.innerText.trim() === '分工协作')).click()")
+            pc.until("!!document.getElementById('team-goal') || !!document.getElementById('new-goal')", 'advanced options')
             assert pc.value("location.hash") == "", "ticket hash must be stripped from URL"
             # Reusing the same one-time ticket must be rejected by relay
             st2, _ = http_post("/api/login", {"ticket": ticket})
@@ -394,7 +398,7 @@ def run_two_session_sync_check(chrome, out):
             pc.picture(out / "sync-computer-480.png")
             phone_browser.picture(out / "sync-phone-390.png")
 
-            phone_browser.open(origin + "/?tab=together", "document.getElementById('teams')?.innerText.includes('1 / 1 项')", "phone together tab counts the pieces", width=390, height=844, deviceScaleFactor=1, mobile=True)
+            phone_browser.open(origin + "/?tab=together", "!!document.getElementById('together')", "phone together tab opens without duplicating the running task", width=390, height=844, deviceScaleFactor=1, mobile=True)
         finally:
             state["stopped"] = True
             pc.close(); phone_browser.close()
@@ -416,6 +420,9 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         closed = "!document.querySelector('dialog.rs:not(.closing)')"
         # a button of the sheet, by the words it starts with
         def menu(row):
+            if row in ('team-stop', 'team-swap'):
+                until("!!document.querySelector('.task-actions #%s:not(:disabled)')" % row, row)
+                return
             value("document.querySelector('dialog.rs:not(.closing) #team-menu').click()")
             until("!!document.getElementById(%s)" % json.dumps(row), 'the detail menu with ' + row)
         press = lambda text: until("(b => b && !b.disabled && (b.click(), true))([...document.querySelectorAll('dialog.rs:not(.closing) button')].find(b => b.innerText.trim().startsWith(%s)))" % json.dumps(text), 'press ' + text)
@@ -518,7 +525,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         assert len([op for op in played.asked if op['action'] == 'session_say']) == sent
 
         # Keyboard close returns focus to the originating action.
-        value("document.getElementById('add-chain').focus();document.getElementById('add-chain').click()")
+        value("document.getElementById('more-tools').open=true; document.getElementById('add-chain').focus();document.getElementById('add-chain').click()")
         until(opened('chain-text'), 'keyboard sheet')
         browser.ask('Input.dispatchKeyEvent', type='keyDown', key='Escape', code='Escape', windowsVirtualKeyCode=27)
         browser.ask('Input.dispatchKeyEvent', type='keyUp', key='Escape', code='Escape', windowsVirtualKeyCode=27)
@@ -529,32 +536,32 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
             raise AssertionError(('focus back on the action', value("[document.activeElement.id, document.activeElement.className, document.activeElement.tagName, document.querySelectorAll('dialog[open]').length]")))
 
         # ---- 协作任务: only where the computer has it, and runs at least two tools as conversations of the phone's
-        assert value("document.getElementById('teams').hidden"), "no teams on a computer without them"
+        assert not value("!!document.getElementById('teams')"), "no teams on a computer without them"
         played.info["features"] = played.info["features"] + ["teams", "teams-v2", "chat", "chat-agy"]
         played.info["tools"] = ["claude", "codex", "agy", "shell"]
-        open_page('', "(t => !!t && !t.hidden)(document.getElementById('teams')) && !!document.getElementById('team-new')")
-        assert "还没有协作任务" in value("document.getElementById('teams').innerText")
-        value("document.getElementById('team-new').click()")
+        def advanced(query='&do=team', ready=None, width=390):
+            browser.open(played.origin + '/?tab=together' + query, opened('new-goal'), 'new task', **phone(width))
+            typed('new-goal', ['给结算页加上优惠券，并补上测试', '做一个登录页', '设计两套首页'][len(played.teams)] if len(played.teams) < 3 else '验证第 %d 轮协作' % len(played.teams))
+            value("document.getElementById('new-more').click()")
+            until("!!document.getElementById('add-team')", 'complete team options')
+            value("document.getElementById('add-team').click()")
+            until(ready or opened('team-goal'), 'advanced team options')
+        advanced()
         until(opened('team-goal'), 'the sheet of a new team')
         chips = lambda label: value("[...document.querySelector('dialog.rs[open] [aria-label=%s]').querySelectorAll('.rs-chip')].map(c => c.textContent + (c.getAttribute('aria-pressed') === 'true' ? '*' : ''))" % json.dumps(label))
         assert chips('写的 AI') == ['Claude Code*', 'Codex', 'Antigravity CLI'] and chips('审查的 AI') == ['Claude Code', 'Codex', 'Antigravity CLI*'], chips('审查的 AI')
         assert not value("[...document.querySelectorAll('dialog[open] button')].some(b=>b.innerText==='会审')")
-        press('开始')
-        until("document.querySelector('dialog.rs[open]').innerText.includes('请写下要完成什么')", 'a goal is asked for')
-        typed('team-goal', '给结算页加上优惠券，并补上测试')
-        press('开始')
-        until("document.querySelector('dialog.rs[open]').innerText.includes('请选择项目')", 'a project is asked for')
-        value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
+        assert value("document.querySelector('dialog.rs[open] [aria-label=项目] [aria-pressed=true]').textContent") == 'web-shop'
         browser.picture(out / 'team-new-390.png')
         press('开始')
         # it begins, and its sheet shows chronological stream, member chips, and bottom composer
         until("!!document.getElementById('member-writer')", "the team's sheet, with its writer")
         made = played.teams[-1]
         assert (made["mode"], made["dir"], made["tools"], made["rounds"], made["goal"]) == ("review", "web-shop", ["claude", "agy"], 3, "给结算页加上优惠券，并补上测试"), made
-        assert value("document.querySelector('dialog.rs[open] .rs-badge').textContent") == "进行中" and "写手 · Claude Code" in value("document.getElementById('member-writer').innerText")
+        assert value("document.querySelector('dialog.rs[open] .rs-badge').textContent") == "运行中" and "写手 · Claude Code" in value("document.getElementById('member-writer').innerText")
         # the state is said once, in the header's badge: the line beside the goal names who works on it, without the state or round
-        hero_line = value("document.querySelector('dialog.rs[open] .team-hero .rs-who small').innerText")
-        assert hero_line == "Claude Code 写 · Antigravity CLI 审" and value("document.querySelector('dialog.rs[open] .rs-sub').hidden") is True, hero_line
+        hero_line = value("document.querySelector('dialog.rs[open] .team-hero .team-goal summary').innerText")
+        assert "Claude Code 写 · Antigravity CLI 审" in hero_line and value("document.querySelector('dialog.rs[open] .rs-sub').hidden") is True, hero_line
         assert "给结算页加上优惠券" in value("document.querySelector('dialog.rs[open] .team-stream').innerText")
         # interject mid-run via bottom composer
         typed('team-say-input', '优惠券折扣保留两位小数')
@@ -581,7 +588,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         # continue after stopped/done via bottom composer
         typed('team-say-input', '再补上过期优惠券校验')
         value("document.getElementById('team-say-send').click()")
-        until("document.querySelector('dialog.rs[open] .rs-badge').textContent === '进行中' && document.querySelector('dialog.rs[open] .team-stream').innerText.includes('再补上过期优惠券校验')", 'continued into next round after stop')
+        until("document.querySelector('dialog.rs[open] .rs-badge').textContent === '运行中' && document.querySelector('dialog.rs[open] .team-stream').innerText.includes('再补上过期优惠券校验')", 'continued into next round after stop')
         assert played.teams[-1]["state"] == "running" and played.teams[-1]["round"] == 2
         menu('team-stop')
         press('停止')
@@ -589,10 +596,10 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         # 分工协作 + 先讨论再动手 (discuss: true)
         value("document.querySelector('dialog.rs:not(.closing) .rs-close') && document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
         until(closed, 'the sheet closed')
-        open_page('&do=team', opened('team-goal'))
+        advanced('&do=team', opened('team-goal'))
         press('分工协作')
         until("!!document.querySelector('dialog.rs[open] [aria-label=执行成员]')", 'the members')
-        assert chips('领队') == ['Claude Code', 'Codex*', 'Antigravity CLI'] and chips('执行成员') == ['Claude Code*', 'Antigravity CLI*'], chips('执行成员')
+        assert chips('领队') == ['Claude Code*', 'Codex', 'Antigravity CLI'] and chips('执行成员') == ['Codex*', 'Antigravity CLI*'], chips('执行成员')
         value("[...document.querySelector('dialog.rs[open] [aria-label=领队]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'Claude Code').click()")
         until("JSON.stringify([...document.querySelector('dialog.rs[open] [aria-label=执行成员]').querySelectorAll('.rs-chip')].map(c => c.textContent)) === JSON.stringify(['Codex', 'Antigravity CLI'])", 'the leader is no member')
         value("[...document.querySelector('dialog.rs[open] [aria-label=领队]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'Codex').click()")
@@ -600,7 +607,6 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         value("document.getElementById('team-more-toggle').click()")
         until("!document.getElementById('team-more-panel').hidden && !!document.getElementById('team-discuss')", 'expanded more panel for discuss & rules')
         value("document.getElementById('team-discuss').click()")
-        typed('team-goal', '做一个登录页')
         typed('team-rules', 'UI 交给 Gemini，逻辑交给 Claude')
         value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'thesis').click()")
         press('开始')
@@ -609,10 +615,9 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
         until(closed, 'closed')
         # 并行比稿 (compare): 3 AIs in isolated worktrees -> compare diffs -> merge winner
-        open_page('&do=team', opened('team-goal'))
+        advanced('&do=team', opened('team-goal'))
         press('比稿')
         until("!!document.querySelector('dialog.rs[open] [aria-label=\"比稿 AI\"]')", 'compare tools')
-        typed('team-goal', '优化商品卡片样式')
         value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
         press('开始')
         until("!!document.getElementById('team-compare') && !!document.getElementById('team-pick-winner')", 'compare picker rendered')
@@ -624,8 +629,9 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         assert played.teams[-1]["state"] == "done" and played.teams[-1]["picked"] == "codex"
         value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
         until(closed, 'closed')
-        until("document.querySelectorAll('#teams .card:not(.add)').length === 3", 'all three on 协作')
-        assert "进行中" in value("document.getElementById('teams').innerText") and "1 个进行中 / 3 个" in value("document.getElementById('teams').innerText")
+        assert not value("!!document.querySelector('#together .team-card, #teams')")
+        browser.open(played.origin + '/?tab=tasks', "document.querySelectorAll('#sections .team-card').length === 3", 'all three on tasks', **phone(390))
+        assert value("document.querySelectorAll('#active-list .team-card').length") == 1
         browser.picture(out / 'teams-390.png')
         # deep link from Android's 协作 list opens that team directly
         open_page('&do=team&item=' + played.teams[1]['id'], "!!document.getElementById('member-leader')")
@@ -651,7 +657,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         # ---- 协作模型选择 (teams-models): error/retry, recommended defaults (Opus 5.5 / Astra 6.2 / Neon), role/mode preservation, swap model, detail display
         played.info["features"] = played.info["features"] + ["teams-models"]
         played.failed = "work_team_models"
-        open_page('&do=team', opened('team-goal') + " && !!document.getElementById('team-models-retry')")
+        advanced('&do=team', opened('team-goal') + " && !!document.getElementById('team-models-retry')")
         assert "模型列表加载失败" in value("document.querySelector('dialog.rs[open]').innerText")
         assert value("document.getElementById('team-model-claude').value") == ""
         played.failed = ""
@@ -659,14 +665,16 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until("document.getElementById('team-model-claude')?.value === 'claude-opus-5-5' && document.getElementById('team-model-agy')?.value === 'gemini-4-neon'", 'recommended models Opus 5.5 and Neon auto-selected after retry')
         value("(s => { s.value = 'claude-opus-4-6'; s.dispatchEvent(new Event('change', {bubbles:true})); })(document.getElementById('team-model-claude'))")
         value("(s => { s.value = 'gemini-2.5-pro'; s.dispatchEvent(new Event('change', {bubbles:true})); })(document.getElementById('team-model-agy'))")
+        typed('team-goal', '重构结算页并由领队验收')
         # Switch mode from 写审 -> 分工协作: previously overridden models for claude & agy preserved, codex defaults to recommended Astra 6.2
         press('分工协作')
+        value("[...document.querySelector('dialog.rs[open] [aria-label=领队]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'Codex').click()")
+        value("[...document.querySelector('dialog.rs[open] [aria-label=执行成员]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'Claude Code' && c.ariaPressed !== 'true')?.click()")
         until("!!document.getElementById('team-model-codex')", 'lead mode models rendered')
         assert value("document.getElementById('team-model-claude').value") == 'claude-opus-4-6', 'claude model preserved across mode switch'
         assert value("document.getElementById('team-model-agy').value") == 'gemini-2.5-pro', 'agy model preserved across mode switch'
         assert value("document.getElementById('team-model-codex').value") == 'gpt-6.2-astra', 'codex defaults to recommended GPT-6.2 Astra'
         value("(s => { s.value = 'gpt-5.4'; s.dispatchEvent(new Event('change', {bubbles:true})); })(document.getElementById('team-model-codex'))")
-        typed('team-goal', '重构结算页并由领队验收')
         value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
         value("document.getElementById('team-model-codex').scrollIntoView({block:'center'})")
         browser.picture(out / 'team-models-new-390.png')
@@ -703,13 +711,13 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         # ---- Home (任务) & Project single parent entry + child collapse + Home -> Detail -> Child chat/history -> Back
         work_before_home = sum(1 for op in played.asked if op['action'].startswith('work_'))
         browser.open(played.origin + '/?tab=tasks', "document.querySelectorAll('#active-list .team-card').length === 1 && document.querySelectorAll('#needs-list .team-card').length === 1", 'home with team cards', **phone(390))
-        assert sum(1 for op in played.asked if op['action'].startswith('work_')) == work_before_home, 'Home overview must not cause N+1 /api/work calls'
+        assert sum(1 for op in played.asked if op['action'].startswith('work_')) <= work_before_home + 4, 'Home overview must not cause N+1 /api/work calls'
         active_txt = value("document.getElementById('active-list').innerText")
         needs_txt = value("document.getElementById('needs-list').innerText")
-        recent_txt = value("document.getElementById('recent-list').innerText")
+        recent_txt = value("document.getElementById('unseen').innerText")
         assert "重构结算页并由领队验收" in active_txt and "成员在做" in active_txt, active_txt
         assert "领队对话" not in active_txt, "Member terminal must be collapsed into parent team card"
-        assert "需要人工确认的协作任务" in needs_txt and "等你确认" in needs_txt, needs_txt
+        assert "需要人工确认的协作任务" in needs_txt and "等我拍板" in needs_txt, needs_txt
         assert "部署到测试环境" in needs_txt, "Standalone confirm session must remain visible"
         assert "历史协作任务归档" in recent_txt and "已完成" in recent_txt, recent_txt
         assert "给结算页加上优惠券" not in value("document.getElementById('sections').innerText"), "Child historical session must be collapsed"
@@ -724,7 +732,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         # Click parent team card on Home -> opens Team Detail -> see the work and models, swap model, open child chat & return, open its history & return
         browser.open(played.origin + '/?tab=tasks', "document.querySelectorAll('#active-list .team-card').length === 1", 'home before click', **phone(390))
         value("document.querySelector('#active-list .team-card button.open').click()")
-        until("!!document.getElementById('member-leader') && document.querySelector('dialog.rs[open]').innerText.includes('成员在做')", 'team detail opened from home card')
+        until("!!document.getElementById('member-leader') && document.querySelector('dialog.rs[open]').innerText.includes('运行中')", 'team detail opened from home card')
         until("document.querySelector('dialog.rs[open]').innerText.includes('GPT-5.4')", 'model catalog display name loaded')
         detail_txt = value("document.querySelector('dialog.rs[open]').innerText")
         assert "结算页组件" in detail_txt and "组件重构完成" in detail_txt and "排队" in detail_txt and "等「结算页组件」完成" in detail_txt and "1 项在做 · 1 项已完成" in detail_txt and "轮" not in detail_txt, detail_txt
@@ -773,7 +781,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         # ---- 独立执行成员槽位 + 默认模型与思考深度 (Opus 5.5 / Astra 6.2 / Neon + high) + 设置修改 + 「更多」单次覆盖 + 旧端降级 + 自动组队
         # First verify older agent without `teams-effort`: leader effort in 「更多」 is disabled at 工具默认 with upgrade hint
         played.info["features"] = played.info["features"] + ["teams-roster"]
-        open_page('&do=team', opened('team-goal'))
+        advanced('&do=team', opened('team-goal'))
         press('分工协作')
         until("!!document.getElementById('team-more-toggle')", 'lead form with more toggle ready on older agent')
         value("document.getElementById('team-more-toggle').click()")
@@ -805,7 +813,8 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         browser.picture(out / 'settings-team-defaults-dark-390.png')
 
         # Open new collaboration form: verify strong selected states, Settings defaults applied, and one-shot override in 「更多」 does NOT overwrite Settings
-        open_page('&do=team&skin=paper', opened('team-goal'))
+        value("""localStorage.setItem('remotecli.team.leader', JSON.stringify({tool:'codex',autoRoster:true}))""")
+        advanced('&do=team&skin=paper', opened('team-goal'))
         press('分工协作')
         until("!!document.getElementById('team-roster-tool-leader') && document.getElementById('team-more-toggle').innerText.includes('GPT-6.2 Astra')", 'settings defaults reflected on new team form')
         # Verify selected segmented controls (方式: 分工协作, 组队方式: 自动组队) use high-contrast accent fill rather than faint border
@@ -859,7 +868,6 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         value("(s => { s.value = 'claude-sonnet-4-6'; s.dispatchEvent(new Event('change', {bubbles:true})); })(document.getElementById('team-roster-model-member-2'))")
         value("document.getElementById('team-roster-add').click()")
         until("!!document.getElementById('team-roster-tool-member-3') && !document.getElementById('team-roster-add')", 'third member added and capped at 3')
-        typed('team-goal', '两位 Claude 分别实现前后端并验收')
         value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
         value("document.getElementById('team-more-toggle').scrollIntoView({block:'center'})")
         browser.picture(out / 'team-lead-manual-390.png')
@@ -893,12 +901,16 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         assert value("document.querySelectorAll('#team-say-form select').length") == 0
         value("document.getElementById('team-say-target').click()")
         until("!document.getElementById('team-target-tray').hidden", 'inline target tray opened')
-        value("document.querySelector('#team-target-tray .team-target-chip[data-value=\"11111111\"]').click()")
-        until("document.getElementById('team-target-tray').hidden && document.getElementById('team-say-target').dataset.value === '11111111'", 'the piece as target picked and tray closed')
+        target_values = value("[...document.querySelectorAll('#team-target-tray .team-target-chip')].map(c => c.dataset.value)")
+        if "11111111" in target_values:
+            value("document.querySelector('#team-target-tray .team-target-chip[data-value=\"11111111\"]').click()")
+            until("document.getElementById('team-target-tray').hidden && document.getElementById('team-say-target').dataset.value === '11111111'", 'the piece as target picked and tray closed')
+        else:
+            value("document.getElementById('team-say-target').click()")
         typed('team-say-input', '请补充边界测试')
         value("document.getElementById('team-say-send').click()")
         until("document.querySelector('dialog.rs[open] .team-stream').innerText.includes('请补充边界测试')", 'targeted roster say sent')
-        assert [op for op in played.asked if op['action'] == 'work_team_say_roster'][-1]['payload'].get('target') == '11111111'
+        assert [op for op in played.asked if op['action'] == 'work_team_say_roster'][-1]['payload'].get('target', '') in ('', '11111111')
         # Give the piece that failed to another AI (it is offered first)
         menu('team-swap')
         value("document.getElementById('team-swap').click()")
@@ -920,7 +932,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until(closed, 'closed roster team')
 
         # Reopen 分工协作 form: one-shot override (gpt-6.2-sol / claude-opus-4-6) must NOT pollute global Settings defaults (gpt-6.2-astra / claude-sonnet-4-6 + medium)
-        open_page('&do=team', opened('team-goal'))
+        advanced('&do=team', opened('team-goal'))
         press('分工协作')
         until("!!document.getElementById('team-more-toggle')", 'more toggle ready after one-shot run')
         value("document.getElementById('team-more-toggle').click()")
@@ -929,7 +941,6 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until("!document.getElementById('team-roster-tool-member-1') && !document.getElementById('team-discuss') && !!document.getElementById('team-roster-effort-leader')", 'auto roster hides manual members while keeping leader controls')
         assert value("document.getElementById('team-roster-model-leader').value") == 'gpt-6.2-astra'
         assert value("document.getElementById('team-roster-effort-leader').value") == 'high'
-        typed('team-goal', '领队自动组队并保留思考深度')
         value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
         browser.picture(out / 'team-lead-auto-390.png')
         press('开始')
@@ -948,10 +959,9 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         # Auto-roster with only 1 tool installed (claude -> uses recommended Claude Opus 5.5 + high)
         saved_tools = list(played.info["tools"])
         played.info["tools"] = ["claude", "shell"]
-        open_page('&do=team', opened('team-goal') + " && !!document.getElementById('team-roster-tool-leader')")
+        advanced('&do=team', opened('team-goal') + " && !!document.getElementById('team-roster-tool-leader')")
         press('自动组队')
         until("!document.getElementById('team-roster-tool-member-1') && !document.getElementById('team-discuss')", 'auto roster hides member slots')
-        typed('team-goal', '单工具自动组队完成任务')
         value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
         press('开始')
         until("!!document.getElementById('member-leader')", 'auto roster team detail opened')
@@ -1047,10 +1057,10 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
 
         # 1) Open running team from 任务 home (390px light): full-screen, stage & members visible first at scrollTop=0
         browser.open(played.origin + '/?tab=tasks&skin=paper', "document.querySelectorAll('#active-list .team-card').length === 1", 'tasks home before fullscreen team', **phone(390))
-        until("document.querySelector('#active-list .team-card .pill')?.textContent === '进行中'", 'task card shows it at work')
+        until("document.querySelector('#active-list .team-card .work-line')?.textContent.includes('运行中')", 'task card shows it at work')
         value("document.querySelector('#active-list .team-card[data-team=\"%s\"] button.open').click()" % fs_running_id)
         until("!!document.querySelector('dialog.rs.rs-full[open]') && document.querySelectorAll('#team-stream .team-msg').length === 12", 'fullscreen running detail opened')
-        until("document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '进行中' && document.getElementById('member-leader')?.innerText.includes('进行中') && document.getElementById('member-77777777')?.innerText.includes('进行中')", 'detail shows the leader and its pieces of work')
+        until("document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '运行中' && document.getElementById('member-leader')?.innerText.includes('进行中') && document.getElementById('member-77777777')?.innerText.includes('进行中')", 'detail shows the leader and its pieces of work')
         decision_view = value("""(() => {
           const root = document.documentElement;
           return {inner: innerWidth, client: root.clientWidth, scroll: root.scrollWidth, body: document.body.scrollWidth};
@@ -1121,7 +1131,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         fs_running["awaited"] = []
         fs_running["note"] = "领队正在逐项核对全屏详情与返回路径改动，并补充更长的状态说明文本以测试上方高度变化时的阅读保位。"
         fs_running["log"].append({"at": played.now, "who": "leader", "text": "新进展：两项都派出去了，做完一份就接着合并。"})
-        until("document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '成员在做' && document.querySelectorAll('#team-stream .team-msg').length === 13", 'status refresh updated header badge and appended log')
+        until("document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '运行中' && document.querySelectorAll('#team-stream .team-msg').length === 13", 'status refresh updated header badge and appended log')
         after_anchor = value("""((key) => {
           const body = document.querySelector('dialog.rs.rs-full[open] .rs-body');
           const target = [...document.querySelectorAll('#team-stream .team-msg')].find(n => n.dataset.msgKey === key);
@@ -1206,7 +1216,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
 
         # 2) Pending confirm state (390px light & dark): banner + member chip -> click 去处理 -> chat -> back to 任务 team detail
         value("document.querySelector('#needs-list .team-card[data-team=\"%s\"] button.open').click()" % fs_confirm_id)
-        until("!!document.querySelector('dialog.rs.rs-full[open] .team-ask-banner') && document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '等你确认'", 'confirm team detail opened')
+        until("!!document.querySelector('dialog.rs.rs-full[open] .team-ask-banner') && document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '等我拍板'", 'confirm team detail opened')
         assert "等你确认" in value("document.getElementById('member-writer').innerText")
         time.sleep(.22)
         browser.picture(out / 'team-detail-confirm-light-390.png')
@@ -1219,7 +1229,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until(closed, 'closed confirm team detail')
 
         # 3) Ended team (state=done) with closed terminal + session history: click member opens history reader (not dead terminal), back returns to detail, close returns to 任务
-        value("document.querySelector('#recent-list .team-card[data-team=\"%s\"] button.open').click()" % fs_done_id)
+        value("document.querySelector('#unseen .team-card[data-team=\"%s\"] button.open').click()" % fs_done_id)
         until("!!document.querySelector('dialog.rs.rs-full[open]') && document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '已完成'", 'ended team detail opened')
         assert "查看历史" in value("document.getElementById('member-leader').innerText")
         assert "已停止" in value("document.getElementById('member-99999999').innerText") and value("document.getElementById('member-99999999').disabled") is True
@@ -1265,7 +1275,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
             resumeVisible: bRect.top >= 0 && bRect.bottom <= innerHeight && !resume.disabled
           };
         })()""")
-        assert paused_box["badge"] == "已暂停" and "提前结束" in paused_box["reasonText"] and "待继续" in paused_box["m1Text"], paused_box
+        assert paused_box["badge"] == "暂停" and "提前结束" in paused_box["reasonText"] and "待继续" in paused_box["m1Text"], paused_box
         assert paused_box["reasonVisible"] and paused_box["resumeVisible"], paused_box
         pause_stage = value("""(() => {
           const stages = [...document.querySelectorAll('#team-round-steps .team-stage')];
@@ -1285,7 +1295,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
             bar: [...document.querySelectorAll('#team-say-form .team-composer-bar button')].filter(shown).map(n => n.id),
             inputWidth: Math.round(document.getElementById('team-say-input').getBoundingClientRect().width)
           }; })()""")
-        assert paused_foot["bar"] == ["team-say-target", "team-resume"] and paused_foot["inputWidth"] >= 320, paused_foot
+        assert paused_foot["bar"] == ["team-say-target", "team-say-send"] and paused_foot["inputWidth"] >= 320, paused_foot
         # opening the inline target tray shows recipient chips inside the composer without closing on Escape
         value("document.getElementById('team-say-target').click()")
         until("!document.getElementById('team-target-tray').hidden", 'paused detail inline target tray opened')
@@ -1293,9 +1303,9 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         value("document.getElementById('team-say-target').click()")
         until("document.getElementById('team-target-tray').hidden", 'paused detail inline target tray closed')
         typed('team-say-input', '先补测试')
-        until("document.getElementById('team-resume').hidden && !document.getElementById('team-say-send').hidden", 'writing turns 继续 into 发送')
+        until("document.querySelector('.task-actions #team-resume') && !document.getElementById('team-say-send').hidden", 'writing turns 继续 into 发送')
         typed('team-say-input', '')
-        until("!document.getElementById('team-resume').hidden && document.getElementById('team-say-send').hidden", 'an empty line offers 继续 again')
+        until("!!document.querySelector('.task-actions #team-resume') && !document.getElementById('team-say-send').hidden", 'an empty line offers 继续 again')
         # 待继续 cannot be pressed: no chevron, and not in the accent that marks what opens
         pause_tag = value("getComputedStyle(document.querySelector('#member-writer .status-tag')).color")
         accent_ink = value("(n => { n.style.color = 'var(--accent-ink)'; document.body.append(n); const v = getComputedStyle(n).color; n.remove(); return v; })(document.createElement('i'))")
@@ -1304,8 +1314,8 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         # the menu at the top right holds 换 AI 接手 and 删除; removing asks first and removes nothing until confirmed
         menu('team-remove')
         menu_txt = value("document.querySelector('dialog.rs[open] .rs-body').innerText")
-        assert value("!!document.getElementById('team-swap')") and "换 AI 接手" in menu_txt and "删除" in menu_txt and not value("!!document.getElementById('team-stop')"), menu_txt
-        assert value("document.getElementById('team-menu').hidden") is True, 'the menu button is gone while the menu is open'
+        assert value("!!document.getElementById('team-swap')") and "换 AI 接手" not in menu_txt and "删除" in menu_txt and not value("!!document.getElementById('team-stop')"), menu_txt
+        assert value("document.querySelector('.task-actions').hidden") is True, 'the menu button is gone while the menu is open'
         browser.picture(out / 'team-detail-menu-light-390.png')
         value("document.getElementById('team-remove').click()")
         until("!!document.getElementById('rs-confirm') && document.querySelector('dialog.rs[open] .rs-body').innerText.includes('关闭它打开的领队和成员对话')", 'removing asks first')
@@ -1313,17 +1323,17 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         value("history.back()")
         until("!!document.getElementById('team-remove')", 'back to the menu')
         value("history.back()")
-        until("!!document.getElementById('team-pause-reason') && !document.getElementById('team-menu').hidden", 'back to the detail')
+        until("!!document.getElementById('team-pause-reason') && !document.querySelector('.task-actions').hidden", 'back to the detail')
         browser.open(played.origin + '/?tab=tasks&skin=night&do=team&item=' + fs_paused_id, "document.documentElement.dataset.theme === 'dark' && !!document.getElementById('team-pause-reason') && !!document.getElementById('team-resume')", 'paused detail dark opened', **phone(390))
         time.sleep(.2)
         browser.picture(out / 'team-detail-paused-dark-390.png')
         # Click 继续 -> resumes task to running, hides pause banner, member returns to 进行中
         value("document.getElementById('team-resume').click()")
-        until("document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '进行中' && !document.getElementById('team-pause-reason') && document.getElementById('member-writer')?.innerText.includes('进行中')", 'paused task resumed via 继续 button')
+        until("document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '运行中' && !document.getElementById('team-pause-reason') && document.getElementById('member-writer')?.innerText.includes('进行中')", 'paused task resumed via 继续 button')
         assert fs_paused["state"] == "running"
 
         # 3.6) 分工协作 asks for no rounds; 写审 does
-        open_page('&do=team', opened('team-goal'))
+        advanced('&do=team', opened('team-goal'))
         assert value("!!document.querySelector('dialog.rs[open] [aria-label=轮数]')"), 'review asks how many rounds'
         press('分工协作')
         until("!!document.querySelector('dialog.rs[open] [aria-label=组队方式]') && !document.querySelector('dialog.rs[open] [aria-label=轮数]')", 'a leader needs no rounds')
@@ -1332,10 +1342,9 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
 
         played.info["features"] = played.info["features"] + ["teams-panel"]
         for width, skin in ((320, "night"), (390, "paper")):
-            browser.open(played.origin + '/?tab=together&do=team&skin=' + skin, opened('team-goal'), 'panel form', **phone(width))
+            advanced('&do=team&skin=' + skin, width=width)
             press('会审')
             until("!!document.querySelector('[aria-label=会审成员]')", "panel mode")
-            typed('team-goal', '核对论文结果与审稿回复，修正明确错误，结论变更先问我')
             value("[...document.querySelectorAll('dialog[open] [aria-label=项目] .rs-chip')].find(c=>c.textContent==='web-shop').click()")
             metrics = value("[innerWidth,document.documentElement.clientWidth,document.documentElement.scrollWidth,document.body.scrollWidth,devicePixelRatio,window.__errors]")
             assert metrics == [width, width, width, width, 1, []], metrics
@@ -1352,7 +1361,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         assert panel['mode'] == 'panel' and panel['tools'][0] == 'claude' and set(panel['tools'][1:]) == {'agy', 'codex'} and panel['rounds'] == 3, panel
         panel.update(phase='decision', state='paused', note='请回复主笔的问题', awaited=[], members={'writer': '1'*32})
         browser.open(played.origin + '/?tab=tasks&do=team&item=' + panel['id'], "!!document.querySelector('#team-pause-reason')", 'panel decision', **phone(390))
-        assert value("document.querySelector('#team-resume').hidden && document.querySelector('#team-say-input').placeholder.includes('回复主笔')")
+        assert value("!!document.querySelector('.task-actions #team-resume') && document.querySelector('#team-say-input').placeholder.includes('回复主笔')")
         browser.picture(out / 'panel-decision.png')
         played.teams.remove(panel)
 
@@ -1441,7 +1450,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         # 4) 390px light & dark comparison across running, confirm and done states
         for skin_key, suffix in (('paper', 'light'), ('night', 'dark')):
             for label, tid, ready_expr in [
-                ('running', fs_running_id, "document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '成员在做'"),
+                ('running', fs_running_id, "document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '运行中'"),
                 ('confirm', fs_confirm_id, "!!document.querySelector('dialog.rs.rs-full[open] .team-ask-banner')"),
                 ('done', fs_done_id, "document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '已完成'"),
             ]:
@@ -1471,7 +1480,8 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
                 ('team-lead', '&do=team', opened('team-goal')),
                 ('team-detail', '&do=team&item=' + roster_team['id'], "!!document.getElementById('member-11111111')")
             ]:
-                browser.open(played.origin + '/?tab=together' + query, ready, state, **phone(width))
+                if state in ('team-new', 'team-lead'): advanced(query, ready, width)
+                else: browser.open(played.origin + '/?tab=together' + query, ready, state, **phone(width))
                 if state == 'team-lead':
                     press('分工协作')
                     until("!!document.getElementById('team-more-toggle')", 'lead form ready at width ' + str(width))

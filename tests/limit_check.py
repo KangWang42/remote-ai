@@ -21,6 +21,7 @@ def main():
             (tools / (tool + '.cmd')).write_text('@"%s" "%s" %s %%*\r\n' % (
                 sys.executable, ROOT / 'tests/chat_standin.py', tool), encoding='mbcs')
         cases = sys.argv[1:] or ('thinking read-first prose approve silent split thought-limit activity stop-transfer close-transfer refresh hard soft rate team legacy legacy-ok model interrupt close refuse exit second soft-second race after wait cancel restart stale unknown auto auto-second auto-manual auto-off auto-unknown '
+                               'auto-none auto-confirm auto-question auto-stop auto-disable '
                                'child no-checkpoint due-folder due-start due-init due-busy due-target due-new due-off due-expired').split()
         for case in cases:
             data = base / case
@@ -50,6 +51,9 @@ def main():
                 assert sum(r['text'] == '继续' for r in rows) == int(case in ('wait', 'restart'))
             if case in ('race', 'auto-second'):
                 assert sum(r['tool'] == 'codex' for r in rows) == 1
+            if case.startswith('auto'):
+                assert sum(r['text'] == '继续' for r in rows) == int(case in ('auto-off', 'auto-manual', 'auto-unknown'))
+                assert sum(r['tool'] == 'codex' for r in rows) == int(case in ('auto', 'auto-second'))
             if case == 'git':
                 prompt = rows[-1]['text']
                 assert 'pending.txt' in prompt

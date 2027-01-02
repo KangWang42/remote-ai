@@ -30,6 +30,7 @@
   <script defer src="ui/attachment-names.js"></script>
   <script defer src="ui/attach.js"></script>
   <script defer src="app.js"></script>
+  <script defer src="ui/work-state.js"></script>
   <script defer src="select.js"></script>
   <script defer src="organize.js"></script>
   <script defer src="begin.js"></script>
@@ -66,7 +67,7 @@
         <p id="device" role="status" aria-live="polite"><span id="dot" aria-hidden="true"></span><span id="device-text">正在连接…</span></p>
       </div>
       <button type="button" class="organize-entry" id="organize" hidden></button>
-      <button type="button" class="icon" id="new-task" aria-label="新建对话" hidden></button>
+      <button type="button" class="icon" id="new-task" aria-label="新任务" hidden></button>
       <button type="button" class="icon" id="settings" aria-label="设置" hidden></button>
     </header>
 
@@ -77,9 +78,9 @@
     <div id="overview" hidden>
       <section id="monitor" aria-label="本机任务概览" hidden>
         <div class="metrics">
-          <div><span>待确认</span><strong id="metric-needs">—</strong></div>
-          <div><span>执行中</span><strong id="metric-active">—</strong></div>
-          <div><span>已打开</span><strong id="metric-open">—</strong></div>
+          <div><span>等我拍板</span><strong id="metric-needs">—</strong></div>
+          <div><span>运行中</span><strong id="metric-active">—</strong></div>
+          <div><span>暂停</span><strong id="metric-paused">—</strong></div>
         </div>
         <details id="external-agy" hidden><summary>电脑上的 Antigravity CLI</summary><ul></ul><p>独立启动的进程仅显示启动时间。要在手机上输入，请从项目新建 Antigravity 终端。</p></details>
       </section>
@@ -96,21 +97,20 @@
       <!-- Open conversations precede saved records. -->
       <div id="sections">
         <section id="needs" hidden>
-          <div class="section-head"><h2>等你确认</h2><p id="needs-summary"></p></div>
+          <div class="section-head"><h2>等我拍板</h2><p id="needs-summary"></p></div>
           <ul class="cards" id="needs-list"></ul>
         </section>
         <section id="active" hidden>
-          <div class="section-head"><h2>正在运行</h2><p id="active-summary"></p></div>
+          <div class="section-head"><h2>运行中</h2><p id="active-summary"></p></div>
           <ul class="cards" id="active-list"></ul>
         </section>
-        <section id="replies" hidden>
-          <div class="section-head"><h2>等你回复</h2></div>
-          <ul class="cards"></ul>
-        </section>
+        <section id="paused" hidden><div class="section-head"><h2>暂停</h2><p></p></div><ul class="cards"></ul></section>
+        <section id="failed" hidden><div class="section-head"><h2>失败</h2><p></p></div><ul class="cards"></ul></section>
         <section id="unseen" hidden>
-          <div class="section-head"><h2>刚完成 · 未看</h2><button type="button" id="unseen-clear" class="section-act" hidden>全部已读</button></div>
+          <div class="section-head"><h2>已完成</h2><p></p><button type="button" id="unseen-clear" class="section-act" hidden>全部已读</button></div>
           <ul class="cards"></ul>
         </section>
+        <section id="replies" hidden><div class="section-head"><h2>等你回复</h2></div><ul class="cards"></ul></section>
         <section id="opened" hidden>
           <div class="section-head"><h2>已打开</h2><p id="opened-summary"></p></div>
           <ul class="cards" id="opened-list"></ul>
@@ -128,8 +128,9 @@
           <summary id="orphan-label">历史子任务</summary>
           <ul class="cards" id="orphan-list"></ul>
         </details>
+        <details id="archived" hidden><summary></summary><ul class="cards"></ul></details>
         <p id="nothing" hidden>没有符合筛选的对话或终端。</p>
-        <div id="tasks-empty" class="blank" hidden><p>还没有对话</p><button type="button" class="solid" id="first-task">新建对话</button></div>
+        <div id="tasks-empty" class="blank" hidden><p>还没有对话</p><button type="button" class="solid" id="first-task">新任务</button></div>
       </div>
       <section id="projects">
         <div class="section-head"><h2>项目</h2><p id="project-summary"></p></div>
@@ -142,8 +143,8 @@
       <button type="button" id="project-files" aria-label="浏览这个项目的文件"><span class="tool folder" id="project-files-icon"></span><span class="text"><b>文件</b><span id="project-path"></span></span><span class="chev" id="project-files-chev"></span></button>
       <!-- a new conversation in this project, in an application or in a terminal (begin.js) -->
       <section id="begin"></section>
-      <section id="p-needs" hidden><div class="section-head"><h2>等你确认</h2></div><ul class="cards"></ul></section>
-      <section id="p-active" hidden><div class="section-head" data-fold="active" role="button" tabindex="0" aria-expanded="false"><h2>正在运行</h2><p></p></div><ul class="cards"></ul></section>
+      <section id="p-needs" hidden><div class="section-head"><h2>等我拍板</h2></div><ul class="cards"></ul></section>
+      <section id="p-active" hidden><div class="section-head" data-fold="active" role="button" tabindex="0" aria-expanded="false"><h2>运行中</h2><p></p></div><ul class="cards"></ul></section>
       <section id="p-live" hidden><div class="section-head" data-fold="live" role="button" tabindex="0" aria-expanded="false"><h2>已打开</h2><p></p></div><ul class="cards"></ul></section>
       <section id="p-history" hidden>
         <div class="section-head" data-fold="history" role="button" tabindex="0" aria-expanded="false"><h2>历史对话</h2><p id="history-count"></p></div>
@@ -164,7 +165,7 @@
   <nav id="tabs" aria-label="栏目" hidden><div class="inner">
     <button type="button" data-tab="tasks"><span class="glyph"></span><span>任务</span><i id="tab-count" hidden></i></button>
     <button type="button" data-tab="projects"><span class="glyph"></span><span>项目</span></button>
-    <button type="button" data-tab="together"><span class="glyph"></span><span>Agent</span></button>
+    <button type="button" data-tab="together"><span class="glyph"></span><span>派任务</span></button>
     <button type="button" data-tab="me"><span class="glyph"></span><span>我的</span></button>
   </div></nav>
 

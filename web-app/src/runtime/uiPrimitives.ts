@@ -3,7 +3,6 @@ import {
   CrossTabDraftStore,
   MultiHostRegistry,
   ThreeTierStreamStore,
-  WorkingExitGraceTracker,
 } from '@remote-ai/client-runtime';
 import type { SwapSafetyReport } from '@remote-ai/contracts';
 
@@ -194,7 +193,6 @@ export function registerSwapSafetyProbe(probe: () => SwapSafetyReport): () => vo
 export const consoleTypingGuard = new ComposerTypingGuard();
 export const consoleStreamStore = new ThreeTierStreamStore();
 export const consoleMultiHost = new MultiHostRegistry();
-export const consoleWorkingGrace = new WorkingExitGraceTracker(2000);
 
 function createLocalDraftAdapter() {
   return {

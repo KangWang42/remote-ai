@@ -18,7 +18,7 @@ public sealed class LimitRecovery {
         public string State = "paused", Error = "", Target = "", Suggest = "", Prompt = "";
         public double Remaining;
         public long ResetAtMs, FailedAtMs;
-        public bool Tried, Fired;
+        public bool Tried, Fired, AutoWait;
     }
     public sealed class FailoverCandidate {
         public string Tool = "";
@@ -33,9 +33,9 @@ public sealed class LimitRecovery {
     readonly string file;
     readonly Journal journal = new Journal();
     public LimitRecovery(string directory = null) {
-        if (directory == null) return;
+        if (directory == null) { journal.Automatic = true; return; }
         file = Path.Combine(directory, "limit-recovery.json");
-        if (!File.Exists(file)) return;
+        if (!File.Exists(file)) { journal.Automatic = true; return; }
         try {
             var saved = new JavaScriptSerializer().Deserialize<Journal>(File.ReadAllText(file));
             if (saved == null || saved.Items == null) return;
@@ -55,7 +55,15 @@ public sealed class LimitRecovery {
     }
     public bool Automatic {
         get { lock (gate) return journal.Automatic; }
-        set { lock (gate) { journal.Automatic = value; Save(); } }
+        set {
+            lock (gate) {
+                journal.Automatic = value;
+                if (!value) foreach (var row in journal.Items.Values.Where(r => r.AutoWait && r.State == "waiting")) {
+                    row.AutoWait = false; row.State = "paused"; row.Tried = true;
+                }
+                Save();
+            }
+        }
     }
     public Armed Get(string id) { lock (gate) { Armed row; return journal.Items.TryGetValue(id, out row) ? row : null; } }
     public object View(string id) {
@@ -70,7 +78,7 @@ public sealed class LimitRecovery {
         lock (gate) { journal.Items[row.TerminalId] = row; Save(); }
     }
     public void Clear(string id) { lock (gate) { if (journal.Items.Remove(id)) Save(); } }
-    public Armed Arm(string terminalId, string tool, string runId, long failedAtMs, long resetAtMs, bool autoResume, long nowMs) {
+    public Armed Arm(string terminalId, string tool, string runId, long failedAtMs, long resetAtMs, bool autoResume, long nowMs, bool automatic = false) {
         if (String.IsNullOrEmpty(terminalId) || String.IsNullOrEmpty(runId)) return null;
         if (autoResume && (resetAtMs <= failedAtMs || nowMs - resetAtMs > MaxOverdueArmMs)) return null;
         lock (gate) {
@@ -79,6 +87,7 @@ public sealed class LimitRecovery {
                 FailedAtMs = failedAtMs, ResetAtMs = resetAtMs, DeliveryId = "limit-resume:" + terminalId + ":" + runId + ":" + resetAtMs };
             if (!row.Fired) {
                 row.State = autoResume ? "waiting" : "paused";
+                row.AutoWait = autoResume && automatic;
                 row.Target = row.Error = "";
             }
             Put(row);
@@ -240,7 +249,7 @@ public sealed partial class TerminalAgent {
         return best != null && !Double.IsNaN(best.PrimaryUsedPercent) ? best : null;
     }
     long LimitReset(string tool, long now) {
-        var limits = Quotas.Of(tool).Where(w => w.Used >= 99.5).ToArray();
+        var limits = Quotas.Of(tool).Where(w => String.IsNullOrEmpty(w.Group) && w.Used >= 99.5).ToArray();
         return limits.Length == 0 || limits.Any(w => w.Resets * 1000 <= now) ? 0 : limits.Max(w => w.Resets) * 1000;
     }
     bool PauseLimit(LiveTerminal live, Chat chat, string words, int request) {
@@ -248,7 +257,7 @@ public sealed partial class TerminalAgent {
         string place;
         lock (work) {
             if (!terminals.TryGetValue(live.Id, out current) || current != live || !Individual(live)) return false;
-            if (chat.RequestNumber != request) return true;
+            if (chat.RequestNumber != request || live.StoppedRequest == request) return true;
             place = Place(live, AllDirs(Preferences()));
             if (place == null || chat.Closing) return false;
             live.SavingLimit = request;
@@ -283,9 +292,10 @@ public sealed partial class TerminalAgent {
         var best = SuggestLimit(live.Tool);
         lock (work) {
             LiveTerminal current;
-            if (!terminals.TryGetValue(live.Id, out current) || current != live || chat.Closing || chat.RequestNumber != request || !Individual(live)) return true;
+            if (!terminals.TryGetValue(live.Id, out current) || current != live || chat.Closing || chat.RequestNumber != request ||
+                live.StoppedRequest == request || !Individual(live)) return true;
             var row = new LimitRecovery.Armed { TerminalId = live.Id, Tool = live.Tool, RunId = Guid.NewGuid().ToString("N"),
-                FailedAtMs = now, ResetAtMs = reset, Session = chat.Session, Prompt = prompt, Tried = live.AutomaticHop || !LimitRecovery.Automatic || chat.Asking.Length > 0,
+                FailedAtMs = now, ResetAtMs = reset, Session = chat.Session, Prompt = prompt, Tried = live.AutomaticHop || !LimitRecovery.Automatic || LimitBlocked(live),
                 Suggest = best == null ? "" : best.Tool, Remaining = best == null ? 0 : 100 - best.PrimaryUsedPercent };
             row.DeliveryId = "limit-resume:" + live.Id + ":" + row.RunId + ":" + reset;
             LimitRecovery.Put(row);
@@ -310,6 +320,11 @@ public sealed partial class TerminalAgent {
         row.Tried = true;
         LimitRecovery.Arm(live.Id, row.Tool, row.RunId, row.FailedAtMs, row.ResetAtMs, wait, now);
     }
+    static bool LimitBlocked(LiveTerminal live) {
+        var chat = live.Chat;
+        return live.StoppedRequest == chat.RequestNumber || chat.LastOutcome == "stopped" || chat.Asking.Length > 0 ||
+            chat.Status == "confirm" || chat.Status == "waiting" || live.Status == "confirm";
+    }
     void RecoverLimits(JsonMap prefs, long now) {
         foreach (var row in LimitRecovery.Waiting()) {
             LiveTerminal live;
@@ -328,11 +343,11 @@ public sealed partial class TerminalAgent {
                 continue;
             }
             if (now < row.ResetAtMs || !live.Chat.HandshakeComplete || live.Chat.Status != "idle"
-                || live.Chat.Asking.Length > 0 || replacingDrafts.Contains(live.Id)) continue;
+                || LimitBlocked(live) || replacingDrafts.Contains(live.Id)) continue;
             string place = Place(live, AllDirs(prefs));
             if (!Directory.Exists(place) || limitFolders.Contains(place) || !LimitRecovery.Fire(row, now)) continue;
             soon = true;
-            try { live.Chat.Say("继续", row.DeliveryId); }
+            try { if (row.AutoWait) live.AutomaticHop = true; live.Chat.Say("继续", row.DeliveryId); }
             catch (Exception) { row.Error = "没有发出，请手动继续"; LimitRecovery.Put(row); continue; }
             LimitRecovery.Clear(live.Id);
         }
@@ -350,11 +365,18 @@ public sealed partial class TerminalAgent {
                 LimitRecovery.Put(row);
                 soon = true;
             }
-            if (!LimitRecovery.Automatic || row.State != "paused" || row.Tried || now - row.FailedAtMs > LimitRecovery.MaxOverdueArmMs
-                || live.Pty.Closed || !Individual(live) || live.Chat.Status != "idle" || live.Chat.Asking.Length > 0) continue;
+            if (!LimitRecovery.Automatic || row.State != "paused" || row.Tried || row.Fired || now - row.FailedAtMs > LimitRecovery.MaxOverdueArmMs
+                || live.Pty.Closed || !Individual(live) || live.Chat.Status != "idle" || LimitBlocked(live)) continue;
+            if (best == null) {
+                if (row.ResetAtMs > now) {
+                    row.Tried = true;
+                    LimitRecovery.Arm(live.Id, row.Tool, row.RunId, row.FailedAtMs, row.ResetAtMs, true, now, true);
+                    soon = true;
+                }
+                continue;
+            }
             row.Tried = true;
             LimitRecovery.Put(row);
-            if (best == null) continue;
             try { StartLimitSwitch(live, row, prefs, best.Tool, "", "", true); }
             catch (ArgumentException) { }
         }
@@ -395,7 +417,7 @@ public sealed partial class TerminalAgent {
                         transferCancel.Token.ThrowIfCancellationRequested();
                         ValidateReplacement(left, live, place);
                         if (!Individual(left) || left.Chat.Status != "idle" || left.Chat.Asking.Length > 0 || LimitRecovery.Get(left.Id) != row
-                            || automatic && (!Policy.Allows(tool, true) || ToolPolicy.Rank(ToolPolicy.Usage(Quotas.Of(tool))) != 0))
+                            || automatic && (LimitBlocked(left) || !LimitRecovery.Automatic || !Policy.Allows(tool, true) || ToolPolicy.Rank(ToolPolicy.Usage(Quotas.Of(tool))) != 0))
                             throw new InvalidOperationException("原对话已变更");
                     }
                     if (legacy != null) live.Chat.Before(left.Chat.RecentMessages(), false);
@@ -422,7 +444,10 @@ public sealed partial class TerminalAgent {
                         replacementCandidates.Remove(live);
                         Heard(live);
                         LimitRecovery.Clear(left.Id);
-                        if (live.Session.Length > 0) Handovers.Add(tool, live.Session, left.Tool, row.Session, left.Title, model);
+                        if (live.Session.Length > 0) {
+                            Handovers.Add(tool, live.Session, left.Tool, row.Session, left.Title, model);
+                            sessions = sessions.Where(s => !Handovers.GoneOn(s.Tool, s.Id)).ToList();
+                        }
                         else live.HandedFrom = new SessionInfo {Tool = left.Tool, Id = row.Session, Title = left.Title, Dir = left.Dir};
                         sessionsDirty = true;
                         if (live.Chat.HandoverEnded && live.Chat.LimitFailure)

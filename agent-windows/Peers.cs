@@ -480,6 +480,8 @@ public sealed class Peers : IDisposable {
                                 || timeout.IsCancellationRequested || seat.Closed || disposed)
                             return Fail("未获用户确认，消息未发送。请勿改派或自动重试。");
                     }
+                    // Only the local prompt can supply the resolved recipient for this one approved call.
+                    args["_recipient"] = Text(result, "recipient");
                     result = collab.Conversation(seat.TerminalId, name, args, personal, true);
                 }
                 if (true.Equals(At(result, "requires_confirmation"))) return Fail(json.Serialize(result));

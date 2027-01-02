@@ -1,10 +1,10 @@
 import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { Thread } from '../runtime/threads';
 
-interface Props {
-  items: Thread[];
-  renderRow: (thread: Thread) => ComponentChildren;
+
+interface Props<T> {
+  items: T[];
+  renderRow: (thread: T) => ComponentChildren;
   onReturn: () => void;
 }
 
@@ -12,7 +12,7 @@ const ROW_HEIGHT = 60;
 const OVERSCAN = 4;
 
 /** Scroll only the visible two-line rows. Selection and search still use every result. */
-export function SearchResults({ items, renderRow, onReturn }: Props) {
+export function SearchResults<T extends { key: string }>({ items, renderRow, onReturn }: Props<T>) {
   const list = useRef<HTMLDivElement>(null);
   const [first, setFirst] = useState(0);
   const [page, setPage] = useState(12);

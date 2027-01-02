@@ -153,8 +153,20 @@ export class ChatTimelineReducer {
         }
         else if (kind === 'text') this.add({ id, role: 'assistant', text: String(ev.text || ''), at: ev.at });
         else if (kind === 'thought') this.add({ id, role: 'thought', text: String(ev.text || ''), at: ev.at });
-        else if (kind === 'step')
-          this.add({ id, role: 'tool', title: String(ev.name?.includes('remote_ai__') ? ev.text || ev.name : ev.name || ev.text || '操作'), text: String(ev.detail || ev.text || ''), status: 'running', output: '', at: ev.at });
+        else if (kind === 'step') {
+          const name = String(ev.name || '');
+          const delegate = /^(?:.*remote_ai_{1,2})?delegate_task$/i.test(name);
+          const title = delegate ? '派出子任务' : String(name || ev.text || '操作');
+          let description = ev.description;
+          if (/^(bash|powershell|pwsh)$/i.test(name) && !description && ev.detail) {
+            try { description = JSON.parse(ev.detail).description; } catch { /* plain command */ }
+            // Claude's Brief is "Bash：description" or a possibly truncated prefix of the command.
+            const brief = String(ev.text || '').match(/^(?:Bash|PowerShell|pwsh)[：:]\s*(.+)$/i)?.[1];
+            if (!description && brief && !String(ev.detail).trim().startsWith(brief.trim())) description = brief;
+          }
+          this.add({ id, role: 'tool', title, description: typeof description === 'string' ? description : undefined,
+            text: String(ev.detail || ev.command || ev.text || ''), status: 'running', output: '', at: ev.at });
+        }
         else if (kind === 'note') this.add({ id, role: 'note', text: String(ev.text || ''), at: ev.at });
         return;
       }
@@ -186,7 +198,7 @@ export class ChatTimelineReducer {
           riskReason: typeof ev.risk_reason === 'string' && ev.risk_reason ? ev.risk_reason : undefined,
           command: typeof ev.command === 'string' && ev.command ? ev.command : undefined,
           preview: typeof ev.preview === 'string' && ev.preview ? ev.preview : undefined,
-          options: Array.isArray(ev.options) ? ev.options.map((o: any) => ({ id: String(o.id), label: String(o.label || o.id) })) : [],
+          options: Array.isArray(ev.options) ? ev.options.map((o: any) => ({ id: String(o?.id || ''), label: String(o?.label || '') })) : [],
           at: ev.at,
         });
         return;

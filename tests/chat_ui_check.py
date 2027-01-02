@@ -737,14 +737,24 @@ def main():
             # ---- the ways in. An AI on a project's page begins a conversation at one press, and its page waits for the first words
             texts = lambda selector: value("Array.from(document.querySelectorAll(%s)).map(n => n.textContent)" % json.dumps(selector))
             ask("Page.navigate", url=base + "?project=web-shop")
-            until("!document.getElementById('project').hidden && document.querySelectorAll('#launch button').length === 2", "the project's page with its AIs")
-            assert texts("#begin .seg button") == [] and texts("#launch button") == ["Codex", "Claude"], texts("#launch button")
-            # a held press opens the desktop app on the computer instead, with the first words in its box
-            value("document.querySelectorAll('#launch button')[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))")
-            until("Array.from(document.querySelectorAll('#sheet[open] button')).some(b => b.textContent === '在 Claude 中打开')", "the desktop app's sheet at a held press")
-            value("document.getElementById('sheet').close()")
+            until("!document.getElementById('project').hidden && !!document.querySelector('#begin button')", "the project's page with its AIs")
+            def options():
+                value("document.querySelector('#begin button').click()")
+                until("!!document.getElementById('new-more')", "a new task")
+                value("document.getElementById('new-more').click()")
+                until("document.querySelectorAll('#sheet[open] .tools button').length > 1", "the AIs")
+            def choose(name):
+                value("Array.from(document.querySelectorAll('#sheet .tools button')).find(b => b.textContent === %s).click()" % json.dumps(name))
+                value("Array.from(document.querySelectorAll('#sheet .anywhere button.choice')).find(b => b.textContent.includes('web-shop')).click()")
+            options()
+            assert texts("#sheet .tools button")[:3] == ["Codex", "Claude", "Codex 桌面版"], texts("#sheet .tools button")
+            # the desktop app is opened on the computer, with the first words in its box
+            choose("Claude 桌面版")
+            until("Array.from(document.querySelectorAll('#sheet[open] button')).some(b => b.textContent === '在 Claude 中打开')", "the desktop app's sheet")
+            ask("Page.navigate", url=base + "?project=web-shop&again=1")
+            until("!!document.querySelector('#begin button')", "the project's page again")
             before = len(computer.seen)
-            value("Array.from(document.querySelectorAll('#launch button')).find(b => b.textContent === 'Claude').click()")
+            options(); choose("Claude")
             until("location.pathname.endsWith('/chat/') && document.querySelector('.empty')?.textContent === '发一句话开始'", "a new conversation's page")
             begun = [op for op in computer.seen[before:] if op["action"] == "start"]
             assert len(begun) == 1 and begun[0]["form"] == "chat" and begun[0]["tool"] == "claude" and begun[0]["dir"] == "web-shop" and "text" not in begun[0] and "session" not in begun[0], begun

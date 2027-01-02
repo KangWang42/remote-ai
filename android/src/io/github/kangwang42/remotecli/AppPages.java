@@ -34,7 +34,7 @@ import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Agent 代理任务 (hand work out, answer, follow) and 我的. Each computer uses its own cookie. */
+/** 派任务 (hand work out, answer, follow) and 我的. Each computer uses its own cookie. */
 final class AppPages {
     private static final int TINT_WARN = 0xff9a5b00, TINT_RELAY = 0xff5536c9, TINT_AGY = 0xff5536c9;
 
@@ -53,7 +53,7 @@ final class AppPages {
     private final List<String> dirs = new ArrayList<>();
     /** `autoDir`: the computer finds the projects from the goal and `dirs` is empty. `picked`: they were chosen by hand. */
     private boolean autoDir, picked;
-    private boolean pinned, sending, legacyOpen, pastOpen;
+    private boolean pinned, sending, legacyOpen;
     private Runnable projectPanel;      // redraws the open sheet of projects when its computer answers anew
     private final Map<String, TextView> deviceSummaries = new HashMap<>();
     private final Map<String, JSONObject> stats = new HashMap<>();
@@ -379,26 +379,21 @@ final class AppPages {
 
     /** The most projects a computer takes in one task ("teams-multi-dir"). */
     private static final int MOST_PROJECTS = 8;
-    /** How many ended tasks are listed before 全部 is pressed. */
-    private static final int PAST = 3;
-
     private static final class DeviceWork {
         final String url, name;
-        WorkList teams, robots, schedules, chains;
+        WorkList schedules, chains;
         int revision;
-        boolean readingTeams, teamsDirty;
         DeviceWork(String url, String name) { this.url = url; this.name = name; }
     }
 
     /** A longer name than the other tabs have: at the size of 工作台 it stays on one line beside two buttons. */
     private LinearLayout agentHead(View refreshAction) {
         LinearLayout head = kit.row(), titles = kit.column();
-        TextView name = kit.bold("Agent", 26, kit.INK);
+        TextView name = kit.bold("派任务", 26, kit.INK);
         kit.decorateHeading(name);
         name.setIncludeFontPadding(false);
         name.setLetterSpacing(-0.02f);
         titles.addView(name);
-        titles.addView(kit.line("随时交代，多项目持续跟进", 13, kit.MUTED, false), kit.below(4));
         head.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         head.addView(refreshAction);
         if (expected > 0) head.addView(kit.circleAction(R.drawable.ic_more, "更多", false, this::moreTools));
@@ -426,7 +421,7 @@ final class AppPages {
         decisions = kit.column();
         running = kit.column();
         legacy = kit.column();
-        legacyOpen = pastOpen = false;
+        legacyOpen = false;
         page.addView(decisions, kit.below(18));
         page.addView(running, kit.below(18));
         page.addView(legacy, kit.below(12));
@@ -448,7 +443,7 @@ final class AppPages {
         goal.setSingleLine(false);
         goal.setBackground(null);
         goal.setPadding(0, 0, 0, 0);
-        goal.setHint("交代一件事，支持同时跟进多个项目…");
+        goal.setHint("一句话说清要做什么");
         goal.setHintTextColor(kit.MUTED);
         goal.setTextColor(kit.INK);
         goal.setTextSize(15);
@@ -490,7 +485,7 @@ final class AppPages {
         beside.leftMargin = kit.dp(6);
         choices.addView(level, beside);
         foot.addView(choices, new LinearLayout.LayoutParams(0, -2, 1));
-        send = quiet("派给 Agent", 14, kit.onSolidInk(), kit.solidInk(), 0, 4, this::dispatch);
+        send = quiet("开始", 14, kit.onSolidInk(), kit.solidInk(), 0, 4, this::dispatch);
         send.setPadding(kit.dp(14), 0, kit.dp(14), 0);
         LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(-2, -2);
         end.leftMargin = kit.dp(8);
@@ -839,8 +834,8 @@ final class AppPages {
 
     /** What is needed now and then, on the computer it is for. */
     private void moreTools() {
-        String[] actions = {"robot", "handoff", "many", "schedule", "chain", "team"};
-        kit.sheet("更多", "", new String[]{"新建定时自动任务", "转发对话", "同时提问", "定时提问", "自动接力", "讨论与方案对比"},
+        String[] actions = {"handoff", "many", "schedule", "chain"};
+        kit.sheet("更多", "", new String[]{"转发对话", "同时提问", "定时提问", "自动接力"},
             null, -1, i -> activity.pick("选择电脑", bench.reachable(), url -> activity.together(url, actions[i])));
     }
 
@@ -882,13 +877,14 @@ final class AppPages {
     private void showSending() {
         if (!draft.contentEquals(goal.getText())) goal.setText(draft);
         send.setEnabled(!sending);
-        send.setText(sending ? "派出中…" : "派给 Agent");
+        send.setText(sending ? "派出中…" : "开始");
         send.setAlpha(sending ? .5f : 1f);
         goal.setEnabled(!sending);
         showIdeas();
     }
 
-    private void dispatch() {
+    private void dispatch() { dispatch(false); }
+    private void dispatch(boolean separate) {
         if (sending) return;
         String text = draft.trim(), url = selected, mode = autonomy;
         List<String> folders = new ArrayList<>(dirs);
@@ -902,7 +898,7 @@ final class AppPages {
         }
         Set<String> can = bench.featuresOf(url);
         List<String> tools = bench.chatToolsOf(url);
-        if (!can.contains("teams")) { toast("这台电脑不支持 Agent 任务，请更新电脑端"); return; }
+        if (!can.contains("teams")) { toast("这台电脑不支持 协作任务，请更新电脑端"); return; }
         if (tools.isEmpty()) { toast("没有可自动使用的聊天工具，请检查电脑端的登录与 AI 设置"); return; }
         if (!can.contains("teams-roster") && tools.size() < 2) { toast("这台电脑需要两个可用的聊天工具才能接任务"); return; }
         boolean auto = autoDir && can.contains("teams-auto-dir");
@@ -912,6 +908,14 @@ final class AppPages {
             pickProjects(folders.subList(0, 1));
             return;
         }
+        if (!separate) {
+            for (AggregateSessions.Thing t : bench.workOf(url, "")) {
+                AggregateSessions.Entry e = t.entry;
+                if (e.team && !e.robot && !WorkState.shelved(t.work(), e.archived) && (auto || folders.contains(e.project)) && WorkState.sameGoal(text, e.title)) {
+                    duplicate(url, text, e.id, e.shownTitle()); return;
+                }
+            }
+        }
         if (draftOpId.isEmpty()) draftOpId = newId();
         String itemId = draftOpId;
         int request = generation;
@@ -919,13 +923,11 @@ final class AppPages {
         showSending();
         postWork(url, "team_start", op -> {
             JSONObject item = new JSONObject().put("id", itemId).put("mode", "lead").put("goal", text);
+            if (can.contains("teams-status")) item.put("duplicate", separate ? "separate" : "ask");
             if (auto) item.put("auto_dir", true); else item.put("dir", folders.get(0));
             if (folders.size() > 1) item.put("dirs", new JSONArray(folders));
             if (can.contains("teams-roster")) {
                 String leaderTool = tools.get(0);
-                for (String preferred : new String[]{"codex", "claude", "agy"}) {
-                    if (tools.contains(preferred)) { leaderTool = preferred; break; }
-                }
                 JSONObject leader = new JSONObject().put("role", "leader").put("tool", leaderTool);
                 item.put("auto_roster", true).put("roster", new JSONArray().put(leader));
             } else {
@@ -936,17 +938,37 @@ final class AppPages {
         }, (result, error) -> {
             sending = false;
             boolean same = itemId.equals(draftOpId);
-            if (result != null && same) draft = draftOpId = "";
+            JSONObject existing = result == null ? null : result.optJSONObject("duplicate");
+            if (result != null && existing == null && same) draft = draftOpId = "";
             if (!activity.showing("together") || devices.isEmpty()) return;
             // A newer page may have been built while sending. Rebind it from current state only.
             if (request != generation) { refresh("together"); return; }
             showSending();
             updateOptions();
             if (result == null) { toast(error); return; }
-            JSONObject team = result.optJSONObject("team");
-            String returnedId = team == null || team.optString("id").isEmpty() ? itemId : team.optString("id");
-            refresh("together");
-            if (same) activity.together(url, "team", returnedId);
+            if (existing != null) {
+                if (same) duplicate(url, text, existing.optString("id"), existing.optString("title"));
+                return;
+            }
+            if (same) activity.appPage("home");
+        });
+    }
+
+    private void duplicate(String url, String text, String id, String title) {
+        kit.sheet("好像在说「" + title + "」", "", new String[]{"补充到原任务", "仍然新建"}, null, -1, choice -> {
+            if (sending || !url.equals(selected) || !text.equals(draft.trim())) return;
+            if (choice == 1) { dispatch(true); return; }
+            if (choice != 0 || id.isEmpty()) return;
+            if (draftOpId.isEmpty()) draftOpId = newId();
+            String receipt = draftOpId;
+            sending = true; showSending();
+            postWork(url, "team_say", op -> op.put("id", receipt).put("team", id).put("text", text), (result, error) -> {
+                sending = false;
+                if (result != null && receipt.equals(draftOpId)) draft = draftOpId = "";
+                if (!activity.showing("together")) return;
+                showSending(); toast(result == null ? error : result.optBoolean("queued") ? "排队中" : "已送达");
+                bench.refresh();
+            });
         });
     }
 
@@ -1000,15 +1022,11 @@ final class AppPages {
     }
 
     /** Also handles a cold start where the overview arrives after the tab is already visible. */
-    void deviceChanged(String url, boolean reload, boolean teamsChanged) {
+    void deviceChanged(String url, boolean reload) {
         DeviceWork device = devices.get(url);
         if (device == null || !activity.showing("together")) return;
         updateOptions();
         if (projectPanel != null) projectPanel.run();
-        if (teamsChanged) {
-            loadTeams(device, generation);
-            return;
-        }
         if (reload) load(device, generation);
         drawWork();
         if (reload) drawLegacy();
@@ -1029,106 +1047,55 @@ final class AppPages {
         return list;
     }
 
-    /** One in-flight team read per device, with at most one follow-up for intervening changes. */
-    private void loadTeams(DeviceWork device, int request) {
-        if (device.readingTeams) { device.teamsDirty = true; return; }
-        if (!bench.featuresOf(device.url).contains("teams")) {
-            device.teams = new WorkList();
-            return;
-        }
-        int revision = device.revision;
-        device.readingTeams = true;
-        device.teamsDirty = false;
-        activity.net.execute(() -> {
-            WorkList teams = readList(device.url, "teams", true);
-            activity.runOnUiThread(() -> {
-                if (request != generation || revision != device.revision || !activity.showing("together")) return;
-                device.readingTeams = false;
-                if (device.teamsDirty) {
-                    loadTeams(device, request);
-                    return;
-                }
-                device.teams = teams;
-                drawWork();
-            });
-        });
-    }
-
     private void load(DeviceWork device, int request) {
         String url = device.url;
-        device.teams = device.robots = device.schedules = device.chains = null;
-        device.readingTeams = device.teamsDirty = false;
         int revision = ++device.revision;
         if (!"".equals(bench.connectionProblem(url))) return;
-        loadTeams(device, request);
         Set<String> can = bench.featuresOf(url);
         activity.net.execute(() -> {
-            WorkList robots = readList(url, "robots", can.contains("robots"));
+            WorkList schedules = readList(url, "schedules", can.contains("work"));
+            WorkList chains = readList(url, "chains", can.contains("chains"));
             activity.runOnUiThread(() -> {
                 if (request != generation || revision != device.revision || !activity.showing("together")) return;
-                device.robots = robots;
-                drawWork();
-                // Slow legacy rules must not delay any computer's questions or current tasks.
-                activity.net.execute(() -> {
-                    WorkList schedules = readList(url, "schedules", can.contains("work"));
-                    WorkList chains = readList(url, "chains", can.contains("chains"));
-                    activity.runOnUiThread(() -> {
-                        if (request != generation || revision != device.revision || !activity.showing("together")) return;
-                        device.schedules = schedules;
-                        device.chains = chains;
-                        drawLegacy();
-                    });
-                });
+                device.schedules = schedules; device.chains = chains; drawLegacy();
             });
         });
     }
 
     private void drawWork() {
-        decisions.removeAllViews();
-        running.removeAllViews();
-        LinearLayout tasks = kit.cardBox(20), chats = kit.cardBox(20), robots = kit.cardBox(20), ended = kit.cardBox(20), notices = kit.column();
-        List<Runnable> past = new ArrayList<>();
-        boolean reading = false;
+        decisions.removeAllViews(); running.removeAllViews();
+        LinearLayout robots = kit.cardBox(20), notices = kit.column();
+        List<AggregateSessions.Thing> items = new ArrayList<>();
+        WorkState.Counts scheduled = new WorkState.Counts();
         for (DeviceWork device : devices.values()) {
             String why = bench.connectionProblem(device.url);
-            if (device.teams == null && device.robots == null && why != null && !why.isEmpty()) {
-                notice(notices, device, why, kit.MUTED);
-                continue;
-            }
-            reading |= device.teams == null || device.robots == null;
-            if (device.teams != null) {
-                if (!device.teams.error.isEmpty()) notice(notices, device, "Agent 任务读取失败：" + device.teams.error, kit.BAD);
-                teamRows(tasks, ended, past, device);
-            }
-            if (device.robots != null) {
-                if (!device.robots.error.isEmpty()) notice(notices, device, "自动任务读取失败：" + device.robots.error, kit.BAD);
-                robotRows(robots, device);
-                chatRows(chats, device);        // (once it is known which of them the automatic tasks show)
+            if (why != null && !why.isEmpty()) notice(notices, device, "电脑离线", kit.MUTED);
+            items.addAll(bench.workOf(device.url, device.name));
+            JSONArray list = bench.robotsOf(device.url);
+            Set<String> seen = new HashSet<>();
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject robot = list.optJSONObject(i);
+                if (robot == null || !seen.add(robot.optString("id"))) continue;
+                JSONObject last = robot.optJSONObject("last");
+                String status = WorkState.robot(robot.optString("state"), last == null ? "" : last.optString("state"), robot.optBoolean("on"));
+                if (!"scheduled".equals(status)) continue;
+                scheduled.add(status, false);
+                List<String> meta = placeOf(device, robot);
+                if (robot.optLong("next") > 0) meta.add("下次 " + android.text.format.DateFormat.format("MM-dd HH:mm", robot.optLong("next")));
+                taskRow(robots, WorkState.title(robot.optString("name", robot.optString("text"))), meta,
+                    kit.statusPill(WorkState.label(status), kit.MUTED, kit.RAISED, 0), () -> activity.together(device.url, "robot", robot.optString("id")));
             }
         }
-        section("进行中", tasks);
-        section("进行中的对话", chats);
-        section("定时自动任务", robots);
-        for (int i = 0; i < past.size() && (pastOpen || i < PAST); i++) past.get(i).run();
-        if (past.size() > PAST) {
-            TextView more = kit.medium(pastOpen ? "收起 ▴" : "全部 " + past.size() + " 项 ▾", 13, kit.MUTED);
-            more.setGravity(Gravity.CENTER);
-            more.setMinHeight(kit.dp(48));
-            kit.press(more, () -> { pastOpen = !pastOpen; drawWork(); });
-            ended.addView(kit.insetDivider(16));
-            ended.addView(more);
-        }
-        section("已结束", ended);
-        if (reading) notice(notices, null, "正在读取…", kit.MUTED);
-        else if (running.getChildCount() == 0 && decisions.getChildCount() == 0 && notices.getChildCount() == 0) notice(notices, null, "还没有任务", kit.MUTED);
+        AggregateSessions.Board board = AggregateSessions.board(items, "", "", "");
+        for (AggregateSessions.Thing t : board.needs) decisions.addView(bench.heroTaskCard(t, devices.size() > 1), kit.below(8));
+        section("已安排的自动任务 " + scheduled.scheduled, robots);
         if (notices.getChildCount() > 0) running.addView(notices);
-
-        int waiting = decisions.getChildCount();
+        int waiting = board.counts.waiting;
         decisions.setVisibility(waiting == 0 ? View.GONE : View.VISIBLE);
         if (waiting > 0) {
             LinearLayout heading = kit.row();
             heading.setPadding(kit.dp(4), 0, kit.dp(4), 0);
-            heading.addView(kit.semibold("待我拍板", 14, kit.INK));
+            heading.addView(kit.semibold("等我拍板", 14, kit.INK));
             LinearLayout.LayoutParams beside = new LinearLayout.LayoutParams(-2, -2);
             beside.leftMargin = kit.dp(8);
             heading.addView(kit.statusPill(String.valueOf(waiting), kit.BAD, kit.badSoft(), 0), beside);
@@ -1192,10 +1159,6 @@ final class AppPages {
         card.addView(row);
     }
 
-    private TextView asksPill(String label) { return kit.statusPill(label, kit.BAD, kit.badSoft(), 0); }
-    private TextView worksPill(String label) { return kit.statusPill(label, kit.goodInk(), kit.goodSoft(), kit.goodDot()); }
-    private TextView restsPill(String label) { return kit.statusPill(label, kit.MUTED, kit.RAISED, 0); }
-
     private void drawLegacy() {
         legacy.removeAllViews();
         int count = 0;
@@ -1207,7 +1170,7 @@ final class AppPages {
         }
         legacy.setVisibility(count == 0 && !errors ? View.GONE : View.VISIBLE);
         if (legacy.getVisibility() == View.GONE) return;
-        TextView toggle = kit.text("旧版定时提问与接力 " + count + (legacyOpen ? " ▴" : " ▾"), 12.5f, kit.MUTED);
+        TextView toggle = kit.text("更多 " + count + (legacyOpen ? " ▴" : " ▾"), 12.5f, kit.MUTED);
         toggle.setMinHeight(kit.dp(48));
         toggle.setGravity(Gravity.CENTER_VERTICAL);
         kit.press(toggle, () -> { legacyOpen = !legacyOpen; drawLegacy(); });
@@ -1353,49 +1316,6 @@ final class AppPages {
         }
     }
 
-    /** What waits for the owner. Pressing the question opens the task; its answers go into the box returned. */
-    private Answers decision(DeviceWork device, JSONObject item, String type, String title, String status, String note) {
-        String id = item.optString("id");
-        return decision(placeOf(device, item), title, status, note, () -> activity.together(device.url, type, id));
-    }
-
-    private Answers decision(List<String> meta, String title, String status, String note, Runnable open) {
-        boolean failed = "执行失败".equals(status);
-        LinearLayout card = kit.cardBox(18), inner = kit.column();
-        LayerDrawable edge = new LayerDrawable(new Drawable[]{new ColorDrawable(failed ? kit.BAD : kit.busyDot())});
-        edge.setLayerWidth(0, kit.dp(3));
-        edge.setLayerGravity(0, Gravity.START | Gravity.FILL_VERTICAL);
-        inner.setBackground(edge);
-        inner.setPadding(kit.dp(3), 0, 0, 0);
-        LinearLayout body = kit.column();
-        LinearLayout heading = kit.row();
-        LinearLayout where = kit.row();
-        String place = TextUtils.join(" · ", meta);
-        if (!place.isEmpty()) {
-            TextView badge = kit.statusPill(place, kit.MUTED, kit.subSurface(), 0);
-            badge.setEllipsize(TextUtils.TruncateAt.END);
-            where.addView(badge);
-        }
-        heading.addView(where, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView state = kit.semibold(status, 12.5f, failed ? kit.BAD : kit.busyInk());
-        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(-2, -2);
-        right.leftMargin = kit.dp(10);
-        heading.addView(state, right);
-        heading.addView(kit.icon(R.drawable.ic_chevron, Kit.tint(kit.MUTED, 150), 14));
-        body.addView(heading);
-        body.addView(kit.line(title, 13, kit.MUTED, false), kit.below(8));
-        body.addView(kit.medium(note, 15, kit.INK), kit.below(3));
-        kit.press(body, open);
-        body.setPadding(kit.dp(13), kit.dp(12), kit.dp(12), kit.dp(14));
-        inner.addView(body);
-        Answers answers = new Answers(kit.column());
-        inner.addView(answers.box);
-        card.addView(inner);
-        decisions.addView(card, kit.below(8));
-        return answers;
-    }
-
-    /** The answers under one question: two short ones share a line, a long one has its own. */
     private final class Answers {
         final LinearLayout box;
         final List<TextView> buttons = new ArrayList<>();
@@ -1429,10 +1349,10 @@ final class AppPages {
             int request = generation;
             postWork(url, action, fields, (result, error) -> {
                 acting.remove(key);
-                if (!activity.showing("together") || !devices.containsKey(url)) return;
+                if (!activity.onTabs()) return;
                 if (request == generation) toast(result == null ? error : success);
                 // Re-read even after a timeout: the question may have changed on another device.
-                refresh("together");
+                bench.invalidateWork(url);
             });
         });
         button.setPadding(kit.dp(single ? 20 : 12), kit.dp(8), kit.dp(single ? 20 : 12), kit.dp(8));
@@ -1442,135 +1362,18 @@ final class AppPages {
         answers.add(button, label.length() <= 8, single);
     }
 
-    private void teamDecision(DeviceWork device, JSONObject team, List<JSONObject> waiting, boolean confirm) {
-        String state = team.optString("state"), id = team.optString("id"), url = device.url;
-        boolean paused = "paused".equals(state), failed = "failed".equals(state), choose = "choose".equals(state);
-        if (!confirm && waiting.isEmpty() && !paused && !failed && !choose) return;
-        String title = team.optString("goal", "Agent 任务");
-        String key = url + "\nteam\n" + id;
-        for (JSONObject task : waiting) {
-            String question = task.optString("question");
-            String subject = task.optString("title");
-            if (!subject.isEmpty()) question = subject + (question.isEmpty() ? "" : " · " + question);
-            if (question.isEmpty()) question = team.optString("note");
-            Answers answers = decision(device, team, "team", title, "等你回答", question.isEmpty() ? "打开详情查看子任务问题" : question);
-            JSONArray choices = task.optJSONArray("choices");
-            String taskId = task.optString("task_id"), askId = task.isNull("ask_id") ? "" : task.optString("ask_id");
-            if (!bench.featuresOf(url).contains("teams-answer") || taskId.isEmpty() || choices == null) continue;
-            for (int i = 0; i < choices.length(); i++) {
-                final int idx = i;
-                String choice = choices.optString(i);
-                if (choice.isEmpty()) continue;
-                actionButton(answers, choice, false, url, key + "\n" + taskId, "team_answer", op -> {
-                    op.put("team", id).put("task", taskId).put("answer", String.valueOf(idx + 1));
-                    if (!askId.isEmpty()) op.put("ask_id", askId);
-                }, "已回答");
-            }
-        }
-        if (!waiting.isEmpty() && !paused && !choose && !failed) return;
-        String status = failed ? "执行失败" : paused ? "已暂停" : "待决定";
-        String note = confirm ? bench.questionOf(url, id) : "";
-        if (note.isEmpty()) note = team.optString("note");
-        if (note.isEmpty()) note = choose ? "打开详情选择要采用的方案" : paused ? "打开详情查看暂停原因"
-            : failed ? "打开详情查看失败原因" : "正在等待你的确认";
-        Answers answers = decision(device, team, "team", title, status, note);
-        if (paused && !"decision".equals(team.optString("phase"))) {
-            actionButton(answers, "继续", true, url, key, "team_resume", op -> op.put("team", id), "已继续");
-        }
-    }
-
-    /** The tasks under way into `tasks`; each ended one is left in `past` as what adds its row to `ended`. */
-    private void teamRows(LinearLayout tasks, LinearLayout ended, List<Runnable> past, DeviceWork device) {
-        JSONArray items = device.teams.items;
-        String url = device.url;
-        for (int i = 0; i < items.length(); i++) {
-            JSONObject item = items.optJSONObject(i);
-            if (item == null) continue;
-            String id = item.optString("id"), state = item.optString("state", "failed"), mode = item.optString("mode");
-            boolean confirm = item.optBoolean("confirm") || "confirm".equals(state) || bench.teamNeedsConfirmation(url, id, state);
-            String kind = AggregateSessions.teamKind(state, item.optString("phase"), confirm);
-            JSONArray pieces = item.optJSONArray("tasks");
-            List<JSONObject> waiting = new ArrayList<>();
-            int total = pieces == null ? 0 : pieces.length(), done = 0;
-            for (int n = 0; n < total; n++) {
-                JSONObject task = pieces.optJSONObject(n);
-                if (task == null) continue;
-                if ("waiting".equals(task.optString("state"))) waiting.add(task);
-                else if ("completed".equals(task.optString("state"))) done++;
-            }
-            teamDecision(device, item, waiting, confirm);
-
-            List<String> meta = placeOf(device, item);
-            if (!"lead".equals(mode)) meta.add(AggregateSessions.teamModeLabel(mode));
-            if (!"compare".equals(mode) && (item.has("autonomy") || bench.featuresOf(url).contains("teams-autonomy"))) {
-                meta.add(levelName(item.optString("autonomy")));
-            }
-            if ("review".equals(mode) || "panel".equals(mode)) meta.add("第 " + item.optInt("round", 1) + " / " + item.optInt("rounds", 3) + " 轮");
-            if (total > 0) meta.add(done + "/" + total + " 项");
-            boolean over = AggregateSessions.isPast(kind);
-            boolean failed = "team-failed".equals(kind);
-            boolean asks = !over && (confirm || !waiting.isEmpty());
-            String label = failed ? "执行失败" : asks ? "待拍板" : AggregateSessions.label(kind);
-            TextView pill = failed || asks || "team-choose".equals(kind) ? asksPill(label)
-                : over || "team-paused".equals(kind) ? restsPill(label) : worksPill(label);
-            Runnable add = () -> taskRow(over ? ended : tasks, item.optString("goal", "Agent 任务"), meta, pill,
-                () -> activity.together(url, "team", id));
-            if (over) past.add(add); else add.run();
-        }
-    }
-
-    private void robotRows(LinearLayout card, DeviceWork device) {
-        JSONArray robots = device.robots.items;
-        String url = device.url;
-        for (int i = 0; i < robots.length(); i++) {
-            JSONObject robot = robots.optJSONObject(i);
-            if (robot == null) continue;
-            String id = robot.optString("id"), title = robot.optString("name", "自动任务"), state = robot.optString("state");
-            JSONObject last = robot.optJSONObject("last");
-            boolean confirm = "confirm".equals(state), active = "running".equals(state);
-            boolean failed = last != null && "failed".equals(last.optString("state"));
-            String note = last == null ? "" : last.optString("note");
-            if (confirm || failed) {
-                String reason = confirm && last != null ? bench.questionOf(url, last.optString("terminal")) : "";
-                if (reason.isEmpty()) reason = note.isEmpty() ? (confirm ? "打开详情确认本次执行" : "打开详情查看上次失败原因") : note;
-                Answers answers = decision(device, robot, "robot", title, confirm ? "待决定" : "执行失败", reason);
-                if (failed && !confirm && !active) {
-                    actionButton(answers, "重试", true, url, url + "\nrobot\n" + id, "robot_run", op -> op.put("robot", id), "已开始重试");
-                }
-            }
-            List<String> meta = placeOf(device, robot);
-            if (robot.optBoolean("on") && robot.optLong("next") > 0) {
-                meta.add("下次 " + android.text.format.DateFormat.format("MM-dd HH:mm", robot.optLong("next")));
-            }
-            if (!robot.isNull("check") && !robot.optString("check").trim().isEmpty()) meta.add("带预检");
-            if (robot.has("autonomy")) meta.add(levelName(robot.optString("autonomy")));
-            TextView pill = confirm ? asksPill("待拍板") : active ? worksPill("运行中") : failed ? asksPill("上次失败")
-                : restsPill(robot.optBoolean("on") ? "已启用" : "once".equals(robot.optString("kind")) && last != null ? "已执行" : "已停用");
-            taskRow(card, title, meta, pill, () -> activity.together(url, "robot", id));
-        }
-    }
-
-    /** Conversations beside the Agent tasks: one that asks joins 待我拍板, one at work is a row. */
-    private void chatRows(LinearLayout card, DeviceWork device) {
-        Set<String> robots = new HashSet<>(), asking = new HashSet<>();
-        for (int i = 0; i < device.robots.items.length(); i++) {
-            JSONObject robot = device.robots.items.optJSONObject(i), last = robot == null ? null : robot.optJSONObject("last");
-            if (last == null || last.optString("terminal").isEmpty()) continue;
-            robots.add(last.optString("terminal"));
-            if ("confirm".equals(robot.optString("state"))) asking.add(last.optString("terminal"));
-        }
-        for (AggregateSessions.Thing chat : bench.activeChatsOf(device.url)) {
-            AggregateSessions.Entry entry = chat.entry;
-            boolean asks = "confirm".equals(chat.kind);
-            // The list of automatic tasks is read less often: a question it does not show yet is shown here.
-            if ((asks ? asking : robots).contains(entry.id)) continue;
-            List<String> meta = new ArrayList<>();
-            if (devices.size() > 1) meta.add(device.name);
-            if (!entry.place().isEmpty()) meta.add(entry.place());
-            meta.add(entry.toolName());
-            Runnable open = () -> bench.openChat(chat);
-            if (asks) decision(meta, entry.shownTitle(), AggregateSessions.label(chat.kind), Workbench.chatNote(entry), open);
-            else taskRow(card, entry.shownTitle(), meta, worksPill("运行中"), open);
+    void choices(LinearLayout card, String url, String id, JSONObject task) {
+        String taskId = task.optString("task_id"), askId = task.optString("ask_id");
+        JSONArray choices = task.optJSONArray("choices");
+        if (!bench.featuresOf(url).contains("teams-answer") || taskId.isEmpty() || choices == null || task.optString("question").isEmpty()) return;
+        card.addView(kit.medium(task.optString("question"), 14, kit.INK), kit.below(8));
+        Answers answers = new Answers(kit.column()); card.addView(answers.box, kit.below(8));
+        for (int i = 0; i < choices.length(); i++) {
+            final int idx = i;
+            actionButton(answers, choices.optString(i), false, url, url + "\n" + id + "\n" + taskId, "team_answer", op -> {
+                op.put("team", id).put("task", taskId).put("answer", String.valueOf(idx + 1));
+                if (!askId.isEmpty()) op.put("ask_id", askId);
+            }, "已回答");
         }
     }
 

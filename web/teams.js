@@ -10,7 +10,6 @@
   const kit = window.RemoteSheet.ui;
   const TEAM = svg('<circle cx="8" cy="8.500" r="2.800"/><circle cx="16.500" cy="8.500" r="2.800"/><path d="M3.500 18.500c.6-3 2.400-4.500 4.500-4.500s3.900 1.500 4.500 4.500M12 18.500c.6-3 2.400-4.500 4.500-4.500s3.900 1.500 4.500 4.500"/>');
   const MODES = { review: '写审', panel: '会审', lead: '分工协作', compare: '比稿' }, ROUNDS = [1, 2, 3, 5, 10];
-  const STATES = { running: ['进行中', 'starting'], confirm: ['等你确认', 'confirm'], choose: ['待选方案', 'confirm'], paused: ['已暂停', 'confirm'], done: ['已完成', 'ended'], stopped: ['已停止', 'ended'], failed: ['执行失败', 'ended'] };
   const autonomy = { auto: '全托管', semi: '半托管', manual: '手动' };
   const autonomyField = plan => kit.section('自治档位', kit.seg(Object.entries(autonomy), plan.autonomy || 'auto',
     value => { plan.autonomy = value; }, { label: '自治档位', full: true }));
@@ -23,7 +22,7 @@
   const defaults = window.RemoteTeamDefaults;
   const EFFORT_LABELS = (defaults && defaults.EFFORT_LABELS) || { none: '无（none）', minimal: '极低（minimal）', low: '低（low）', medium: '中（medium）', high: '高（high）', xhigh: '极高（xhigh）', max: '最高（max）', ultra: '极致（ultra）' };
   const effortTag = level => defaults ? defaults.effortTag(level) : '思考 · ' + ((EFFORT_LABELS[String(level || '').trim().toLowerCase()] || '').replace(/（.*）/, '') || '默认');
-  const MENU_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg>';
+
   const STAGE_PAUSE_ICON = '<svg viewBox="0 0 12 12" width="10" height="10" fill="currentColor" aria-hidden="true"><rect x="2.5" y="2" width="2.4" height="8" rx="1"/><rect x="7.1" y="2" width="2.4" height="8" rx="1"/></svg>';
   // the colour of the state dot on the detail menu, matching the header's badge (badgeInfo)
   const TONE_DOT = { busy: 'var(--busy-dot, var(--busy))', confirm: 'var(--bad)', good: 'var(--good-dot, var(--good))', starting: 'var(--accent)', ended: 'var(--muted)' };
@@ -52,18 +51,18 @@
   const able = () => {
     const device = (page.data && page.data.device) || {};
     const feats = device.features || [];
-    const flagged = (device.tools || []).filter(tool => feats.includes(tool + '-team'));
-    return (flagged.length ? flagged : ['claude', 'codex', 'agy', 'gemini', 'opencode', 'cursor', 'cline', 'kiro', 'copilot', 'pi', 'omp'].filter(tool => page.chatOk(tool))).filter(t => policy.visible(device, t));
+    const tools = (device.tools || []).filter(tool => tool !== 'shell' && policy.visible(device, tool));
+    const flagged = tools.filter(tool => feats.includes(tool + '-team'));
+    // Keep the same order as the console's teamToolsFor. The device's advertised
+    // order is the shared preference used by automatic dispatch.
+    return flagged.length ? flagged : tools.filter(tool => page.chatOk(tool));
   };
   const PHASE_LABELS = new Map([['discuss', '讨论方案'], ['members', '成员在做'], ['inspect', '独立审查'], ['edit', '主笔汇总'], ['brief', '交接中']]);
   const phaseLabel = phase => PHASE_LABELS.get(phase) || '';
-  const stateInfo = team => {
-    if (!team) return ['已结束', 'ended'];
-    if (team.confirm) return ['等你确认', 'confirm'];
-    const runningPhase = team.state === 'running' && phaseLabel(team.phase);
-    if (runningPhase) return [runningPhase, 'busy'];
-    return STATES[team.state] || [team.state || '已结束', 'ended'];
-  };
+  const titleOf = team => team.title || RemoteWork.title(team.goal);
+  const statusOf = (team, confirm) => RemoteWork.team({ ...team,
+    confirm: confirm || team.confirm || team.state === 'confirm' || team.tasks?.some(t => t.confirm || t.state === 'waiting') });
+  const isActive = team => ['running', 'waiting', 'paused'].includes(statusOf(team));
   // A piece of work the leader gave out stands in the detail as a member does; its number is its role.
   const TASK_STATES = { queued: ['排队', 'pause'], running: ['进行中', 'busy'], waiting: ['等回答', 'ask'], completed: ['已完成', 'done'], failed: ['没做成', 'fail'], cancelled: ['已停止', 'hist'] };
   const tasksOf = team => team && team.mode === 'lead' && Array.isArray(team.tasks) ? team.tasks : [];
@@ -72,14 +71,25 @@
   const deviceCards = () => page.data?.device?.team_cards || [];
   // The overview can change between two reads of the full team list.
   function listed() {
-    if (!teams) return deviceCards();
-    const summaries = new Map(deviceCards().map(card => [card.id, card]));
-    return teams.map(team => {
-      const card = summaries.get(team.id);
-      if (!card || card.state !== team.state) return team;
-      return { ...team, confirm: card.confirm ?? team.confirm, autonomy: card.autonomy ?? team.autonomy,
-        dirs: card.dirs ?? team.dirs, auto_dir: card.auto_dir ?? team.auto_dir, task_counts: card.task_counts ?? team.task_counts };
-    });
+    const fullById = new Map((teams || []).map(t => [t.id, t]));
+    if (!deviceCards().length) return [...fullById.values()];
+    const all = new Map();
+    for (const card of deviceCards()) {
+      const full = fullById.get(card.id);
+      all.set(card.id, { ...full, ...card });
+    }
+    return [...all.values()];
+  }
+  function members(team) {
+    const rows = memberRolesOf(team).map(role => {
+      const session = sessionOf(team, role), task = taskOf(team, role);
+      return { role: task ? '子任务' : roleTitle(role) || '成员', title: task && taskTitle(task), tool: toolOf(team, role),
+        session: session?.id, terminal: terminalOf(team, role), taskId: task?.task_id || '',
+        task: task || null, state: task?.state || '', result: task?.result || task?.said || task?.note || task?.question || '' };
+    }).filter(m => m.session || m.terminal || m.title);
+    if (team.leader) rows.unshift({ ...team.leader, role: '领队' });
+    for (const m of team.former || []) rows.push({ ...m, role: '前任领队' });
+    return rows;
   }
   const answering = new Set(), answered = new Map();
   const taskKey = (team, task) => team.id + '/' + task.task_id;
@@ -444,7 +454,7 @@
   }
 
   const remaining = tool => {
-    const left = RemoteWork.quotaLeft(page.data.device, tool);
+    const left = page.WorkActions.quotaLeft(page.data.device, tool);
     return left === null ? '' : ' · 剩 ' + left + '%';
   };
   const policy = window.RemoteToolPolicy;
@@ -468,9 +478,40 @@
   };
 
   // ---- a new one
+  const autoAvailable = tool => policy.automatic(page.data.device, tool) && page.WorkActions.quotaLeft(page.data.device, tool) !== 0;
   const preferredLeader = (automatic, restored) => restored && automatic.includes(restored.tool)
-    ? restored.tool : automatic.includes('codex') ? 'codex' : automatic[0] || '';
-  async function dispatch({ id, goal, dirs, autonomy }) {
+    ? restored.tool : automatic[0] || '';
+  const compatible = (team, dirs) => !dirs.length || !projectsOf(team).length || projectsOf(team).some(d => dirs.includes(d));
+  function candidates(dirs) {
+    return listed().filter(t => !RemoteWork.shelved({ archived: t.archived, status: statusOf(t) }) && compatible(t, dirs))
+      .map(t => ({ id: t.id, goal: t.goal, title: titleOf(t), status: statusOf(t), at: 1000 * (t.updated || t.created || 0) }));
+  }
+  async function startTeam(item, separate) {
+    if (page.has('teams-status')) item.duplicate = separate ? 'separate' : 'ask';
+    else if (!separate) {
+      const duplicate = candidates(projectsOf(item)).find(t => RemoteWork.sameGoal(item.goal, t.goal));
+      if (duplicate) return { duplicate };
+    }
+    return work('team_start', { item });
+  }
+  /** What a leader that waits for its owner is told at one press. */
+  function approvals(team) {
+    if (!hasV2() || team.mode !== 'lead' || team.phase !== 'decision') return '';
+    const receipts = RemoteWork.ANSWERS.map(() => newId());     // the same number when a press is tried again
+    const row = el('div', { className: 'answers' }, ...RemoteWork.ANSWERS.map(([label, text], i) => el('button', { type: 'button', className: i ? 'no' : 'yes', textContent: label, onclick: async () => {
+      const all = [...row.children]; all.forEach(b => { b.disabled = true; });
+      try { await supplement(team, text, receipts[i]); }
+      catch (error) { toast(error.message); all.forEach(b => { b.disabled = false; }); }
+    } })));
+    return row;
+  }
+  async function supplement(target, text, id) {
+    const result = await work('team_say', { id, team: target.id, text });
+    if (result.team?.id !== target.id) throw new Error('未能确认送达，请查看原任务');
+    toast(result.queued ? '排队中' : '已送达');
+    await reloadTeams(); await page.refresh();
+  }
+  async function dispatch({ id, goal, dirs, autonomy, leader: requested, separate }) {
     const address = window.RemoteFollowUp.address(goal);
     if (address) {
       await window.RemoteFollowUp.send(address, work, deviceCards(), page.has('teams') && hasV2());
@@ -479,10 +520,10 @@
       page.refresh();
       return;
     }
-    const automatic = able().filter(tool => policy.automatic(page.data.device, tool));
-    if (!automatic.length) throw new Error('没有可自动使用的 AI，请先检查电脑端的 AI 设置');
-    if (automatic.length === 1) throw new Error('目前只有一个 AI 可自动使用，可点「高级方式」手动安排任务');
-    const tool = preferredLeader(automatic, savedLeader());
+    const automatic = able().filter(autoAvailable);
+    if (!requested && !automatic.length) throw new Error('没有可自动使用的 AI，请先检查电脑端的 AI 设置');
+    const tool = requested || preferredLeader(automatic, savedLeader());
+    if (!able().includes(tool)) throw new Error('领队不可用，请重新选择');
     const model = hasModels() && defaults ? defaults.resolveModel(tool, modelCatalog) : '';
     const effort = hasEffort() && defaults ? defaults.resolveEffort(tool, model, modelCatalog) : '';
     const leader = { role: 'leader', tool, model };
@@ -491,37 +532,38 @@
     if (hasAutonomy(item.mode)) item.autonomy = autonomy;
     const rules = savedRules().trim();
     if (rules) item.rules = rules;
-    const made = await work('team_start', { item });
-    if (made.team) show(made.team);
-    await reloadTeams();
-    if (!made.team) open(id, item);
-    page.refresh();
+    const made = await startTeam(item, separate);
+    if (made.duplicate) return made.duplicate;
+    if (made.team) teams = [made.team, ...(teams || []).filter(t => t.id !== made.team.id)];
+    await Promise.all([reloadTeams(), page.refresh()]);
+    page.redraw();
   }
 
-  function begin(seed = {}) {
+  function begin(seed = {}, parent) {
     if (!page.usable()) return toast('电脑离线，暂时不能开始');
-    if (!page.has('teams')) return toast('这台电脑的电脑端不支持 Agent 任务，请更新电脑端');
+    if (!page.has('teams')) return toast('这台电脑的电脑端不支持 任务，请更新电脑端');
     const tools = able(), projects = (page.data.device.workspaces || []);
     const rosterSupported = hasRoster();
     if (rosterSupported ? tools.length < 1 : tools.length < 2) {
       return toast(rosterSupported
-        ? '需要这台电脑有至少一个可参与 Agent 任务的 AI 工具'
-        : '需要这台电脑有至少两个可参与 Agent 任务的 AI 工具');
+        ? '需要这台电脑有至少一个可参与 任务的 AI 工具'
+        : '需要这台电脑有至少两个可参与 任务的 AI 工具');
     }
     if (!projects.length) return toast('请先添加一个项目');
     const savedPrefs = defaults ? defaults.readPrefs() : { models: {}, efforts: {} };
     const defaultModelFor = tool => (hasModels() && defaults) ? defaults.resolveModel(tool, modelCatalog, savedPrefs) : '';
     const defaultEffortFor = (tool, modelId) => (hasEffort() && defaults) ? defaults.resolveEffort(tool, modelId, modelCatalog, savedPrefs) : '';
 
-    const automatic = tools.filter(t => policy.automatic(page.data.device, t));
+    const automatic = tools.filter(autoAvailable);
     const defaultWriter = automatic.includes('claude') ? 'claude' : automatic[0] || '';
     const defaultReviewer = automatic.includes('agy') && defaultWriter !== 'agy' ? 'agy' : automatic.find(t => t !== defaultWriter) || '';
     const restored = savedLeader();
     const restoredTool = restored && automatic.includes(restored.tool) ? restored.tool : '';
-    const defaultLeader = preferredLeader(automatic, restored);
+    const defaultLeader = seed.leader || preferredLeader(automatic, restored);
+    let leaderExplicit = !!seed.leader;
     const defaultMembers = automatic.filter(t => t !== defaultLeader);
     const plan = {
-      id: newId(), mode: rosterSupported && (tools.length < 2 || projectsOf(seed).length > 1 || (seed.auto_dir && autoProjects())) ? 'lead' : 'review', goal: seed.goal || '', rules: savedRules(), discuss: false,
+      id: newId(), mode: rosterSupported && (seed.leader || tools.length < 2 || projectsOf(seed).length > 1 || (seed.auto_dir && autoProjects())) ? 'lead' : 'review', goal: seed.goal || '', rules: savedRules(), discuss: false,
       dirs: projectsOf(seed).length ? projectsOf(seed) : projects.length === 1 && !autoProjects() ? [projects[0]] : [], autonomy: seed.autonomy || 'auto',
       writer: defaultWriter, reviewer: defaultReviewer, leader: defaultLeader,
       reviewers: automatic.filter(t => t !== defaultWriter).concat(defaultWriter).filter(Boolean).slice(0, 2),
@@ -676,6 +718,7 @@
         ariaLabel: '领队工具',
         onchange: val => {
           plan.leader = val;
+          leaderExplicit = true;
           plan.leaderCustomModel = false; plan.leaderModel = '';
           plan.leaderCustomEffort = false; plan.leaderEffort = '';
           refreshAllSections();
@@ -889,7 +932,7 @@
     if (hasModels()) {
       loadModels(true).then(() => { if (beginSheet && !beginSheet.gone) { syncCatalogDefaults(); refreshAllSections(); } });
     }
-    beginSheet = window.RemoteSheet.open({ title: '新建 Agent 任务', build(p) {
+    const advanced = { title: '更多选项', build(p) {
       const modeHint = plan.mode === 'review' ? '一个写，另一个只读审查；审查意见交回去改，直到通过'
         : plan.mode === 'panel' ? '同一要求发给多位 AI 独立审查。主笔汇总意见，按授权修改后自动复审。'
         : plan.mode === 'lead' ? '领队把工作交给合适的 AI，每做完一份就接着推进，最后由它检查收尾'
@@ -941,7 +984,7 @@
           renderRoster();
         } else {
           rosterBox = null;
-          p.body.append(kit.section('领队', kit.chips(named, { chosen: plan.leader, label: '领队' }, value => { plan.leader = value; selectedTool(value); plan.members = plan.members.filter(t => t !== value); p.refresh(); })));
+          p.body.append(kit.section('领队', kit.chips(named, { chosen: plan.leader, label: '领队' }, value => { plan.leader = value; leaderExplicit = true; selectedTool(value); plan.members = plan.members.filter(t => t !== value); p.refresh(); })));
           p.body.append(kit.section('执行成员', kit.chips(named.filter(([tool]) => tool !== plan.leader), { chosen: plan.members, multi: true, label: '执行成员' }, value => { value.filter(t => !plan.members.includes(t)).forEach(selectedTool); plan.members = value; renderMore(); }), '领队按任务和剩余额度按需派工，避免多人改同一批文件'));
         }
       } else {
@@ -980,7 +1023,7 @@
               roster.push(entry);
             });
           }
-          keepLeader({ tool: plan.leader, autoRoster: plan.autoRoster });
+          if (leaderExplicit) keepLeader({ tool: plan.leader, autoRoster: plan.autoRoster });
           item = { id: plan.id, mode: 'lead', ...projectFields(dirs), goal: plan.goal.trim(), tools: roster.map(r => r.tool), roster };
           if (plan.autoRoster) item.auto_roster = true;
           if (plan.discuss && !plan.autoRoster) item.discuss = true;
@@ -1012,18 +1055,33 @@
         }
         if (hasAutonomy(plan.mode)) item.autonomy = plan.autonomy;
         if (trimmedRules) item.rules = trimmedRules;
-        const made = await work('team_start', { item });
-        p.sheet.close('started'); toast('已开始');
-        await load(); page.refresh();
-        if (made.team) show(made.team);
+        const finish = async separate => {
+          const made = await startTeam(item, separate);
+          if (made.duplicate) {
+            const target = made.duplicate, receipt = newId();
+            p.sheet.push({ title: '新任务', build(q) {
+              q.body.append(kit.summary('好像在说「' + target.title + '」'));
+              const follow = kit.go('补充到原任务', async () => { await supplement(target, item.goal, receipt); q.sheet.close('sent'); });
+              const create = kit.go('仍然新建', () => finish(true));
+              q.foot.append(...follow.nodes, ...create.nodes);
+            } });
+            return;
+          }
+          p.sheet.close('started'); toast('已开始');
+          await reloadTeams(); page.refresh();
+          if (made.team) show(made.team);
+        };
+        await finish(false);
       }, { busy: '正在开始…', id: 'team-start' });
       p.foot.append(...go.nodes);
-    } }, '新建 Agent 任务');
+    } };
+    beginSheet = parent ? parent.push(advanced) : window.RemoteSheet.open(advanced);
+    return beginSheet;
   }
 
   // ---- one: full-screen collaboration detail (stage & member status first, scrollable activity log, preserved reading position)
   function show(known) {
-    let confirmDiscard = false, sending = false, busyAct = false, menuButton = null;
+    let confirmDiscard = false, sending = false, busyAct = false, actionBar = null;
     let pictures = [];        // the pictures picked for the next message; they stay while the menu is open
     let currentTeam = (teams || []).find(t => t.id === known.id) || known;
     let draftText = '', targetRole = '', activeCandidate = (currentTeam.tools && currentTeam.tools[0]) || '';
@@ -1093,7 +1151,7 @@
       return [log.length, first ? first.at : 0, tail ? tail.at : 0, tail ? tail.who : '', tail ? (tail.text || '').length : 0];
     };
     const keyOf = t => JSON.stringify([
-      t.state, t.phase, t.tasks || null, questions(t), page.has('teams-answer'), hasAutonomy(t.mode), t.autonomy,
+      t.title, t.status, t.retry_at, t.former, t.archived, t.state, t.phase, t.tasks || null, questions(t), page.has('teams-answer'), hasAutonomy(t.mode), t.autonomy,
       t.round, t.rounds, t.note, t.picked, t.tools,
       t.models || null, t.efforts || null, t.roster || null, !!t.auto_roster,
       t.awaited, t.members, t.member_sessions || null, t.failed, t.confirm || null,
@@ -1126,7 +1184,7 @@
         renderStream(wasLoading && atTop ? 'top' : 'preserve');
         renderFoot();
       } else if (currentTeam._loading) {
-        currentTeam = Object.assign({}, currentTeam, { _loading: false, _error: fresh ? '这个 Agent 任务已不存在' : failure || '没有读到 Agent 任务，请重试' });
+        currentTeam = Object.assign({}, currentTeam, { _loading: false, _error: fresh ? '这个 任务已不存在' : failure || '没有读到 任务，请重试' });
         lastKey = keyOf(currentTeam);
         renderStream('preserve');
         renderFoot();
@@ -1162,13 +1220,8 @@
     }
 
     function badgeInfo(team, pendingAsks) {
-      if (pendingAsks.length) return stateInfo({ confirm: true });
-      const [label, tone] = stateInfo(team);
-      if (team.confirm) return [label, tone];
-      if (team.state === 'running' || team.state === 'paused') return [label, 'busy'];
-      if (team.state === 'done') return [label, 'good'];
-      if (team.state === 'failed') return [label, 'confirm'];
-      return [label, tone];
+      const status = statusOf(team, pendingAsks.length);
+      return [RemoteWork.label(status, team), { waiting: 'confirm', failed: 'confirm', done: 'good' }[status] || 'busy'];
     }
 
     const canContinue = team => hasV2() && team.state !== 'failed' && !(team.mode === 'compare' && team.state === 'done');
@@ -1195,7 +1248,15 @@
         el('b', { textContent: '验收操作' }),
         el('p', { textContent: result?.text || team.note || '任务已完成，请核对活动记录。' }),
         el('div', null,
-          el('button', { type: 'button', textContent: '满意收尾', onclick: () => activeSheet.close() }),
+          el('button', { type: 'button', textContent: page.has('teams-status') && !team.archived ? '通过并归档' : '返回', onclick: async e => {
+            const button = e.currentTarget;
+            if (page.has('teams-status') && !team.archived) {
+              button.disabled = true;
+              try { await work('team_archive', { team: team.id, on: true }); await reloadTeams(); await page.refresh(); }
+              catch (error) { button.disabled = false; return toast(error.message); }
+            }
+            activeSheet.close();
+          } }),
           el('button', { type: 'button', textContent: canContinue(team) ? '打回修改' : '新建任务修改', onclick: revise })));
     }
 
@@ -1313,11 +1374,20 @@
       // on it beside the goal (without repeating the status dot), each member with its model on its card.
       const badge = badgeInfo(team, pendingAsks);
       if (activePage && activePage.setHeader) {
-        activePage.setHeader({ title: (MODES[team.mode] || 'Agent 任务') + (projectLine(team) ? ' · ' + projectLine(team) : ''), subtitle: '', badge: badge[0], tone: badge[1] });
+        activePage.setHeader({ title: titleOf(team), subtitle: '', badge: badge[0], tone: badge[1] });
       }
-
+      const canResume = team.state === 'paused' && team.phase !== 'decision';
+      const action = (id, textContent, onclick, disabled = false) => el('button', { type: 'button', id, textContent, onclick, disabled });
+      const focus = () => footBox.querySelector('#team-say-input')?.focus();
+      actionBar.replaceChildren(action('team-add', '补充', focus, !canContinue(team)),
+        action('team-swap', '换 AI', () => activeSheet.push(swapPage()), !canSwap(team)),
+        team.state === 'running' ? action('team-stop', '停止', () => act('team_stop', { state: 'stopped' }, '已停止')) :
+          action('team-resume', '继续', canResume ? resume : focus, !canResume && !canContinue(team)),
+        action('team-menu', '更多', () => activeSheet.push(menuPage())));
       const overviewParts = [];
-      const identity = kit.who({ icon: 'spark', tint: 'agy', title: team.goal || 'Agent 任务', line: who(team) });
+      const identity = el('details', { className: 'team-goal', open: !!overviewBox.querySelector('.team-goal[open]') },
+        el('summary', { textContent: [projectLine(team), who(team), '完整目标'].filter(Boolean).join(' · ') }),
+        el('p', { textContent: team.goal }));
       if (hasAutonomy(team.mode)) identity.append(el('span', { className: 'chip team-autonomy', textContent: autonomy[team.autonomy] || autonomy.auto }));
       const heroParts = [identity];
       if (projectsOf(team).length > 1) heroParts.push(projectTags(projectsOf(team), MOST_PROJECTS));
@@ -1329,17 +1399,22 @@
       }
       overviewParts.push(el('section', { className: 'team-hero', ariaLabel: '阶段与任务概览' }, ...heroParts));
 
-      if (team.state === 'paused') {
+      if (team.state === 'paused' && team.phase === 'decision' && team.mode === 'lead') {
+        overviewParts.push(el('div', { id: 'team-decision', className: 'team-ask-banner', role: 'alert' },
+          el('div', { className: 'copy' }, el('b', { textContent: '等我拍板' }),
+            el('p', { textContent: RemoteWork.asked(outcome(team)) || team.note || '' })),
+          approvals(team)));
+      } else if (team.state === 'paused') {
         overviewParts.push(el('div', { id: 'team-pause-reason', className: 'team-pause-banner', role: 'status' },
-          el('b', { textContent: '任务已暂停' }),
-          el('p', { textContent: team.note || '本轮执行已暂停：点下方「继续」恢复当前步骤，或在输入框补充说明后继续。' })));
+          el('b', { textContent: team.retry_at ? new Date(team.retry_at * 1000).toTimeString().slice(0, 5) + ' 自动继续' : '暂停' }),
+          el('p', { textContent: team.note || '' })));
       }
 
       if (pendingAsks.length) {
-        pendingAsks.forEach(info => {
-          overviewParts.push(el('div', { className: 'team-ask-banner', role: 'alert' },
+        pendingAsks.slice().reverse().forEach(info => {
+          overviewParts.unshift(el('div', { className: 'team-ask-banner', role: 'alert' },
             el('div', { className: 'copy' },
-              el('b', { textContent: (info.task ? taskTitle(info.task) : roleName(team, info.role)) + ' 正在等你确认' }),
+              el('b', { textContent: (info.task ? taskTitle(info.task) : roleName(team, info.role)) + ' · 等我拍板' }),
               el('small', { textContent: info.askText })),
             el('button', { type: 'button', className: 'go', disabled: !info.canOpen, onclick: () => openMember(info) }, '去处理'),
             answers(team, info.task)));
@@ -1392,6 +1467,8 @@
           el('div', { className: 'team-members', ariaLabel: '成员对话' }, ...chips)));
       }
 
+      for (const m of team.former || []) overviewParts.push(kit.row({ label: '前任领队 · ' + (TOOLS[m.tool] || m.tool),
+        go: () => page.openMember(m, team) }));
       if (team._loading) {
         overviewParts.push(kit.note('正在读取任务详情…'));
       } else if (team._error) {
@@ -1736,7 +1813,7 @@
       }
       loadSwapModels();
       return { title: '换 AI 接手', build(p) {
-        if (menuButton) menuButton.hidden = true;
+        if (actionBar) actionBar.hidden = true;
         p.body.append(kit.section(team.mode === 'lead' ? '要转交的工作' : '要替换的角色', kit.chips(roleChoices, { chosen: state.role, label: '替换角色' }, val => {
           state.role = val;
           if (!isRosterLead && state.tool === currentOf(val)) {
@@ -1795,7 +1872,7 @@
       const state = { role: failedOrAwaited || roles[0], model: null, effort: '' };
       const label = role => roleName(team, role);
       return { title: team.mode === 'lead' ? '重启领队' : '重启成员', build(p) {
-        if (menuButton) menuButton.hidden = true;
+        if (actionBar) actionBar.hidden = true;
         const tool = toolOf(team, state.role);
         p.body.append(kit.section('成员', kit.chips(roles.map(role => [role, label(role)]), { chosen: state.role, label: '重启的成员' }, value => {
           state.role = value; state.model = null; state.effort = ''; p.refresh();
@@ -1852,20 +1929,23 @@
 
     // The menu at the top right: what is done seldom, or cannot be taken back (removing asks first).
     function menuPage() {
-      return { title: 'Agent 任务', build(p) {
-        if (menuButton) menuButton.hidden = true;
+      return { title: '任务', build(p) {
+        if (actionBar) actionBar.hidden = true;
         const team = currentTeam, terminals = (page.data && page.data.terminals) || [];
         const asks = memberRolesOf(team).map(role => inspectMember(team, role, terminals)).filter(info => info.asking);
         const badge = badgeInfo(team, asks);
-        p.body.append(kit.who({ icon: 'spark', tint: 'agy', title: team.goal || 'Agent 任务', line: (MODES[team.mode] || 'Agent 任务') + (projectLine(team) ? ' · ' + projectLine(team) : '') + ' · ' + badge[0], state: TONE_DOT[badge[1]] || '' }));
+        p.body.append(kit.who({ icon: 'spark', tint: 'agy', title: team.goal || '任务', line: (MODES[team.mode] || '任务') + (projectLine(team) ? ' · ' + projectLine(team) : '') + ' · ' + badge[0], state: TONE_DOT[badge[1]] || '' }));
         const rows = [];
         if (canRestart(team)) rows.push(kit.row({ id: 'team-restart', icon: 'refresh', tint: 'muted', label: team.mode === 'lead' ? '重启领队' : '重启成员', go: () => p.sheet.replace(restartPage()) }));
-        if (canSwap(team)) rows.push(kit.row({ id: 'team-swap', icon: 'hand', tint: 'muted', label: '换 AI 接手', go: () => p.sheet.replace(swapPage()) }));
-        if (team.state === 'running') rows.push(kit.row({ id: 'team-stop', icon: 'stop', tint: 'muted', label: '停止', act: () => { p.sheet.goBack(); act('team_stop', { state: 'stopped' }, '已停止'); } }));
+        if (page.has('teams-status') && team.state !== 'running') rows.push(kit.row({ id: 'team-archive', icon: 'folder',
+          label: team.archived ? '取消归档' : '归档', act: async () => {
+            await work('team_archive', { team: team.id, on: !team.archived });
+            p.sheet.close(); await reloadTeams(); page.refresh();
+          } }));
         if (rows.length) p.body.append(kit.group(...rows));
         if (team.state !== 'running') {
           p.body.append(kit.group(kit.row({ id: 'team-remove', label: '删除', danger: true, act: () => p.sheet.push(kit.confirm({
-            title: '删除 Agent 任务', text: '会关闭它打开的领队和成员对话，聊天记录仍在历史中。', label: '删除', kind: 'danger', busy: '正在删除…',
+            title: '删除 任务', text: '会关闭它打开的领队和成员对话，聊天记录仍在历史中。', label: '删除', kind: 'danger', busy: '正在删除…',
             act: async () => {
               await work('team_remove', { team: currentTeam.id });
               closeRemoved(false);
@@ -1892,14 +1972,10 @@
       } else if (hint) { hint.remove(); }
 
       let form = footBox.querySelector('#team-say-form');
-      const lone = footBox.querySelector('.team-resume-only');
       if (!canSay) {
         if (form) { form.picker.tray.remove(); form.remove(); }
-        if (paused && !lone) footBox.append(el('button', { type: 'button', id: 'team-resume', className: 'team-resume team-resume-only', textContent: '继续', onclick: resume }));
-        if (!paused && lone) lone.remove();
         return;
       }
-      if (lone) lone.remove();
 
       const placeholder = team.mode === 'panel' && team.phase === 'decision' ? '回复主笔，例如只改第 1、3 条'
         : team.mode === 'panel' && team.state === 'running' ? '补充要求，下一步生效'
@@ -1916,7 +1992,7 @@
         form.syncTargets(targets);
         form.picker.allowFiles = page.has('file-attachments');
         form.picker.enabled = page.has('attachments') && !!team.dir;
-        form.showAction();
+       
         if (hadFocus) input.focus();
         return;
       }
@@ -1924,7 +2000,7 @@
       let targetOpen = false;
       const chevIcon = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
       const input = el('textarea', {
-        id: 'team-say-input', rows: 1, maxLength: 4000, value: draftText, placeholder, ariaLabel: '向 Agent 任务发消息'
+        id: 'team-say-input', rows: 1, maxLength: 4000, value: draftText, placeholder, ariaLabel: '向 任务发消息'
       });
       const grow = () => { input.style.height = 'auto'; input.style.height = Math.min(140, Math.max(38, input.scrollHeight)) + 'px'; };
       const targetTray = el('div', { id: 'team-target-tray', className: 'team-target-tray', role: 'listbox', ariaLabel: '选择发送对象', hidden: true });
@@ -1966,18 +2042,11 @@
         }
       };
       const toolsBox = el('div', { className: 'team-composer-tools' }, targetBtn);
-      const resumeBtn = el('button', { type: 'button', id: 'team-resume', className: 'team-resume', textContent: '继续', onclick: resume });
       const sendBtn = el('button', { type: 'submit', id: 'team-say-send', className: 'team-send', textContent: '发送' });
-      const bar = el('div', { className: 'team-composer-bar' }, toolsBox, resumeBtn, sendBtn);
+      const bar = el('div', { className: 'team-composer-bar' }, toolsBox, sendBtn);
       form = el('form', { id: 'team-say-form', className: 'team-composer' }, input, targetTray, bar);
       form.syncTargets = syncTargets;
-      form.showAction = () => {
-        const resuming = currentTeam.state === 'paused' && !(currentTeam.mode === 'panel' && currentTeam.phase === 'decision') && !input.value.trim() && !form.picker.count;
-        resumeBtn.hidden = !resuming;
-        sendBtn.hidden = resuming;
-      };
-      syncTargets(targets);
-      input.addEventListener('input', () => { draftText = input.value; grow(); form.showAction(); });
+      input.addEventListener('input', () => { draftText = input.value; grow(); });
       input.addEventListener('keydown', event => {
         if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); form.requestSubmit(); }
       });
@@ -2001,12 +2070,12 @@
           updateTeamLocal(res.team);
           lastKey = keyOf(currentTeam);
           renderStream('bottom'); renderFoot(); page.refresh();
-          toast(currentTeam.state === 'running' ? '已发给 Agent' : '已发送');
+          toast(res.queued ? '排队中' : '已送达');
         } catch (err) { toast(err.message); }
-        finally { sending = false; sendBtn.disabled = false; sendBtn.textContent = '发送'; form.showAction(); }
+        finally { sending = false; sendBtn.disabled = false; sendBtn.textContent = '发送'; }
       });
       footBox.append(form);
-      form.picker = new RemoteAttach.Picker({ form, before: null, dir: () => currentTeam.dir, toast, changed: () => { pictures = form.picker.items; form.showAction(); } });
+      form.picker = new RemoteAttach.Picker({ form, before: null, dir: () => currentTeam.dir, toast, changed: () => { pictures = form.picker.items; } });
       toolsBox.prepend(form.picker.button);
       form.picker.items = pictures;
       form.picker.allowFiles = page.has('file-attachments');
@@ -2016,17 +2085,17 @@
     }
 
     let builtOnce = false;
-    const sheet = window.RemoteSheet.open({ full: true, title: (MODES[known.mode] || 'Agent 任务') + (projectLine(known) ? ' · ' + projectLine(known) : ''), build(p) {
+    const sheet = window.RemoteSheet.open({ full: true, title: titleOf(known), build(p) {
       activeSheet = p.sheet;
       activePage = p;
       currentTeam = (teams || []).find(t => t.id === known.id) || currentTeam;
       lastKey = keyOf(currentTeam);
       bodyScroll = p.sheet.body;
-      if (!menuButton) {
-        menuButton = el('button', { type: 'button', id: 'team-menu', className: 'rs-icon team-menu', ariaLabel: 'Agent 任务选项', html: MENU_ICON, onclick: () => { if (activeSheet.stack.length === 1) activeSheet.push(menuPage()); } });
-        p.sheet.top.querySelector('.rs-bar').append(menuButton);
+      if (!actionBar) {
+        actionBar = el('div', { className: 'task-actions' });
+        p.sheet.top.append(actionBar);
       }
-      menuButton.hidden = false;
+      actionBar.hidden = false;
       overviewBox = el('div', { className: 'team-overview' });
       compareBox = el('div', { className: 'team-compare-slot', hidden: true });
       activityHead = el('div', { className: 'team-activity-head' });
@@ -2040,7 +2109,7 @@
       builtOnce = true;
       renderStream(initialMode);
       renderFoot();
-    } }, 'Agent 任务');
+    } }, '任务');
 
     const onBodyScroll = () => updateJump();
     if (bodyScroll) bodyScroll.addEventListener('scroll', onBodyScroll, { passive: true });
@@ -2109,41 +2178,14 @@
     const found = (teams || []).find(t => t.id === id);
     if (found) { show(found); return; }
     const stub = Object.assign({
-      id, dir: '', goal: 'Agent 任务', mode: 'review', state: 'running', phase: '', note: '',
+      id, dir: '', goal: '任务', mode: 'review', state: 'running', phase: '', note: '',
       tools: [], models: {}, awaited: [], members: {}, log: [], round: 1, rounds: undefined
     }, fallback || {}, { _loading: true, _error: '' });
     show(stub);
   }
 
-  // ---- on 代理任务: its card for each, and one to begin another
-  const isActive = team => ['running', 'paused', 'choose', 'confirm'].includes(team.state);
-  function cardProgress(team) {
-    const counts = team.task_counts;
-    if (counts?.total) {
-      const parts = [counts.running && counts.running + ' 线进行中', counts.waiting && counts.waiting + ' 待拍板',
-        counts.failed && counts.failed + ' 失败'].filter(Boolean);
-      return el('span', { textContent: parts.join(' · ') || (counts.done || 0) + ' / ' + counts.total + ' 项' });
-    }
-    const given = tasksOf(team);
-    if (given.length) return el('span', { textContent: given.filter(t => t.state === 'completed').length + ' / ' + given.length + ' 项' });
-    return ['review', 'panel'].includes(team.mode) ? el('span', { textContent: '第 ' + (team.round || 1) + ' / ' + roundsOf(team) + ' 轮' }) : '';
+  function outcome(team) {
+    return (team.log || []).slice().reverse().find(step => ['leader', '结果', '验收'].includes(step.who) && step.text?.trim() && !/^(开始|收到)：/.test(step.text))?.text || team.last || team.note || '';
   }
-  function card(team) {
-    const state = stateInfo(team);
-    const meta = el('span', { className: 'meta' },
-      el('span', { className: 'pill ' + state[1], textContent: state[0] }),
-      el('span', { textContent: [MODES[team.mode] || team.mode, team.discuss && '先议', who(team)].filter(Boolean).join(' · ') }),
-      cardProgress(team));
-    return el('li', { className: 'card rule' + (isActive(team) ? '' : ' off') }, el('button', { type: 'button', className: 'open', onclick: () => show(team) },
-      el('span', { className: 'tool plain', html: TEAM }),
-      el('span', { className: 'text' }, el('b', { textContent: team.goal }), meta, projectTags(projectsOf(team), 2, team.auto_dir), team.note ? el('span', { className: 'peek', textContent: team.note }) : ''),
-      el('span', { className: 'chev', html: page.ICON.chev })));
-  }
-  function cards(list = listed()) {
-    return list.slice().sort((a, b) => isActive(b) - isActive(a)).map(card).concat(el('li', { className: 'card add' }, el('button', { type: 'button', className: 'open', id: 'team-new', onclick: () => begin(), html: page.ICON.plus + '<span>新的 Agent 任务</span>' })));
-  }
-  const status = () => failure ? '读取失败，请重试；显示上次读取的任务。' : teams === null ? '正在读取 Agent 任务…' : teams.length ? '' : '还没有协作任务。支持写审循环、分工协作、先议后写，或在独立 worktree 中并行比稿。';
-  const count = () => teams && teams.length ? teams.filter(isActive).length + ' 个进行中 / ' + teams.length + ' 个' : '';
-
-  window.RemoteTeams = { TEAM, phaseLabel, load, loadModels, begin, dispatch, autonomy, autonomyField, manyProjects, autoProjects, autoLabel, projectLine, projectsOf, projectFields, projectTags, projectsPage, listed, questions, waitingWithoutDetails, answers, stateInfo, show, open, sync: () => { if (activeSync) activeSync(); }, cards, status, count, get teams() { return teams; }, get failure() { return failure; } };
+  window.RemoteTeams = { TEAM, outcome, phaseLabel, members, titleOf, statusOf, able, matchProjects, load, loadModels, begin, dispatch, candidates, supplement, approvals, autonomy, autonomyField, manyProjects, autoProjects, autoLabel, projectLine, projectsOf, projectFields, projectTags, projectsPage, listed, questions, waitingWithoutDetails, answers, show, open, sync: () => { if (activeSync) activeSync(); }, get teams() { return teams; }, get failure() { return failure; } };
 })();

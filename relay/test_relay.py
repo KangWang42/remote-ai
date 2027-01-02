@@ -1037,6 +1037,40 @@ class TerminalRelayTests(unittest.TestCase):
         asking.join(5)
         return {k: v for k, v in asked.items() if k not in ("at", "terminal")}, got.get("value")
 
+    def test_team_status_compatibility_and_retention(self):
+        item = dict(id="a"*32, mode="lead", dir="demo", tools=["codex", "claude"], goal="检查", duplicate="ask")
+        start = dict(id="b"*32, action="team_start", item=item)
+        archive = dict(id="c"*32, action="team_archive", team=item["id"], on=True)
+        leader = dict(tool="codex", session="session-1", terminal="a"*32)
+        former = dict(tool="claude", session="session-2")
+        merged = dict(id="d"*32, title="旧任务", state="done")
+        card = dict(item, state="paused", title="字"*45, status="waiting", retry_at=1234, updated=1000,
+                    leader=leader, former=[former, {}, None], merged=[merged, {}], archived=False)
+        self.info.update(features=["work", "chat", "teams"], team_cards=[card])
+        self.relay.agent({"info": self.info}, now=1001)
+        self.assertNotIn("status", self.relay.overview(now=1001)["device"]["team_cards"][0])
+        self.assertNotIn("duplicate", self._carried(start, {"team": {}})[0]["item"])
+        with self.assertRaisesRegex(RemoteError, "更新电脑端"):
+            self.relay.work(archive, now=1005, wait=0)
+        self.info["features"].append("teams-status")
+        self.relay.agent({"info": self.info}, now=1005)
+        device = self.relay.overview(now=1005)["device"]
+        self.assertIn("teams-status", device["features"])
+        got = device["team_cards"][0]
+        self.assertEqual((got["title"], got["status"], got["retry_at"], got["archived"]), ("字"*24, "waiting", 1234, False))
+        self.assertEqual((got["leader"], got["former"], got["merged"]), (leader, [former], [merged]))
+        result = {"duplicate": dict(id="e"*32, title="检查", status="waiting")}
+        asked, answer = self._carried(start, result)
+        self.assertEqual((asked["item"]["duplicate"], answer), ("ask", result))
+        self.assertEqual(self._carried(dict(start, item=dict(item, duplicate="separate")), {})[0]["item"]["duplicate"], "separate")
+        self.assertEqual(self._carried(archive, {})[0], dict(archive, action="work_team_archive"))
+        for wrong in (dict(archive, on=1), dict(start, item=dict(item, duplicate=True))):
+            with self.assertRaises(RemoteError):
+                self.relay.work(wrong, now=1005, wait=0)
+        cards = tr._team_cards([dict(card, archived=i < 38, updated=i) for i in range(60)])
+        self.assertEqual(len(cards), 52)
+        self.assertEqual([c["updated"] for c in cards if c["archived"]], list(range(37, 7, -1)))
+
     def test_multi_project_work(self):
         dirs = ["demo", "探针", "论文"] + [f"app{i}" for i in range(6)]
         self.info.update(workspaces=dirs, features=["work", "chat", "teams", "robots"])
