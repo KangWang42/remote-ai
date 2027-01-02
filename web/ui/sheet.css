@@ -14,7 +14,7 @@ dialog.rs.closing { display: block; z-index: 2147483000; pointer-events: none; }
 :where(.rs) svg { display: block; flex: none; }
 
 /* the card: the bar at its top, the page, and what is done on the page at its foot */
-.rs-card { display: flex; flex-direction: column; max-height: min(calc(var(--vv-h, 100dvh) - 16px), 88dvh); border-radius: 24px 24px 0 0; background: var(--bg);
+.rs-card { display: flex; flex-direction: column; max-height: min(calc(var(--vv-h, 100dvh) - 16px), 88dvh); border-radius: 18px 18px 0 0; background: var(--bg);
   box-shadow: 0 -10px 40px rgb(0 0 0 / .18); overflow: hidden; animation: rs-rise .3s cubic-bezier(.2, .9, .25, 1); will-change: transform; }
 .rs.closing .rs-card { transform: translateY(105%); transition: transform .2s cubic-bezier(.4, 0, 1, 1); }
 .rs.dragging .rs-card { transition: none; animation: none; }
@@ -46,7 +46,9 @@ dialog.rs.closing { display: block; z-index: 2147483000; pointer-events: none; }
 .rs-note { margin: 0 6px; color: var(--muted); font-size: .8rem; line-height: 1.5; }
 .rs-note.bad { color: var(--bad); }
 .rs-note.good { color: var(--good); }
-.rs-group { display: grid; border-radius: 20px; background: var(--panel); overflow: hidden; box-shadow: var(--elevate, none); border: 1px solid var(--card-border, var(--rim, transparent)); }
+.rs-group { display: grid; border-radius: 10px; background: var(--panel); overflow: hidden; box-shadow: 0 1px 2px rgba(14, 17, 22, .03); border: 1px solid var(--card-border, var(--rim, transparent)); }
+html[data-theme="dark"] .rs-group,
+html[data-theme="dark"] .rs-tile { box-shadow: inset 0 1px 0 var(--rim); }
 .rs-group > * + * { box-shadow: inset 0 1px 0 var(--divider, color-mix(in srgb, var(--line) 80%, transparent)); }
 .rs-group.inset > * + * { box-shadow: none; position: relative; }
 .rs-group.inset > * + *::before { content: ""; position: absolute; top: 0; left: 58px; right: 0; border-top: 1px solid var(--divider, color-mix(in srgb, var(--line) 80%, transparent)); }
@@ -85,23 +87,23 @@ button.rs-row:active, label.rs-row:active { background: var(--raised); }
 
 /* the things done most, as a row of tiles under the heading of a menu */
 .rs-tiles { display: grid; grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); gap: 8px; }
-.rs-tile { display: grid; justify-items: center; align-content: center; gap: 7px; min-height: 82px; padding: 12px 4px 10px; border-radius: 16px; background: var(--panel); border: 0.5px solid var(--rim, transparent); box-shadow: var(--elevate, none); font-size: .78rem; font-weight: 600; line-height: 1.25; text-align: center; transition: background .12s, transform .1s; }
+.rs-tile { display: grid; justify-items: center; align-content: center; gap: 7px; min-height: 82px; padding: 12px 4px 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--card-border, var(--rim, transparent)); box-shadow: 0 1px 2px rgba(14, 17, 22, .03); font-size: .78rem; font-weight: 600; line-height: 1.25; text-align: center; transition: background .12s, transform .1s; }
 .rs-tile:active { background: var(--raised); transform: scale(.96); }
 .rs-tile .rs-glyph { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; color: var(--tint, var(--accent)); background: color-mix(in srgb, var(--tint, var(--accent)) 15%, transparent); }
 .rs-tile[aria-disabled="true"] { opacity: .45; }
 .rs-tile span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* a few choices side by side; on its own line under a row's name where it is wide */
-.rs-seg { display: inline-flex; flex: none; gap: 4px; padding: 4px; border-radius: 14px; background: color-mix(in srgb, var(--line) 50%, var(--panel)); border: 1px solid var(--card-border, var(--line)); max-width: 100%; }
+.rs-seg { display: inline-flex; flex: none; gap: 3px; padding: 3px; border-radius: 10px; background: var(--raised); border: 1px solid var(--card-border, var(--line)); max-width: 100%; }
 .rs-seg.full { display: flex; width: 100%; }
 .rs-seg.full button { flex: 1 1 0; min-width: 0; padding: 0 6px; }
-.rs-seg button { min-width: 42px; min-height: 38px; padding: 0 12px; border-radius: 10px; color: var(--muted); font-size: .86rem; font-weight: 500; white-space: nowrap; transition: background .15s, color .15s, box-shadow .15s, transform .1s; }
+.rs-seg button { min-width: 42px; min-height: 36px; padding: 0 12px; border-radius: 7px; color: var(--muted); font-size: .86rem; font-weight: 500; white-space: nowrap; transition: background .15s, color .15s, box-shadow .15s, transform .1s; }
 .rs-seg button:active { transform: scale(.97); }
-.rs-seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 28%, transparent); }
+.rs-seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 24%, transparent); }
 
 /* horizontal AI selector bar at the top of the model/AI switcher sheet */
 .rs-agent-bar { display: flex; flex-wrap: wrap; gap: 8px; }
-.rs-agent-tab { display: grid; flex: 1 0 max-content; min-width: 5.5rem; justify-items: center; align-content: center; gap: 3px; min-height: 62px; padding: 8px 6px; border-radius: 16px; background: var(--panel); border: 1.5px solid var(--card-border, var(--line)); color: var(--muted); transition: border-color .15s, background .15s, color .15s, transform .1s; }
+.rs-agent-tab { display: grid; flex: 1 0 max-content; min-width: 5.5rem; justify-items: center; align-content: center; gap: 3px; min-height: 62px; padding: 8px 6px; border-radius: 10px; background: var(--panel); border: 1.5px solid var(--card-border, var(--line)); color: var(--muted); transition: border-color .15s, background .15s, color .15s, transform .1s; }
 .rs-agent-tab:active { transform: scale(.97); }
 .rs-agent-tab .rs-agent-ico { display: grid; place-items: center; color: var(--tint, var(--accent)); }
 .rs-agent-tab .rs-agent-name { font-size: .84rem; font-weight: 600; color: var(--ink); white-space: nowrap; }
@@ -124,17 +126,17 @@ button.rs-row:active, label.rs-row:active { background: var(--raised); }
 
 /* chips: a few words to choose or to add */
 .rs-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.rs-chip { min-height: 38px; padding: 0 14px; border-radius: 12px; background: var(--panel); color: var(--ink); font-size: .86rem; font-weight: 500; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--card-border, var(--line)); transition: background .15s, color .15s, box-shadow .15s, transform .1s; }
+.rs-chip { min-height: 36px; padding: 0 12px; border-radius: 8px; background: var(--panel); color: var(--ink); font-size: .86rem; font-weight: 500; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--card-border, var(--line)); transition: background .15s, color .15s, box-shadow .15s, transform .1s; }
 .rs-chip:active { background: var(--raised); transform: scale(.97); }
-.rs-chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 26%, transparent); }
+.rs-chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 24%, transparent); }
 .rs-chips.days { flex-wrap: nowrap; justify-content: space-between; gap: 4px; }
 .rs-chips.days .rs-chip { flex: 1 1 0; min-width: 0; padding: 0; height: 40px; border-radius: 50%; max-width: 44px; aspect-ratio: 1; }
 
 /* the skins, each as a small picture of itself */
 .rs-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
-.rs-swatch { display: grid; gap: 7px; padding: 6px 6px 8px; border-radius: 16px; background: var(--panel); font-size: .8rem; font-weight: 600; text-align: center; box-shadow: inset 0 0 0 2px transparent; transition: box-shadow .15s; }
+.rs-swatch { display: grid; gap: 7px; padding: 6px 6px 8px; border-radius: 10px; background: var(--panel); font-size: .8rem; font-weight: 600; text-align: center; box-shadow: inset 0 0 0 1.5px var(--card-border, transparent); transition: box-shadow .15s; }
 .rs-swatch[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); color: var(--accent); }
-.rs-swatch .look { position: relative; display: grid; gap: 5px; align-content: start; height: 62px; padding: 9px 8px; border-radius: 11px; box-shadow: inset 0 0 0 1px rgb(128 128 128 / .25); overflow: hidden; }
+.rs-swatch .look { position: relative; display: grid; gap: 5px; align-content: start; height: 62px; padding: 9px 8px; border-radius: 7px; box-shadow: inset 0 0 0 1px rgb(128 128 128 / .25); overflow: hidden; }
 .rs-swatch .look i { display: block; height: 5px; border-radius: 3px; }
 .rs-swatch .look i:nth-child(1) { width: 70%; }
 .rs-swatch .look i:nth-child(2) { width: 46%; }
@@ -143,17 +145,17 @@ button.rs-row:active, label.rs-row:active { background: var(--raised); }
 .rs-swatch.follow .look { display: grid; place-items: center; font-size: .74rem; color: var(--muted); background: repeating-linear-gradient(135deg, var(--panel) 0 8px, var(--raised) 8px 16px); }
 
 /* what is typed */
-.rs-input, .rs-area { width: 100%; padding: 12px 14px; border: 0; border-radius: 14px; background: var(--panel); color: var(--ink); font: inherit; line-height: 1.5; box-shadow: inset 0 0 0 1px transparent; transition: box-shadow .15s; }
-.rs-input { min-height: 48px; }
+.rs-input, .rs-area { width: 100%; padding: 11px 13px; border: 0; border-radius: 10px; background: var(--panel); color: var(--ink); font: inherit; line-height: 1.5; box-shadow: inset 0 0 0 1px var(--card-border, transparent); transition: box-shadow .15s; }
+.rs-input { min-height: 46px; }
 .rs-area { min-height: 96px; resize: none; display: block; }
 .rs-input:focus, .rs-area:focus { outline: none; box-shadow: inset 0 0 0 1.5px var(--accent); }
 .rs-field { position: relative; display: grid; gap: 6px; }
 .rs-field .rs-count { position: absolute; right: 12px; bottom: 9px; color: var(--muted); font-size: .72rem; font-variant-numeric: tabular-nums; pointer-events: none; }
-.rs-row input[type="time"], .rs-row input[type="datetime-local"], .rs-row select { width: auto; min-width: 0; min-height: 36px; padding: 0 10px; border: 0; border-radius: 10px; background: color-mix(in srgb, var(--raised) 80%, var(--bg)); color: var(--ink); font: inherit; font-variant-numeric: tabular-nums; }
+.rs-row input[type="time"], .rs-row input[type="datetime-local"], .rs-row select { width: auto; min-width: 0; min-height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: color-mix(in srgb, var(--raised) 80%, var(--bg)); color: var(--ink); font: inherit; font-variant-numeric: tabular-nums; }
 .rs-row select { max-width: 60%; }
 
 /* how a choice will turn out, said in one line */
-.rs-summary { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--accent) 10%, var(--bg)); color: var(--ink); font-size: .9rem; font-weight: 550; line-height: 1.48; }
+.rs-summary { display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 10%, var(--bg)); color: var(--ink); font-size: .9rem; font-weight: 550; line-height: 1.48; }
 .rs-summary > span:last-child { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .rs-summary svg { color: var(--accent); margin-top: 2px; }
 .rs-summary.bad { background: color-mix(in srgb, var(--bad) 10%, var(--bg)); }

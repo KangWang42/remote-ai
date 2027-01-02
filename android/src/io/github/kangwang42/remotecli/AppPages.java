@@ -48,7 +48,7 @@ final class AppPages {
         generation++; deviceSummaries.clear(); stats.clear(); statsSavedAt.clear(); statsLive.clear(); answered = 0; quotaMark = ""; pickedDay = -1; currentSummary = null;
         LinearLayout page = kit.page(16);
         final View[] refreshHolder = new View[1];
-        View refreshAction = kit.circleAction(R.drawable.ic_refresh, "刷新", false, () -> {
+        View refreshAction = kit.framedIconButton(R.drawable.ic_refresh, "刷新", kit.INK, () -> {
             Motion.spinOnce(refreshHolder[0]);
             bench.refresh();
             if (expected > 0) refresh();
@@ -111,7 +111,7 @@ final class AppPages {
                 int pools = QuotaLines.extraPoolCount(extra);
                 LinearLayout toggle = kit.row();
                 toggle.setPadding(kit.dp(12), kit.dp(9), kit.dp(12), kit.dp(9));
-                toggle.setBackground(kit.shape(kit.subSurface(), 0, 12));
+                toggle.setBackground(kit.shape(kit.subSurface(), 0, kit.isPixel() ? 3 : 8));
                 toggle.addView(kit.text("其他 " + pools + " 个池子", 12.5f, kit.MUTED), new LinearLayout.LayoutParams(0, -2, 1));
                 toggle.addView(kit.semibold((warn ? "余量不足 · " : "") + (open ? "收起 ▴" : "展开 ▾"), 12.5f, warn ? kit.BAD : kit.accentInk()));
                 final String toolKey = one.tool;
@@ -149,41 +149,46 @@ final class AppPages {
             ((LinearLayout.LayoutParams) dot.getLayoutParams()).rightMargin = kit.dp(5);
             Motion.pulse(dot, 0.32f, 1.25f, 1600);
             line.addView(dot);
-            line.addView(kit.semibold(detail, 12, tone));
+            TextView detailView = kit.semibold(detail, 12, tone);
+            detailView.setFontFeatureSettings("tnum");
+            line.addView(detailView);
         } else {
-            line.addView(kit.text(detail, 12, tone));
+            TextView detailView = kit.text(detail, 12, tone);
+            detailView.setFontFeatureSettings("tnum");
+            line.addView(detailView);
         }
         host.addView(line);
         if (used < 0) return;
         LinearLayout track = new LinearLayout(activity);
-        track.setBackground(kit.shape(kit.RAISED, 0, 3));
+        track.setBackground(kit.shape(kit.RAISED, 0, kit.isPixel() ? 1 : 3));
         track.setClipToOutline(true);
         QuotaLines.Level level = QuotaLines.level(used);
-        int fill = level == QuotaLines.Level.HIGH ? kit.BAD : level == QuotaLines.Level.ELEVATED ? kit.BUSY : kit.ACCENT;
+        int fill = level == QuotaLines.Level.HIGH ? kit.BAD : level == QuotaLines.Level.ELEVATED ? kit.busyDot() : kit.goodDot();
         float share = QuotaLines.barShare(used);
         if (share > 0f) {
             View part = new View(activity);
-            part.setBackground(kit.shape(fill, 0, 3));
+            part.setBackground(kit.shape(fill, 0, kit.isPixel() ? 1 : 3));
             track.addView(part, new LinearLayout.LayoutParams(0, -1, share));
             Motion.revealBar(part, barIndex);
         }
         if (share < 100f) track.addView(new View(activity), new LinearLayout.LayoutParams(0, -1, 100f - share));
-        LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(-1, kit.dp(6));
+        LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(-1, kit.dp(5));
         bar.topMargin = kit.dp(6);
         host.addView(track, bar);
     }
 
     private void buildMe(LinearLayout page, JSONArray computers) {
+        int pxPad = kit.isPixel() ? kit.dp(2) : 0;
         quotaCard = kit.cardBox(10);
-        quotaCard.setPadding(kit.dp(16), kit.dp(16), kit.dp(16), kit.dp(16));
+        quotaCard.setPadding(kit.dp(16), kit.dp(16), kit.dp(16), kit.dp(16) + pxPad);
         Motion.smoothLayout(quotaCard);
-        page.addView(quotaCard, kit.below(18));
+        page.addView(quotaCard, kit.below(14));
         drawQuotas();
         if (quotaCard.getVisibility() == View.VISIBLE) Motion.riseIn(quotaCard, kit.dp(10), 0);
 
         // Upgraded daily work statistics card with cached continuity + 7-day stacked trend chart
         LinearLayout summary = kit.cardBox(10);
-        summary.setPadding(kit.dp(16), kit.dp(15), kit.dp(16), kit.dp(14));
+        summary.setPadding(kit.dp(16), kit.dp(15), kit.dp(16), kit.dp(14) + pxPad);
         LinearLayout topRow = kit.row();
         topRow.addView(kit.semibold("工作统计", 15.5f, kit.INK));
         streakBadge = kit.semibold("", 11, kit.goodInk());
@@ -268,7 +273,7 @@ final class AppPages {
             LinearLayout row = kit.row();
             row.setPadding(kit.dp(14), kit.dp(12), kit.dp(12), kit.dp(12));
             row.setMinimumHeight(kit.dp(60));
-            View badge = kit.tintedTile(R.drawable.ic_computer, kit.accentSoft(), kit.accentInk(), 36, 11);
+            View badge = kit.tintedTile(R.drawable.ic_computer, kit.accentSoft(), kit.accentInk(), 36, kit.isPixel() ? 3 : 9);
             ((LinearLayout.LayoutParams) badge.getLayoutParams()).rightMargin = kit.dp(12);
             row.addView(badge);
             LinearLayout copy = kit.column();

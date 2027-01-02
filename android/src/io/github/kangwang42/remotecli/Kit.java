@@ -351,12 +351,12 @@ final class Kit {
     }
     LinearLayout settingGroup(LinearLayout page, String label) {
         if (label != null && !label.isEmpty()) {
-            TextView heading = semibold(label, 14, INK);
+            TextView heading = semibold(label, 13, MUTED);
             heading.setPadding(dp(4), 0, dp(4), 0);
-            page.addView(heading, below(20));
+            page.addView(heading, below(18));
         }
         LinearLayout group = cardBox(10);
-        page.addView(group, below(label != null && !label.isEmpty() ? 10 : 16));
+        page.addView(group, below(label != null && !label.isEmpty() ? 7 : 14));
         return group;
     }
     void setting(LinearLayout group, String label, String description, String value, Runnable action) {
@@ -530,9 +530,9 @@ final class Kit {
     LinearLayout head(String title, View under, View... actions) {
         LinearLayout head = row();
         LinearLayout titles = column();
-        TextView name = semibold(title, 20, INK);
+        TextView name = bold(title, 22, INK);
         decorateHeading(name);
-        name.setIncludeFontPadding(false); name.setLineSpacing(0, 1f); name.setLetterSpacing(-0.02f);
+        name.setIncludeFontPadding(false); name.setLineSpacing(0, 1f); name.setLetterSpacing(-0.015f);
         titles.addView(name);
         if (under != null) titles.addView(under, below(4));
         head.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
@@ -607,7 +607,9 @@ final class Kit {
         LinearLayout box = column();
         box.setPadding(dp(16), dp(8), dp(16), dp(16));
         GradientDrawable back = new GradientDrawable();
-        back.setColor(BG); back.setCornerRadii(new float[]{dp(24), dp(24), dp(24), dp(24), 0, 0, 0, 0});
+        back.setColor(BG);
+        float topRad = dp(pixel ? 4 : 18);
+        back.setCornerRadii(new float[]{topRad, topRad, topRad, topRad, 0, 0, 0, 0});
         box.setBackground(back);
         View grip = new View(activity);
         grip.setBackground(shape(tint(MUTED, 97), 0, 3));

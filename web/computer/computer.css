@@ -14,9 +14,9 @@
 .tool.public { --tint: var(--busy); }
 
 /* ---- a choice of two or three, and a switch (aligned with ui/sheet.css) */
-.pick { display: inline-flex; flex: none; padding: 4px; gap: 4px; border-radius: 13px; background: color-mix(in srgb, var(--line) 50%, var(--panel)); border: 1px solid var(--card-border, var(--line)); }
-.pick button { min-height: 36px; padding: 0 12px; border-radius: 9px; color: var(--muted); font-size: .85rem; font-weight: 500; white-space: nowrap; transition: background .15s, color .15s, box-shadow .15s; }
-.pick button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 28%, transparent); }
+.pick { display: inline-flex; flex: none; padding: 3px; gap: 3px; border-radius: 10px; background: var(--raised); border: 1px solid var(--card-border, var(--line)); }
+.pick button { min-height: 34px; padding: 0 11px; border-radius: 7px; color: var(--muted); font-size: .85rem; font-weight: 500; white-space: nowrap; transition: background .15s, color .15s, box-shadow .15s; }
+.pick button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 24%, transparent); }
 .flip { flex: none; position: relative; width: 51px; height: 31px; border-radius: 16px; border: 0; background: color-mix(in srgb, var(--muted) 30%, var(--raised)); transition: background .2s; }
 .flip::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; box-shadow: 0 2px 5px rgb(0 0 0 / .25); transition: transform .2s cubic-bezier(.3, .8, .3, 1); }
 .flip[aria-checked="true"] { background: var(--good); }
@@ -29,7 +29,7 @@
 /* ---- collaboration default model & reasoning effort settings */
 .team-default-item { display: grid; gap: 10px; padding: 13px 14px; }
 .team-default-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.team-default-badge { flex: none; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+.team-default-badge { flex: none; width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
 .team-default-badge.n-cc { background: #fbe9e1; color: #a9441d; }
 .team-default-badge.n-cx { background: #e6eefd; color: #1d4fbf; }
 .team-default-badge.n-ag { background: #ece8fd; color: #5536c9; }
@@ -43,16 +43,16 @@ html[data-theme="dark"] .team-default-badge.n-ag { background: #261d4a; color: #
 .team-default-fields.single { grid-template-columns: minmax(0, 1fr); }
 .team-default-field { display: grid; gap: 4px; min-width: 0; }
 .team-default-field label { color: var(--muted); font-size: .74rem; font-weight: 600; padding-left: 2px; }
-.team-default-select { width: 100%; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--card-border, var(--line)); border-radius: 11px; background: var(--surface-sub, var(--bg)); color: var(--ink); font: inherit; font-size: .86rem; text-overflow: ellipsis; }
+.team-default-select { width: 100%; min-width: 0; min-height: 38px; padding: 0 10px; border: 1px solid var(--card-border, var(--line)); border-radius: 8px; background: var(--surface-sub, var(--bg)); color: var(--ink); font: inherit; font-size: .86rem; text-overflow: ellipsis; }
 .team-default-select:disabled { opacity: .6; cursor: not-allowed; }
 .team-default-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; }
 .team-default-actions small { color: var(--muted); font-size: .78rem; line-height: 1.4; }
-.team-default-reset { flex: none; min-height: 34px; padding: 0 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-ink, var(--accent)); font-size: .82rem; font-weight: 600; transition: transform .12s ease, opacity .12s ease; }
+.team-default-reset { flex: none; min-height: 32px; padding: 0 11px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-ink, var(--accent)); font-size: .82rem; font-weight: 600; transition: transform .12s ease, opacity .12s ease; }
 .team-default-reset:active { opacity: .82; transform: scale(.96); }
 .param-visual-row { display: grid; gap: 6px; }
 .param-visual-label { color: var(--muted); font-size: .74rem; font-weight: 600; padding-left: 2px; }
 .param-pills { display: flex; flex-wrap: wrap; gap: 6px; }
-.param-pill { min-height: 34px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--card-border, var(--line)); background: var(--surface-sub, var(--bg)); color: var(--ink); font-size: .8rem; font-weight: 550; transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .1s ease; }
+.param-pill { min-height: 34px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--card-border, var(--line)); background: var(--surface-sub, var(--bg)); color: var(--ink); font-size: .8rem; font-weight: 550; transition: background-color .15s ease, color .15s ease, border-color .15s ease, transform .1s ease; }
 .param-pill:active { transform: scale(.95); }
-.param-pill[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 26%, transparent); }
+.param-pill[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 24%, transparent); }
 @media (max-width: 360px) { .team-default-fields { grid-template-columns: minmax(0, 1fr); } }

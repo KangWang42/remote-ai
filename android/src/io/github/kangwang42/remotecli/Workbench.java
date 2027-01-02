@@ -252,7 +252,7 @@ final class Workbench {
 
         if (!onTasks || list.length() == 0) {
             summary = kit.standing(list.length() == 0 ? "还没有添加电脑" : "正在连接…");
-            View addBtn = list.length() == 0 ? null : kit.iconButton(R.drawable.ic_plus, "添加电脑", kit.INK, this::addComputer);
+            View addBtn = list.length() == 0 ? null : kit.framedIconButton(R.drawable.ic_plus, "添加电脑", kit.INK, this::addComputer);
             page.addView(kit.head(onTasks ? "任务" : "项目", list.length() == 0 ? summary : null, addBtn));
         }
 
@@ -314,8 +314,8 @@ final class Workbench {
     private View heading(String title, String note) {
         LinearLayout row = kit.row();
         row.setPadding(kit.dp(4), 0, kit.dp(4), 0);
-        row.addView(kit.semibold(title, 15, kit.INK), new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(kit.text(note, 13, kit.MUTED));
+        row.addView(kit.semibold(title, 13, kit.MUTED), new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(kit.text(note, 12, kit.MUTED));
         return row;
     }
     private void addComputer() {
@@ -1154,13 +1154,14 @@ final class Workbench {
         boolean folded = collapsed.contains(url);
         int[] counts = on ? AggregateSessions.counts(snapshot.projects, looked) : new int[4];
 
-        // Elevated computer status banner (calm surface matching paper/dark themes)
+        // Elevated computer status banner (calm surface matching paper/pixel/dark themes)
         LinearLayout hero = kit.row();
-        hero.setPadding(kit.dp(14), kit.dp(14), kit.dp(10), kit.dp(14));
+        hero.setPadding(kit.dp(14), kit.dp(14), kit.dp(10), kit.dp(kit.isPixel() ? 16 : 14));
         hero.setBackground(kit.shape(kit.PANEL, kit.cardBorder(), 10));
+        if (!kit.isPixel() && Kit.light(kit.BG)) kit.elevate(hero, 1f);
 
         FrameLayout iconWrap = new FrameLayout(activity);
-        iconWrap.setBackground(kit.shape(kit.accentSoft(), 0, 10));
+        iconWrap.setBackground(kit.shape(kit.accentSoft(), 0, kit.isPixel() ? 3 : 9));
         iconWrap.addView(kit.icon(R.drawable.ic_computer, kit.accentInk(), 22), new FrameLayout.LayoutParams(kit.dp(22), kit.dp(22), Gravity.CENTER));
         View dot = new View(activity);
         int dotColor = snapshot == null ? kit.MUTED : !on ? ("key".equals(snapshot.state) ? kit.busyDot() : kit.BAD) : counts[0] > 0 ? kit.BAD : kit.goodDot();
@@ -1197,8 +1198,8 @@ final class Workbench {
         // Fold toggle + Manage options button
         FrameLayout foldBtn = new FrameLayout(activity);
         View foldDisc = new View(activity);
-        foldDisc.setBackground(kit.shape(kit.heroChipBg(), 0, 12));
-        foldBtn.addView(foldDisc, new FrameLayout.LayoutParams(kit.dp(38), kit.dp(38), Gravity.CENTER));
+        foldDisc.setBackground(kit.shape(kit.heroChipBg(), 0, kit.isPixel() ? 3 : 9));
+        foldBtn.addView(foldDisc, new FrameLayout.LayoutParams(kit.dp(36), kit.dp(36), Gravity.CENTER));
         View foldIcon = kit.icon(R.drawable.ic_chevron, kit.MUTED, 17);
         foldIcon.setRotation(folded ? 0 : 90);
         foldBtn.addView(foldIcon, new FrameLayout.LayoutParams(kit.dp(17), kit.dp(17), Gravity.CENTER));
@@ -1208,8 +1209,8 @@ final class Workbench {
 
         FrameLayout moreBtn = new FrameLayout(activity);
         View moreDisc = new View(activity);
-        moreDisc.setBackground(kit.shape(kit.heroChipBg(), 0, 12));
-        moreBtn.addView(moreDisc, new FrameLayout.LayoutParams(kit.dp(38), kit.dp(38), Gravity.CENTER));
+        moreDisc.setBackground(kit.shape(kit.heroChipBg(), 0, kit.isPixel() ? 3 : 9));
+        moreBtn.addView(moreDisc, new FrameLayout.LayoutParams(kit.dp(36), kit.dp(36), Gravity.CENTER));
         moreBtn.addView(kit.icon(R.drawable.ic_more, kit.MUTED, 17), new FrameLayout.LayoutParams(kit.dp(17), kit.dp(17), Gravity.CENTER));
         moreBtn.setContentDescription(name + " 的选项");
         kit.press(moreBtn, () -> activity.manage(url));

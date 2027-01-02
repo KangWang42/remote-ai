@@ -42,7 +42,7 @@ header h1 { font-size: 1rem; font-weight: 600; line-height: 1.3; letter-spacing:
 .icon:active { background: var(--raised); transform: scale(.93); }
 header.finding > :not(#find) { display: none; }
 #find { display: flex; align-items: center; flex: 1; min-width: 0; min-height: 46px; }
-.find-field { display: flex; align-items: center; flex: 1; min-width: 0; padding: 0 10px; margin: 0 4px; border-radius: 14px; background: var(--chat-composer-bg); border: 1px solid var(--chat-composer-border); }
+.find-field { display: flex; align-items: center; flex: 1; min-width: 0; padding: 0 10px; margin: 0 4px; border-radius: 10px; background: var(--chat-composer-bg); border: 1px solid var(--chat-composer-border); }
 .find-field:focus-within { border-color: var(--accent); }
 #find-query { width: 100%; min-width: 0; height: 40px; padding: 0; font: inherit; font-size: max(16px, 1rem); color: var(--ink); background: transparent; border: 0; outline: 0; }
 #find-query::placeholder { color: var(--muted); }
@@ -161,12 +161,12 @@ main > .attach-tray { margin: 4px 12px 0; padding-left: 4px; }
 .file-mark svg { display: block; }
 
 /* ---- approvals above composer */
-#asks { display: grid; gap: 8px; padding: 10px 14px 8px; border-top: 1px solid color-mix(in srgb, var(--bad) 24%, var(--divider, var(--line))); background: var(--bad-soft); }
+#asks { display: grid; gap: 8px; padding: 10px 14px 8px; border-top: 2px solid color-mix(in srgb, var(--bad) 40%, var(--divider, var(--line))); background: color-mix(in srgb, var(--bad-soft) 72%, var(--panel)); }
 .ask { display: grid; gap: 8px; }
 .ask b { font-size: .9rem; }
-.ask pre { margin: 0; max-height: 30vh; overflow: auto; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--card-border, var(--line)); background: var(--panel); font: .8rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask pre { margin: 0; max-height: 30vh; overflow: auto; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--card-border, var(--line)); background: var(--panel); font: .8rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask .answers { display: flex; flex-wrap: wrap; gap: 8px; }
-.ask .answers button { flex: 1 1 auto; min-height: 44px; padding: 0 14px; border-radius: 14px; font-weight: 600; border: 1px solid var(--card-border, var(--line)); background: var(--panel); }
+.ask .answers button { flex: 1 1 auto; min-height: 42px; padding: 0 14px; border-radius: 8px; font-weight: 600; border: 1px solid var(--card-border, var(--line)); background: var(--panel); }
 .ask .answers .yes { background: var(--ink-solid, var(--accent)); border-color: transparent; color: var(--on-ink-solid, var(--on-accent)); }
 .ask .answers .no { color: var(--bad); background: var(--panel); border-color: color-mix(in srgb, var(--bad) 30%, var(--line)); }
 

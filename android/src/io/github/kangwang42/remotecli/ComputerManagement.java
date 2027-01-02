@@ -42,7 +42,7 @@ final class ComputerManagement {
         stop(); current = url; currentName = name;
         if (!states.containsKey(url)) states.put(url, new ComputerUpdate());
         LinearLayout page = kit.page(12);
-        View refreshIcon = kit.circleAction(R.drawable.ic_refresh, "刷新电脑版本", false, this::refresh);
+        View refreshIcon = kit.framedIconButton(R.drawable.ic_refresh, "刷新电脑版本", kit.INK, this::refresh);
         page.addView(kit.navBar(name, () -> activity.home(""), refreshIcon));
 
         details = kit.column();
@@ -67,13 +67,13 @@ final class ComputerManagement {
         details.removeAllViews();
         boolean ready = state.online && state.enabled;
         LinearLayout hero = kit.column();
-        hero.setPadding(kit.dp(16), kit.dp(16), kit.dp(16), kit.dp(16));
+        hero.setPadding(kit.dp(16), kit.dp(16), kit.dp(16), kit.dp(kit.isPixel() ? 18 : 16));
         hero.setBackground(kit.shape(kit.PANEL, kit.cardBorder(), 10));
-        kit.elevate(hero, 1.5f);
+        if (!kit.isPixel() && Kit.light(kit.BG)) kit.elevate(hero, 1f);
 
         LinearLayout top = kit.row();
         FrameLayout iconWrap = new FrameLayout(activity);
-        iconWrap.setBackground(kit.shape(kit.accentSoft(), 0, 10));
+        iconWrap.setBackground(kit.shape(kit.accentSoft(), 0, kit.isPixel() ? 3 : 9));
         iconWrap.addView(kit.icon(R.drawable.ic_computer, kit.accentInk(), 22), new FrameLayout.LayoutParams(kit.dp(22), kit.dp(22), Gravity.CENTER));
         View dot = new View(activity);
         GradientDrawable dotShape = kit.shape(ready ? kit.goodDot() : state.online ? kit.busyDot() : kit.BAD, 0, 6);
