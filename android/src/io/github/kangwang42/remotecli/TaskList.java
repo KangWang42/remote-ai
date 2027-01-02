@@ -511,19 +511,25 @@ final class TaskList {
             boolean open = opened.contains(key);
             int done = 0;
             for (AggregateSessions.Entry child : children) if ("done".equals(child.childStatus())) done++;
-            TextView toggle = kit.medium("子任务 " + done + "/" + children.size(), 12f, kit.INK);
-            toggle.setSingleLine(true); toggle.setPadding(kit.dp(8), 0, 0, 0);
+            TextView toggle = kit.medium("子任务 " + done + "/" + children.size(), 11.5f, open ? kit.accentInk() : kit.MUTED);
+            toggle.setSingleLine(true);
+            toggle.setIncludeFontPadding(false);
+            toggle.setLineSpacing(0, 1f);
+            toggle.setPadding(kit.dp(6), kit.dp(2), kit.dp(6), kit.dp(2));
+            toggle.setBackground(kit.shape(open ? kit.accentSoft() : kit.RAISED, 0, kit.isPixel() ? 2 : 5));
             toggle.setContentDescription((open ? "收起" : "展开") + "子任务，" + done + " / " + children.size() + " 完成");
             android.graphics.drawable.Drawable mark = activity.getDrawable(R.drawable.ic_chevron).mutate();
-            mark.setTint(kit.MUTED); mark.setBounds(0, 0, kit.dp(12), kit.dp(12));
+            mark.setTint(open ? kit.accentInk() : kit.MUTED); mark.setBounds(0, 0, kit.dp(11), kit.dp(11));
             toggle.setCompoundDrawables(null, null, open ? null : mark, null);
-            if (open) toggle.setTextColor(kit.accentInk());
+            toggle.setCompoundDrawablePadding(kit.dp(2));
             kit.press(toggle, () -> { if (!opened.remove(key)) opened.add(key); draw(); });
-            second.addView(toggle);
+            LinearLayout.LayoutParams togLp = new LinearLayout.LayoutParams(-2, -2);
+            togLp.leftMargin = kit.dp(8);
+            second.addView(toggle, togLp);
             toggle.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
                 android.graphics.Rect area = new android.graphics.Rect(0, 0, toggle.getWidth(), toggle.getHeight());
                 line.offsetDescendantRectToMyCoords(toggle, area);
-                area.left -= kit.dp(16); area.right += kit.dp(6); area.bottom = line.getHeight(); area.top = Math.min(area.top, area.bottom - kit.dp(48)) + kit.dp(8);
+                area.left -= kit.dp(12); area.right += kit.dp(8); area.bottom = line.getHeight(); area.top = Math.min(area.top, area.bottom - kit.dp(48)) + kit.dp(8);
                 line.setTouchDelegate(new android.view.TouchDelegate(area, toggle));
             });
         }
@@ -556,7 +562,7 @@ final class TaskList {
         LinearLayout subs = kit.column();
         if (!task.archived()) for (AggregateSessions.Entry child : children)
             if (open || work != null && !"done".equals(work) && "failed".equals(child.childStatus())) subs.addView(child(task, child));
-        if (subs.getChildCount() > 0) { subs.setPadding(kit.dp(34), 0, kit.dp(12), kit.dp(8)); box.addView(subs); }
+        if (subs.getChildCount() > 0) { subs.setPadding(kit.dp(34), kit.dp(2), kit.dp(12), kit.dp(10)); box.addView(subs); }
         return box;
     }
     private LinearLayout behind(AggregateSessions.Thing task) {
@@ -686,20 +692,55 @@ final class TaskList {
         long retry = child.retryAt > 0 ? child.retryAt : "waiting".equals(child.limitState) ? child.limitReset : 0;
         if ("paused".equals(state) && retry > 0) status = clock(retry) + " 自动继续";
         LinearLayout box = kit.column();
-        box.setPadding(kit.dp(10), kit.dp(4), kit.dp(10), kit.dp(failed ? 2 : 8));
-        box.setBackground(kit.shape(failed ? kit.badSoft() : kit.RAISED, 0, 8));
-        LinearLayout.LayoutParams gap = kit.below(4);
+        box.setPadding(kit.dp(12), kit.dp(10), kit.dp(12), kit.dp(failed ? 4 : 10));
+        int fill = failed ? kit.badSoft() : kit.subSurface();
+        int edge = failed ? Kit.tint(kit.BAD, 88) : kit.dividerColor();
+        box.setBackground(kit.shape(fill, edge, kit.isPixel() ? 3 : 8));
+        LinearLayout.LayoutParams gap = kit.below(6);
         box.setLayoutParams(gap);
-        LinearLayout head = kit.row();
-        head.setMinimumHeight(kit.dp(48));
-        head.addView(kit.title(child.childTitle.isEmpty() ? child.shownTitle() : child.childTitle, 13.5f, kit.INK, false), new LinearLayout.LayoutParams(0, -2, 1));
-        TextView who = kit.medium(child.toolName() + " · " + status, 12, ink(state));
-        who.setSingleLine(true); who.setPadding(kit.dp(8), 0, 0, 0);
-        head.addView(who);
+
+        LinearLayout head = kit.column();
+        if (!child.id.isEmpty()) head.setMinimumHeight(kit.dp(48));
+        LinearLayout titleRow = kit.row();
+        View statusDot = kit.dot(dot(state), 6);
+        ((LinearLayout.LayoutParams) statusDot.getLayoutParams()).rightMargin = kit.dp(8);
+        titleRow.addView(statusDot);
+        TextView childTitle = kit.title(child.childTitle.isEmpty() ? child.shownTitle() : child.childTitle, 13.5f, kit.INK, true);
+        titleRow.addView(childTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!child.id.isEmpty()) {
+            View chev = kit.icon(R.drawable.ic_chevron, Kit.tint(kit.MUTED, 150), 14);
+            ((LinearLayout.LayoutParams) chev.getLayoutParams()).leftMargin = kit.dp(6);
+            titleRow.addView(chev);
+        }
+        head.addView(titleRow);
+
+        LinearLayout metaRow = kit.row();
+        metaRow.setPadding(kit.dp(14), 0, 0, 0);
+        String toolName = child.toolName();
+        if (!toolName.isEmpty()) {
+            TextView chip = kit.toolChip(toolName, child.tool);
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(-2, -2);
+            chipLp.rightMargin = kit.dp(6);
+            metaRow.addView(chip, chipLp);
+        }
+        TextView stateText = kit.medium(status, 11.5f, ink(state));
+        stateText.setSingleLine(true);
+        metaRow.addView(stateText);
+        head.addView(metaRow, kit.below(4));
         if (!child.id.isEmpty()) kit.press(head, () -> bench.openTask(new AggregateSessions.Thing(task.url, task.computer, child, child.kind(null))));
         box.addView(head);
-        String result = "waiting".equals(state) ? "" : child.result.isEmpty() ? child.said : child.result;
-        if (!result.trim().isEmpty()) box.addView(words(Tidy.key(task) + child.taskId, result, failed ? kit.INK : kit.MUTED));
+
+        String rawResult = "waiting".equals(state) ? "" : child.result.isEmpty() ? child.said : child.result;
+        String cleanResult = WorkState.said(rawResult);
+        if (!cleanResult.isEmpty()) {
+            View sep = kit.insetDivider(0);
+            ((LinearLayout.LayoutParams) sep.getLayoutParams()).topMargin = kit.dp(8);
+            box.addView(sep);
+            TextView body = words(Tidy.key(task) + child.taskId, cleanResult, failed ? kit.INK : Kit.mix(kit.INK, kit.MUTED, .75f));
+            body.setTextSize(13f);
+            body.setLineSpacing(kit.dp(3.5f), 1f);
+            box.addView(body, kit.below(7));
+        }
         if (failed && task.entry.team && "lead".equals(task.entry.teamMode) && !child.taskId.isEmpty() && !task.offline) {
             LinearLayout acts = kit.row();
             acts.addView(small("重试", 0, () -> tidy.retry(task, child, "")));
@@ -710,7 +751,7 @@ final class TaskList {
                 for (int i = 0; i < names.length; i++) names[i] = AggregateSessions.toolName(others.get(i));
                 kit.sheet("换谁来做", "", names, null, -1, which -> tidy.retry(task, child, others.get(which)));
             }));
-            box.addView(acts);
+            box.addView(acts, kit.below(4));
         }
         return box;
     }
