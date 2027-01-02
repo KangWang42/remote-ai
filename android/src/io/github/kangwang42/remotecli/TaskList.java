@@ -54,7 +54,7 @@ final class TaskList {
     private String query = "", focus = "", anchor = "";
     private boolean searching, followOnly;
     private int scrollY, offset, found = STEP;
-    private final Set<String> unfolded = new HashSet<>(), opened = new HashSet<>(), whole = new HashSet<>();
+    private final Set<String> unfolded = new HashSet<>(), collapsed = new HashSet<>(), opened = new HashSet<>(), whole = new HashSet<>();
 
     TaskList(MainActivity activity, Kit kit, Workbench bench) {
         this.activity = activity; this.kit = kit; this.bench = bench;
@@ -99,6 +99,7 @@ final class TaskList {
         state.putInt("offset", offset); state.putInt("scroll", scrollY); state.putInt("found", found);
         state.putBoolean("search", searching); state.putBoolean("follow", followOnly);
         state.putStringArrayList("unfolded", new ArrayList<>(unfolded));
+        state.putStringArrayList("collapsed", new ArrayList<>(collapsed));
         return state;
     }
     void restoreState(Bundle state) {
@@ -107,6 +108,7 @@ final class TaskList {
         offset = state.getInt("offset"); scrollY = state.getInt("scroll"); found = Math.max(STEP, state.getInt("found"));
         searching = state.getBoolean("search"); followOnly = state.getBoolean("follow");
         if (state.getStringArrayList("unfolded") != null) unfolded.addAll(state.getStringArrayList("unfolded"));
+        if (state.getStringArrayList("collapsed") != null) collapsed.addAll(state.getStringArrayList("collapsed"));
     }
     /** Whether the back key was taken: it ends choosing first, then the search. */
     boolean back() {
@@ -273,7 +275,7 @@ final class TaskList {
     private String signature(int known, int online, int all) {
         StringBuilder mark = new StringBuilder(4096);
         mark.append(known).append('/').append(online).append('/').append(all).append(focus).append(followOnly).append(query).append(found)
-            .append(unfolded).append(opened).append(whole).append(selection.active());
+            .append(unfolded).append(collapsed).append(opened).append(whole).append(selection.active());
         long now = System.currentTimeMillis();
         for (List<AggregateSessions.Thing> list : Arrays.asList(board.waiting, board.running, board.fresh, board.failed, board.paused, board.offline, board.done, board.scheduled, board.quiet, board.archived, board.found)) {
             mark.append('|').append(list.size());
@@ -291,22 +293,30 @@ final class TaskList {
     }
 
     private void drawAll(int known, int online, int all) {
-        section("等我拍板", board.waiting); section("运行中", board.running); section("刚完成", board.fresh); section("失败", board.failed); section("暂停", board.paused);
-        section("电脑离线", board.offline);
-        if (body.getChildCount() == 0) {
-            if (known < all && online == 0) body.addView(empty("正在连接电脑…"), kit.below(20));
-            else if (online == 0) {
-                body.addView(empty(all == 1 ? "电脑不在线" : "电脑都不在线"), kit.below(20));
-                body.addView(kit.button("查看电脑", 1, () -> activity.appPage("projects")), kit.below(12));
-            } else if (things.isEmpty()) {
-                body.addView(empty("还没有对话"), kit.below(20));
-                body.addView(kit.button("新建对话", 0, this::newConversation));
-            } else body.addView(empty("现在没有要处理的任务"), kit.below(20));
-        }
         LinearLayout folds = face();
-        fold(folds, "done", board.fresh.isEmpty() ? "已完成" : "其他已完成", board.done); fold(folds, "scheduled", "已安排", board.scheduled);
-        fold(folds, "quiet", "历史对话", board.quiet); fold(folds, "archived", "已归档", board.archived);
-        if (folds.getChildCount() > 0) body.addView(folds, kit.below(18));
+        fold(folds, "waiting", "等我拍板", board.waiting, true);
+        fold(folds, "running", "运行中", board.running, true);
+        fold(folds, "fresh", "刚完成", board.fresh, true);
+        fold(folds, "failed", "失败", board.failed, true);
+        fold(folds, "paused", "暂停", board.paused, true);
+        fold(folds, "offline", "电脑离线", board.offline, true);
+        fold(folds, "done", board.fresh.isEmpty() ? "已完成" : "其他已完成", board.done);
+        fold(folds, "scheduled", "已安排", board.scheduled);
+        fold(folds, "quiet", "历史对话", board.quiet);
+        fold(folds, "archived", "已归档", board.archived);
+        if (folds.getChildCount() > 0) {
+            body.addView(folds, kit.below(10));
+        } else if (known < all && online == 0) {
+            body.addView(empty("正在连接电脑…"), kit.below(20));
+        } else if (online == 0) {
+            body.addView(empty(all == 1 ? "电脑不在线" : "电脑都不在线"), kit.below(20));
+            body.addView(kit.button("查看电脑", 1, () -> activity.appPage("projects")), kit.below(12));
+        } else if (things.isEmpty()) {
+            body.addView(empty("还没有对话"), kit.below(20));
+            body.addView(kit.button("新建对话", 0, this::newConversation));
+        } else {
+            body.addView(empty("现在没有要处理的任务"), kit.below(20));
+        }
     }
     private void drawFocus() {
         if ("done".equals(focus)) section("刚完成", board.fresh);
@@ -376,24 +386,34 @@ final class TaskList {
         body.addView(face, kit.below(act != null ? 2 : 6));
     }
     private void fold(LinearLayout into, String key, String title, List<AggregateSessions.Thing> list) {
+        fold(into, key, title, list, false);
+    }
+    private void fold(LinearLayout into, String key, String title, List<AggregateSessions.Thing> list, boolean defaultOpen) {
         if (list.isEmpty()) return;
-        boolean open = unfolded.contains(key);
+        boolean open = defaultOpen ? !collapsed.contains(key) : unfolded.contains(key);
+        boolean urgent = "waiting".equals(key) || "failed".equals(key);
         if (into.getChildCount() > 0) into.addView(kit.insetDivider(0));
         LinearLayout head = kit.row();
         head.setMinimumHeight(kit.dp(48)); head.setPadding(kit.dp(12), 0, kit.dp(6), 0);
-        if (open) head.setBackgroundColor(kit.subSurface());
-        View chevron = kit.icon(R.drawable.ic_chevron, kit.MUTED, 14);
+        if (urgent) head.setBackgroundColor(Kit.tint(kit.badSoft(), open ? 155 : 105));
+        else if (open) head.setBackgroundColor(kit.subSurface());
+        View chevron = kit.icon(R.drawable.ic_chevron, urgent ? kit.BAD : kit.MUTED, 14);
         chevron.setRotation(open ? 90 : 0);
         ((LinearLayout.LayoutParams) chevron.getLayoutParams()).rightMargin = kit.dp(8);
         head.addView(chevron);
-        head.addView(kit.medium(title, 14.5f, kit.INK));
-        TextView count = kit.figure(String.valueOf(list.size()), 13, kit.MUTED);
+        head.addView(urgent ? kit.semibold(title, 14.5f, kit.BAD) : kit.medium(title, 14.5f, kit.INK));
+        int countColor = urgent ? kit.BAD : "running".equals(key) ? ink("running") : "fresh".equals(key) ? ink("done") : kit.MUTED;
+        TextView count = kit.figure(String.valueOf(list.size()), 13, countColor);
         count.setPadding(kit.dp(8), 0, 0, 0);
         head.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
         View act = whole(key, list);
         if (act != null) head.addView(act);
         head.setContentDescription((open ? "收起" : "展开") + title + "，" + list.size() + " 项");
-        kit.press(head, () -> { if (!unfolded.remove(key)) unfolded.add(key); draw(); });
+        kit.press(head, () -> {
+            if (defaultOpen) { if (!collapsed.remove(key)) collapsed.add(key); }
+            else { if (!unfolded.remove(key)) unfolded.add(key); }
+            draw();
+        });
         into.addView(head);
         if (!open) return;
         into.addView(kit.insetDivider(0));

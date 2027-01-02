@@ -13,11 +13,11 @@ activity = (ROOT / "android/src/io/github/kangwang42/remotecli/MainActivity.java
 app_pages = (ROOT / "android/src/io/github/kangwang42/remotecli/AppPages.java").read_text(encoding="utf-8")
 
 for name, label in (("waiting", "等我拍板"), ("running", "运行中"), ("fresh", "刚完成"), ("failed", "失败"), ("paused", "暂停")):
-    assert f'section("{label}", board.{name})' in tasks, f"the list must render the {label} group"
-assert tasks.index('section("等我拍板"') < tasks.index('section("运行中"') < tasks.index('section("刚完成"') < tasks.index('section("失败"') < tasks.index('section("暂停"') < \
+    assert f'fold(folds, "{name}", "{label}", board.{name}, true)' in tasks, f"the list must render the {label} group open by default"
+assert tasks.index('fold(folds, "waiting"') < tasks.index('fold(folds, "running"') < tasks.index('fold(folds, "fresh"') < tasks.index('fold(folds, "failed"') < tasks.index('fold(folds, "paused"') < \
     tasks.index('fold(folds, "done"'), "what needs the owner comes first; what is finished is folded at the foot"
-assert all(f'fold(folds, "{name}"' in tasks for name in ("done", "scheduled", "quiet", "archived")) and "unfolded = new HashSet" in tasks, \
-    "finished, scheduled, quiet and archived work starts folded"
+assert all(f'fold(folds, "{name}"' in tasks for name in ("done", "scheduled", "quiet", "archived")) and "unfolded = new HashSet" in tasks and "collapsed = new HashSet" in tasks, \
+    "finished, scheduled, quiet and archived work starts folded while active work starts open"
 assert "kit.title(project.name" in workbench, "project names may take two lines"
 assert "view.setMaxLines(2)" in kit, "the title view must retain two lines before ellipsis"
 assert "TALKS = 16" in workbench, "project drawer must show 16 conversations by default"
