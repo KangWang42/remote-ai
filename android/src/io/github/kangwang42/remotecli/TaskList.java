@@ -51,8 +51,8 @@ final class TaskList {
     private AggregateSessions.Board board;
     private String drawn;
 
-    private String query = "", focus = "", anchor = "";
-    private boolean searching, followOnly;
+    private String query = "", focus = "", anchor = "", lastToggledFold = "";
+    private boolean searching, followOnly, lastToggledOpen;
     private int scrollY, offset, found = STEP;
     private final Set<String> unfolded = new HashSet<>(), collapsed = new HashSet<>(), opened = new HashSet<>(), whole = new HashSet<>();
 
@@ -270,6 +270,7 @@ final class TaskList {
         if (board.searched) drawFound();
         else if (!focus.isEmpty()) drawFocus();
         else drawAll(known, online, all);
+        lastToggledFold = "";
         if (scroller != null && (scrollY > 0 || first)) restorePosition(scroller);
     }
     private String signature(int known, int online, int all) {
@@ -408,7 +409,9 @@ final class TaskList {
         if (urgent) head.setBackgroundColor(Kit.tint(kit.badSoft(), open ? 155 : 105));
         else if (open) head.setBackgroundColor(kit.subSurface());
         View chevron = kit.icon(R.drawable.ic_chevron, urgent ? kit.BAD : kit.MUTED, 14);
-        chevron.setRotation(open ? 90 : 0);
+        boolean justToggled = key.equals(lastToggledFold);
+        if (justToggled) Motion.rotateTo(chevron, lastToggledOpen ? 0 : 90, lastToggledOpen ? 90 : 0);
+        else chevron.setRotation(open ? 90 : 0);
         ((LinearLayout.LayoutParams) chevron.getLayoutParams()).rightMargin = kit.dp(8);
         head.addView(chevron);
         head.addView(urgent ? kit.semibold(title, 14.5f, kit.BAD) : kit.medium(title, 14.5f, kit.INK));
@@ -420,14 +423,20 @@ final class TaskList {
         if (act != null) head.addView(act);
         head.setContentDescription((open ? "收起" : "展开") + title + "，" + list.size() + " 项");
         kit.press(head, () -> {
-            if (defaultOpen) { if (!collapsed.remove(key)) collapsed.add(key); }
-            else { if (!unfolded.remove(key)) unfolded.add(key); }
+            boolean nextOpen;
+            if (defaultOpen) { nextOpen = collapsed.remove(key); if (!nextOpen) collapsed.add(key); }
+            else { nextOpen = unfolded.add(key); if (!nextOpen) unfolded.remove(key); }
+            lastToggledFold = key;
+            lastToggledOpen = nextOpen;
             draw();
         });
         into.addView(head);
         if (!open) return;
-        into.addView(kit.insetDivider(0));
-        fill(into, list, STEP * 2);
+        LinearLayout content = kit.column();
+        content.addView(kit.insetDivider(0));
+        fill(content, list, STEP * 2);
+        into.addView(content);
+        if (justToggled) Motion.revealDisclosure(content, kit.dp(6));
     }
     private void fill(LinearLayout into, List<AggregateSessions.Thing> list, int most) {
         int shown = Math.min(most, list.size());
@@ -916,7 +925,9 @@ final class TaskList {
 
     // ---- searching
     private void openSearch() {
-        searching = true; searchBar.setVisibility(View.VISIBLE); searchBox.requestFocus();
+        searching = true; searchBar.setVisibility(View.VISIBLE);
+        Motion.riseIn(searchBar, -kit.dp(8), 0);
+        searchBox.requestFocus();
         InputMethodManager keys = (InputMethodManager) activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
         if (keys != null) keys.showSoftInput(searchBox, InputMethodManager.SHOW_IMPLICIT);
     }

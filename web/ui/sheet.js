@@ -277,15 +277,28 @@
         onclick: () => { haptic('tick'); t.why ? t.say(t.why) : t.act(); } }, el('span', { className: 'rs-glyph' + (t.tint ? ' rs-tint-' + t.tint : ''), html: icon(t.icon, 20) }), el('span', { textContent: t.label }))));
       return box;
     },
-    /* one of a few, side by side */
+    /* one of a few, side by side — with Motion Primitives AnimatedBackground-style sliding indicator */
     seg(choices, chosen, changed, { label, full } = {}) {
       const box = el('span', { className: 'rs-seg' + (full ? ' full' : ''), role: 'group', ariaLabel: label || '' });
+      const thumb = el('i', { className: 'rs-seg-thumb', ariaHidden: 'true' });
+      box.append(thumb);
+      const positionThumb = (instant) => {
+        const active = box.querySelector('button[aria-pressed="true"]');
+        if (!active || !active.offsetWidth) return;
+        if (instant) thumb.style.transition = 'none';
+        thumb.style.width = active.offsetWidth + 'px';
+        thumb.style.transform = 'translateX(' + active.offsetLeft + 'px)';
+        box.classList.add('has-thumb');
+        if (instant) { void thumb.offsetWidth; thumb.style.transition = ''; }
+      };
       choices.forEach(([value, text]) => box.append(el('button', { type: 'button', textContent: text, ariaPressed: String(value === chosen), dataValue: String(value), onclick: event => {
         event.stopPropagation();
         haptic('tick');
         box.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button === event.currentTarget)));
+        positionThumb(false);
         changed(value);
       } })));
+      requestAnimationFrame(() => positionThumb(true));
       return box;
     },
     toggle(on, changed, label) {

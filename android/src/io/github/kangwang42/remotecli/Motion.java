@@ -26,6 +26,9 @@ import java.util.WeakHashMap;
  */
 final class Motion {
     static final Interpolator EASE_OUT = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
+    /** Calibrated to Motion Primitives spring (stiffness 280, damping 18, mass 0.3). */
+    static final Interpolator SPRING_SNAPPY = new PathInterpolator(0.18f, 1.08f, 0.32f, 1f);
+    static final Interpolator EXIT_FAST = new PathInterpolator(0.4f, 0f, 1f, 1f);
     private static final Interpolator SPRING = new OvershootInterpolator(1.6f);
     private static final WeakHashMap<TextView, ValueAnimator> COUNTERS = new WeakHashMap<>();
 
@@ -76,6 +79,73 @@ final class Motion {
         target.setScaleY(0.84f);
         target.animate().cancel();
         target.animate().scaleX(1f).scaleY(1f).setDuration(260).setInterpolator(new OvershootInterpolator(2.3f)).start();
+    }
+
+    /** Motion Primitives AnimatedBackground-style sliding indicator across peer tabs or cells. */
+    static void slideIndicator(View target, float fromOffsetX) {
+        if (target == null || !enabled() || Math.abs(fromOffsetX) < 1f) return;
+        target.animate().cancel();
+        target.setTranslationX(fromOffsetX);
+        target.animate().translationX(0f).setDuration(240).setInterpolator(SPRING_SNAPPY).start();
+    }
+
+    /** Animate UI Accordion-style chevron rotation. */
+    static void rotateTo(View chevron, float fromDeg, float toDeg) {
+        if (chevron == null) return;
+        chevron.animate().cancel();
+        if (!enabled()) { chevron.setRotation(toDeg); return; }
+        chevron.setRotation(fromDeg);
+        chevron.animate().rotation(toDeg).setDuration(200).setInterpolator(EASE_OUT).start();
+    }
+
+    /** Animate UI AccordionPanel-style smooth disclosure reveal. */
+    static void revealDisclosure(View container, float dropPx) {
+        if (container == null || !enabled()) return;
+        container.animate().cancel();
+        container.setAlpha(0f);
+        container.setTranslationY(-dropPx);
+        container.animate().alpha(1f).translationY(0f).setDuration(220).setInterpolator(EASE_OUT).start();
+    }
+
+    /** Animate UI Dialog/Drawer-style smooth exit slide before dismissal. */
+    static void dismissSheet(View content, float dropPx, Runnable onEnd) {
+        if (content == null || !enabled()) { onEnd.run(); return; }
+        content.animate().cancel();
+        content.animate().alpha(0f).translationY(dropPx).setDuration(160).setInterpolator(EXIT_FAST)
+            .withEndAction(onEnd).start();
+    }
+
+    /** Drag-down-to-dismiss handle gesture for native bottom sheets, matching web/ui/sheet.js. */
+    static void attachSheetDrag(View handle, View content, float thresholdPx, Runnable onDismiss) {
+        if (handle == null || content == null) return;
+        final float[] startY = {-1f};
+        final float[] moved = {0f};
+        handle.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                startY[0] = event.getRawY();
+                moved[0] = 0f;
+                content.animate().cancel();
+                return true;
+            }
+            if (startY[0] < 0f) return false;
+            if (action == MotionEvent.ACTION_MOVE) {
+                moved[0] = Math.max(0f, event.getRawY() - startY[0]);
+                content.setTranslationY(moved[0]);
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                startY[0] = -1f;
+                if (moved[0] >= thresholdPx) {
+                    onDismiss.run();
+                } else {
+                    content.animate().translationY(0f).setDuration(210).setInterpolator(SPRING_SNAPPY).start();
+                }
+                moved[0] = 0f;
+                return true;
+            }
+            return false;
+        });
     }
 
     /** Single 360-degree clockwise spin for refresh buttons. */

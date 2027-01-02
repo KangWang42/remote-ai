@@ -15,8 +15,8 @@ dialog.rs.closing { display: block; z-index: 2147483000; pointer-events: none; }
 
 /* the card: the bar at its top, the page, and what is done on the page at its foot */
 .rs-card { display: flex; flex-direction: column; max-height: min(calc(var(--vv-h, 100dvh) - 16px), 88dvh); border-radius: 18px 18px 0 0; background: var(--bg);
-  box-shadow: 0 -10px 40px rgb(0 0 0 / .18); overflow: hidden; animation: rs-rise .3s cubic-bezier(.2, .9, .25, 1); will-change: transform; }
-.rs.closing .rs-card { transform: translateY(105%); transition: transform .2s cubic-bezier(.4, 0, 1, 1); }
+  box-shadow: 0 -10px 40px rgb(0 0 0 / .18); overflow: hidden; animation: rs-rise .26s cubic-bezier(.22, 1, .36, 1); will-change: transform; }
+.rs.closing .rs-card { transform: translateY(105%); transition: transform .17s cubic-bezier(.4, 0, 1, 1); }
 .rs.dragging .rs-card { transition: none; animation: none; }
 @keyframes rs-rise { from { transform: translateY(100%); } }
 @keyframes rs-fade { from { opacity: 0; } }
@@ -94,12 +94,15 @@ button.rs-row:active, label.rs-row:active { background: var(--raised); }
 .rs-tile span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* a few choices side by side; on its own line under a row's name where it is wide */
-.rs-seg { display: inline-flex; flex: none; gap: 3px; padding: 3px; border-radius: 10px; background: var(--raised); border: 1px solid var(--card-border, var(--line)); max-width: 100%; }
+.rs-seg { position: relative; display: inline-flex; flex: none; gap: 3px; padding: 3px; border-radius: 10px; background: var(--raised); border: 1px solid var(--card-border, var(--line)); max-width: 100%; }
 .rs-seg.full { display: flex; width: 100%; }
 .rs-seg.full button { flex: 1 1 0; min-width: 0; padding: 0 6px; }
-.rs-seg button { min-width: 42px; min-height: 36px; padding: 0 12px; border-radius: 7px; color: var(--muted); font-size: .86rem; font-weight: 500; white-space: nowrap; transition: background .15s, color .15s, box-shadow .15s, transform .1s; }
+.rs-seg-thumb { position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: 7px; background: var(--accent); box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 24%, transparent); pointer-events: none; transition: transform .24s cubic-bezier(.18, 1.08, .32, 1), width .24s cubic-bezier(.18, 1.08, .32, 1); will-change: transform, width; }
+html[data-skin="pixel"] .rs-seg-thumb { border-radius: 3px; }
+.rs-seg button { position: relative; z-index: 1; min-width: 42px; min-height: 36px; padding: 0 12px; border-radius: 7px; color: var(--muted); font-size: .86rem; font-weight: 500; white-space: nowrap; transition: color .16s ease, transform .11s cubic-bezier(.22, 1, .36, 1); }
 .rs-seg button:active { transform: scale(.97); }
-.rs-seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 650; box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 24%, transparent); }
+.rs-seg button[aria-pressed="true"] { color: var(--on-accent); font-weight: 650; }
+.rs-seg:not(.has-thumb) button[aria-pressed="true"] { background: var(--accent); box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 24%, transparent); }
 
 /* horizontal AI selector bar at the top of the model/AI switcher sheet */
 .rs-agent-bar { display: flex; flex-wrap: wrap; gap: 8px; }

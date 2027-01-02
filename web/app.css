@@ -176,7 +176,11 @@ html[data-theme="dark"] .organize-head {
 .section-head p { color: var(--muted); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
 .section-head[data-fold] { cursor: pointer; user-select: none; }
 .section-head[data-fold] h2 { margin-right: auto; }
-.section-head[data-fold]::after { content: "⌄"; color: var(--muted); font-size: 14px; line-height: 1; transition: transform .16s ease; }
+.section-head[data-fold]::after { content: "⌄"; color: var(--muted); font-size: 14px; line-height: 1; transition: transform .2s cubic-bezier(.22, 1, .36, 1); }
+@keyframes foldReveal { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
+.fold-body:not([hidden]), .sub-list:not([hidden]) { animation: foldReveal .2s cubic-bezier(.22, 1, .36, 1); }
+.organize-pill-btn { transition: transform .11s cubic-bezier(.22, 1, .36, 1), background-color .14s ease, opacity .14s ease; }
+.organize-pill-btn:active:not(:disabled) { transform: scale(.965); }
 .section-head[data-fold].folded::after { transform: rotate(-90deg); }
 .section-head[data-fold].folded ~ :not(#hidden-history) { display: none; }
 
@@ -992,7 +996,8 @@ dialog.window .confirm:not(.state):not(.head-dot) .answers .no { color: var(--ba
 .team-stage.active .stage-label { color: var(--busy-ink, var(--ink)); font-weight: 600; }
 .team-stage.fail .stage-label { color: var(--bad); font-weight: 600; }
 .team-members { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
-.team-chip { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 10px 12px; border: 1px solid var(--card-border); border-radius: var(--r-card); background: var(--panel); color: var(--ink); font-size: 13px; text-align: left; transition: background-color .12s; }
+.team-chip { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 10px 12px; border: 1px solid var(--card-border); border-radius: var(--r-card); background: var(--panel); color: var(--ink); font-size: 13px; text-align: left; transition: background-color .14s ease, transform .12s cubic-bezier(.22, 1, .36, 1), border-color .14s ease; }
+.team-chip:active { transform: scale(.975); background: var(--raised); }
 .team-chip.openable:active { background: var(--raised); }
 .team-chip .dot, .team-slot-head .dot { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; font-size: 10.5px; font-weight: 700; flex: none; }
 .team-slot-head .dot { width: 22px; height: 22px; border-radius: 50%; }

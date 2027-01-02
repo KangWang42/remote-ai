@@ -628,7 +628,26 @@ final class Kit {
         }
         return box;
     }
-    private void raise(Dialog dialog, LinearLayout box, boolean typing) {
+    /** Dialog subclass that plays a smooth slide-down exit animation before dismissing. */
+    private final class SheetDialog extends Dialog {
+        View sheetContent;
+        private boolean dismissing;
+        SheetDialog() { super(activity); requestWindowFeature(Window.FEATURE_NO_TITLE); }
+        @Override public void dismiss() {
+            if (dismissing) return;
+            if (sheetContent == null || !isShowing() || !Motion.enabled()) {
+                super.dismiss();
+                return;
+            }
+            dismissing = true;
+            Motion.dismissSheet(sheetContent, dp(42), () -> {
+                dismissing = false;
+                if (isShowing()) super.dismiss();
+            });
+        }
+    }
+
+    private void raise(SheetDialog dialog, LinearLayout box, boolean typing) {
         View content = box;
         if (typing) {
             android.widget.ScrollView scroller = new android.widget.ScrollView(activity);
@@ -637,6 +656,7 @@ final class Kit {
             scroller.addView(box, new android.view.ViewGroup.LayoutParams(-1, -2));
             content = scroller;
         }
+        dialog.sheetContent = content;
         dialog.setContentView(content);
         Window window = dialog.getWindow();
         if (window != null && typing) window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -645,14 +665,17 @@ final class Kit {
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setDimAmount(0.36f);
         window.setLayout(-1, -2); window.setGravity(Gravity.BOTTOM);
+        if (box.getChildCount() >= 2) {
+            Motion.attachSheetDrag(box.getChildAt(0), content, dp(88), dialog::dismiss);
+            Motion.attachSheetDrag(box.getChildAt(1), content, dp(88), dialog::dismiss);
+        }
         content.setAlpha(0f);
         content.setTranslationY(dp(36));
-        content.animate().alpha(1f).translationY(0f).setDuration(240).setInterpolator(new DecelerateInterpolator(2.2f)).start();
+        content.animate().alpha(1f).translationY(0f).setDuration(240).setInterpolator(Motion.EASE_OUT).start();
     }
     /** A sheet with a box to write in and one button, which hands over what was written. */
     void write(String title, String note, String hint, String yes, java.util.function.Consumer<String> written) {
-        final Dialog dialog = new Dialog(activity);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final SheetDialog dialog = new SheetDialog();
         LinearLayout box = sheetBox(title, note, 3);
         final EditText field = field(hint, android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         field.setSingleLine(false); field.setMinLines(2); field.setMaxLines(6); field.setGravity(Gravity.TOP | Gravity.START);
@@ -668,8 +691,7 @@ final class Kit {
         field.requestFocus();
     }
     void sheet(String title, String note, String[] labels, String[] notes, int danger, IntConsumer picked) {
-        final Dialog dialog = new Dialog(activity);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final SheetDialog dialog = new SheetDialog();
         LinearLayout box = sheetBox(title, note, 0);
         LinearLayout group = cardBox(10), apart = cardBox(10);
         for (int i = 0; i < labels.length; i++) {
@@ -700,8 +722,7 @@ final class Kit {
     }
     /** A bottom confirmation sheet matching web/ui/sheet.js, replacing raw system AlertDialogs. */
     void confirmSheet(String title, String note, String yesLabel, boolean danger, Runnable onYes) {
-        final Dialog dialog = new Dialog(activity);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final SheetDialog dialog = new SheetDialog();
         LinearLayout box = sheetBox(title, null, 0);
         if (note != null && !note.isEmpty()) {
             TextView said = text(note, 14, MUTED);
@@ -716,8 +737,7 @@ final class Kit {
     }
     /** A single-line input sheet (e.g. renaming a computer). */
     void promptSheet(String title, String initial, String hint, String yesLabel, java.util.function.Consumer<String> onSave) {
-        final Dialog dialog = new Dialog(activity);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final SheetDialog dialog = new SheetDialog();
         LinearLayout box = sheetBox(title, null, 0);
         final EditText field = field(hint, android.text.InputType.TYPE_CLASS_TEXT);
         field.setText(initial);
@@ -736,8 +756,7 @@ final class Kit {
     }
     /** A scrollable bottom drawer for structured content (such as a collaboration's subtasks). */
     void customSheet(String title, String note, java.util.function.BiConsumer<LinearLayout, Dialog> bodyBuilder) {
-        final Dialog dialog = new Dialog(activity);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        final SheetDialog dialog = new SheetDialog();
         LinearLayout box = sheetBox(title, note, 2);
         android.widget.ScrollView scroller = new android.widget.ScrollView(activity);
         scroller.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);

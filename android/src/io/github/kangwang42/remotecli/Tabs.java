@@ -36,6 +36,7 @@ final class Tabs {
     private final Kit kit;
     private TextView count;
     private int waiting;
+    private int lastSelected = -1;
     /** Another bar has the foot of the screen. */
     boolean away;
 
@@ -54,9 +55,13 @@ final class Tabs {
         bar.addView(kit.insetDivider(0));
 
         LinearLayout inner = new LinearLayout(activity);
+        final int currentIdx = index(current);
+        final int previousIdx = lastSelected;
+        lastSelected = currentIdx;
 
         for (int i = 0; i < KEYS.length; i++) {
             final String key = KEYS[i];
+            final int tabIndex = i;
             boolean on = key.equals(current);
             int shade = on ? kit.accentInk() : kit.MUTED;
             FrameLayout tab = new FrameLayout(activity);
@@ -69,7 +74,15 @@ final class Tabs {
             LinearLayout both = kit.column();
             both.setGravity(Gravity.CENTER_HORIZONTAL);
             FrameLayout pill = new FrameLayout(activity);
-            if (on) pill.setBackground(kit.shape(kit.accentSoft(), 0, kit.isPixel() ? 3 : 14));
+            if (on) {
+                pill.setBackground(kit.shape(kit.accentSoft(), 0, kit.isPixel() ? 3 : 14));
+                if (previousIdx >= 0 && previousIdx != tabIndex) {
+                    pill.post(() -> {
+                        float step = tab.getWidth() > 0 ? tab.getWidth() : kit.dp(88);
+                        Motion.slideIndicator(pill, (previousIdx - tabIndex) * step);
+                    });
+                }
+            }
             View glyph = kit.icon(ICONS[i], shade, 21);
             pill.addView(glyph, new FrameLayout.LayoutParams(kit.dp(21), kit.dp(21), Gravity.CENTER));
             both.addView(pill, new LinearLayout.LayoutParams(kit.dp(48), kit.dp(28)));
