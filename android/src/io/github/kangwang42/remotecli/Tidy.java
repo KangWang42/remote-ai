@@ -37,10 +37,10 @@ final class Tidy {
     }
     boolean hides(AggregateSessions.Thing task) { return gone.contains(key(task)); }
 
-    /** Why it cannot be put away or deleted, or nothing. */
+    /** Why it cannot be closed or deleted, or nothing. */
     static String noArchive(AggregateSessions.Thing task) {
         if (task.entry.robot) return "自动任务请在它的设置里停用";
-        return "running".equals(task.work()) ? "还在进行，先停止再归档" : "";
+        return "";
     }
     static String noRemove(AggregateSessions.Thing task) {
         AggregateSessions.Entry entry = task.entry;
@@ -52,9 +52,14 @@ final class Tidy {
     void archive(List<AggregateSessions.Thing> all) {
         List<AggregateSessions.Thing> can = new ArrayList<>();
         for (AggregateSessions.Thing task : all) if (!task.offline && !task.archived() && noArchive(task).isEmpty()) can.add(task);
-        begin(can, all, "归档", task -> {
+        begin(can, all, "关闭", task -> {
             AggregateSessions.Entry entry = task.entry;
-            if (entry.team) { bench.send(task.url, "/api/work", new JSONObject().put("action", "team_archive").put("team", entry.id).put("on", true)); return; }
+            if (entry.team) {
+                if ("running".equals(task.work()) || "waiting".equals(task.work()))
+                    try { bench.send(task.url, "/api/work", new JSONObject().put("action", "team_stop").put("team", entry.id)); } catch (Exception stopped) { /* already ended */ }
+                bench.send(task.url, "/api/work", new JSONObject().put("action", "team_archive").put("team", entry.id).put("on", true));
+                return;
+            }
             if (entry.terminal && entry.running()) bench.closeTerminal(task.url, entry.id);
             if (!entry.conversation().isEmpty()) closed(task, new JSONObject().put("action", "mark").put("session", entry.conversation()).put("hidden", true).put("pinned", false));
         });
@@ -91,7 +96,7 @@ final class Tidy {
         }
     }
     void restore(AggregateSessions.Thing task) {
-        now("已取消归档", () -> bench.send(task.url, task.entry.team ? "/api/work" : "/api/conversation", task.entry.team
+        now("已重新打开", () -> bench.send(task.url, task.entry.team ? "/api/work" : "/api/conversation", task.entry.team
             ? new JSONObject().put("action", "team_archive").put("team", task.entry.id).put("on", false)
             : new JSONObject().put("action", "mark").put("session", task.entry.conversation()).put("hidden", false)));
     }

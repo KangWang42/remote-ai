@@ -293,6 +293,16 @@ final class TaskList {
     }
 
     private void drawAll(int known, int online, int all) {
+        List<AggregateSessions.Thing> doneTeams = new ArrayList<>(), doneChats = new ArrayList<>();
+        for (AggregateSessions.Thing t : board.done) {
+            if (t.entry.team) doneTeams.add(t); else doneChats.add(t);
+        }
+        List<AggregateSessions.Thing> history = new ArrayList<>(board.quiet.size() + board.archived.size());
+        Set<String> seenHistory = new HashSet<>();
+        for (AggregateSessions.Thing t : board.quiet) if (seenHistory.add(Tidy.key(t))) history.add(t);
+        for (AggregateSessions.Thing t : board.archived) if (seenHistory.add(Tidy.key(t))) history.add(t);
+        Collections.sort(history, (a, b) -> Long.compare(AggregateSessions.recent(b.entry), AggregateSessions.recent(a.entry)));
+
         LinearLayout folds = face();
         fold(folds, "waiting", "等我拍板", board.waiting, true);
         fold(folds, "running", "运行中", board.running, true);
@@ -300,10 +310,10 @@ final class TaskList {
         fold(folds, "failed", "失败", board.failed, true);
         fold(folds, "paused", "暂停", board.paused, true);
         fold(folds, "offline", "电脑离线", board.offline, true);
-        fold(folds, "done", board.fresh.isEmpty() ? "已完成" : "其他已完成", board.done);
+        fold(folds, "teams", "协作", doneTeams);
+        fold(folds, "done", board.fresh.isEmpty() ? "已完成" : "其他已完成", doneChats);
         fold(folds, "scheduled", "已安排", board.scheduled);
-        fold(folds, "quiet", "历史对话", board.quiet);
-        fold(folds, "archived", "已归档", board.archived);
+        fold(folds, "quiet", "历史对话", history);
         if (folds.getChildCount() > 0) {
             body.addView(folds, kit.below(10));
         } else if (known < all && online == 0) {
@@ -366,11 +376,11 @@ final class TaskList {
         box.setLayoutParams(new LinearLayout.LayoutParams(-2, kit.dp(48)));
         return box;
     }
-    /** What is done with a whole list: put the finished away, or choose all of it. */
+    /** What is done with a whole list: close finished work, mark fresh read, or select all. */
     private View whole(String key, List<AggregateSessions.Thing> list) {
         if (selection.active()) return pillAction("全选", () -> { for (AggregateSessions.Thing task : list) if (!selection.has(Tidy.key(task))) selection.toggle(Tidy.key(task), task); dress(); });
         if ("fresh".equals(key)) return pillAction("全部已读", () -> read(list));
-        return "done".equals(key) ? pillAction("全部归档", () -> tidy.archive(list)) : null;
+        return "done".equals(key) || "teams".equals(key) ? pillAction("全部关闭", () -> tidy.archive(list)) : null;
     }
     private void section(String title, List<AggregateSessions.Thing> list) {
         if (list.isEmpty()) return;
@@ -461,7 +471,14 @@ final class TaskList {
         }
     }
     private static String clock(long seconds) { return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(seconds * 1000L)); }
-    private static String line(String text) { return text.trim().split("\n", 2)[0].trim(); }
+    private static String line(String text) {
+        for (String raw : text.trim().split("\n")) {
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty() || trimmed.matches("^【[^】]{1,8}】$")) continue;
+            return trimmed;
+        }
+        return text.trim().split("\n", 2)[0].trim();
+    }
     /** Clean one-line metadata without message prose (project, status note, multi-computer name). */
     private String meta(AggregateSessions.Thing task) {
         AggregateSessions.Entry entry = task.entry;
@@ -531,26 +548,24 @@ final class TaskList {
             boolean open = opened.contains(key);
             int done = 0;
             for (AggregateSessions.Entry child : children) if ("done".equals(child.childStatus())) done++;
-            TextView toggle = kit.medium("子任务 " + done + "/" + children.size(), 11.5f, open ? kit.accentInk() : kit.MUTED);
+            String label = open ? "收起 " + done + "/" + children.size() + " ▴" : "子任务 " + done + "/" + children.size() + " ▸";
+            TextView toggle = kit.medium(label, 11.5f, open ? kit.accentInk() : kit.MUTED);
             toggle.setSingleLine(true);
             toggle.setIncludeFontPadding(false);
-            toggle.setLineSpacing(0, 1f);
-            toggle.setPadding(kit.dp(6), kit.dp(2), kit.dp(6), kit.dp(2));
+            toggle.setGravity(Gravity.CENTER);
+            toggle.setMinHeight(kit.dp(26));
+            toggle.setPadding(kit.dp(8), kit.dp(3), kit.dp(8), kit.dp(3));
             toggle.setBackground(kit.shape(open ? kit.accentSoft() : kit.RAISED, 0, kit.isPixel() ? 2 : 5));
             toggle.setContentDescription((open ? "收起" : "展开") + "子任务，" + done + " / " + children.size() + " 完成");
-            android.graphics.drawable.Drawable mark = activity.getDrawable(R.drawable.ic_chevron).mutate();
-            mark.setTint(open ? kit.accentInk() : kit.MUTED); mark.setBounds(0, 0, kit.dp(11), kit.dp(11));
-            toggle.setCompoundDrawables(null, null, open ? null : mark, null);
-            toggle.setCompoundDrawablePadding(kit.dp(2));
             kit.press(toggle, () -> { if (!opened.remove(key)) opened.add(key); draw(); });
             LinearLayout.LayoutParams togLp = new LinearLayout.LayoutParams(-2, -2);
             togLp.leftMargin = kit.dp(8);
             second.addView(toggle, togLp);
             toggle.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-                android.graphics.Rect area = new android.graphics.Rect(0, 0, toggle.getWidth(), toggle.getHeight());
-                line.offsetDescendantRectToMyCoords(toggle, area);
-                area.left -= kit.dp(12); area.right += kit.dp(8); area.bottom = line.getHeight(); area.top = Math.min(area.top, area.bottom - kit.dp(48)) + kit.dp(8);
-                line.setTouchDelegate(new android.view.TouchDelegate(area, toggle));
+                android.graphics.Rect area = new android.graphics.Rect();
+                toggle.getHitRect(area);
+                area.left -= kit.dp(10); area.right += kit.dp(8); area.top -= kit.dp(10); area.bottom += kit.dp(10);
+                second.setTouchDelegate(new android.view.TouchDelegate(area, toggle));
             });
         }
 
@@ -582,13 +597,24 @@ final class TaskList {
         LinearLayout subs = kit.column();
         if (!task.archived()) for (AggregateSessions.Entry child : children)
             if (open || work != null && !"done".equals(work) && "failed".equals(child.childStatus())) subs.addView(child(task, child));
-        if (subs.getChildCount() > 0) { subs.setPadding(kit.dp(34), kit.dp(2), kit.dp(12), kit.dp(10)); box.addView(subs); }
+        if (subs.getChildCount() > 0) {
+            if (open && subs.getChildCount() >= 2) {
+                TextView foldSubs = kit.medium("收起子任务 ▴", 12.5f, kit.MUTED);
+                foldSubs.setGravity(Gravity.CENTER);
+                foldSubs.setMinHeight(kit.dp(38));
+                foldSubs.setBackground(kit.shape(kit.RAISED, kit.dividerColor(), kit.isPixel() ? 3 : 8));
+                kit.press(foldSubs, () -> { opened.remove(key); draw(); });
+                subs.addView(foldSubs, kit.below(6));
+            }
+            subs.setPadding(kit.dp(34), kit.dp(2), kit.dp(12), kit.dp(10));
+            box.addView(subs);
+        }
         return box;
     }
     private LinearLayout behind(AggregateSessions.Thing task) {
         LinearLayout behind = kit.row();
-        boolean back = task.archived();
-        behind.addView(edge(task.put() ? "恢复" : back ? "打开" : "归档", kit.RAISED, kit.INK, () -> { if (!back) tidy.archive(Collections.singletonList(task)); else if (task.put()) tidy.restore(task); else bench.openTask(task); }));
+        boolean closedItem = task.archived();
+        behind.addView(edge(closedItem ? "打开" : "关闭", kit.RAISED, kit.INK, () -> { if (!closedItem) tidy.archive(Collections.singletonList(task)); else bench.openTask(task); }));
         behind.addView(edge("删除", kit.BAD, 0xffffffff, () -> tidy.remove(Collections.singletonList(task))));
         return behind;
     }
@@ -793,8 +819,8 @@ final class TaskList {
                 does.put("整理这段对话", () -> activity.organize(task.url, entry.tool, entry.conversation()));
             }
             if (entry.apart()) does.put("把 " + entry.place() + " 加为项目", () -> bench.addFolder(task));
-            if (task.put()) does.put("取消归档", () -> tidy.restore(task));
-            else if (!task.archived() && Tidy.noArchive(task).isEmpty()) does.put("归档", () -> tidy.archive(Collections.singletonList(task)));
+            if (task.put()) does.put("重新打开", () -> tidy.restore(task));
+            else if (!task.archived() && Tidy.noArchive(task).isEmpty()) does.put("关闭", () -> tidy.archive(Collections.singletonList(task)));
         }
         does.put("多选", () -> beginChoosing(task));
         int danger = -1;
@@ -813,7 +839,7 @@ final class TaskList {
         final List<String> tidies = bench.tidies();
         if (!tidies.isEmpty()) {
             int days = bench.archiveDays(tidies.get(0));
-            does.put("已完成自动归档：" + (days == 0 ? "关" : days + " 天后"), () -> archiveAfter(tidies, days));
+            does.put("已完成自动关闭：" + (days == 0 ? "关" : days + " 天后"), () -> archiveAfter(tidies, days));
         }
         final List<String> outside = bench.outside();
         if (!outside.isEmpty()) does.put("电脑上的 Antigravity CLI（" + outside.size() + "）", () -> kit.sheet("电脑上的 Antigravity CLI", TextUtils.join("\n", outside), new String[]{"知道了"}, null, -1, which -> {}));

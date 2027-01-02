@@ -82,7 +82,7 @@ final class Selection {
         count.setSingleLine(true);
         bar.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
         acts.clear();
-        act(bar, button("归档", kit.RAISED, kit.INK), archive);
+        act(bar, button("关闭", kit.RAISED, kit.INK), archive);
         act(bar, button("删除", kit.badSoft(), kit.BAD), remove);
         act(bar, kit.iconButton(R.drawable.ic_more, "更多操作", () -> {}), more);
         said();
