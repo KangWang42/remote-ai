@@ -8,9 +8,9 @@
 .team-answers button, .team-acceptance button { min-height: 40px; max-width: 100%; padding: 7px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-ink, var(--accent)); font-size: .9rem; font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap; }
 .team-answers button:active, .team-acceptance button:active { opacity: .72; }
 .team-answers small[role="alert"] { flex-basis: 100%; color: var(--bad); }
-.team-acceptance { display: grid; gap: 8px; min-width: 0; padding-top: 10px; border-top: 1px solid var(--divider, var(--line)); overflow-wrap: anywhere; }
-.team-acceptance b { font-size: .86rem; color: var(--good-ink, var(--good)); }
-.team-acceptance p { font-size: .92rem; white-space: pre-line; max-height: 40vh; overflow-y: auto; }
+.team-acceptance { display: grid; gap: 8px; min-width: 0; padding: 10px 12px; border-radius: var(--r-ctrl, 8px); background: color-mix(in srgb, var(--good-soft) 55%, var(--panel)); border: 1px solid color-mix(in srgb, var(--good) 24%, var(--card-border, var(--line))); overflow-wrap: anywhere; }
+.team-acceptance b { font-size: .86rem; font-weight: 650; color: var(--good-ink, var(--good)); }
+.team-acceptance p { font-size: .92rem; line-height: 1.55; white-space: pre-line; max-height: 40vh; overflow-y: auto; }
 .team-acceptance button { flex: 1 1 90px; }
 .team-acceptance button:first-child { color: var(--on-accent); background: var(--accent); }
 

@@ -57,8 +57,8 @@ html[data-skin="pixel"] .flip::after {
   border-radius: 3px !important;
 }
 html[data-skin="pixel"] :is(.login, .resume-thread, .home-list-card, .work-panel, .state-strip, .home-quota-strip, .auto-card, .board-card,
-  .board-empty-card, .new-box, .card, .panel, .tile, .settings-group, .team-compare-card, .team-msg, .organize-head,
-  .tool-card, .task-card, .thought-card, .pending-group, .rs-group, .rs-preview, .ask-card, .ask, .group, .hub-summary, .home-error, .home-offline, .banner, #tabs .inner) {
+  .board-empty-card, .new-box, .card, .panel, .tile, .settings-group, .team-compare-card, .team-hero, .team-chip, .team-msg, .organize-head,
+  .tool-card, .task-card, .task-card-shell, .thought-card, .pending-group, .rs-group, .rs-preview, .ask-card, .ask, .group, .hub-summary, .home-error, .home-offline, .banner, #tabs .inner) {
   border-radius: 4px;
   border-color: var(--px-edge);
   box-shadow: var(--px-card);
@@ -90,7 +90,7 @@ html[data-skin="pixel"] :is(.side-search-wrap, .rs-input, .login input, .find-fi
 html[data-skin="pixel"] :is(.nav-item.on, .th-row.active, .seg button.on, .skin.on, .kpi-cell.is-on, .task-tab.on) {
   box-shadow: inset 0 0 0 1px var(--accent), inset 0 -3px #136c7025;
 }
-html[data-skin="pixel"] :is(.side-search-wrap, #write, .composer-shell, .composer-box, .new-box):focus-within {
+html[data-skin="pixel"] :is(.side-search-wrap, #write, .composer-shell, .composer-box, .new-box, .task-card-shell):focus-within {
   border-color: var(--accent);
 }
 html[data-skin="pixel"] :is(button, a, [tabindex]):focus-visible {

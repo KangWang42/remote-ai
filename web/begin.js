@@ -117,22 +117,36 @@
     const level = select('autonomy', '自治档位', Object.entries(teams.autonomy));
     const when = select('when', '执行时间', [['now', '现在'], ['later', '定时']]);
     const goal = el('textarea', { id: id('goal'), rows: 3, maxLength: 4000, placeholder: '一句话说清要做什么', ariaLabel: '任务内容',
-      oninput: () => { duplicate = null; selectedFollow = null; update(); } });
+      oninput: () => { duplicate = null; selectedFollow = null; growGoal(); update(); } });
+    const growGoal = () => {
+      if (!goal.value) { goal.style.height = ''; return; }
+      goal.style.height = 'auto';
+      goal.style.height = Math.min(200, Math.max(88, goal.scrollHeight)) + 'px';
+    };
     const examples = el('div', { className: 'task-examples' }, ...RemoteRobotWords.briefs.map((ex, n) => button('example-' + n, ex.name, () => {
       level.value = ex.autonomy; if (ex.later && robots.supported()) when.value = 'later';
       goal.value = ex.text; goal.dispatchEvent(new Event('input')); goal.focus();
     })));
+    const examplesWrap = el('div', { className: 'task-examples-wrap' },
+      el('div', { className: 'task-examples-head' }, el('span', { textContent: '快捷模板' })),
+      examples);
     const chat = () => method.value === 'chat';
     const later = () => when.value === 'later';
     const auto = () => later() ? robots.autoProjects() : chat() || teams.autoProjects();
     const dirs = () => picked.length || auto() ? picked : projects().slice(0, 1);
     const chooseLabel = el('span', { className: 'task-opt-text' });
-    const choose = el('button', { id: id('project'), type: 'button', className: 'task-project-btn', onclick: () => {
+    const choose = el('button', { id: id('project'), type: 'button', className: 'task-project-btn', ariaLabel: '项目', onclick: () => {
       if (!projects().length) return toast('请先添加一个项目');
       const picker = teams.projectsPage({ value: dirs(), multi: !chat() && teams.manyProjects(), auto: auto(),
         changed: value => { picked = value; duplicate = selectedFollow = null; update(); } });
       RemoteSheet.open(picker);
     } }, chooseLabel);
+    const optCell = (label, ctrl, kind) => el('div', { className: 'task-opt task-opt-' + kind },
+      el('span', { className: 'task-opt-k', ariaHidden: 'true', textContent: label }), ctrl);
+    const chooseOpt = optCell('项目', choose, 'picker');
+    const methodOpt = optCell('方式', method, 'select');
+    const levelOpt = optCell('托管', level, 'select');
+    const whenOpt = optCell('时机', when, 'select');
     const time = timing.begin(), fields = el('div', { className: 'task-timing' });
     function showTime() {
       fields.replaceChildren(...timing.fields({ refresh: showTime }, time, { id: id('time'), next: '下次执行', days: page.has('schedule-days'), toast }));
@@ -147,41 +161,50 @@
     }
     const hint = el('p', { className: 'task-match', role: 'status' });
     const choices = el('div', { className: 'task-match-choices', hidden: true });
+    const matchBox = el('div', { className: 'task-match-box', hidden: true }, hint, choices);
     const send = button('send', '开始', () => submit(false));
     send.className = 'task-go';
     const supplement = button('supplement', '补充到原任务', () => submit(false, 'supplement'));
     supplement.className = 'task-alt';
     const separate = button('separate', '仍然新建', () => submit(true));
     separate.className = 'task-alt';
-    const more = button('more', '更多选项 ›', () => {
+    const more = button('more', '详细配置 ›', () => {
       try { later() ? robots.begin(draft()) : teams.begin(draft()); } catch (error) { toast(error.message); }
     });
     more.className = 'task-more-link';
     // (the app's other computers: each has a page of its own, and what is written goes along)
     const machine = native?.computers?.() > 1 ? button('computer', (native.computer() || '电脑') + ' ▾', () => native.dispatchElsewhere(goal.value)) : '';
     if (machine) machine.className = 'task-computer';
+    const machineOpt = machine ? optCell('电脑', machine, 'computer span-full') : '';
     goal.value = native?.dispatchWords?.() || '';
-    const optionsRow = el('div', { className: 'task-options' }, machine, choose, method, level, when);
+    const optionsRow = el('div', { className: 'task-options' }, machineOpt, chooseOpt, methodOpt, levelOpt, whenOpt);
+    const submitSub = el('div', { className: 'task-submit-sub' }, supplement, separate, more);
+    const cardShell = el('div', { className: 'task-card-shell' },
+      el('div', { className: 'task-goal-wrap' }, goal),
+      matchBox, optionsRow, fields,
+      el('div', { className: 'task-submit' }, send, submitSub));
     const form = el('form', { className: 'task-compose', id: id('dispatch'), ariaLabel: '协作', onsubmit: e => { e.preventDefault(); submit(false); } },
-      goal, examples, hint, choices, optionsRow, fields,
-      el('div', { className: 'task-submit' }, send, el('div', { className: 'task-submit-sub' }, supplement, separate, more)));
+      cardShell, examplesWrap);
     function update() {
       offer();
       const found = match(), item = found?.items?.[0], status = RemoteWork.label(item?.status);
+      matchBox.hidden = !found;
       hint.hidden = !found;
-      hint.textContent = found?.kind === 'follow' ? '这是说哪一件？' : found ? '好像在说「' + (item?.title || '原任务') + '」' + (found.kind === 'like' ? '，可以补充到原任务' : status ? '（' + status + '）' : '') : '';
+      hint.textContent = found?.kind === 'follow' ? '这是要补充到下面哪一件？' : found ? '好像在说「' + (item?.title || '原任务') + '」' + (found.kind === 'like' ? '，可以补充到原任务' : status ? '（' + status + '）' : '') : '';
       choices.replaceChildren();
       choices.hidden = found?.kind !== 'follow';
       if (found?.kind === 'follow') found.items.slice(0, 3).forEach(candidate => {
         const picked = selectedFollow === candidateKey(candidate);
         choices.append(el('button', { type: 'button', className: 'choice', ariaPressed: String(picked), textContent: (candidate.title || '原任务') + (candidate.status ? ' · ' + RemoteWork.label(candidate.status) : ''), onclick: () => { selectedFollow = candidateKey(candidate); update(); } }));
       });
-      examples.hidden = !!goal.value;
+      examplesWrap.hidden = examples.hidden = !!goal.value;
       chooseLabel.textContent = dirs().length > 1 ? dirs().length + ' 个项目' : dirs()[0] || teams.autoLabel(goal.value);
       examples.lastChild.hidden = when.hidden = !robots.supported();
+      whenOpt.hidden = when.hidden;
       more.hidden = chat() && !later();
       level.hidden = chat() || !page.has(later() ? 'robots-v2' : 'teams-autonomy');
-      const visibleOpts = [choose, method, level, when].filter(node => !node.hidden);
+      levelOpt.hidden = level.hidden;
+      const visibleOpts = [chooseOpt, methodOpt, levelOpt, whenOpt].filter(node => !node.hidden);
       visibleOpts.forEach((node, idx) => node.classList.toggle('span-full', visibleOpts.length % 2 === 1 && idx === visibleOpts.length - 1));
       fields.hidden = !later();
       if (later() && !fields.childElementCount) showTime();
@@ -189,7 +212,13 @@
       supplement.hidden = found?.kind !== 'like';
       separate.hidden = !found || found.kind === 'like';
       separate.textContent = found?.kind === 'follow' ? '新建任务' : '仍然新建';
-      send.textContent = busy ? '发送中…' : selected && found.kind !== 'like' ? '补充到原任务' : later() ? '保存' : RemoteFollowUp.address(goal.value) ? '发送到原目标' : '开始';
+      submitSub.hidden = supplement.hidden && separate.hidden && more.hidden;
+      send.textContent = busy ? '发送中…'
+        : found?.kind === 'follow' && !selected ? '先选上方目标'
+        : selected && found.kind !== 'like' ? '补充到原任务'
+        : later() ? '保存'
+        : RemoteFollowUp.address(goal.value) ? '发送到原目标'
+        : '开始';
       for (const node of form.elements) node.disabled = busy || !page.usable();
       if (found?.kind === 'follow' && !selected) send.disabled = true;
     }
@@ -237,8 +266,9 @@
           }
         }
         const started = !target && !later() && !chat() && !RemoteFollowUp.address(text);
-        goal.value = ''; picked = []; duplicate = last = selectedFollow = null;
+        goal.value = ''; goal.style.height = ''; picked = []; duplicate = last = selectedFollow = null;
         if (started) {
+          toast('已派出任务');
           page.go('tasks');
           document.querySelector(`[data-team="${data.id}"]`)?.scrollIntoView({ block: 'nearest' });
         }

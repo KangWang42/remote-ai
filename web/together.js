@@ -224,8 +224,9 @@
   const adding = (label, act, id) => el('li', { className: 'card add' }, el('button', { type: 'button', className: 'open', id, onclick: act, html: ICON.plus + '<span>' + label + '</span>' }));
 
   const parts = {};
-  const act = (id, label, icon, run, name = label) => el('button', { type: 'button', id, className: 'act', ariaLabel: name, onclick: run },
-    el('span', { className: 'tool', html: icon }), el('small', { textContent: label }));
+  const act = (id, label, desc, tint, icon, run, name = label) => el('button', { type: 'button', id, className: 'act', ariaLabel: name, onclick: run },
+    el('span', { className: 'tool ' + tint, html: icon }),
+    el('span', { className: 'act-copy' }, el('b', { textContent: label }), el('small', { textContent: desc })));
 
   function build() {
     parts.quick = page.begin.composer();
@@ -236,16 +237,19 @@
     parts.passing = el('section', { id: 'chains' }, el('div', { className: 'section-head' }, el('h2', { textContent: '自动接力' }), parts.chainCount), parts.chainStatus, parts.chains);
     parts.robots = el('ul', { className: 'cards rule-list' }); parts.robotCount = el('p'); parts.robotStatus = el('p', { className: 'hint', role: 'status' });
     parts.standing = el('section', { id: 'robots' }, el('div', { className: 'section-head' }, el('h2', { textContent: '已安排的自动任务' }), parts.robotCount), parts.robotStatus, parts.robots);
-    const more = el('details', { id: 'more-tools' },
-      el('summary', { textContent: '更多' }),
+    parts.tools = el('section', { className: 'tools-section', ariaLabel: '协作工具' },
+      el('div', { className: 'section-head' }, el('h2', { textContent: '协作工具' })),
       el('div', { className: 'tool-links collaboration-actions' },
-        act('handoff', '转发对话', HAND, () => handoff(), '转发给其他对话'),
-        act('ask-many', '同时提问', MANY, askMany),
-        act('add-schedule', '定时提问', CLOCK, () => editSchedule()),
-        act('add-chain', '自动接力', ICON.together, () => editChain())));
+        act('handoff', '转发对话', '把进展转给其他对话', 't-handoff', HAND, () => handoff(), '转发给其他对话'),
+        act('ask-many', '同时提问', '一问多答同步发送', 't-many', MANY, askMany),
+        act('add-schedule', '定时提问', '按时间自动提问', 't-schedule', CLOCK, () => editSchedule()),
+        act('add-chain', '自动接力', '完成后自动交棒', 't-chain', ICON.together, () => editChain())));
+    parts.moreCount = el('span', { className: 'more-count' });
+    parts.moreTools = el('details', { id: 'more-tools' },
+      el('summary', null, el('span', { className: 'more-title', textContent: '已保存的定时与接力' }), parts.moreCount));
     parts.asking = el('section', { id: 'schedules' }, el('div', { className: 'section-head' }, el('h2', { textContent: '定时提问' }), parts.scheduleCount), parts.scheduleStatus, parts.schedules);
-    more.append(parts.asking, parts.passing);
-    parts.lists = el('div', null, parts.standing, more);
+    parts.moreTools.append(parts.asking, parts.passing);
+    parts.lists = el('div', null, parts.standing, parts.tools, parts.moreTools);
     box.append(parts.quick.form, parts.notice, parts.lists);
   }
   function fill(list, cards, signature) {
@@ -263,9 +267,12 @@
     parts.notice.hidden = !notice;
     if (notice) parts.notice.replaceChildren(el('b', { textContent: notice[0] }), el('span', { textContent: notice[1] }), online && supported ? el('button', { type: 'button', textContent: asking ? '正在重试…' : '重新读取', disabled: asking, onclick: () => load(true) }) : '');
     parts.lists.hidden = !supported;
-    // the rules of earlier versions take room only where there are some; what adds one is among the tools below
+    // the rules of earlier versions take room only where there are some; what adds one is among the tools above
     parts.passing.hidden = !page.has('chains') || !(chains?.length || failures.chains);
     parts.asking.hidden = !(schedules?.length || failures.schedules);
+    const savedTotal = (parts.passing.hidden ? 0 : (chains || []).length) + (parts.asking.hidden ? 0 : (schedules || []).length);
+    parts.moreTools.hidden = parts.passing.hidden && parts.asking.hidden;
+    parts.moreCount.textContent = savedTotal ? savedTotal + ' 条' : '';
     parts.quick.update();
     // (the minute is part of what a card is known by: "3 分钟前" and "下次 今天 14:30" move on)
     const tick = Math.floor(Date.now() / 60000), names = (page.data.sessions || []).map(s => s.id + s.title).join();
