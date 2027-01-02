@@ -44,6 +44,11 @@ public static class QuotasCheck {
                 && DateTimeOffset.FromUnixTimeSeconds(subscription[0].Resets) == time.AddHours(4).AddMinutes(40)
                 && subscription[1].Name == "seven_day" && subscription[1].Used == 33
                 && DateTimeOffset.FromUnixTimeSeconds(subscription[1].Resets) == time.AddDays(4).AddHours(14), "Claude /usage resets use the local clock and roll over the year");
+            // as 2.1.354 writes it, with how far each window has come
+            var later = Quotas.FromClaudeUsage(new Dictionary<string, object> { { "local_command", "usage" },
+                { "result", "Current session: 16% used · 18m of 5h · resets Jan 1, 2:40am (Asia/Shanghai)\n"
+                    + "Current week (all models): 41% used · day 3 of 7 · resets Jan 5, 12pm (Asia/Shanghai)" } }, time, china);
+            Require(later.Count == 2 && later[0].Used == 16 && later[1].Name == "seven_day" && later[1].Used == 41 && later[1].Resets == subscription[1].Resets, "both windows where /usage also tells how far they have come");
             Require(Quotas.FromClaudeUsage(new Dictionary<string, object> { { "result", usage["result"] } }, time, china).Count == 0, "ordinary model results are not Claude /usage");
             var codex = Quotas.FromCodex(json.DeserializeObject("{\"primary\":{\"usedPercent\":12,\"windowDurationMins\":300,\"resetsAt\":1795126800},\"secondary\":{\"usedPercent\":64.5,\"windowDurationMins\":10080,\"resetsAt\":1795665600000}}"));
             Require(codex.Count == 2 && codex[0].Name == "five_hour" && codex[1].Name == "seven_day" && codex[1].Resets == 1795665600 && Math.Abs(codex[1].Used - 64.5) < 0.01, "Codex's limits, a time in milliseconds read as seconds");
@@ -115,6 +120,14 @@ public static class QuotasCheck {
             var claudeReport = quotas.Report().Cast<Dictionary<string, object>>().First();
             Require((string)claudeReport["tool"] == "claude" && ((object[])claudeReport["windows"]).Length == 2
                 && !json.Serialize(claudeReport).Contains("local_command"), "the phone gets only parsed Claude quota windows");
+
+            // ---- a window the account's answer lacks is taken from what the conversations told
+            usage["result"] = "Current session: 57% used · resets " + sessionReset;
+            File.WriteAllText(claudeJson, json.Serialize(usage), new UTF8Encoding(false));
+            quotas.Note("claude", new[] { new Quotas.Window { Name = "five_hour", Used = 18, Resets = Now + 3600 }, new Quotas.Window { Name = "seven_day", Used = 44, Resets = Now + 90000 } });
+            quotas.AskClaudeNow(claudeOk);
+            liveUsage = quotas.Of("claude");
+            Require(liveUsage.Length == 2 && liveUsage[0].Used == 57 && liveUsage[1].Name == "seven_day" && liveUsage[1].Used == 44, "the weekly limit is never lost: " + json.Serialize(quotas.Report()));
 
             // ---- AskAgyNow against stand-in launchers: parses JSON + passes AGY_CLI_DISABLE_AUTO_UPDATE=true, and records why on API key exit code 2
             string agyOk = Path.Combine(folder, "fake-agy-ok.cmd");

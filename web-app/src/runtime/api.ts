@@ -216,11 +216,11 @@ export async function fetchRoutesInfo(): Promise<{ environment_id: string; route
   });
 }
 
-export async function setLimitAuto(value: boolean) {
-  const result = await requestJson<{ limit_auto?: boolean }>('/api/computer', {
-    method: 'POST', body: JSON.stringify({ id: opId(), action: 'settings_change', name: 'limit_auto', value }),
+export async function setSwitch(name: 'limit_auto' | 'auto_approve', value: boolean) {
+  const result = await requestJson<{ limit_auto?: boolean; auto_approve?: boolean }>('/api/computer', {
+    method: 'POST', body: JSON.stringify({ id: opId(), action: 'settings_change', name, value }),
   });
-  if (result.limit_auto !== value) throw new Error('设置未保存，请更新电脑端和中转');
+  if (result[name] !== value) throw new Error('设置未保存，请更新电脑端和中转');
 }
 
 /** After how many days finished work is put away by itself; 0: never. */

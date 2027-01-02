@@ -594,6 +594,8 @@ public abstract class Chat : IRunning {
     /// A permission request arrived (id, kind, title, text); told on a thread of its own outside the lock so an
     /// automated listener (such as a read-only peer consultant) can call Answer immediately.
     public event Action<string, string, string, string> AskedFor;
+    /// Whether the owner has a request of this kind answered with yes by itself (AutoApprove.cs).
+    internal Func<string, bool> Approves;
     protected void Note(string text) { Event(new Dictionary<string, object> { { "t", "note" }, { "text", text }, { "at", Now() } }); }
     protected void TurnEndedQuiet(string how, string error) {
         if (quotas != null) quotas.Policy.Observe(Tool, how, error);
@@ -656,6 +658,9 @@ public abstract class Chat : IRunning {
         var detail = ApprovalDetail.Inspect(kind, title, text);
         string body = detail.Full;
         var asked = new Asked { Id = Guid.NewGuid().ToString("N").Substring(0, 16), Request = request, Kind = kind, Text = (title + (body.Length > 0 ? "\n" + body : "")).Trim(), Always = always, OnReply = onReply };
+        // (what this program itself asks has no request of the tool's behind it)
+        var approves = Approves;
+        if (request != null && asked.Choices.Count == 0 && (choices == null || choices.Count == 0) && approves != null && approves(kind)) { Reply(asked, "allow"); return asked.Id; }
         var options = new List<object>();
         if (choices != null && choices.Count > 0) {
             asked.Choices.AddRange(choices);

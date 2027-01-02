@@ -24,11 +24,14 @@ def state_check(root, output):
     for item, result in cases['robot']:
         check('robot', result, item['state'], (item.get('last') or {}).get('state'), item['on'])
     for item, result in cases['chat']:
-        check('chat', result, item.get('needs'), item['busy'], item.get('activeTasks', 0), (item.get('limit') or {}).get('state'), bool(item.get('open')), float(item.get('idle_hours', 0)))
+        check('chat', result, item.get('needs'), item['busy'], item.get('activeTasks', 0), (item.get('limit') or {}).get('state'), bool(item.get('open')))
     for status, at, days, now, result in cases['aged']:
         code.append('if (WorkState.aged(%s, %dL, %d, %dL) != %s) throw new AssertionError("aged %s");' % (json.dumps(status), at, days, now, str(result).lower(), status))
-    for text, result in cases['title']:
-        check('title', result, text)
+    for status, at, seen, now, result in cases['fresh']:
+        code.append('if (WorkState.fresh(%s, %dL, %dL, %dL) != %s) throw new AssertionError("fresh %s %d %d");' % (json.dumps(status), at, seen, now, str(result).lower(), status, at, now))
+    for kind in ('title', 'said'):
+        for text, result in cases[kind]:
+            check(kind, result, text)
     for one, other, result in cases['same']:
         check('sameGoal', result, one, other)
     code.append('''AggregateSessions.Entry task = AggregateSessions.Entry.teamCard("t", "a", "优化观影线路", "lead", "running", "", "", 1, false, null, null, null);

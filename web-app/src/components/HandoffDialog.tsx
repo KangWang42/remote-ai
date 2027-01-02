@@ -62,7 +62,7 @@ export function HandoffDialog({ from, device, threads, onClose, onDone }: Props)
     if (member) {
       return teamToolsFor(device)
         .filter((tool) => tool !== from.tool)
-        .map((tool) => ({ key: `team:${tool}`, tool, label: [toolLabel(tool), toolPolicy.summary(device, tool)].filter(Boolean).join(' · '), detail: `在Agent 任务中接手${remaining(tool)}` }));
+        .map((tool) => ({ key: `team:${tool}`, tool, label: [toolLabel(tool), toolPolicy.summary(device, tool)].filter(Boolean).join(' · '), detail: `在 Agent 任务中接手${remaining(tool)}` }));
     }
     const open: Offer[] = forwardTargets(from, threads)
       .map((t) => ({ key: t.key, tool: t.tool, label: t.title, detail: `${toolLabel(t.tool)} · ${t.project || '其它文件夹'}`, to: t }));
@@ -92,7 +92,7 @@ export function HandoffDialog({ from, device, threads, onClose, onDone }: Props)
     try {
       if (member) {
         await act.handInTeam(member.team, member.role, chosen.tool, note.trim());
-        onDone(`已在Agent 中交给 ${toolLabel(chosen.tool)}`);
+        onDone(`已在 Agent 中交给 ${toolLabel(chosen.tool)}`);
       } else if (chosen.to) {
         await act.handToOpen(from, chosen.to, note.trim());
         onDone(`已转发给“${chosen.label}”`);
@@ -103,7 +103,7 @@ export function HandoffDialog({ from, device, threads, onClose, onDone }: Props)
     }
   };
 
-  const title = member ? '在Agent 中换一个 AI' : '转发给其他对话';
+  const title = member ? '在 Agent 中换一个 AI' : '转发给其他对话';
   return (
     <Dialog
       title={title}
@@ -140,7 +140,7 @@ export function HandoffDialog({ from, device, threads, onClose, onDone }: Props)
       </div>
 
       {member === undefined ? (
-        <div class="muted">正在读取Agent 任务…</div>
+        <div class="muted">正在读取 Agent 任务…</div>
       ) : offers.length === 0 ? (
         <div class="banner">{member ? '电脑上没有可以接手的其它 AI' : '现在没有其他开着的对话可接收；想换另一个 AI 继续，请在对话框右下角切换'}</div>
       ) : (

@@ -432,40 +432,29 @@
       });
       return el('div', { className: 'setting-row policy-row' }, el('b', { textContent: label }), choices);
     });
-    if (page.has('limit-handover')) {
-      const name = '额度用尽自动转交';
-      const toggle = seg(name, [[false, '关'], [true, '开']], !!page.data.device.limit_auto, async value => {
+    // one of the computer's own settings: shown as set once the computer says it is
+    const option = (label, field, options, now, worth = value => value, told) => {
+      const choices = seg(label, options, now, async value => {
         if (!page.usable()) return page.toast('请先连接电脑');
-        const buttons = toggle.querySelectorAll('button');
+        const buttons = choices.querySelectorAll('button');
         buttons.forEach(b => { b.disabled = true; });
         try {
-          const result = await api('api/computer', { id: newId(), action: 'settings_change', name: 'limit_auto', value });
-          if (result.limit_auto !== value) return page.toast('设置未保存，请更新电脑端和中转');
-          page.data.device.limit_auto = value;
+          const result = await api('api/computer', { id: newId(), action: 'settings_change', name: field, value: worth(value) });
+          if (result[field] !== value) return page.toast('设置未保存，请更新电脑端和中转');
+          page.data.device[field] = value;
+          if (told?.(value)) page.toast(told(value));
           draw();
           page.refresh().catch(() => {});
         } catch { page.toast('设置未保存，请检查连接并更新电脑端和中转'); }
         finally { buttons.forEach(b => { b.disabled = false; }); }
       });
-      rows.unshift(el('div', { className: 'setting-row policy-row' }, el('b', { textContent: name }), toggle));
-    }
-    if (page.has('tidy')) {
-      const name = '已完成自动归档';
-      const days = seg(name, [[0, '关'], [1, '1 天'], [3, '3 天'], [7, '7 天']], page.data.device.auto_archive ?? 1, async value => {
-        if (!page.usable()) return page.toast('请先连接电脑');
-        const buttons = days.querySelectorAll('button');
-        buttons.forEach(b => { b.disabled = true; });
-        try {
-          const result = await api('api/computer', { id: newId(), action: 'settings_change', name: 'auto_archive', value: String(value) });
-          if (result.auto_archive !== value) return page.toast('设置未保存，请更新电脑端和中转');
-          page.data.device.auto_archive = value;
-          draw();
-          page.refresh().catch(() => {});
-        } catch { page.toast('设置未保存，请检查连接并更新电脑端和中转'); }
-        finally { buttons.forEach(b => { b.disabled = false; }); }
-      });
-      rows.unshift(el('div', { className: 'setting-row policy-row' }, el('b', { textContent: name }), days));
-    }
+      rows.unshift(el('div', { className: 'setting-row policy-row' }, el('b', { textContent: label }), choices));
+    };
+    const ONOFF = [[false, '关'], [true, '开']];
+    if (page.has('limit-handover')) option('额度用尽自动转交', 'limit_auto', ONOFF, !!page.data.device.limit_auto);
+    if (page.has('tidy')) option('已完成自动归档', 'auto_archive', [[0, '关'], [1, '1 天'], [3, '3 天'], [7, '7 天']], page.data.device.auto_archive ?? 1, String);
+    if (page.has('auto-approve')) option('权限确认自动同意', 'auto_approve', ONOFF, !!page.data.device.auto_approve, undefined,
+      on => on && '已开启：完整权限的对话不再询问，包括删除文件和运行命令');
     return el('div', { className: 'settings-grid' }, group('偏好与设备', ...deviceRows),
       rows.length ? group('AI 工具使用方式', ...rows) : '', group('数据与版本', ...dataRows));
   }
@@ -474,7 +463,7 @@
     // asked anew when the tab is opened, and once a minute while it stays open; cached stats stay visible while refreshing
     const old = have ? (have.cached ? Infinity : Date.now() - have.at) : Infinity;
     if (expanded && supported && online && !asking && (old > 60000 || (wanted && old > 15000)) && Date.now() - tried > 8000) { load(span); return; }
-    const signature = JSON.stringify([expanded, Object.keys(expandedPools).filter(k => expandedPools[k]).sort(), span, metric, picked, pickedHour, have && have.at, have && have.cached, asking, failed, supported, online, data.device.version, data.device.newer, data.device.tools, data.device.tool_policy, data.device.limit_auto, data.device.auto_archive, data.device.quotas, Math.floor(Date.now() / 60000)]);
+    const signature = JSON.stringify([expanded, Object.keys(expandedPools).filter(k => expandedPools[k]).sort(), span, metric, picked, pickedHour, have && have.at, have && have.cached, asking, failed, supported, online, data.device.version, data.device.newer, data.device.tools, data.device.tool_policy, data.device.limit_auto, data.device.auto_approve, data.device.auto_archive, data.device.quotas, Math.floor(Date.now() / 60000)]);
     if (signature === drawn) return;
     drawn = signature;
     const parts = [quotas(), el('p', { className: 'settings-intro', textContent: '设备连接与个人偏好' }), settings()];

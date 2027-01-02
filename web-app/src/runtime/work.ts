@@ -17,8 +17,8 @@ export interface WorkItem {
   archived: boolean;
   /** Archived for its age alone: nothing on the computer to undo. */
   aged?: boolean;
-  /** Asks nothing: a conversation that is open and whose turn is over. */
-  resting?: boolean;
+  /** Finished and not looked at since: it stands by itself until it is. */
+  fresh?: boolean;
   retry_at?: number;
   at: number;
   children: Thread[];
@@ -37,7 +37,9 @@ declare global {
     label(status: Status, card?: { state: string }): string;
     team(card: Pick<TeamCardEntry, 'state'> & Partial<TeamCardEntry>): Status;
     robot(robot: RobotEntry): Status;
-    chat(thread: Thread & { open?: boolean; idle_hours?: number }): Status | null;
+    chat(thread: Thread & { open?: boolean }): Status | null;
+    fresh(status: Status | null, at: number, seen: number | undefined, now: number): boolean;
+    said(text?: string): string;
     aged(status: Status | null, at: number, days: number, now: number): boolean;
     counts(items: WorkItem[]): Record<Group, number>;
     title(goal: string): string;
@@ -46,12 +48,14 @@ declare global {
     shelved(item: { archived?: boolean; status?: string | null }): boolean;
   };
 }
-export const workGroups: Group[] = ['waiting', 'running', 'failed', 'paused', 'scheduled', 'done', 'archived'];
-/** An open conversation whose turn is over waits for its owner; `web/ui/work-state.js` says for how long. One that a
- *  program on the computer has open counts where that program waits for a message. */
+const workGroups: Group[] = ['waiting', 'running', 'failed', 'paused', 'scheduled', 'done', 'archived'];
+/** An open conversation whose turn is over is finished work. One that a program on the computer has open counts where
+ *  that program waits for a message. */
 const turnOver = (t: Thread) => t.runtime === 'chat' || t.runtime === 'screen' || (t.runtime === 'elsewhere' && t.record?.status === 'waiting'
   && t.record.now !== false && Array.isArray(t.record.reach) && t.record.transport !== 'codex-desktop');
-const chatStatus = (t: Thread, now = Date.now()) => RemoteWork.chat({ ...t, open: turnOver(t), idle_hours: t.at ? (now - t.at) / 3600000 : 0 });
+const chatStatus = (t: Thread) => RemoteWork.chat({ ...t, open: turnOver(t) });
+/** Under which a task's being looked at is kept among the read marks. */
+export const teamSeenKey = (id: string) => `team:${id}`;
 export const groupLabel = (group: Group) => group === 'archived' ? '已归档' : RemoteWork.label(group);
 
 /** Only prose belongs in a summary. The original command and its output stay in the conversation. */
@@ -74,7 +78,7 @@ export function workSubtasks(team: Team | undefined, children: Thread[]) {
 }
 
 /** Map conversations to their owner before classifying anything, regardless of project or list order. */
-export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadModel, days = 1, gone?: { hides(key: string): boolean }) {
+export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadModel, days = 1, gone?: { hides(key: string): boolean }, seen: Record<string, number> = {}) {
   const now = Date.now();
   const teams = new Map<string, WorkItem>(), jobs = new Map<string, WorkItem>();
   const owner = new Map<string, WorkItem>(), sessions = new Map<string, WorkItem>();
@@ -119,7 +123,7 @@ export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadMode
       if (folded.has(t.team) || t.terminal?.robot || t.record?.robot) continue;     // a deleted task leaves its conversations to be found here
       const limit = t.terminal?.limit;
       item = { retry_at: limit?.state === 'waiting' ? limit.resets : undefined, key: t.key, thread: t, title: workTitle(t.title), project: t.project, tool: t.tool, progress: brief(t.preview),
-        status: put ? 'done' : chatStatus(t, now), archived: put, at: t.at, children: [], subtasks: [], requests: [] };
+        status: put ? 'done' : chatStatus(t), archived: put, at: t.at, children: [], subtasks: [], requests: [] };
       items.push(item);
     } else item.children.push(t);
     owner.set(t.key, item);
@@ -148,12 +152,12 @@ export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadMode
     if (confirm) {
       if (team) item.status = RemoteWork.team({ ...team, confirm });
       else if (item.robot) item.status = RemoteWork.robot({ ...item.robot, state: 'confirm' });
-      else if (item.thread) item.status = chatStatus({ ...item.thread, needs: 'confirm' }, now);
+      else if (item.thread) item.status = chatStatus({ ...item.thread, needs: 'confirm' });
     } else if (team && item.archived && item.status !== 'waiting' && item.children.some(c => c.busy)) {
       item.status = RemoteWork.team({ ...team, state: 'running', status: undefined });
     }
-    if (team && item.status === 'done') item.progress = firstLine(leaderMessage(team));
-    if (item.thread && item.status === 'done') item.progress = firstLine(item.thread.preview);
+    if (team && item.status === 'done') item.progress = RemoteWork.said(firstLine(leaderMessage(team)));
+    if (item.thread && item.status === 'done') item.progress = RemoteWork.said(firstLine(item.thread.preview));
     if (item.thread && !item.archived && !item.thread.pinned && RemoteWork.aged(item.status, item.at, days, now)) item.archived = item.aged = true;
     if (RemoteWork.shelved(item)) { groups.get('archived')!.push(item); continue; }
     if (item.status) groups.get(item.status)!.push(item);
@@ -167,8 +171,8 @@ export function buildWork(cards: Team[], robots: RobotEntry[], model: ThreadMode
       }
     }
   }
-  for (const item of items) item.resting = item.status === 'waiting' && !!item.thread && !item.requests.length && item.thread.needs !== 'confirm';
-  groups.get('waiting')!.sort((a, b) => Number(a.resting) - Number(b.resting));
+  for (const item of items) item.fresh = item.status === 'done' && !item.archived && (item.team
+    ? item.team.state !== 'stopped' && RemoteWork.fresh(item.status, item.at, seen[teamSeenKey(item.team.id)], now) : item.thread?.needs === 'done');
   let recent = 0;
   // Conversations with nothing to tell: no state, no figure, still to be found and cleared away.
   const quiet = items.filter(item => item.thread && !item.status && !item.archived);

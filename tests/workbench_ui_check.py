@@ -12,9 +12,9 @@ css = (ROOT / "web/app.css").read_text(encoding="utf-8")
 activity = (ROOT / "android/src/io/github/kangwang42/remotecli/MainActivity.java").read_text(encoding="utf-8")
 app_pages = (ROOT / "android/src/io/github/kangwang42/remotecli/AppPages.java").read_text(encoding="utf-8")
 
-for name, label in (("waiting", "等我拍板"), ("running", "运行中"), ("failed", "失败"), ("paused", "暂停")):
+for name, label in (("waiting", "等我拍板"), ("running", "运行中"), ("fresh", "刚完成"), ("failed", "失败"), ("paused", "暂停")):
     assert f'section("{label}", board.{name})' in tasks, f"the list must render the {label} group"
-assert tasks.index('section("等我拍板"') < tasks.index('section("运行中"') < tasks.index('section("失败"') < tasks.index('section("暂停"') < \
+assert tasks.index('section("等我拍板"') < tasks.index('section("运行中"') < tasks.index('section("刚完成"') < tasks.index('section("失败"') < tasks.index('section("暂停"') < \
     tasks.index('fold(folds, "done"'), "what needs the owner comes first; what is finished is folded at the foot"
 assert all(f'fold(folds, "{name}"' in tasks for name in ("done", "scheduled", "quiet", "archived")) and "unfolded = new HashSet" in tasks, \
     "finished, scheduled, quiet and archived work starts folded"
@@ -64,7 +64,7 @@ teams_js = (ROOT / "web/teams.js").read_text(encoding="utf-8")
 bridge_js = (ROOT / "web/terminal/bridge.js").read_text(encoding="utf-8")
 assert 'optJSONArray("team_cards")' in workbench and 'optString("team")' in workbench, \
     "Workbench must parse device.team_cards and child team membership"
-assert 'activity.together(task.url, "team", entry.id)' in workbench and 'activity.together(url, "team", entry.id)' in workbench, \
+assert 'activity.together(task.url, "team", entry.id)' in workbench and 'openTask(new AggregateSessions.Thing(url, "", entry, kind))' in workbench, \
     "Workbench team cards must open existing team detail via activity.together"
 java_states = (ROOT / "android/src/io/github/kangwang42/remotecli/AggregateSessions.java").read_text(encoding="utf-8")
 assert 'case "team-verify": return "领队验收"' in java_states, \

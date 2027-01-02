@@ -542,6 +542,15 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         assert not value("!!document.getElementById('teams')"), "no teams on a computer without them"
         played.info["features"] = played.info["features"] + ["teams", "teams-v2", "chat", "chat-agy"]
         played.info["tools"] = ["claude", "codex", "agy", "shell"]
+        def in_project(name):
+            """The project of a new team: a chip, or on the page behind the row 项目 where the computer can choose by itself."""
+            if value("!!document.querySelector('dialog.rs[open] [aria-label=项目]')"):
+                return value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === %s).click()" % json.dumps(name))
+            value("document.getElementById('team-projects').click()")
+            until("[...document.querySelectorAll('dialog.rs[open] .rs-row')].some(r => r.innerText.trim().startsWith(%s))" % json.dumps(name), 'the projects to choose from')
+            value("[...document.querySelectorAll('dialog.rs[open] .rs-row')].find(r => r.innerText.trim().startsWith(%s)).click()" % json.dumps(name))
+            value("document.getElementById('team-goal') || document.querySelector('dialog.rs[open] .rs-back').click()")
+            until(opened('team-goal'), 'back on the new team')
         def advanced(query='&do=team', ready=None, width=390):
             browser.open(played.origin + '/?tab=together' + query,
                          "!!document.getElementById('new-dispatch') && !!document.getElementById('new-goal') && !!document.getElementById('new-more')",
@@ -554,6 +563,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         chips = lambda label: value("[...document.querySelector('dialog.rs[open] [aria-label=%s]').querySelectorAll('.rs-chip')].map(c => c.textContent + (c.getAttribute('aria-pressed') === 'true' ? '*' : ''))" % json.dumps(label))
         assert chips('写的 AI') == ['Claude Code*', 'Codex', 'Antigravity CLI'] and chips('审查的 AI') == ['Claude Code', 'Codex', 'Antigravity CLI*'], chips('审查的 AI')
         assert not value("[...document.querySelectorAll('dialog[open] button')].some(b=>b.innerText==='会审')")
+        in_project('web-shop')
         assert value("document.querySelector('dialog.rs[open] [aria-label=项目] [aria-pressed=true]').textContent") == 'web-shop'
         browser.picture(out / 'team-new-390.png')
         press('开始')
@@ -611,7 +621,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until("!document.getElementById('team-more-panel').hidden && !!document.getElementById('team-discuss')", 'expanded more panel for discuss & rules')
         value("document.getElementById('team-discuss').click()")
         typed('team-rules', 'UI 交给 Gemini，逻辑交给 Claude')
-        value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'thesis').click()")
+        in_project('thesis')
         press('开始')
         until("!!document.getElementById('member-leader')", "the leader's team")
         assert played.teams[-1]["mode"] == "lead" and played.teams[-1].get("discuss") is True and played.teams[-1]["tools"][0] == "codex" and played.teams[-1]["dir"] == "thesis" and played.teams[-1].get("rules") == "UI 交给 Gemini，逻辑交给 Claude", played.teams[-1]
@@ -621,7 +631,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         advanced('&do=team', opened('team-goal'))
         press('比稿')
         until("!!document.querySelector('dialog.rs[open] [aria-label=\"比稿 AI\"]')", 'compare tools')
-        value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
+        in_project('web-shop')
         press('开始')
         until("!!document.getElementById('team-compare') && !!document.getElementById('team-pick-winner')", 'compare picker rendered')
         assert played.teams[-1]["mode"] == "compare" and len(played.teams[-1]["tools"]) == 3
@@ -668,7 +678,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         assert value("document.getElementById('team-model-agy').value") == 'gemini-2.5-pro', 'agy model preserved across mode switch'
         assert value("document.getElementById('team-model-codex').value") == 'gpt-6.2-astra', 'codex defaults to recommended GPT-6.2 Astra'
         value("(s => { s.value = 'gpt-5.4'; s.dispatchEvent(new Event('change', {bubbles:true})); })(document.getElementById('team-model-codex'))")
-        value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
+        in_project('web-shop')
         value("document.getElementById('team-model-codex').scrollIntoView({block:'center'})")
         browser.picture(out / 'team-models-new-390.png')
         press('开始')
@@ -707,9 +717,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         assert sum(1 for op in played.asked if op['action'].startswith('work_')) <= work_before_home + 4, 'Home overview must not cause N+1 /api/work calls'
         active_txt = value("document.getElementById('active-list').innerText")
         needs_txt = value("document.getElementById('needs-list').innerText")
-        value("document.getElementById('done-toggle').click()")
-        until("!document.getElementById('done-list').hidden", 'completed group expanded')
-        recent_txt = value("document.getElementById('done-list').innerText")
+        recent_txt = value("document.getElementById('fresh').innerText")       # (finished two hours ago, and nobody has looked)
         assert "重构结算页并由领队验收" in active_txt and "成员在做" in active_txt, active_txt
         assert "领队对话" not in active_txt, "Member terminal must be collapsed into parent team card"
         assert "需要人工确认的协作任务" in needs_txt, needs_txt
@@ -863,7 +871,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         value("(s => { s.value = 'claude-sonnet-4-6'; s.dispatchEvent(new Event('change', {bubbles:true})); })(document.getElementById('team-roster-model-member-2'))")
         value("document.getElementById('team-roster-add').click()")
         until("!!document.getElementById('team-roster-tool-member-3') && !document.getElementById('team-roster-add')", 'third member added and capped at 3')
-        value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
+        in_project('web-shop')
         value("document.getElementById('team-more-toggle').scrollIntoView({block:'center'})")
         browser.picture(out / 'team-lead-manual-390.png')
         press('开始')
@@ -936,7 +944,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until("!document.getElementById('team-roster-tool-member-1') && !document.getElementById('team-discuss') && !!document.getElementById('team-roster-effort-leader')", 'auto roster hides manual members while keeping leader controls')
         assert value("document.getElementById('team-roster-model-leader').value") == 'gpt-6.2-astra'
         assert value("document.getElementById('team-roster-effort-leader').value") == 'high'
-        value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
+        in_project('web-shop')
         browser.picture(out / 'team-lead-auto-390.png')
         press('开始')
         until("!!document.getElementById('member-leader')", 'auto roster team detail opened')
@@ -957,7 +965,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         advanced('&do=team', opened('team-goal') + " && !!document.getElementById('team-roster-tool-leader')")
         press('自动组队')
         until("!document.getElementById('team-roster-tool-member-1') && !document.getElementById('team-discuss')", 'auto roster hides member slots')
-        value("[...document.querySelector('dialog.rs[open] [aria-label=项目]').querySelectorAll('.rs-chip')].find(c => c.textContent === 'web-shop').click()")
+        in_project('web-shop')
         press('开始')
         until("!!document.getElementById('member-leader')", 'auto roster team detail opened')
         auto_start = [op for op in played.asked if op['action'] == 'work_team_start_roster'][-1]['item']
@@ -1224,9 +1232,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
         until(closed, 'closed confirm team detail')
 
         # 3) Ended team (state=done) with closed terminal + session history: click member opens history reader (not dead terminal), back returns to detail, close returns to 任务
-        value("document.getElementById('done-toggle').click()")
-        until("!document.getElementById('done-list').hidden", 'completed group expanded again')
-        value("document.querySelector('#done-list .work-row.is-team[data-team=\"%s\"]  .row-main').click()" % fs_done_id)
+        value("document.querySelector('#fresh .work-row.is-team[data-team=\"%s\"]  .row-main').click()" % fs_done_id)
         until("!!document.querySelector('dialog.rs.rs-full[open]') && document.querySelector('dialog.rs.rs-full[open] .rs-badge')?.textContent === '已完成'", 'ended team detail opened')
         assert "查看历史" in value("document.getElementById('member-leader').innerText")
         assert "已停止" in value("document.getElementById('member-99999999').innerText") and value("document.getElementById('member-99999999').disabled") is True
@@ -1331,7 +1337,8 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
 
         # 3.6) 分工协作 asks for no rounds; 写审 does
         advanced('&do=team', opened('team-goal'))
-        assert value("!!document.querySelector('dialog.rs[open] [aria-label=轮数]')"), 'review asks how many rounds'
+        press('写审')        # (the form opens as it was last used)
+        until("!!document.querySelector('dialog.rs[open] [aria-label=轮数]')", 'review asks how many rounds')
         press('分工协作')
         until("!!document.querySelector('dialog.rs[open] [aria-label=组队方式]') && !document.querySelector('dialog.rs[open] [aria-label=轮数]')", 'a leader needs no rounds')
         value("document.querySelector('dialog.rs:not(.closing) .rs-close').click()")
@@ -1342,7 +1349,7 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-collaboration-", ignore_clean
             advanced('&do=team&skin=' + skin, width=width)
             press('会审')
             until("!!document.querySelector('[aria-label=会审成员]')", "panel mode")
-            value("[...document.querySelectorAll('dialog[open] [aria-label=项目] .rs-chip')].find(c=>c.textContent==='web-shop').click()")
+            in_project('web-shop')
             metrics = value("[innerWidth,document.documentElement.clientWidth,document.documentElement.scrollWidth,document.body.scrollWidth,devicePixelRatio,window.__errors]")
             assert metrics == [width, width, width, width, 1, []], metrics
             browser.picture(out / f'panel-{width}.png')

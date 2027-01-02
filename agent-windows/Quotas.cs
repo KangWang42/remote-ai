@@ -36,7 +36,7 @@ public sealed class Quotas {
     }
     static readonly JavaScriptSerializer json = new JavaScriptSerializer();
     static readonly Regex ClaudeUsageRow = new Regex(
-        @"^(?<window>Current session|Current week(?: \(all models\))?):\s*(?<used>\d+(?:\.\d+)?)%\s+used\s*·\s*resets\s+(?<reset>[^(\r\n]+)", RegexOptions.Multiline);
+        @"^(?<window>Current session|Current week(?: \(all models\))?):\s*(?<used>\d+(?:\.\d+)?)%\s+used\s*·\s*(?:[^·\r\n]*·\s*)*?resets\s+(?<reset>[^(\r\n]+)", RegexOptions.Multiline);
     static readonly string[] ClaudeResetFormats = { "MMM d, h:mmtt yyyy", "MMM d, htt yyyy" };
     static readonly DateTimeOffset Epoch = new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero);
     const string ClaudeUsageKey = "claude-usage";
@@ -114,22 +114,37 @@ public sealed class Quotas {
     }
     // what was last written of a tool, its windows whose time is not over; null where nothing can be read
     Dictionary<string, object> Kept(string tool) {
-        if (tool == "claude") {
-            var subscription = ReadKept(ClaudeUsageKey);
-            var windows = At(subscription, "windows") as Dictionary<string, object>[];
-            long captured;
-            if (windows != null && windows.Length > 0 &&
-                Int64.TryParse(Convert.ToString(At(subscription, "at")), out captured) &&
-                captured >= Milliseconds(DateTime.UtcNow.AddMinutes(-15))) {
-                // A later stream event may already report exhaustion while /usage still shows headroom.
-                var stream = ReadKept(tool);
-                if (stream != null && Convert.ToInt64(stream["at"]) >= captured &&
-                    ((Dictionary<string, object>[])stream["windows"]).Any(w => Convert.ToDouble(w["used"]) >= 99.5)) return stream;
-                subscription["tool"] = tool;
-                return subscription;
-            }
+        if (tool != "claude") return ReadKept(tool);
+        // The account's own answer and what conversations told each may lack a window; neither hides what the other knows.
+        Dictionary<string, object> first = ClaudeKept(), other = first == null ? null : ReadKept((string)first["source"] == ClaudeUsageKey ? tool : ClaudeUsageKey);
+        if (first == null) return null;
+        first.Remove("source");
+        if (other != null) {
+            var windows = (Dictionary<string, object>[])first["windows"];
+            first["windows"] = windows.Concat(((Dictionary<string, object>[])other["windows"]).Where(w => !windows.Any(had => Equals(had["name"], w["name"])))).ToArray();
         }
-        return ReadKept(tool);
+        return first;
+    }
+    // what is shown of Claude Code first, and where it was read ("source")
+    Dictionary<string, object> ClaudeKept() {
+        const string tool = "claude";
+        var subscription = ReadKept(ClaudeUsageKey);
+        var windows = At(subscription, "windows") as Dictionary<string, object>[];
+        long captured;
+        if (windows != null && windows.Length > 0 &&
+            Int64.TryParse(Convert.ToString(At(subscription, "at")), out captured) &&
+            captured >= Milliseconds(DateTime.UtcNow.AddMinutes(-15))) {
+            // A later stream event may already report exhaustion while /usage still shows headroom.
+            var stream = ReadKept(tool);
+            if (stream != null && Convert.ToInt64(stream["at"]) >= captured &&
+                ((Dictionary<string, object>[])stream["windows"]).Any(w => Convert.ToDouble(w["used"]) >= 99.5)) { stream["source"] = tool; return stream; }
+            subscription["tool"] = tool;
+            subscription["source"] = ClaudeUsageKey;
+            return subscription;
+        }
+        var told = ReadKept(tool);
+        if (told != null) told["source"] = tool;
+        return told;
     }
     Dictionary<string, object> ReadKept(string tool) {
         try {

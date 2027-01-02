@@ -56,7 +56,7 @@ def from_claude_usage(reply, now):
     """Read only the local /usage response, in the machine's local time (Quotas.FromClaudeUsage)."""
     if _at(reply, "local_command") != "usage" or reply.get("is_error"):
         return []
-    pattern = (r"^(Current session|Current week(?: \(all models\))?):\s*([0-9.]+)% used\s*·\s*resets\s+"
+    pattern = (r"^(Current session|Current week(?: \(all models\))?):\s*([0-9.]+)% used\s*·\s*(?:[^·\r\n]*·\s*)*?resets\s+"
                r"([A-Za-z]{3}) (\d+), (\d+)(?::(\d+))?([aApP][mM])")
     months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
     today = datetime.datetime.fromtimestamp(now)
@@ -211,6 +211,9 @@ class Quotas:
         """What a tool told of its limits now. Empty readings (such as Codex API-key updates
         with null limits) are ignored so they never overwrite existing readings."""
         if windows:
+            if tool == "claude":     # its events may tell of one window only: the others stay as last told
+                names = {one["name"] for one in windows}
+                windows = list(windows) + [one for one in self._kept(tool)[0] or [] if one["name"] not in names]
             self._write(tool, windows, "")
 
     def unknown(self, tool, why):

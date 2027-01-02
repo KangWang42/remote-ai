@@ -188,7 +188,7 @@ public final class AggregateSessionsCheck {
         asks.reached = waits.reached = works.reached = true;
         List<AggregateSessions.Project> desk = AggregateSessions.projects(Collections.singletonList("桌面"), Arrays.asList(works, held, waits, asks));
         require(desk.get(0).active.size() == 4 && desk.get(0).history.isEmpty() && "a".equals(desk.get(0).active.get(0).id) && "c".equals(desk.get(0).active.get(1).id) && "b".equals(desk.get(0).active.get(2).id), "all open conversations remain in their project with running work ahead of waiting");
-        require(Arrays.equals(AggregateSessions.counts(desk, null), new int[]{2, 1, 1, 4}), "a turn that is over waits for its owner; a retained lock is opened, not executing");
+        require(Arrays.equals(AggregateSessions.counts(desk, null), new int[]{1, 2, 1, 4}), "a turn that is over asks nothing; a retained lock is opened, not executing");
         require(AggregateSessions.rank("busy") < AggregateSessions.rank("waiting") && AggregateSessions.rank("stopped") > AggregateSessions.rank("idle"), "running work stands before waiting replies, and stopped after idle");
         // A retained conversation remains opened, even after it is no longer recently used.
         AggregateSessions.Entry kept = new AggregateSessions.Entry(false, "kept", "桌面", "桌面版加载过的", "claude", "", "", "idle", true, "cli", "", "");
@@ -241,8 +241,8 @@ public final class AggregateSessionsCheck {
         for (AggregateSessions.Entry entry : Arrays.asList(shell, gone, alone, past1, past2, past3, asks, waits, works, outside, held)) things.add(on.apply(entry));
         java.util.function.Function<List<AggregateSessions.Thing>, String> ids = list -> { StringBuilder all = new StringBuilder(); for (AggregateSessions.Thing thing : list) all.append(thing.entry.terminal ? thing.entry.shownTitle() : thing.entry.id).append(' '); return all.toString().trim(); };
         AggregateSessions.Board board = AggregateSessions.board(things, "", false);
-        // everything by how it stands; an open conversation whose turn is over waits for its owner for a day, then it is finished
-        require("a b".equals(ids.apply(board.waiting)), "what asks something comes before a turn that is over: " + ids.apply(board.waiting));
+        // everything by how it stands; an open conversation whose turn is over is finished: only a question waits for the owner
+        require("a".equals(ids.apply(board.waiting)) && "b".equals(ids.apply(board.done)), "a turn that is over asks nothing: " + ids.apply(board.waiting) + " | " + ids.apply(board.done));
         require("c out".equals(ids.apply(board.running)), "pinned work stays by how it stands, first: " + ids.apply(board.running));
         require("past-2 看日志 past-1 只有画面的终端 desk".equals(ids.apply(board.quiet)), "nothing to tell of: " + ids.apply(board.quiet));
         require("past-3".equals(ids.apply(board.archived)) && board.counts.archived == 1, "what its owner hid: " + ids.apply(board.archived));
@@ -255,9 +255,28 @@ public final class AggregateSessionsCheck {
             thing.days = days;
             return AggregateSessions.board(Collections.singletonList(thing), "", false);
         };
-        require(after.apply(1L, 1).waiting.size() == 1 && after.apply(25L, 3).done.size() == 1 && after.apply(80L, 3).archived.size() == 1 && after.apply(800L, 0).done.size() == 1, "waiting for a day, finished, then put away after the days the computer says");
+        require(after.apply(1L, 1).done.size() == 1 && after.apply(1L, 1).counts.waiting == 0 && after.apply(25L, 3).done.size() == 1 && after.apply(80L, 3).archived.size() == 1 && after.apply(800L, 0).done.size() == 1, "finished when its turn is over, then put away after the days the computer says");
         resting.pinned = true;
         require(after.apply(80L, 3).done.size() == 1, "what is pinned is not put away by itself");
+        // what has just finished stands by itself until it is looked at: a terminal, a conversation on the computer, a task
+        long clock = System.currentTimeMillis(), hour = 3600000L;
+        AggregateSessions.Entry ready = new AggregateSessions.Entry(true, TERMINAL, "thesis", "写完了", "claude", "running", "idle", "", false, "", "", "rest", true, clock - hour);
+        AggregateSessions.Entry task = AggregateSessions.Entry.teamCard("team-fresh", "thesis", "改版官网", "lead", "done", "", "做完了", clock - hour, false, null, null, null);
+        AggregateSessions.Entry halted = AggregateSessions.Entry.teamCard("team-halted", "thesis", "停下的任务", "lead", "stopped", "", "", clock - hour, false, null, null, null);
+        for (AggregateSessions.Entry entry : Arrays.asList(ready, waits, task)) for (long looked2 : new long[]{0, clock - 2 * hour, clock}) {
+            java.util.Map<String, Long> marks = looked2 == 0 ? Collections.<String, Long>emptyMap() : Collections.singletonMap(entry.id, looked2);
+            AggregateSessions.Thing thing = new AggregateSessions.Thing(pc, "笔记本", entry, entry.kind(marks));
+            thing.fresh = entry.fresh(thing.kind, marks, clock);
+            AggregateSessions.Board one2 = AggregateSessions.board(Collections.singletonList(thing), "", false);
+            require(one2.fresh.size() == (looked2 == clock ? 0 : 1) && one2.fresh.size() + one2.done.size() == 1 && one2.counts.done == 1 && one2.counts.waiting == 0, "just finished until looked at: " + entry.id + " " + looked2);
+        }
+        require(!halted.fresh(halted.kind(null), null, clock) && !works.fresh(works.kind(null), null, clock) && !asks.fresh(asks.kind(null), null, clock), "stopped by its owner, at work or asking is not news");
+        // a member whose turn is over does not make its task ask
+        AggregateSessions.Entry led = AggregateSessions.Entry.teamCard("team-led", "thesis", "改版官网", "lead", "running", "", "", clock, false, null, null, null);
+        AggregateSessions.Entry member = new AggregateSessions.Entry(true, "f" + TERMINAL.substring(1), "thesis", "成员", "codex", "running", "idle", "", false, "", "", "member", true, clock);
+        member.teamId = "team-led";
+        AggregateSessions.projects(Collections.singletonList("thesis"), Arrays.asList(led, member));
+        require(led.members.size() == 1 && !led.teamConfirm && "running".equals(led.work(null)), "a member's finished turn is no question of the task's");
         // one that no program has open is told by what started it, where the computer says so
         AggregateSessions.Entry drawn = new AggregateSessions.Entry(false, "drawn", "web-shop", "桌面版里画的", "codex", "", "", "", false, "", "", ""), typed = new AggregateSessions.Entry(false, "typed", "web-shop", "终端里写的", "codex", "", "", "", false, "", "", "");
         drawn.kind = "Codex 桌面版"; typed.kind = "终端";
@@ -306,7 +325,8 @@ public final class AggregateSessionsCheck {
             AggregateSessions.Entry moving = new AggregateSessions.Entry(false, "moving", "web-shop", "same conversation", "codex", "", "", status, !"closed".equals(status), "cli", "", "");
             moving.reached = true; moving.pinned = true;
             AggregateSessions.Board moved = AggregateSessions.board(Collections.singletonList(on.apply(moving)), "", false);
-            require(moved.waiting.size() == ("confirm".equals(status) || "waiting".equals(status) ? 1 : 0), "waiting membership: " + status);
+            require(moved.waiting.size() == ("confirm".equals(status) ? 1 : 0), "waiting membership: " + status);
+            require(moved.done.size() == ("waiting".equals(status) ? 1 : 0), "finished membership: " + status);
             require(moved.running.size() == ("busy".equals(status) ? 1 : 0), "running membership: " + status);
             require(moved.quiet.size() == ("idle".equals(status) || "closed".equals(status) ? 1 : 0), "quiet membership: " + status);
         }

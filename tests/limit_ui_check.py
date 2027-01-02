@@ -22,12 +22,12 @@ const originalPolicyFetch=fetch;
 window.fetch=async(input,init)=>{
  const u=new URL(input,location.href),op=init?.body&&JSON.parse(init.body);
  if(op?.action==='limit'||op?.action==='stop'){requests.push(op);return Response.json({state:'done',error:''})}
- if(op?.name==='limit_auto'){requests.push(op);return Response.json({limit_auto:op.value})}
+ if(op?.name==='limit_auto'||op?.name==='auto_approve'){requests.push(op);return Response.json({[op.name]:op.value})}
  const res=await originalPolicyFetch(input,init);
  if(u.pathname!=='/api/terminal'||u.searchParams.has('terminal')) return res;
  const data=await res.json();
  if(trial==='offline') data.device.online=false;
- if(trial!=='legacy') data.device.features.push('limit-handover');
+ if(trial!=='legacy') data.device.features.push('limit-handover','auto-approve');
  data.device.limit_auto=false;
  data.device.quotas=[{tool:'claude',windows:[{name:'five_hour',used:100,resets:paused.limit.resets}]},{tool:'codex',windows:[{name:'five_hour',used:18,resets:paused.limit.resets}]}];
  return Response.json(data);
@@ -116,6 +116,8 @@ def check(browser, origin, out):
         browser.picture(out / f'{name}-setting.png')
         value(select)
         until("requests.some(o=>o.name==='limit_auto'&&o.value===true)", 'turn on')
+        value(select.replace('额度用尽自动转交', '权限确认自动同意'))
+        until("requests.some(o=>o.name==='auto_approve'&&o.value===true)", 'permission requests answered by themselves')
         assert not value('__ux.errors')
     assert not failures, failures
 

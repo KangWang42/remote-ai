@@ -2333,6 +2333,20 @@ class TerminalRelayTests(unittest.TestCase):
                 with self.assertRaises(RemoteError):
                     self.relay.computer(dict(change, value=value), now=1002)
 
+    def test_auto_approve_setting(self):
+        from unittest.mock import patch
+        change = {"id": "a" * 32, "action": "settings_change", "name": "auto_approve", "value": True}
+        with patch.object(self.relay, "_held", side_effect=lambda op, now, wait: op):
+            self.relay.agent({"info": dict(self.info, features=["tool-policy"], auto_approve=True)}, now=1001)
+            self.assertFalse(self.relay.overview(now=1001)["device"]["auto_approve"])
+            with self.assertRaisesRegex(RemoteError, "更新电脑端"):
+                self.relay.computer(change, now=1001)
+            self.relay.agent({"info": dict(self.info, features=["tool-policy", "auto-approve"], auto_approve=True)}, now=1002)
+            self.assertTrue(self.relay.overview(now=1002)["device"]["auto_approve"])
+            self.assertEqual(self.relay.computer(change, now=1002), change)
+            with self.assertRaises(RemoteError):
+                self.relay.computer(dict(change, value="on"), now=1002)
+
     def test_tool_policy_settings(self):
         from unittest.mock import patch
         valid = {"mode": "manual", "state": "signed_out"}

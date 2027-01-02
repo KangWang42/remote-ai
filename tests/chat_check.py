@@ -64,6 +64,7 @@ def main():
     for name in ("claude", "codex", "agy"):
         (tools / (name + ".cmd")).write_text('@if "%%1"=="--help" (echo stand-in) else ("%s" "%s" %s %%*)\r\n' % (sys.executable, ROOT / "tests" / "chat_standin.py", name), encoding="mbcs")
     environment["PATH"] = str(tools) + ";" + environment["PATH"]
+    (data / "auto-approve.json").write_text('{"on": false}', encoding="utf-8")      # what is asked is part of this check
     (data / "config.json").write_text(json.dumps({"Server": "http://127.0.0.1:%d" % port, "RemoteEnabled": True, "RemoteMaxMode": "full", "RemoteDirs": ["web-shop=" + str(shop)]}), encoding="utf-8")
     relay = subprocess.Popen([sys.executable, str(ROOT / "relay" / "server.py"), "--port", str(port), "--data", str(Path(temp.name) / "relay")], env=environment, stdout=subprocess.DEVNULL)
     subprocess.run([str(program), "--set-password", str(data)], input=password.encode(), check=True)

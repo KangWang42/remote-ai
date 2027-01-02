@@ -53,12 +53,13 @@ with tempfile.TemporaryDirectory(prefix="remote-ai-tabs-", ignore_cleanup_errors
         assert value(current) == "tasks" and value("document.getElementById('heading').textContent") == "任务"
         assert shown("#sections") and not shown("#projects") and not shown("#together") and not shown("#me") and shown("#new-task") and not shown("#settings")
         assert value("document.getElementById('tab-count').textContent") == "1", "what waits for an answer is counted on its tab"
-        assert value("Array.from(document.querySelectorAll('#sections > section')).map(n=>n.id).join(',')") == 'needs,active,failed,paused,done-fold,scheduled-fold,archived-fold'
+        assert value("Array.from(document.querySelectorAll('#sections > section')).map(n=>n.id).join(',')") == 'needs,active,fresh,failed,paused,done-fold,scheduled-fold,archived-fold'
         # Retained desktop conversations stay easy to find even among many phone-created idle terminals.
         saved_terminals = value("window.RemoteCliPage.data.terminals")
         value("window.RemoteCliPage.data.terminals = Array.from({length:30}, (_,i)=>({id:'idle-'+i, tool:'shell', title:'手机空闲 '+i, state:'running', phase:'idle', created:Date.now(), dir:'thesis'})); document.getElementById('query').dispatchEvent(new Event('input'))")
         assert value("document.querySelectorAll('#needs-list .work-row').length >= 1")
-        assert value("document.querySelectorAll('.work-row').length") >= 32
+        assert value("document.querySelectorAll('.work-row').length") < 20, "idle terminals take no room on the first screen"
+        assert int(value("document.getElementById('done-label').textContent").split()[-1]) >= 30, "they are counted under 已完成"
         browser.picture(out / 'opened-desktop-first.png')
         value("window.RemoteCliPage.data.terminals = %s; document.getElementById('query').dispatchEvent(new Event('input'))" % json.dumps(saved_terminals))
         # a search on 任务 finds the projects too, as before

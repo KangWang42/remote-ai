@@ -757,7 +757,7 @@ ALLOWED_FEATURES = frozenset(
         "git", "worktree", "reach", "marks", "delete", "projects", "end", "outbox", "work",
         "chains", "brief", "schedule-days", "robots", "robots-v2", "teams-autonomy", "teams-answer", "codex-desktop-control", "agy-desktop-control",
         "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-models", "teams-grouped",
-        "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "teams-status", "tidy",
+        "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "teams-status", "tidy", "auto-approve",
         "chat-model", "chat-empty", "handover", "reopen", "file-find", "tasks", "tool-policy", "limit-handover", "task-links",
     )
     + tuple(CHAT_FEATURES.values())
@@ -2415,12 +2415,14 @@ class Relay:
             features = self._device.get("features", [])
             if question.get("name") == "limit_auto" and ("limit-handover" not in features or type(question.get("value")) is not bool):
                 raise RemoteError("请更新电脑端后再设置自动转交")
+            if question.get("name") == "auto_approve" and ("auto-approve" not in features or type(question.get("value")) is not bool):
+                raise RemoteError("请更新电脑端后再设置自动同意")
             if question.get("name") == "auto_archive":
                 if "tidy" not in features:
                     raise RemoteError("请更新电脑端后再设置自动归档天数")
                 if question.get("value") not in ("0", "1", "3", "7"):
                     raise RemoteError("自动归档天数只能是 0、1、3 或 7")
-            policy_request = action == "settings_read" or question.get("name", "").startswith("tool_") or question.get("name") in ("limit_auto", "auto_archive")
+            policy_request = action == "settings_read" or question.get("name", "").startswith("tool_") or question.get("name") in ("limit_auto", "auto_approve", "auto_archive")
             if "settings" not in features and not (policy_request and "tool-policy" in features):
                 raise RemoteError("电脑端版本不支持在手机上设置，请更新电脑端")
             return self._held(question, now, wait)
@@ -2917,6 +2919,7 @@ class Relay:
                            tools=[x for x in info.get("tools", []) if isinstance(x, str) and x in LABELS],
                            tool_policy=_tool_policy(info.get("tool_policy")),
                            limit_auto=info.get("limit_auto") is True and "limit-handover" in info.get("features", []),
+                           auto_approve=info.get("auto_approve") is True and "auto-approve" in info.get("features", []),
                            auto_archive=info.get("auto_archive") if type(info.get("auto_archive")) is int and info.get("auto_archive") in (0, 1, 3, 7) and "tidy" in info.get("features", []) else 1,
                            agy_external=[x for x in info["agy_external"][:16] if type(x) is int and 0 < x < 8640000000000000]
                            if info.get("enabled") is True and isinstance(info.get("agy_external"), list) else [],

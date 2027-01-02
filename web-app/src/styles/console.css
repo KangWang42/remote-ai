@@ -2361,7 +2361,7 @@ html[data-skin="pond"] .pond-toggle {
 .row-more:hover { background: var(--raised); color: var(--ink); }
 .row-check { width: 18px; height: 18px; border: 1.5px solid var(--line); border-radius: 5px; display: grid; place-items: center; font-size: 12px; line-height: 1; color: transparent; }
 .row-check.on { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-.work-ask { margin: 0 14px 10px 40px; padding: 8px 12px; border-left: 2px solid var(--bad); border-radius: 0 8px 8px 0; background: var(--surface-sub); }
+.work-ask { margin: 0 14px 10px 40px; padding: 10px 12px; border: 1px solid var(--divider); border-radius: 8px; background: var(--surface-sub); }
 .work-ask .work-actions { padding: 0; }
 .work-ask .work-question { flex-basis: 100%; font-size: 13.5px; }
 .work-ask .btn { height: 28px; min-height: 0; padding: 0 12px; font-size: 13px; }
@@ -2415,7 +2415,7 @@ html[data-skin="pond"] .pond-toggle {
   .state-strip { height: 48px; }
   .state-strip button { flex-direction: column; gap: 0; font-size: 12px; line-height: 1.35; }
   .state-strip b { order: -1; font-size: 15px; }
-  .work-line { grid-template: 20px 18px / 14px auto auto minmax(0, 1fr) auto 36px; gap: 0 8px; align-content: center; min-height: 56px; padding: 0 4px 0 12px; }
+  .work-line { grid-template: 20px 18px / 14px auto auto minmax(0, 1fr) auto 36px; gap: 0 5px; align-content: center; min-height: 56px; padding: 0 4px 0 12px; }
   .work-line > :is(.state-dot, .row-check) { grid-area: 1 / 1; }
   .work-open { grid-area: 1 / 2 / 2 / 5; line-height: 20px; }
   .work-time { grid-area: 1 / 5; }
@@ -2423,6 +2423,7 @@ html[data-skin="pond"] .pond-toggle {
   .row-more { width: 36px; height: 44px; }
   .work-where { grid-area: 2 / 2; max-width: 108px; }
   .work-who { display: block; grid-area: 2 / 3; }
+  :is(.work-who, .work-progress > span):not(:empty)::before { content: '· '; }
   .work-progress { grid-area: 2 / 4 / 3 / 6; font-size: 12px; }
   .sub-toggle { height: 18px; padding: 0; border: 0; background: none; }
   .sub-toggle::after { content: ''; position: absolute; inset: -12px -6px; }

@@ -1968,6 +1968,7 @@ The tool is handed a config file that launches this same agent as `agent.py --mc
 - 带 `limit` 的单终端查询和事件流同时返回 `device.tool_policy`，策略变化时即使没有新消息也更新。客户端仅推荐当前允许自动使用的工具，电脑离线时禁用额度操作。
 - `switching` 期间，`action=stop` 携带 `terminal`、`id` 和当前 `run` 可取消本次转交，`close` 同时关闭原对话。接手后保留终端编号，电脑端用 `limit_from` 标记来源，更新工具和会话。若首个事件是审批请求，客户端仍用 `answer` 回答。
 - `settings_read`、设备上报和 `settings_change` 使用布尔字段 `limit_auto`。Windows 未保存过设置时默认开启，已有的关闭设置保持不变。用户可在设置中关闭，取消自动预约，手动预约仍有效。
+- 带 `auto-approve` 能力的电脑端在同样三处使用布尔字段 `auto_approve`，保存在 `auto-approve.json`，没有保存过时为 `true`，文件读不出时为 `false`。开启后，权限不是 `read` 或 `edit` 的对话收到工具的 `tool`、`command`、`edit` 类确认时，电脑端直接回答 `allow`，不产生 `ask` 事件。`question`、`plan` 和 Remote AI 自己发起的确认不受影响。
 - 开启后优先转交给策略为 `auto`、已就绪且主额度已知有余量的工具。每轮最多自动转交一次。没有备选且知道重置时间时进入 `waiting`，到点在原会话续发一次。两者都没有时保持 `paused`。用户停止会取消预约，待确认或提问期间不会自动转交。续发结果未知时保留失败提示，不自动重放。
 - 转交沿用原终端和 `thread_id`，`chain` 列出接手顺序，`superseded` 标明已被接替的旧会话。列表只计当前会话，打开对话可沿原交接记录查看此前的消息。
 

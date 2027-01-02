@@ -50,7 +50,29 @@ class LimitCheck {
             agent.SharedServers.Dispose();
         }
     }
+    /// What the owner has answered with yes by itself is not asked; only where the conversation has full permission.
+    static void SelfApprove() {
+        Check(agent.AutoApprove.On, "on until the owner turns it off");
+        File.WriteAllText(Path.Combine(folder, "auto-approve.json"), "{broken");
+        Check(!new AutoApprove(folder).On, "a file that cannot be read counts as off");
+        foreach (bool on in new[] { false, true })
+            foreach (string mode in new[] { "full", "edit" }) {
+                Check(Op("settings_change", new Row { {"name", "auto_approve"}, {"value", on} }) == "", "setting");
+                Check(new AutoApprove(folder).On == on, "kept");
+                tid = Id();
+                string error = Op("start", new Row { {"tool", "claude"}, {"dir", "demo"}, {"form", "chat"}, {"mode", mode} });
+                Check(error == "", error);
+                var chat = Live.Chat;
+                Wait(() => chat.Status == "idle", "ready");
+                Check(Op("say", new Row { {"text", "check the project"} }) == "", "say");
+                Wait(() => chat.Status == "confirm" || chat.LastOutcome != "", "asks or ends");
+                bool asked = chat.Status == "confirm";
+                Check(asked == !(on && mode == "full"), "asked: " + asked + " on: " + on + " mode: " + mode);
+                if (!asked) Check(chat.LastOutcome == "done", "goes on to the end: " + chat.LastOutcome);
+            }
+    }
     static void Test() {
+        if (scenario == "self-approve") { SelfApprove(); return; }
         long reset = Now() + 60;
         bool automatic = scenario.StartsWith("auto");
         Check(agent.LimitRecovery.Automatic, "fresh installation defaults to automatic");

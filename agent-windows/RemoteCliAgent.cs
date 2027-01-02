@@ -281,6 +281,7 @@ public sealed partial class TerminalAgent {
     public readonly SharedServerPool SharedServers = new SharedServerPool(120000);
     public readonly LimitRecovery LimitRecovery;
     public readonly AutoArchive AutoArchive;
+    public readonly AutoApprove AutoApprove;
     public readonly BotMemory BotMemory;
     public TerminalAgent(string dataFolder = null, Func<IDesktopConversation> desktopConversation = null, AntigravityDesktopClient agyDesktopClient = null) {
         dataDir = dataFolder ?? DefaultData;
@@ -297,6 +298,7 @@ public sealed partial class TerminalAgent {
         NativeDesktop.Changed += () => { sessionsDirty = true; Wake(); };
         LimitRecovery = new LimitRecovery(dataDir);
         AutoArchive = new AutoArchive(dataDir);
+        AutoApprove = new AutoApprove(dataDir);
         Policy = new ToolPolicy(dataDir, FindTool);
         Quotas = new Quotas(dataDir, Policy);
         Quotas.Changed = Wake;
@@ -1398,6 +1400,7 @@ public sealed partial class TerminalAgent {
     /// A conversation the phone runs tells a team when a turn of it ends, and captures a low-overhead hidden Git checkpoint.
     void Heard(LiveTerminal live) {
         var chat = live.Chat;
+        if (chat != null) chat.Approves = kind => AutoApprove.Allows(live.Mode, kind);
         if (chat != null) chat.AskedFor += (ask, kind, title, text) => {
             if (live.Chat != chat) return;
             Teams.Asked(live.Id);
@@ -3393,10 +3396,14 @@ public sealed partial class TerminalAgent {
             }
             else if (computer) {
                 string name = Get(op, "name");
-                bool policyChange = action == "settings_change" && (name == "limit_auto" || name == "auto_archive" || name.StartsWith("tool_", StringComparison.Ordinal));
+                bool policyChange = action == "settings_change" && (name == "limit_auto" || name == "auto_approve" || name == "auto_archive" || name.StartsWith("tool_", StringComparison.Ordinal));
                 if (policyChange && name == "limit_auto") {
                     if (!op.ContainsKey("value") || !(op["value"] is bool)) throw new ArgumentException("请选择是否自动转交");
                     LimitRecovery.Automatic = (bool)op["value"];
+                    soon = true;
+                } else if (policyChange && name == "auto_approve") {
+                    if (!op.ContainsKey("value") || !(op["value"] is bool)) throw new ArgumentException("请选择是否自动同意");
+                    AutoApprove.On = (bool)op["value"];
                     soon = true;
                 } else if (policyChange && name == "auto_archive") {
                     AutoArchive.Set(op.ContainsKey("value") ? op["value"] as string : null);
@@ -3413,6 +3420,7 @@ public sealed partial class TerminalAgent {
                 if (action == "settings_read" || action == "settings_change") {
                     result["tool_policy"] = Policy.Report();
                     result["limit_auto"] = LimitRecovery.Automatic;
+                    result["auto_approve"] = AutoApprove.On;
                     result["auto_archive"] = AutoArchive.Days;
                 }
             }
@@ -4281,11 +4289,11 @@ public sealed partial class TerminalAgent {
             var teamCards = enabled ? Teams.Cards(term => StateOf(term) == "confirm") : new Dictionary<string, object>[0];
             teamsRunning = teamCards.Any(card => Equals(card["state"], "running"));
             info = new {
-                instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools, tool_policy = toolPolicy, limit_auto = LimitRecovery.Automatic, auto_archive = AutoArchive.Days,
+                instance = instance, environment_id = EnvironmentId, enabled = enabled, workspaces = allowed.Keys.ToArray(), tools = tools, tool_policy = toolPolicy, limit_auto = LimitRecovery.Automatic, auto_approve = AutoApprove.On, auto_archive = AutoArchive.Days,
                 agy_external = enabled ? externalAgy : new long[0], version = Version, newer = Newer, shell = "PowerShell",
                 at_desk = enabled && Reach.InputIdleSeconds() < 60,
                 max_mode = ClampMode("", Get(prefs, "RemoteMaxMode")),
-                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "robots", "robots-v2", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-autonomy", "teams-status", "teams-answer", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover", "tidy" }
+                features = new[] { "codex-fork", "codex-takeover", "terminal-exit", "files", "file-upload", "file-manage", "file-find", "attachments", "file-attachments", "peek", "reach", "marks", "delete", "end", "outbox", "work", "chains", "brief", "schedule-days", "robots", "robots-v2", "codex-desktop-control", "agy-desktop-control", "chat", "chat-params", "osc-7501", "teams", "teams-v2", "teams-multi-dir", "teams-auto-dir", "teams-autonomy", "teams-status", "teams-answer", "teams-models", "teams-grouped", "teams-roster", "teams-effort", "teams-flex-rounds", "teams-panel", "teams-promote", "chat-model", "chat-empty", "handover", "reopen", "organize", "routes", "git", "worktree", "tasks", "task-links", "tool-policy", "limit-handover", "tidy", "auto-approve" }
                     .Concat(Tool.All.Where(t => t.Chats && tools.Contains(t.Name)).Select(t => "chat-" + t.Name))
                     .Concat(Desktop.Tools.Where(t => Policy.Mode(t) != "off").Select(tool => tool + "-desktop-open"))
                     .Concat(Settled != null ? new[] { "projects" } : new string[0])

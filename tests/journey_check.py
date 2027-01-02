@@ -31,7 +31,7 @@ class Console:
     screen, start = WIDE, "/console/"
     ready = "!!document.querySelector('.home h1') && !document.querySelector('.home-offline')"
     card = ".work-row"
-    begin = "[...document.querySelectorAll('button')].find(b => b.innerText.trim() === '协作')"
+    begin = "[...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'Agent')"
     words = "document.querySelector('dialog[open] textarea, [role=dialog] textarea')"
     go = "[...document.querySelectorAll('dialog[open] button, [role=dialog] button, #together button')].find(b => b.innerText.trim() === '开始')"
     unfold, subtasks, whole = ".sub-toggle", ".sub-row", "[...document.querySelectorAll('.sub-row')].find(r => r.innerText.includes('核对播放连续性')).querySelector('.mini-btn.quiet')"
@@ -198,13 +198,17 @@ def main():
         browser.open(origin + where.start, where.ready, "the list", **where.screen)
         page(where.figure % "done" + " === 1", "counted as done")
         assert browser.value(where.figure % "waiting") == 0 and browser.value(where.figure % "running") == 0, "the figures"
-        assert not browser.value("document.body.innerText.includes('已切换到 CF 线路')"), "what is done takes no room on the first screen"
-        browser.value(where.done)
-        page("document.body.innerText.includes('已切换到 CF 线路')", "the result on the row, nothing to open first")
-        seen("已完成")
+        page("document.body.innerText.includes('刚完成') && document.body.innerText.includes('已切换到 CF 线路')", "the result at once, until it is looked at")
+        seen("刚完成")
         browser.value("(%s[0].querySelector('.work-open, .row-main') || %s[0].querySelector('button') || %s[0]).click()" % (mine, mine, mine))
         page("document.body.innerText.includes('未验证：真机播放')", "what was done and what was not checked")
         seen("验收")
+        browser.open(origin + where.start, where.ready, "the list after it was looked at", **where.screen)
+        page(where.figure % "done" + " === 1", "still counted as done")
+        assert not browser.value("document.body.innerText.includes('已切换到 CF 线路')"), "what was looked at takes no room on the first screen"
+        browser.value(where.done)
+        page("document.body.innerText.includes('已切换到 CF 线路')", "the result on the row, nothing to open first")
+        seen("已完成")
         print("journey on the %s: all steps passed, %d pictures" % (sys.argv[3], step[0]))
     except BaseException:
         browser.picture(out / (sys.argv[3] + "-stopped.png"))

@@ -109,11 +109,22 @@ class StoreTest(unittest.TestCase):
                                  {"name": "image", "used": 90, "resets": 0, "group": "Specialist models"}])
         self.assertEqual([one["name"] for one in self.quotas.of("agy")], ["five_hour"])
 
+    def test_an_event_of_one_window_keeps_the_other(self):
+        later = int(time.time()) + 3600
+        self.quotas.note("claude", [dict(name="five_hour", used=10, resets=later), dict(name="seven_day", used=41, resets=later)])
+        self.quotas.note("claude", [dict(name="five_hour", used=12, resets=later)])
+        self.assertEqual([(w["name"], w["used"]) for w in self.quotas.of("claude")], [("five_hour", 12), ("seven_day", 41)])
+
     def test_local_usage_reset(self):
         now = time.mktime((2026, 12, 31, 23, 15, 0, 0, 0, -1))
         response = dict(local_command="usage", result="Current session: 100% used · resets Jan 1, 1:15AM")
         self.assertEqual(quotas.from_claude_usage(response, now),
                          [dict(name="five_hour", used=100, resets=now + 7200)])
+        # (as 2.1.354 writes it, with how far the window has come)
+        week = dict(local_command="usage", result="Current session: 16% used · 18m of 5h · resets Jan 1, 1:15AM\n"
+                    "Current week (all models): 41% used · day 3 of 7 · resets Jan 5, 12pm")
+        self.assertEqual([(w["name"], w["used"]) for w in quotas.from_claude_usage(week, now)],
+                         [("five_hour", 16), ("seven_day", 41)])
         self.assertEqual(quotas.from_claude_usage(dict(response, local_command=None), now), [])
         self.assertEqual(quotas.from_claude_usage(dict(response, is_error=True), now), [])
 

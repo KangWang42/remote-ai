@@ -158,7 +158,7 @@ final class TaskList {
         page.addView(top);
 
         LinearLayout heading = kit.row();
-        TextView title = kit.bold("工作台", 26, kit.INK);
+        TextView title = kit.bold("任务", 26, kit.INK);
         kit.decorateHeading(title);
         title.setIncludeFontPadding(false);
         heading.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
@@ -251,7 +251,7 @@ final class TaskList {
         mark.append(known).append('/').append(online).append('/').append(all).append(focus).append(followOnly).append(query).append(found)
             .append(unfolded).append(opened).append(whole).append(selection.active());
         long now = System.currentTimeMillis();
-        for (List<AggregateSessions.Thing> list : Arrays.asList(board.waiting, board.running, board.failed, board.paused, board.offline, board.done, board.scheduled, board.quiet, board.archived, board.found)) {
+        for (List<AggregateSessions.Thing> list : Arrays.asList(board.waiting, board.running, board.fresh, board.failed, board.paused, board.offline, board.done, board.scheduled, board.quiet, board.archived, board.found)) {
             mark.append('|').append(list.size());
             boolean live = list == board.running || list == board.waiting;
             for (int i = 0; i < Math.min(list.size(), list == board.found ? found : STEP * 2); i++) {
@@ -267,7 +267,7 @@ final class TaskList {
     }
 
     private void drawAll(int known, int online, int all) {
-        section("等我拍板", board.waiting); section("运行中", board.running); section("失败", board.failed); section("暂停", board.paused);
+        section("等我拍板", board.waiting); section("运行中", board.running); section("刚完成", board.fresh); section("失败", board.failed); section("暂停", board.paused);
         section("电脑离线", board.offline);
         if (body.getChildCount() == 0) {
             if (known < all && online == 0) body.addView(empty("正在连接电脑…"), kit.below(20));
@@ -280,14 +280,15 @@ final class TaskList {
             } else body.addView(empty("现在没有要处理的任务"), kit.below(20));
         }
         LinearLayout folds = face();
-        fold(folds, "done", "已完成", board.done); fold(folds, "scheduled", "已安排", board.scheduled);
+        fold(folds, "done", board.fresh.isEmpty() ? "已完成" : "其他已完成", board.done); fold(folds, "scheduled", "已安排", board.scheduled);
         fold(folds, "quiet", "历史对话", board.quiet); fold(folds, "archived", "已归档", board.archived);
         if (folds.getChildCount() > 0) body.addView(folds, kit.below(18));
     }
     private void drawFocus() {
+        if ("done".equals(focus)) section("刚完成", board.fresh);
         List<AggregateSessions.Thing> list = "waiting".equals(focus) ? board.waiting : "running".equals(focus) ? board.running : "paused".equals(focus) ? board.paused : "failed".equals(focus) ? board.failed : board.done;
-        if (list.isEmpty()) { body.addView(empty("没有" + WorkState.label(focus) + "的任务"), kit.below(20)); return; }
-        section(WorkState.label(focus), list);
+        if (list.isEmpty() && body.getChildCount() == 0) { body.addView(empty("没有" + WorkState.label(focus) + "的任务"), kit.below(20)); return; }
+        section(body.getChildCount() > 0 ? "其他已完成" : WorkState.label(focus), list);
     }
     private void drawFound() {
         LinearLayout head = kit.row();
@@ -320,6 +321,7 @@ final class TaskList {
     /** What is done with a whole list: put the finished away, or choose all of it. */
     private View whole(String key, List<AggregateSessions.Thing> list) {
         if (selection.active()) return link("全选", () -> { for (AggregateSessions.Thing task : list) if (!selection.has(Tidy.key(task))) selection.toggle(Tidy.key(task), task); dress(); });
+        if ("fresh".equals(key)) return link("全部已读", () -> read(list));
         return "done".equals(key) ? link("全部归档", () -> tidy.archive(list)) : null;
     }
     private void section(String title, List<AggregateSessions.Thing> list) {
@@ -328,7 +330,7 @@ final class TaskList {
         head.setPadding(kit.dp(4), 0, 0, 0);
         TextView name = kit.semibold(title, 13, kit.MUTED);
         head.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        View act = whole(list == board.done ? "done" : "", list);
+        View act = whole(list == board.done ? "done" : list == board.fresh ? "fresh" : "", list);
         if (act != null) head.addView(act);
         body.addView(head, kit.below(act != null ? 4 : body.getChildCount() == 0 ? 14 : 18));
         LinearLayout face = face();
@@ -400,14 +402,13 @@ final class TaskList {
         if (task.offline) parts.add("电脑离线");
         else if (bench.ending(task)) parts.add("正在结束");
         else if ("paused".equals(work)) parts.add(retry > 0 ? clock(retry) + " 自动继续" : entry.robot ? "已停用" : "已暂停");
-        else if ("waiting".equals(work) && !AggregateSessions.asks(task)) parts.add("等你回复");
         else if ("scheduled".equals(work) && entry.used > 0) parts.add("下次 " + new SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(new Date(AggregateSessions.millis(entry.used))));
         if (entry.pinned) parts.add("置顶");
         parts.add(entry.place().isEmpty() ? "项目待定" : entry.place());
         parts.add(entry.team ? entry.teamTools.isEmpty() ? "协作" : AggregateSessions.toolName(entry.teamTools.get(0)) : entry.toolName());
         if (activity.computers().length() > 1) parts.add(task.computer);
-        String said = line(entry.said);
-        if (!said.isEmpty() && !"waiting".equals(work)) parts.add(said);
+        String said = line(WorkState.said(entry.said));
+        if (!said.isEmpty() && !"waiting".equals(work) && !result(task)) parts.add(said);
         return TextUtils.join(" · ", parts);
     }
     private View task(AggregateSessions.Thing task) {
@@ -417,18 +418,19 @@ final class TaskList {
         LinearLayout line = kit.row();
         line.setMinimumHeight(kit.dp(58)); line.setPadding(kit.dp(12), kit.dp(8), 0, kit.dp(8));
         line.setBackgroundColor(kit.PANEL);
+        LinearLayout texts = kit.column();
+        LinearLayout first = kit.row();         // (the mark stands in the title's own line, whatever the font)
         View dot = kit.dot(task.offline ? kit.MUTED : dot(work), 8);
         ((LinearLayout.LayoutParams) dot.getLayoutParams()).rightMargin = kit.dp(12);
-        line.addView(dot);
-        LinearLayout texts = kit.column();
-        LinearLayout first = kit.row();
-        TextView title = kit.line(entry.shownTitle(), 15, "done".equals(work) || work == null ? Kit.mix(kit.INK, kit.PANEL, .78f) : kit.INK, false);
+        first.addView(dot);
+        TextView title = kit.line(entry.shownTitle(), 15, "done".equals(work) && !task.fresh || work == null ? Kit.mix(kit.INK, kit.PANEL, .78f) : kit.INK, false);
         title.setTypeface(kit.medium("", 15, 0).getTypeface());
         first.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         String when = "scheduled".equals(work) ? "" : AggregateSessions.ago(AggregateSessions.recent(entry), System.currentTimeMillis());
         if (!when.isEmpty()) { TextView time = kit.text(when, 12, kit.MUTED); time.setSingleLine(true); time.setPadding(kit.dp(8), 0, 0, 0); first.addView(time); }
         texts.addView(first);
         LinearLayout second = kit.row();
+        second.setPadding(kit.dp(20), 0, 0, 0);
         TextView note = kit.line(note(task), 12.5f, kit.MUTED, false);
         notes.put(key, note);
         second.addView(note, new LinearLayout.LayoutParams(0, -2, 1));
@@ -469,6 +471,7 @@ final class TaskList {
         box.addView(fixed ? line : new SwipeRow(activity, behind(task), line));
         if (selection.active()) return box;
         if ("waiting".equals(work) && !task.offline && !task.archived()) ask(box, task);
+        else if (result(task)) came(box, task);
         boolean open = opened.contains(key);
         LinearLayout subs = kit.column();
         if (!task.archived()) for (AggregateSessions.Entry child : children)
@@ -523,22 +526,37 @@ final class TaskList {
                 } else acts.addView(small("去答复", 0, () -> bench.openTask(task)));
                 card.addView(acts, kit.below(4));
             }
-        } else if (AggregateSessions.asks(task)) {
+        } else {
             if (!entry.askText.isEmpty() || !entry.said.isEmpty()) card.addView(words("ask\n" + Tidy.key(task), entry.askText.isEmpty() ? entry.said : entry.askText, kit.INK));
             LinearLayout acts = kit.row();
             acts.addView(small("去确认", 0, () -> bench.openTask(task)));
             card.addView(acts, kit.below(4));
-        } else {
-            // its turn is over: what it said last, and a word back
-            if (entry.said.isEmpty()) return;
-            LinearLayout said = kit.row();
-            TextView last = words("ask\n" + Tidy.key(task), entry.said, kit.MUTED);
-            last.setMaxLines(whole.contains("ask\n" + Tidy.key(task)) ? 200 : 2);
-            said.addView(last, new LinearLayout.LayoutParams(0, -2, 1));
-            if (bench.canSay(task)) said.addView(small("回复", 1, () -> bench.sayTask(task)));
-            card.addView(said);
         }
         box.addView(card);
+    }
+    /** Whether what came of it is shown under its row: it has just finished, and nobody has looked. */
+    private boolean result(AggregateSessions.Thing task) { return task.fresh && !task.offline && !task.archived() && "done".equals(task.work()) && !task.entry.said.trim().isEmpty(); }
+    /** What it said last, and a word back. */
+    private void came(LinearLayout box, AggregateSessions.Thing task) {
+        String key = "came\n" + Tidy.key(task);
+        LinearLayout said = kit.row();
+        said.setPadding(kit.dp(32), 0, kit.dp(12), kit.dp(12));
+        TextView last = words(key, WorkState.said(task.entry.said), kit.MUTED);
+        if (!whole.contains(key)) last.setMaxLines(2);
+        said.addView(last, new LinearLayout.LayoutParams(0, -2, 1));
+        if (bench.canSay(task)) {
+            View reply = small("回复", 1, () -> bench.sayTask(task));
+            ((LinearLayout.LayoutParams) reply.getLayoutParams()).setMargins(kit.dp(10), -kit.dp(7), 0, -kit.dp(7));       // (its 48dp to press take no room of their own)
+            said.addView(reply);
+        }
+        box.addView(said);
+    }
+    private void read(List<AggregateSessions.Thing> list) {
+        bench.read(list);
+        Set<String> looked = new HashSet<>();
+        for (AggregateSessions.Thing task : list) looked.add(Tidy.key(task));
+        for (AggregateSessions.Thing task : things) if (looked.contains(Tidy.key(task))) task.fresh = false;       // (the lists may have been read anew since)
+        draw();
     }
     private void reply(AggregateSessions.Thing task, String text) {
         tidy.now("已送达", () -> bench.send(task.url, "/api/work", new JSONObject().put("action", "team_say").put("team", task.entry.id).put("text", text)));
@@ -625,6 +643,7 @@ final class TaskList {
             if (entry.team && !entry.robot && !task.archived()) does.put("补充…", () -> kit.write(entry.shownTitle(), "", "补充", "发送", text -> reply(task, text)));
             if (entry.team && bench.goesOn(task)) does.put("继续", () -> bench.each(Collections.singletonList(task), true));
             if (bench.ends(task)) does.put("停止", () -> { if (entry.team) bench.each(Collections.singletonList(task), false); else bench.stopTask(task); });
+            if (task.fresh && "done".equals(task.work())) does.put("标为已读", () -> read(Collections.singletonList(task)));
             if (bench.marks(task)) does.put(entry.pinned ? "取消置顶" : "置顶", () -> bench.pin(task, !entry.pinned));
             if (bench.canOrganize(task)) {
                 does.put(entry.followUp ? "移出待跟进" : "加入待跟进", () -> bench.followUp(task, !entry.followUp));

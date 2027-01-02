@@ -9,7 +9,7 @@ import { workSubject } from '../runtime/tidy';
 import { formatExactTime, formatRelativeTime } from '../runtime/time';
 import { formatNextDue } from '../runtime/timing';
 import { OPEN_PROJECT, projectName, teamAnswerFields, toolLabel, toolShort, type DeviceInfo, type TeamCardEntry } from '../runtime/types';
-import { groupLabel, leaderMessage, workGroups, type Group, type WorkItem } from '../runtime/work';
+import { groupLabel, leaderMessage, type Group, type WorkItem } from '../runtime/work';
 import { Approval, RequestText } from './Approval';
 import { ContextMenu, SEP, type MenuItem, type MenuState } from './ContextMenu';
 import { LegacyRules } from './LegacyRules';
@@ -27,6 +27,7 @@ interface Props {
   menuOf: (item: WorkItem) => MenuItem[];
   onOpen: (t: Thread) => void;
   onOpenTeam: (card: TeamCardEntry) => void;
+  onRead: (items: WorkItem[]) => void;
   onAddProject: () => void;
   onSettings: () => void;
   onToast: (text: string, bad?: boolean) => void;
@@ -102,14 +103,14 @@ function WorkRow(p: RowProps) {
   const settled = subtasks.filter(({ card }) => ['completed', 'done'].includes(card.state)).length;
   const due = item.retry_at && status === 'paused' ? `${formatExactTime(item.retry_at).slice(11, 16)} 自动继续`
     : robot?.next && status === 'scheduled' ? `下次 ${formatNextDue(robot.next)}` : '';
-  const progress = [due || (robot && !robot.on && status === 'paused' ? '已停用' : '') || (item.resting ? '等你回复' : ''),
-    waiting && !item.resting ? '' : item.progress].filter(Boolean).join(' · ') || (status && !waiting ? RemoteWork.label(status, team) : '');
+  const progress = [due || (robot && !robot.on && status === 'paused' ? '已停用' : ''),
+    waiting ? '' : item.progress].filter(Boolean).join(' · ') || (status && !waiting ? RemoteWork.label(status, team) : '');
   const project = item.project ? projectName(item.project) : team?.auto_dir || robot?.auto_dir ? OPEN_PROJECT : '';
   const failed = subtasks.filter(s => s.card.state === 'failed');
   const shown = away ? [] : expanded ? subtasks : status === 'done' ? [] : failed;
   const menu = (): MenuItem[] => [...(canReply && !waiting ? [{ label: '补充…', run: () => setReply('') }] : []), ...(robot ? [{ label: '记录与设置', run: () => setExpanded(true) }] : []), ...p.menuOf(item), SEP, { label: '多选', run: () => (p.onSelect(), p.onPick(item.key)) }];
   const time = item.at ? formatRelativeTime(item.at, now) : '';
-  return <article class={`work-row${picked ? ' picked' : ''}${waiting && !item.resting ? ' asks' : ''}`} data-work={item.key} data-status={away ? 'archived' : status || 'quiet'}>
+  return <article class={`work-row${picked ? ' picked' : ''}${waiting ? ' asks' : ''}`} data-work={item.key} data-status={away ? 'archived' : status || 'quiet'}>
     <div class="work-line" onContextMenu={e => { if (!picking) { e.preventDefault(); p.showMenu(menu(), e); } }}>
       {picking ? <span class={`row-check${picked ? ' on' : ''}`} aria-hidden="true">{picked ? '✓' : ''}</span>
         : <span class="state-dot" aria-hidden="true" />}
@@ -125,14 +126,14 @@ function WorkRow(p: RowProps) {
     {waiting && !picking && <>
       {requests.map(t => <div class="work-ask" key={`${t.key}:${t.terminal?.id}:${t.terminal?.seq}:${t.record?.ask?.id}`}>
         <Approval thread={t} online={online} onOpen={onOpen} onChanged={() => { onChanged(); void reload(); }} /></div>)}
-      {!item.resting && (question || !requests.length) && <div class="work-ask"><div class="work-actions">
+      {(question || !requests.length) && <div class="work-ask"><div class="work-actions">
         <RequestText text={question?.question || (team && team.phase === 'decision' ? leaderMessage(team) : team?.note) || ''} />
         {canAnswer && question?.choices?.map((choice, i) =>
           <button key={i} type="button" class="btn quiet" disabled={busy} onClick={() => void invoke('team_answer', teamAnswerFields(question, i))}>{choice}</button>)}
         {!question && canReply && team?.mode === 'lead' && team.phase === 'decision' && RemoteWork.ANSWERS.map(([label, text], i) =>
           <button key={label} type="button" class={`btn ${i ? 'quiet' : 'primary'}`} disabled={busy} onClick={() => void invoke('team_say', { text })}>{label}</button>)}
         {canReply && reply === null && <button type="button" class="link-btn" disabled={busy} onClick={() => setReply('')}>补充…</button>}
-        {!canAnswer && !canReply && <button type="button" class="link-btn" onClick={open}>打开查看</button>}
+        {!canAnswer && !canReply && <button type="button" class="btn primary" onClick={open}>{team ? '去答复' : '去确认'}</button>}
       </div></div>}
     </>}
     {reply !== null && <form class="work-reply" onSubmit={e => {
@@ -149,7 +150,10 @@ function WorkRow(p: RowProps) {
   </article>;
 }
 
-const FOLDED: Array<Group | 'quiet'> = ['done', 'scheduled', 'quiet', 'archived'];
+/** What the page lists: the states, conversations with nothing to tell, and what has just finished. */
+type Shelf = Group | 'quiet' | 'fresh';
+const OPEN: Shelf[] = ['waiting', 'running', 'fresh', 'failed', 'paused'];
+const FOLDED: Shelf[] = ['done', 'scheduled', 'quiet', 'archived'];
 
 export function Home(props: Props) {
   const { device, connected, model, onOpen, onToast, onChanged } = props;
@@ -173,7 +177,8 @@ export function Home(props: Props) {
   if (!device) return <div class="boot" role="status">正在读取任务…</div>;
   const online = connected && device.online;
   const quotas = summarizeAllQuotas(device, now);
-  const rowsOf = (key: Group | 'quiet') => key === 'quiet' ? quiet : groups.get(key)!;
+  const fresh = groups.get('done')!.filter(i => i.fresh), finished = groups.get('done')!.filter(i => !i.fresh);
+  const rowsOf = (key: Shelf) => key === 'quiet' ? quiet : key === 'fresh' ? fresh : key === 'done' ? finished : groups.get(key)!;
   const pick = (key: string) => setPicked(prev => {
     const next = new Set(prev || []);
     if (!next.delete(key)) next.add(key);
@@ -190,24 +195,25 @@ export function Home(props: Props) {
   };
   const row = (item: WorkItem) => <WorkRow key={item.key} {...props} device={device} online={online} now={now} item={item}
     picking={!!picked} picked={picked?.has(item.key)} onPick={pick} onSelect={() => setPicked(new Set())} showMenu={showMenu} />;
-  const act = (key: Group | 'quiet'): ComponentChildren => {
+  const act = (key: Shelf): ComponentChildren => {
     const rows = rowsOf(key);
     if (!rows.length) return null;
     if (picked) return <button type="button" class="link-btn" onClick={() => pickAll(rows)}>{rows.every(i => picked.has(i.key)) ? '取消全选' : '全选'}</button>;
+    if (key === 'fresh') return <button type="button" class="link-btn" onClick={() => props.onRead(rows)}>全部已读</button>;
     return key === 'done' && <button type="button" class="link-btn" disabled={!online} onClick={() => tidy.archive(rows.map(workSubject))}>全部归档</button>;
   };
   const list = (rows: WorkItem[]) => <PagedGrid items={rows} render={row} pageSize={20} className="work-list" />;
-  const name = (key: Group | 'quiet') => key === 'quiet' ? '历史对话' : groupLabel(key);
-  const section = (key: Group) => {
+  const name = (key: Shelf) => key === 'quiet' ? '历史对话' : key === 'fresh' ? '刚完成' : key === 'done' && fresh.length ? '其他已完成' : groupLabel(key);
+  const section = (key: Shelf) => {
     const rows = rowsOf(key);
-    if (!rows.length) return filter ? <p class="work-empty" key={key}>没有{groupLabel(key)}的任务</p> : null;
+    if (!rows.length) return null;
     return <section class="work-group" key={key} data-group={key}>
-      <div class="group-head"><h2>{groupLabel(key)}</h2>{act(key)}</div>
+      <div class="group-head"><h2>{name(key)}</h2>{act(key)}</div>
       <div class="work-panel">{list(rows)}</div>
     </section>;
   };
   const folds = FOLDED.filter(key => rowsOf(key).length);
-  const busy = workGroups.some(key => !FOLDED.includes(key) && rowsOf(key).length);
+  const busy = OPEN.some(key => rowsOf(key).length);
   const clear = (act: 'archive' | 'remove') => async () => {
     const list = chosen.map(workSubject);
     if (act === 'archive') tidy.archive(list); else await tidy.remove(list);
@@ -225,8 +231,8 @@ export function Home(props: Props) {
       </div>
       {!online ? <div class="home-offline" role="status">{connected ? '电脑已离线' : '正在重新连接电脑'}<button type="button" class="link-btn" onClick={onChanged}>立即重连</button></div>
         : !!errors.length && <div class="home-error" role="alert">{errors.join('、')}读取失败，显示上次读取的内容<button type="button" class="link-btn" disabled={loading} onClick={reload}>重试</button></div>}
-      {filter ? section(filter) : <>
-        {workGroups.filter(key => !FOLDED.includes(key)).map(section)}
+      {filter ? groups.get(filter)!.length ? (filter === 'done' ? ['fresh', 'done'] as Shelf[] : [filter]).map(section) : <p class="work-empty">没有{groupLabel(filter)}的任务</p> : <>
+        {OPEN.map(section)}
         {!busy && <p class="work-empty">现在没有要处理的任务</p>}
         {!!folds.length && <div class="work-panel work-folds">{folds.map(key => <section key={key} data-group={key} class="work-group">
           <div class="fold-head">
@@ -240,7 +246,7 @@ export function Home(props: Props) {
       {!device.workspaces?.length && <button type="button" class="btn primary" onClick={props.onAddProject}>添加项目文件夹</button>}
       {!!quotas.length && <button type="button" class="home-quota-strip" aria-label="AI 额度与重置时间，打开设置" onClick={props.onSettings}>
         {quotas.map(q => <span class={`hq-item is-${q.level}`} key={q.tool} title={q.resetText || q.why}>
-          <b>{toolShort(q.tool)}</b>{q.hasWindows ? q.level === 'exhausted' ? '已用完' : `剩 ${remainingLabel(q.remaining)}` : q.awaitingReset ? '等待更新' : q.billingText || q.why || '额度未知'} {q.shortReset || q.resetText}
+          <b>{toolShort(q.tool)}</b>{q.hasWindows ? `${q.windowLabel}${q.level === 'exhausted' ? '已用完' : `剩 ${remainingLabel(q.remaining)}`}` : q.awaitingReset ? '等待更新' : q.billingText || q.why || '额度未知'}{(q.shortReset || q.resetText) && ` · ${q.shortReset || q.resetText}`}
         </span>)}
       </button>}
       <LegacyRules features={device.features || []} online={online} model={model} onOpen={onOpen} onToast={onToast} now={now} />

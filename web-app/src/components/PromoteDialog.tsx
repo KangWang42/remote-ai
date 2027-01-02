@@ -47,7 +47,7 @@ export function PromoteDialog({ from, device, onClose, onStarted }: Props) {
   const selected = mode === 'panel' ? reviewers : mode === 'review' ? [reviewer] : members;
   const block = promotionBlock(from, device) ||
     (from.needs === 'confirm' ? '请先回到原对话处理确认请求' :
-      from.busy || (from.terminal && chatOutbox.hasWaiting(from.terminal.id)) ? '可先设置Agent，等本轮和排队消息完成后再开始' :
+      from.busy || (from.terminal && chatOutbox.hasWaiting(from.terminal.id)) ? '可先设置 Agent，等本轮和排队消息完成后再开始' :
       mode === 'panel' && !panel ? '当前电脑不支持会审' :
       mode === 'review' && !reviewer ? '请选择审查工具' :
       selected.some(t => !tools.includes(t)) ? '所选工具已不可用，请重新选择' :
@@ -85,7 +85,7 @@ export function PromoteDialog({ from, device, onClose, onStarted }: Props) {
     }
   };
 
-  return <Dialog title="转为Agent" wide onClose={() => { if (!busy) onClose(); }} foot={<>
+  return <Dialog title="转为 Agent" wide onClose={() => { if (!busy) onClose(); }} foot={<>
     <span class="grow" />
     <button type="button" class="btn quiet" disabled={busy} onClick={onClose}>取消</button>
     <button type="button" class="btn primary" disabled={busy || !!block || !goal.trim()} onClick={start}>

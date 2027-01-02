@@ -61,6 +61,7 @@ import chat_checks
 import claude_permissions
 import crew
 import delegations as delegations_mod
+import auto_approve
 import auto_archive
 import ownership
 import peers as peers_mod
@@ -3399,6 +3400,7 @@ class Chat(Live):
         self.quotas_note = None
         self.on_session = None
         self.on_close = None
+        self.approves = None        # whether the owner has a request of a kind answered with yes by itself (auto_approve.py)
         self.on_ask = None          # who hears what it asks: (ask, kind, title, text, choices)
         self.policy = policy
         self.mcp, self.auto_ask = mcp, False
@@ -3707,6 +3709,9 @@ class Chat(Live):
             decision = "allow" if (read_only or kind in ("read", "search")) else "deny"
             asked = {"request": request, "text": body, "always": always, "choices": list(choices or [])}
             self.reply(asked, decision)
+            return
+        if not choices and "_local_approval" not in request and self.approves and self.approves(kind):
+            self.reply({"request": request, "text": body, "always": always, "choices": []}, "allow")
             return
         ask = secrets.token_hex(8)
         self.asks[ask] = {"request": request, "text": body, "always": always, "choices": list(choices or [])}
@@ -4962,6 +4967,7 @@ class Agent:
         self.password = password
         self.instance = secrets.token_hex(16)
         self.auto_archive = auto_archive.AutoArchive(data)
+        self.auto_approve = auto_approve.AutoApprove(data)
         self.projects = Projects(data)
         self.marks = Marks(data)
         self.handovers = Handovers(data)
@@ -5170,8 +5176,8 @@ class Agent:
             team_features = [one for one in TEAM_FEATURES if one[:-5] in self.tools[0]]
             payload = {
                 "info": {"instance": self.instance, "enabled": enabled, "tools": self.tools[0],
-                         "features": FEATURES + team_features + ["tool-policy", "limit-handover", "task-links", "tidy"],
-                         "limit_auto": self.limits.automatic, "auto_archive": self.auto_archive.days,
+                         "features": FEATURES + team_features + ["tool-policy", "limit-handover", "task-links", "tidy", "auto-approve"],
+                         "limit_auto": self.limits.automatic, "auto_approve": self.auto_approve.on, "auto_archive": self.auto_archive.days,
                          "tool_policy": self.policy.report(self.installed_tools),
                          "superseded": list(dict.fromkeys(self.marks.kept["replaced"] + self.handovers.superseded()))[-400:],
                          "quotas": self.quotas.report() if enabled else [],
@@ -5291,6 +5297,12 @@ class Agent:
                 if type(op.get("value")) is not bool:
                     raise OpError("请选择是否自动转交")
                 self.limits.set_automatic(op["value"])
+                result = self.policy_settings()
+            elif action == "settings_change" and op.get("name") == "auto_approve":
+                try:
+                    self.auto_approve.set(op.get("value"))
+                except (ValueError, OSError) as exc:
+                    raise OpError(str(exc) or "自动同意设置未保存") from exc
                 result = self.policy_settings()
             elif action == "settings_change" and op.get("name") == "auto_archive":
                 try:
@@ -5972,6 +5984,7 @@ class Agent:
             self.teams.asked(one)
             self.delegations.asked(one, ask, kind, title, text, choices)
         chat.on_ask = asked
+        chat.approves = lambda kind: self.auto_approve.allows(chat.mode, kind)
 
     def heard(self, terminal, how, said):
         """A turn ended. (The teams first: whether a leader's task is done is judged before what is owed to it is told.)"""
@@ -6005,7 +6018,8 @@ class Agent:
         return [tool for tool in crew if self.policy.allows(tool)]
 
     def policy_settings(self):
-        return {"tool_policy": self.policy.report(), "limit_auto": self.limits.automatic, "auto_archive": self.auto_archive.days}
+        return {"tool_policy": self.policy.report(), "limit_auto": self.limits.automatic,
+                "auto_approve": self.auto_approve.on, "auto_archive": self.auto_archive.days}
 
     def begin_task(self, one):
         """Begins a task's conversation beside the one that gives it out, or goes on with it: in the giver's folder,

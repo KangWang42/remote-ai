@@ -20,9 +20,10 @@
     [{"on": false, "state": "idle", "last": null}, "paused"]
   ],
   "chat": [
-    [{"needs": "done", "busy": false, "open": true}, "waiting"],
+    [{"needs": "done", "busy": false, "open": true}, "done"],
+    [{"needs": "confirm", "busy": false, "open": true}, "waiting"],
     [{"needs": "failed", "busy": false, "open": true}, "failed"],
-    [{"needs": null, "busy": true, "open": true, "idle_hours": 30}, "running"],
+    [{"needs": null, "busy": true, "open": true}, "running"],
     [{"needs": null, "busy": false, "open": true, "limit": {"state": "paused"}}, "paused"],
     [{"needs": "confirm", "busy": false}, "waiting"],
     [{"needs": null, "busy": true}, "running"],
@@ -36,8 +37,22 @@
     [{"needs": null, "busy": false, "limit": {"state": "failed"}}, "failed"],
     [{"needs": "confirm", "busy": false, "limit": {"state": "paused"}}, "waiting"],
     [{"needs": null, "busy": true, "limit": {"state": "paused"}}, "running"],
-    [{"needs": null, "busy": false, "open": true, "idle_hours": 23.5}, "waiting"],
-    [{"needs": null, "busy": false, "open": true, "idle_hours": 24}, "done"]
+    [{"needs": null, "busy": false, "open": true}, "done"]
+  ],
+  "fresh": [
+    ["done", 1000, 0, 2000, true],
+    ["done", 1000, 999, 2000, true],
+    ["done", 1000, 1000, 2000, false],
+    ["done", 1000, 0, 86400999, true],
+    ["done", 1000, 0, 86401000, false],
+    ["done", 0, 0, 1000, false],
+    ["waiting", 1000, 0, 2000, false],
+    ["running", 1000, 0, 2000, false]
+  ],
+  "said": [
+    ["这次采用了通用 `billing.auto_renew` 字段，**没有**硬编码。 ", "这次采用了通用 billing.auto_renew 字段，没有硬编码。"],
+    ["2 * 3 = 6", "2 * 3 = 6"],
+    ["", ""]
   ],
   "title": [
     ["看看登录页面白屏 然后看看其他页面", "登录页面白屏"],

@@ -10,8 +10,8 @@ import type { DeviceInfo, Team } from '../runtime/types';
 const WorkContext = createContext<(ReturnType<typeof buildWork> & ReturnType<typeof useAutomations> & { tidy: Tidy }) | null>(null);
 export const useWork = () => useContext(WorkContext)!;
 
-export function WorkProvider({ device, online, model, home, tidy, tidied, children }: {
-  device: DeviceInfo | null; online: boolean; model: ThreadModel; home: boolean; tidy: Tidy; tidied: number; children: ComponentChildren;
+export function WorkProvider({ device, online, model, home, tidy, tidied, seen, children }: {
+  device: DeviceInfo | null; online: boolean; model: ThreadModel; home: boolean; tidy: Tidy; tidied: number; seen: Record<string, number>; children: ComponentChildren;
 }) {
   const tasks = useAutomations(device, online);
   const { robots, reload, loading } = tasks;
@@ -46,6 +46,6 @@ export function WorkProvider({ device, online, model, home, tidy, tidied, childr
     const changed = full.state !== card.state || full.phase !== card.phase;
     return { ...full, ...card, goal:full.goal || card.goal, log: changed ? undefined : full.log,
       tasks: changed ? undefined : full.tasks };
-  }), robots, model, device?.auto_archive ?? 1, tidy), [cards, details, robots, model, device?.auto_archive, tidied]);
+  }), robots, model, device?.auto_archive ?? 1, tidy, seen), [cards, details, robots, model, device?.auto_archive, tidied, seen]);
   return <WorkContext.Provider value={{ ...tasks, ...work, tidy }}>{children}</WorkContext.Provider>;
 }

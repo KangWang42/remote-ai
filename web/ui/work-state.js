@@ -4,7 +4,7 @@ globalThis.RemoteWork = (() => {
   const STATES = ['waiting', 'running', 'paused', 'failed', 'done'];
   const LABELS = { waiting: '等我拍板', running: '运行中', paused: '暂停', failed: '失败', done: '已完成', scheduled: '已安排' };
 
-  const TURN_HOURS = 24;
+  const FRESH_MS = 24 * 3600000;
 
   function team(card) {
     if (card.confirm || card.waiting_question || card.task_counts?.waiting || card.state === 'choose') return 'waiting';
@@ -20,8 +20,8 @@ globalThis.RemoteWork = (() => {
     return item.on ? 'scheduled' : 'paused';
   }
   /** `needs`: confirm / failed / done / null, as the lists of conversations say it; `limit`: what the computer does about a
-      quota that ran out (paused / waiting / switching / failed); `open`: it is open here, for `idle_hours` now: its turn
-      is over and the next word is the owner's, for a day. Null: nothing to tell of it. */
+      quota that ran out (paused / waiting / switching / failed); `open`: it is open here and its turn is over, which is
+      finished work: only a question waits for the owner. Null: nothing to tell of it. */
   function chat(item) {
     if (item.needs === 'confirm') return 'waiting';
     if (item.busy || item.activeTasks) return 'running';
@@ -29,9 +29,12 @@ globalThis.RemoteWork = (() => {
     if (limit === 'switching') return 'running';
     if (limit === 'waiting' || limit === 'paused') return 'paused';
     if (limit === 'failed' || item.needs === 'failed') return 'failed';
-    if (item.open) return (item.idle_hours || 0) < TURN_HOURS ? 'waiting' : 'done';
-    return item.needs === 'done' ? 'done' : null;
+    return item.open || item.needs === 'done' ? 'done' : null;
   }
+  /** Finished within a day and not looked at since: it stands by itself under 刚完成 until it is. In milliseconds. */
+  const fresh = (status, at, seen, now) => status === 'done' && at > (seen || 0) && now - at < FRESH_MS;
+  /** What an AI said, for a line of a list: without the marks of its Markdown. */
+  const said = text => (text || '').replace(/`+|\*\*/g, '').trim();
   const label = (status, card) => status === 'done' && card?.state === 'stopped' ? '已停止' : LABELS[status] || '';
 
   const plain = text => (text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -98,7 +101,7 @@ globalThis.RemoteWork = (() => {
   /** What the two buttons under a leader's question say to it: `team_say` hears the first as the owner's approval. */
   const ANSWERS = [['同意', '同意'], ['先不做', '先不做这一步。请先完成不受影响的部分，并给出其他做法。']];
   /** The leader's words without the line meant for the program. */
-  const asked = text => (text || '').replace(/^[\s*_`#>]*TEAM\s*[:：]\s*(?:WAIT|CONTINUE)[ \t*_`]*\r?\n/i, '').trim();
+  const asked = text => said((text || '').replace(/^[\s*_`#>]*TEAM\s*[:：]\s*(?:WAIT|CONTINUE)[ \t*_`]*\r?\n/i, ''));
 
   /** `items`: [{status, archived}] -> how many stand how. Every badge and heading reads this. */
   function counts(items) {
@@ -106,5 +109,5 @@ globalThis.RemoteWork = (() => {
     for (const item of items) { if (shelved(item)) n.archived++; else if (item.status in n) n[item.status]++; }
     return n;
   }
-  return { STATES, LABELS, ANSWERS, asked, team, robot, chat, label, title, sameGoal, about, aged, shelved, counts };
+  return { STATES, LABELS, ANSWERS, asked, said, team, robot, chat, fresh, label, title, sameGoal, about, aged, shelved, counts };
 })();

@@ -256,7 +256,7 @@ export function ToolSwitch({ thread, device, blocked, pending, limitPanel, onLim
           {!isCurrentTool && thread.team ? (
             <button type="button" role="menuitem" class="tsp-row" onClick={() => pickOtherTool('')}>
               <span class="tool-mark" style={toolBadgeStyle(activeTool)}>{toolMeta(activeTool).mono}</span>
-              <span class="tsp-label">在Agent 中交给 {toolLabel(activeTool)}</span>
+              <span class="tsp-label">在 Agent 中交给 {toolLabel(activeTool)}</span>
             </button>
           ) : list === null ? (
             <div class="tsp-note">正在读取可选模型…</div>

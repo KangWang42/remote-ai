@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { API_BASE, setAutoArchive, setLimitAuto, setToolMode, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
+import { API_BASE, setAutoArchive, setSwitch, setToolMode, fetchRoutesInfo, postDesktopMessage, terminalOp } from '../runtime/api';
 import { chatOutbox } from '../runtime/chatOutbox';
 import { getMarkdownCacheStats } from '../runtime/markdown';
 import { formatQuotaBilling, primaryQuotaWindows, quotaWindowName, remainingLabel, summarizeToolQuota } from '../runtime/quota';
@@ -56,13 +56,26 @@ function ToolModeSelect({ name, mode, onToast, onRefresh }: Pick<Props, 'onToast
   </select>;
 }
 
+/** One of the computer's own settings, on or off. `said`: what turning it on means. */
+function DeviceSwitch({ name, label, on, said, onRefresh, onToast }: { name: 'limit_auto' | 'auto_approve'; label: string; on: boolean; said?: string } & Pick<Props, 'onRefresh' | 'onToast'>) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  useEffect(() => setChosen(null), [on]);
+  return <label class="kv">
+    <span>{label}</span>
+    <input type="checkbox" aria-label={label} checked={chosen ?? on} onChange={async e => {
+      const value = e.currentTarget.checked;
+      setChosen(value);
+      try { await setSwitch(name, value); if (value && said) onToast?.(said); onRefresh(); }
+      catch { setChosen(null); onToast?.('设置未保存，请检查连接并更新电脑端和中转', true); }
+    }} />
+  </label>;
+}
+
 export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onRefresh, onClose }: Props) {
   const [routes, setRoutes] = useState<RouteEntry[]>(device?.routes || []);
   const [loadingRoutes, setLoadingRoutes] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [updating, setUpdating] = useState(false);
-  const [auto, setAuto] = useState<boolean | null>(null);
-  useEffect(() => setAuto(null), [device?.limit_auto, device?.environment_id]);
   const [days, setDays] = useState<number | null>(null);
   useEffect(() => setDays(null), [device?.auto_archive, device?.environment_id]);
   const [, setDiagTick] = useState(0);
@@ -216,16 +229,9 @@ export function SettingsDialog({ device, skin, syncHealth, onSkin, onToast, onRe
         <h3>{Object.keys(policy).length ? 'AI 工具使用方式' : 'AI 工具'}</h3>
         {Object.keys(policy).length ? (
           <div class="settings-tool-policy">
-            {device?.features?.includes('limit-handover') && <label class="kv">
-              <span>额度用尽自动转交</span>
-              <input type="checkbox" aria-label="额度用尽自动转交" checked={auto ?? !!device.limit_auto}
-                onChange={async e => {
-                  const value = e.currentTarget.checked;
-                  setAuto(value);
-                  try { await setLimitAuto(value); onRefresh(); }
-                  catch { setAuto(null); onToast?.('设置未保存，请检查连接并更新电脑端和中转', true); }
-                }} />
-            </label>}
+            {device?.features?.includes('auto-approve') && <DeviceSwitch name="auto_approve" label="权限确认自动同意" on={!!device.auto_approve}
+              said="已开启：完整权限的对话不再询问，包括删除文件和运行命令" onRefresh={onRefresh} onToast={onToast} />}
+            {device?.features?.includes('limit-handover') && <DeviceSwitch name="limit_auto" label="额度用尽自动转交" on={!!device.limit_auto} onRefresh={onRefresh} onToast={onToast} />}
             {Object.entries(policy).map(([name, value]) => {
               return <div class="kv" key={name}>
                 <span>{toolLabel(name)} · {toolPolicy.states[value.state]}</span>

@@ -8,7 +8,7 @@
 
 | 栏目 | App 里（所有电脑） | 一台电脑的页面 |
 | --- | --- | --- |
-| 任务 | `Workbench.java`：等我拍板、运行中、暂停、失败、已完成，其后是置顶、已打开、最近；搜索和筛选；右上角新建对话 | `web/app.js`：同样的排法 |
+| 任务 | `Workbench.java`：等我拍板、运行中、刚完成、失败、暂停、已完成，其后是置顶、已打开、最近；搜索和筛选；右上角新建对话 | `web/app.js`：同样的排法 |
 | 项目 | `Workbench.java`：每台电脑和它的项目，添加电脑 | `web/app.js`：项目列表、进入项目、添加项目；`web/begin.js`：新建对话 |
 | 协作 | `AppPages.java`：输入框、等我拍板、已安排的自动任务 | `web/together.js` 与 `web/begin.js`：同样的内容，转发、同时提问、定时提问和接力在“更多”里 |
 | 我的 | `AppPages.java`：统计合计、外观、更新、任务提醒 | `web/me.js`：工作统计、电脑端版本和工具；右上角进入设置 |
@@ -105,6 +105,14 @@
 | 归档、合并重复、前任领队、拍板期间的结果、到点继续 | `agent-windows/TaskGoals.cs`、`Teams.cs`、`Delegations.cs`；`agent-linux/task_goals.py`、`teams.py`、`delegations.py` | `tests/teams_check.py`、`tests/delegations_check.py`、`agent-linux/test_teams.py` |
 | 新任务、任务页、子任务栏 | `web-app/src/components/QuickDispatch.tsx`、`Home.tsx`、`ThreadView.tsx`；`web/begin.js`、`web/app.js` | `tests/console_ux_check.py`、`tests/console_scale_check.py`、`tests/task_rows_ui_check.py` |
 | 从派任务到验收的整条旅程 | 真实中转和 Windows 电脑端，AI 用替身 | `tests/journey_check.py` |
+
+## 已完成（2.14.0）：做完的任务不再催人
+
+| 项目 | 位置 | 检查 |
+| --- | --- | --- |
+| 做完的列在“刚完成”，看过后收进“已完成”；只有需要回答的算“等我拍板” | `web/ui/work-state.js`、`web/app.js`、`web-app/src/components/Home.tsx`，Android `WorkState.java`、`TaskList.java` | `tests/work_state_check.mjs`、`tests/fresh_ui_check.py`、`tests/android_aggregate_check.py` |
+| 权限确认自动同意，默认开，可关闭 | `agent-windows/AutoApprove.cs`、`agent-linux/auto_approve.py`；设置在 `web/computer/computer.js`、`web/me.js`、`SettingsDialog.tsx` | `tests/limit_check.py self-approve`、`tests/limit_ui_check.py`、`agent-linux/test_agent.py`、`relay/test_relay.py` |
+| Claude Code 的本周额度 | `agent-windows/Quotas.cs`、`agent-linux/quotas.py` | `tests/quotas_check.py`、`agent-linux/test_quotas.py` |
 
 ## 已完成（2.13.0）：任务页重做与清理
 

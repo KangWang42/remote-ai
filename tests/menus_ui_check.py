@@ -405,6 +405,8 @@ def main():
             keys = {"shell": "terminal:" + shell, "claude": "session:claude:" + claude["session"], "restarted": "session:codex:" + computer.terminals[restarted]["session"]}
             card = "document.querySelector('[data-list-key=\"%s\"]')"
             ask("Page.navigate", url=base + "?tab=tasks")
+            until("document.getElementById('done-toggle').getClientRects().length > 0", "what was looked at is folded under 已完成")
+            value("document.getElementById('done-toggle').getAttribute('aria-expanded') === 'true' || document.getElementById('done-toggle').click()")
             until(" && ".join(card % key for key in keys.values()), "the list, with the terminal and the conversations")
             value("document.getElementById('multi-select').click()")
             value(card % keys["shell"] + ".click()")

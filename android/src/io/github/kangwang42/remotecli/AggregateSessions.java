@@ -35,8 +35,13 @@ final class AggregateSessions {
         final Map<String, String> roles = new LinkedHashMap<>();
         String work(String kind) {
             if (team) return robot ? (teamConfirm ? "waiting" : workStatus) : WorkState.team(state, teamPhase, workStatus, teamConfirm, false, teamWaiting);
-            return WorkState.chat("waiting".equals(kind) ? null : kind, "busy".equals(kind) || "starting".equals(kind) || "pc-busy".equals(kind), workers, limitState, turnOver(),
-                recent(this) <= 0 ? 0 : Math.max(0, System.currentTimeMillis() - millis(recent(this))) / 3600000.0);
+            return WorkState.chat("waiting".equals(kind) ? null : kind, "busy".equals(kind) || "starting".equals(kind) || "pc-busy".equals(kind), workers, limitState, turnOver());
+        }
+        /** Finished and not looked at since. A terminal's kind says so itself; of the others `seen` keeps when they were looked at. */
+        boolean fresh(String kind, Map<String, Long> seen, long now) {
+            if (terminal) return "done".equals(kind);
+            if (robot || "stopped".equals(state)) return false;
+            return WorkState.fresh(work(kind), millis(recent(this)), seen == null ? 0 : seen.getOrDefault(id, 0L), now);
         }
         /** Open for its owner to go on with: here, or in a program of the computer's that waits for a message. */
         private boolean turnOver() {
@@ -344,6 +349,7 @@ final class AggregateSessions {
         final Entry entry;
         Thing(String url, String computer, Entry entry, String kind) { this.url = url; this.computer = computer; this.entry = entry; this.kind = kind; }
         boolean offline;
+        boolean fresh;          // finished and not looked at since (Entry.fresh)
         int days;               // finished conversations older than this stand under 已归档 (the computer's auto_archive; 0: never)
         String work() {
             String status = entry.work(kind);
@@ -392,7 +398,7 @@ final class AggregateSessions {
      * everything that has all of them, what is put away too. `quiet`: conversations with nothing to tell.
      */
     static final class Board {
-        final List<Thing> waiting = new ArrayList<>(), running = new ArrayList<>(), failed = new ArrayList<>(), paused = new ArrayList<>(),
+        final List<Thing> waiting = new ArrayList<>(), running = new ArrayList<>(), fresh = new ArrayList<>(), failed = new ArrayList<>(), paused = new ArrayList<>(),
             offline = new ArrayList<>(), done = new ArrayList<>(), scheduled = new ArrayList<>(), quiet = new ArrayList<>(), archived = new ArrayList<>(), found = new ArrayList<>();
         final WorkState.Counts counts = new WorkState.Counts();
         final boolean searched;
@@ -479,18 +485,14 @@ final class AggregateSessions {
                     case "failed": board.failed.add(thing); break;
                     case "paused": board.paused.add(thing); break;
                     case "scheduled": board.scheduled.add(thing); break;
-                    default: board.done.add(thing);
+                    default: (thing.fresh ? board.fresh : board.done).add(thing);
                 }
             }
             if (board.searched) { board.found.addAll(secondary); return board; }
-            for (List<Thing> list : Arrays.asList(board.running, board.failed, board.paused, board.offline, board.done, board.scheduled, board.quiet, board.archived)) list.sort(pinnedFirst);
-            // what asks something comes before a conversation whose turn is merely over
-            board.waiting.sort(Comparator.comparing((Thing t) -> !asks(t)).thenComparing(pinnedFirst));
+            for (List<Thing> list : Arrays.asList(board.waiting, board.running, board.fresh, board.failed, board.paused, board.offline, board.done, board.scheduled, board.quiet, board.archived)) list.sort(pinnedFirst);
             return board;
         }
     }
-    /** Waits for an answer of its owner's, not just for the next message. */
-    static boolean asks(Thing thing) { return thing.entry.team || needs(thing.kind); }
 
     static final class Project {
         final String name;

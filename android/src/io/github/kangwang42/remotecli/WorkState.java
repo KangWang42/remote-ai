@@ -25,20 +25,25 @@ final class WorkState {
     }
 
     static String chat(String needs, boolean busy, int activeTasks) {
-        return chat(needs, busy, activeTasks, null, false, 0);
+        return chat(needs, busy, activeTasks, null, false);
     }
     static String chat(String needs, boolean busy, int activeTasks, String limit) {
-        return chat(needs, busy, activeTasks, limit, false, 0);
+        return chat(needs, busy, activeTasks, limit, false);
     }
-    static String chat(String needs, boolean busy, int activeTasks, String limit, boolean open, double idleHours) {
+    static String chat(String needs, boolean busy, int activeTasks, String limit, boolean open) {
         if ("confirm".equals(needs)) return "waiting";
         if (busy || activeTasks > 0) return "running";
         if ("switching".equals(limit)) return "running";
         if ("waiting".equals(limit) || "paused".equals(limit)) return "paused";
         if ("failed".equals(limit) || "failed".equals(needs)) return "failed";
-        if (open) return idleHours < 24 ? "waiting" : "done";
-        return "done".equals(needs) ? "done" : null;
+        return open || "done".equals(needs) ? "done" : null;
     }
+    /** Finished within a day and not looked at since: it stands by itself under 刚完成 until it is. In milliseconds. */
+    static boolean fresh(String status, long at, long seen, long now) {
+        return "done".equals(status) && at > seen && now - at < 86400000L;
+    }
+    /** What an AI said, for a line of a list: without the marks of its Markdown. */
+    static String said(String text) { return (text == null ? "" : text).replaceAll("`+|\\*\\*", "").trim(); }
 
     static String label(String status) {
         if (status == null) return "";
@@ -88,7 +93,7 @@ final class WorkState {
 
     /** The leader's words without the line meant for the program. */
     static String asked(String text) {
-        return (text == null ? "" : text).replaceFirst("(?i)^[\\s*_`#>]*TEAM\\s*[:：]\\s*(?:WAIT|CONTINUE)[ \\t*_`]*\\r?\\n", "").trim();
+        return said((text == null ? "" : text).replaceFirst("(?i)^[\\s*_`#>]*TEAM\\s*[:：]\\s*(?:WAIT|CONTINUE)[ \\t*_`]*\\r?\\n", ""));
     }
 
     static boolean aged(String status, long atMs, int days, long nowMs) {

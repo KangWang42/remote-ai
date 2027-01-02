@@ -190,6 +190,7 @@ def main():
                                                  % (sys.executable, ROOT / "tests" / "chat_standin.py", name), encoding="mbcs")
         environment["PATH"] = str(tools) + ";" + environment["PATH"]
         port = free_port()
+        (data / "auto-approve.json").write_text('{"on": false}', encoding="utf-8")      # what is asked is part of this check
         (data / "config.json").write_text(json.dumps({"Server": "http://127.0.0.1:%d" % port, "RemoteEnabled": True, "RemoteMaxMode": "full",
                                                       "RemoteDirs": ["web-shop=" + str(shop), "notes=" + str(notes)]}), encoding="utf-8")
         server = Path(sys.argv[5]) if len(sys.argv) > 5 else ROOT / "relay" / "server.py"

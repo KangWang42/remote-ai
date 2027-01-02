@@ -302,6 +302,8 @@ export const robotWords = globalThis.RemoteRobotWords;
 
 export interface DeviceInfo {
   limit_auto?: boolean;
+  /** Permission requests of conversations with full permission are answered with yes by themselves. */
+  auto_approve?: boolean;
   /** Finished work is put away after this many days; 0: never by itself. */
   auto_archive?: number;
   tool_policy?: ToolPolicy;

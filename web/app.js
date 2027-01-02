@@ -310,6 +310,18 @@
       : { id: newId(), action: 'seen', terminals: ids.slice(0, 200) };
     fetch('api/terminal', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive: true }).catch(() => {});
   }
+  /** Conversations of the computer's and tasks that were looked at, by their number; terminals have the relay for it. */
+  function markLooked(ids) {
+    const map = seen(), now = Date.now();
+    for (const id of ids) { map[id] = now; if (native && native.seen) native.seen(id, String(now)); }
+    saveSeen(map);
+  }
+  const lookedId = x => x.team ? x.team.id : x.t && x.live ? '' : x.s?.id || '';
+  function markRead(items) {
+    markTerminalsSeen(items.filter(x => !lookedId(x) && x.t).map(x => x.t));
+    markLooked(items.map(lookedId).filter(Boolean));
+    draw();
+  }
   const askedBy = t => (t.asks || []).join('\n') || t.ask || '';     // what a terminal or a conversation in one waits on
   function phaseOf(t) {
     // A terminal that has ended is never shown as working, whatever phase it was last recorded in.
@@ -1097,6 +1109,7 @@
         goOn.hidden = !((sayableNow || autoTake || lazyResume) && !current.ask && (kind === 'stopped' || kind === 'waiting') && record.length > 0);
         if (signature === shown) return;
         shown = signature;
+        if (!document.hidden) markLooked([current.id]);
         waiting();
         headText.textContent = whereOf({ s: current, tool: current.tool, live: current.live }) + ' · ' + (current.dir || base(current.folder));      // (how it stands is said in the line above the box)
         // what it asks is answered here, under what was said
@@ -1133,6 +1146,7 @@
       }, 300);
     }, true);
     clearInterval(watch);
+    markLooked([session.id]);
     if (readingView) readingView.dispose();
     if (choice && choice.handoff) { await views.together.handoff(choice.handoff); return false; }
     if (!choice) return false;
@@ -1265,14 +1279,12 @@
     // its turn is over and it waits for the next word: in a terminal here, or on the computer where words can reach it
     const elsewhere = !x.t && !!x.s?.live && x.s.status === 'waiting' && x.s.now !== false && Array.isArray(x.s.reach) && x.s.transport !== 'codex-desktop';
     const open = !x.child && !busy && (elsewhere || (!!x.t && x.live));
-    const idleHours = open && x.at ? Math.max(0, (Date.now() - x.at) / 3600000) : 0;
     return RemoteWork.chat({
       needs: x.confirmChild ? 'confirm' : x.phase || x.s?.needs,
       busy,
       activeTasks: x.workers,
       limit: x.limit || x.s?.limit || x.t?.limit,
-      open,
-      idle_hours: idleHours
+      open
     });
   }
   const totals = items => RemoteWork.counts(items.filter(x => !x.twice && !tidyHides(listKey(x))));
@@ -1410,7 +1422,7 @@
         taskId: x.child.task_id || x.t?.task || '', state: x.child.state || x.status || '', result: x.child.said || x.s?.last || x.s?.said || '' });
     }
     const archiveDays = data.device.auto_archive ?? 1;
-    const nowMs = Date.now();
+    const nowMs = Date.now(), looked = seen();
     for (const x of main) {
       x.subtasks = (x.members || []).filter(isChild).sort((a, b) => childRank(a) - childRank(b));
       if (!x.team && !x.robot && x.subtasks.length) {
@@ -1421,6 +1433,9 @@
       // collaborations and standing tasks are put away by the computer itself
       const aged = !x.team && !x.robot && !x.pinned && RemoteWork.aged(x.status, x.at, archiveDays, nowMs);
       if (aged || x.hidden) x.archived = true;
+      // finished and not looked at since; a terminal's phase says so itself
+      x.fresh = !x.archived && !x.robot && x.team?.state !== 'stopped' && (x.t && x.live ? x.status === 'done' && x.phase === 'done'
+        : RemoteWork.fresh(x.status, x.at, looked[lookedId(x)], nowMs));
     }
     return main;
   }
@@ -1687,6 +1702,7 @@
     if (await run({ action: 'project_add', path, name: '', create: false }, '正在添加…')) { toast('已加为项目'); refresh(); }
   }
   function openItem(x) {
+    if (x.fresh) markRead([x]);
     if (x.robot) return RemoteRobots.show(x.robot);
     if (x.team) return usable() ? RemoteTeams.open(x.team.id, x.team) : toast('电脑离线，暂时无法打开');
     if (x.t) return open(x.t.id, x.t.form);
@@ -1717,6 +1733,7 @@
       if (s && !x.t && !s.live && s.dir && chatOk(s.tool) && usable()) choices.push(asChat(s) ? { label: '在手机终端继续', value: 'resume' } : { label: '在手机上继续', value: 'chat' });
     }
 
+    if (x.fresh) choices.push({ label: '标为已读', value: 'read' });
     if (s && marks()) choices.push({ label: s.pinned ? '取消置顶' : '置顶', value: 'pin' });
     if (s && views.together && views.together.handoff && usable() && (data.device.features || []).includes('work') && (!views.together.hasTakers || views.together.hasTakers(s.id))) choices.push({ label: '转发给其他对话', value: 'handoff' });
     if (!project && x.project) choices.push({ label: '进入项目 ' + x.project, value: 'enter' });
@@ -1734,6 +1751,7 @@
     const choice = await ask(x.title, '', choices);
     if (!choice) return;
     if (choice === 'open') openItem(x);
+    else if (choice === 'read') markRead([x]);
     else if (choice === 'reply') replyTo(x);
     else if (choice === 'say') say(x.t);
     else if (choice === 'tell') tell(s);
@@ -1953,14 +1971,18 @@
       box.append(approvalActions(x.s));
       return box;
     }
-    // Ordinary open conversation waiting for the owner's reply.
-    const lastLine = (x.t && x.t.said) || (x.s && x.s.last) || '';
-    const qb = questionBlock(key + ':turn', lastLine);
+    // it asks in a program on the computer that does not pass the question on
+    const qb = questionBlock(key + ':turn', x.s?.last);
     if (qb) box.append(qb);
-    box.append(el('div', { className: 'answers compact' },
-      el('button', { type: 'button', className: 'yes', textContent: '回复', onclick: () => x.t ? say(x.t) : x.s && can(x.s, 'say') ? tell(x.s) : openItem(x) }),
-      el('button', { type: 'button', className: 'see', textContent: '打开', onclick: () => openItem(x) })));
+    box.append(el('div', { className: 'answers compact' }, el('button', { type: 'button', className: 'yes', textContent: '去确认', onclick: () => openItem(x) })));
     return box;
+  }
+  /** What came of work that has just finished, and a word back. */
+  const cameOf = x => RemoteWork.said(x.team ? RemoteTeams.outcome(x.team) : x.t?.said || x.s?.last);
+  function resultBody(x) {
+    const reply = x.team ? null : x.t ? () => say(x.t) : can(x.s, 'say') ? () => tell(x.s) : null;
+    return el('div', { className: 'row-came' }, el('p', { textContent: cameOf(x) }),
+      reply ? el('button', { type: 'button', textContent: '回复', onclick: reply }) : '');
   }
 
   function replyTo(x) {
@@ -2046,10 +2068,6 @@
   function rowSubtitle(x, hideProject) {
     const parts = [];
     if (!hideProject && x.place) parts.push(x.place);
-    if (x.subtasks?.length) {
-      const done = x.subtasks.filter(m => childState(m) === 'done').length;
-      parts.push('进度 ' + done + '/' + x.subtasks.length);
-    }
     const aiLabel = x.team
       ? [...new Set(x.teamTools || [x.tool])].filter(Boolean).map(t => SHORT_AI[t] || t).join('+')
       : (SHORT_AI[x.tool] || TOOLS[x.tool] || x.tool || '');
@@ -2077,8 +2095,8 @@
       const r = x.robot;
       note = [r.on && r.next > 0 ? '下次 ' + RemoteTiming.when(r.next) : '已停用', r.kind !== 'once' ? RemoteTiming.howOften(r) : ''].filter(Boolean).join(' · ');
     } else if (x.status === 'done') {
-      const out = x.team ? RemoteTeams.outcome(x.team) : (x.t?.said || x.s?.last || '');
-      note = out ? out.split(/\r?\n/)[0] : '已完成';
+      const out = cameOf(x);
+      note = !out ? '已完成' : x.fresh ? '' : out.split(/\r?\n/)[0];       // (just finished, it stands below)
     } else if (!x.status) {
       if (x.s?.live) note = (x.s.origin || x.s.kind || '电脑端') + (x.s.last ? ' · ' + x.s.last : '');
       else note = x.s?.last || whereOf(x);
@@ -2126,6 +2144,7 @@
 
     const front = el('div', { className: 'row-front' }, mainBtn);
     if (needsYou(x)) front.append(decisionBody(x));
+    else if (x.fresh && cameOf(x)) front.append(resultBody(x));
     const subs = buildSubtasks(x, key);
     if (subs) front.append(subs);
 
@@ -2171,7 +2190,7 @@
     head.setAttribute('aria-expanded', String(open));
   }
   function toggleProjectFold(key) { projectFolds[key] = !projectFolds[key]; applyProjectFold(key); }
-  const show = (list, items, more, opts) => fill(list, items.map(x => workRow(x, opts)), JSON.stringify([items.map(x => [signed(x), x.limit, x.subtasks, x.belongs, x.workers, x.confirmChild?.t?.id, x.confirmChild?.t?.ask, x.confirmChild?.s?.id, x.confirmChild?.s?.ask, expandedSubtasks.has(listKey(x)), expandedQuestions.has(listKey(x))]), more, data.device.features, usable(), !!opts?.hideProject]));
+  const show = (list, items, more, opts) => fill(list, items.map(x => workRow(x, opts)), JSON.stringify([items.map(x => [signed(x), x.fresh, x.limit, x.subtasks, x.belongs, x.workers, x.confirmChild?.t?.id, x.confirmChild?.t?.ask, x.confirmChild?.s?.id, x.confirmChild?.s?.ask, expandedSubtasks.has(listKey(x)), expandedQuestions.has(listKey(x))]), more, data.device.features, usable(), !!opts?.hideProject]));
   const stamp = minutes => Math.floor(Date.now() / (minutes * 60000));
   function peeks() {
     const said = {};
@@ -2266,11 +2285,11 @@
           $('more-results').hidden = found.length <= resultsShown;
         } else {
           const activeItems = taskPool.filter(x => visibleWork(x) && x.status);
-          const groupOrder = [['waiting', 'needs'], ['running', 'active'], ['failed', 'failed'], ['paused', 'paused']];
+          const groupOrder = [['waiting', 'needs'], ['running', 'active'], ['done', 'fresh'], ['failed', 'failed'], ['paused', 'paused']];
           let shownGroups = 0;
           for (const [st, id] of groupOrder) {
             const section = $(id);
-            const rows = (!statusFilter || statusFilter === st) ? activeItems.filter(x => x.status === st).sort(byOpen) : [];
+            const rows = (!statusFilter || statusFilter === st) ? activeItems.filter(x => x.status === st && (st !== 'done' || x.fresh)).sort(st === 'done' ? (a, b) => (b.pinned - a.pinned) || byTime(a, b) : byOpen) : [];
             section.hidden = !rows.length;
             if (rows.length) {
               shownGroups++;
@@ -2278,12 +2297,12 @@
             }
           }
 
-          const doneItems = activeItems.filter(x => x.status === 'done').sort(byTime);
+          const doneItems = activeItems.filter(x => x.status === 'done' && !x.fresh).sort(byTime);
           const showDoneSection = (!statusFilter || statusFilter === 'done') && doneItems.length > 0;
           $('done-fold').hidden = !showDoneSection;
           if (showDoneSection) {
             shownGroups++;
-            $('done-label').textContent = '已完成 ' + doneItems.length;
+            $('done-label').textContent = (activeItems.some(x => x.fresh) ? '其他已完成 ' : '已完成 ') + doneItems.length;
             const archivableDone = doneItems.map(tidyOf).filter(one => !RemoteTidy.why.archive(one));
             $('done-archive-all').hidden = !archivableDone.length;
             const open = statusFilter === 'done' || taskFolds.done;
@@ -2454,9 +2473,10 @@
     draw();
   });
   $('done-archive-all').addEventListener('click', () => {
-    const doneItems = things().filter(x => !x.twice && !tidyHides(listKey(x)) && visibleWork(x) && x.status === 'done').map(tidyOf);
+    const doneItems = things().filter(x => !x.twice && !tidyHides(listKey(x)) && visibleWork(x) && x.status === 'done' && !x.fresh).map(tidyOf);
     getTidy().archive(doneItems);
   });
+  $('fresh-read').addEventListener('click', () => markRead(things().filter(x => x.fresh)));
   $('scheduled-toggle').addEventListener('click', () => { taskFolds.scheduled = !taskFolds.scheduled; draw(); });
   $('archived-toggle').addEventListener('click', () => { taskFolds.archived = !taskFolds.archived; draw(); });
 
@@ -2573,7 +2593,7 @@
   });
 
   const pageHost = window.RemoteCliPage = {
-    WorkActions: window.RemoteWork, redraw: draw, totals, openMember, decisionBody, card: workRow,
+    WorkActions: window.RemoteWork, redraw: draw, totals, markLooked, openMember, decisionBody, card: workRow,
     get tidy() { return getTidy(); },
     $, el, svg, ICON, TOOLS, api, newId, toast, openSheet, closeReader, ask, ago, base, things, whereOf, wayOf, usable, running, phaseOf, go, takeOver, open, start, chat, chatOk, canEnd, held, saved, keep, loadMarkdown, markdownNode,
     openSession: s => { if (!usable()) return toast('电脑离线，暂时无法打开'); return s.live ? takeOver(s) : readHistory(s); },

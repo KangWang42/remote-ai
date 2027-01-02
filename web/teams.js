@@ -2161,11 +2161,13 @@
     }
 
     const onVisible = () => { if (!document.hidden && !sheet.gone) poll(); };
+    page.markLooked([known.id]);
     document.addEventListener('visibilitychange', onVisible);
     const timer = setInterval(poll, 3500);
     if (sheet && sheet.result && sheet.result.finally) {
       sheet.result.finally(() => {
         clearInterval(timer);
+        page.markLooked([known.id]);
         document.removeEventListener('visibilitychange', onVisible);
         if (bodyScroll) bodyScroll.removeEventListener('scroll', onBodyScroll);
         if (activeSync === syncLocal) activeSync = null;

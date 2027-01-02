@@ -81,6 +81,7 @@ final class Workbench {
                     AggregateSessions.Thing item = new AggregateSessions.Thing(url, name, entry, kind);
                     item.offline = !"on".equals(snap.state);
                     item.days = snap.days;
+                    item.fresh = entry.fresh(kind, looked, System.currentTimeMillis());
                     items.add(item);
                 }
             }
@@ -135,7 +136,7 @@ final class Workbench {
 
     Workbench(MainActivity activity, Kit kit) { this.activity = activity; this.kit = kit; this.tasks = new TaskList(activity, kit, this); }
 
-    // ---- which finished work the user has already looked at: {record-key: {terminal: phase change}}
+    // ---- which finished work the user has already looked at: {record-key: {terminal, conversation or task: when}}
     private JSONObject seenAll() {
         if (seen == null) try { seen = new JSONObject(activity.prefs.getString("seen", "{}")); } catch (Exception broken) { seen = new JSONObject(); }
         return seen;
@@ -177,7 +178,7 @@ final class Workbench {
     }
     /** Called when a terminal is opened here, and by the terminal/chat page while it is on screen. */
     void markSeen(String url, String id, long at) {
-        if (id == null || !id.matches("[a-f0-9]{16,32}")) return;
+        if (id == null || !id.matches("[\\w.:-]{8,100}")) return;
         long effective = at > 0 ? at : System.currentTimeMillis();
         String key = seenKey(url);
         try {
@@ -210,6 +211,17 @@ final class Workbench {
                 postWithFailover(url, "/api/terminal", op, 6000);
             } catch (Exception ignored) { }
         });
+    }
+    /** What is listed as just finished has been looked at. */
+    void read(List<AggregateSessions.Thing> tasks) {
+        Map<String, List<String>> terminals = new HashMap<>();
+        long at = tasks.size() == 1 ? tasks.get(0).entry.at : 0;
+        for (AggregateSessions.Thing task : tasks) {
+            AggregateSessions.Entry entry = task.entry;
+            markSeen(task.url, entry.id, entry.terminal ? entry.at : System.currentTimeMillis());
+            if (entry.terminal && (entry.done || "done".equals(task.kind))) terminals.computeIfAbsent(task.url, url -> new ArrayList<>()).add(entry.id);
+        }
+        for (Map.Entry<String, List<String>> one : terminals.entrySet()) syncSeen(one.getKey(), one.getValue(), at);
     }
     /** Forgets terminals that no longer exist, and computers that were removed. */
     private void prune(String url, Set<String> alive) {
@@ -448,7 +460,7 @@ final class Workbench {
             for (int i = 0; source != null && i < source.length(); i++) {
                 JSONObject entry = source.optJSONObject(i);
                 if (entry == null) continue;
-                if (terminal) alive.add(entry.optString("id"));
+                alive.add(entry.optString("id"));
                 AggregateSessions.Entry made = new AggregateSessions.Entry(terminal, entry.optString("id"), entry.optString("dir"),
                     entry.optString("title"), entry.optString("tool"), entry.optString("state"),
                     entry.optString("phase"), entry.optString("status"), entry.optBoolean("live"),
@@ -468,6 +480,7 @@ final class Workbench {
                 }
                 made.seenAt = terminal ? entry.optLong("seen_at") : 0L;
                 made.said = entry.optString(terminal ? "said" : "last");
+                if (terminal) made.askText = entry.optString("ask");
                 JSONObject organized = entry.optJSONObject("organize");
                 if (organized != null) {
                     made.organizedTitle = organized.optString("title");
@@ -529,6 +542,7 @@ final class Workbench {
             if (card == null || card.optString("id").isEmpty()) continue;
             cards.put(card.optString("id"), card);
         }
+        alive.addAll(cards.keySet());
         if (cards.isEmpty()) cards.putAll(details);
         for (JSONObject card : cards.values()) {
             JSONObject detail = details.getOrDefault(card.optString("id"), card);
@@ -793,6 +807,7 @@ final class Workbench {
             return;
         }
         if (entry.robot) { activity.together(task.url, "robot", entry.id); return; }
+        read(Collections.singletonList(task));
         if (entry.team) { activity.together(task.url, "team", entry.id); return; }
         if (!entry.terminal) {
             Snapshot snapshot = snapshots.get(task.url);
@@ -800,8 +815,6 @@ final class Workbench {
             else activity.openSession(task.url, entry.project, entry.id);
             return;
         }
-        markSeen(task.url, entry.id, entry.at);
-        if (entry.done || "done".equals(task.kind)) syncSeen(task.url, Collections.singletonList(entry.id), entry.at);
         activity.openTerminal(task.url, entry.id, entry.chat);
     }
 
@@ -1407,7 +1420,6 @@ final class Workbench {
             boolean closing = ending.contains(url + '\n' + entry.id);
             if (closing) row.addView(kit.statusPill("正在结束", kit.MUTED, kit.RAISED, 0));
             else if (AggregateSessions.needs(kind)) row.addView(kit.statusPill(AggregateSessions.label(kind), kit.BAD, kit.badSoft(), kit.BAD));
-            else if ("waiting".equals(entry.work(kind))) row.addView(kit.statusPill("等你回复", kit.BAD, kit.badSoft(), kit.BAD));
             else if (AggregateSessions.working(kind)) row.addView(kit.statusPill(AggregateSessions.label(kind), kit.busyInk(), kit.busySoft(), kit.busyDot()));
             else row.addView(kit.statusPill(AggregateSessions.label(kind), kit.accentInk(), kit.accentSoft(), 0));
         }
@@ -1417,19 +1429,7 @@ final class Workbench {
             ((LinearLayout.LayoutParams) stop.getLayoutParams()).leftMargin = kit.dp(2);
             row.addView(stop);
         }
-        kit.press(row, () -> {
-            if (entry.robot) { activity.together(url, "robot", entry.id); return; }
-            if (entry.team) { activity.together(url, "team", entry.id); return; }
-            if (!entry.terminal) {
-                Snapshot snapshot = snapshots.get(url);
-                if (!entry.live && snapshot != null && snapshot.can.contains("peek")) activity.readSession(url, entry.tool, entry.id, entry.project, entry.shownTitle());
-                else activity.openSession(url, entry.project, entry.id);
-                return;
-            }
-            markSeen(url, entry.id, entry.at);
-            if (entry.done || "done".equals(kind)) syncSeen(url, Collections.singletonList(entry.id), entry.at);
-            activity.openTerminal(url, entry.id, entry.chat);
-        });
+        kit.press(row, () -> openTask(new AggregateSessions.Thing(url, "", entry, kind)));
         return row;
     }
 }

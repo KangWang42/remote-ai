@@ -116,7 +116,8 @@ button.wide { width: 100%; margin-top: 8px; border: 1px solid var(--card-border)
 .sf-btn.sf-running .sf-n { color: var(--busy-ink, var(--busy)); }
 .sf-btn.sf-paused .sf-n { color: var(--muted); }
 .sf-btn.sf-done .sf-n { color: var(--good-ink, var(--good)); }
-.sf-btn.zero { opacity: .4; }
+.sf-btn.zero { color: var(--muted); opacity: .7; }
+.sf-btn.zero:not(.on) .sf-n { color: inherit; font-weight: 500; }
 .sf-btn.on { opacity: 1; background: var(--accent-soft); color: var(--accent-ink, var(--accent)); font-weight: 600; }
 .sf-btn.sf-waiting.on, .sf-btn.sf-failed.on { background: var(--bad-soft); color: var(--bad); }
 .sf-btn.sf-running.on { background: var(--busy-soft); color: var(--busy-ink, var(--busy)); }
@@ -139,6 +140,7 @@ button.wide { width: 100%; margin-top: 8px; border: 1px solid var(--card-border)
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 14px 2px 6px; }
 .work-group:first-child > .section-head, #projects > .section-head { margin-top: 4px; }
 .section-head h2 { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .01em; }
+.section-head .fold-act { margin: 0 -8px 0 0; padding: 0 8px; background: none; box-shadow: none; }
 .section-head p { color: var(--muted); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
 .section-head[data-fold] { cursor: pointer; user-select: none; }
 .section-head[data-fold] h2 { margin-right: auto; }
@@ -237,6 +239,13 @@ button.wide { width: 100%; margin-top: 8px; border: 1px solid var(--card-border)
   .row-time { order: 4; margin-left: auto; }
   .row-more { order: 5; }
 }
+
+/* ---- what came of work that has just finished, and a word back */
+.row-came { display: flex; align-items: center; gap: 12px; padding: 0 12px 10px 26px; min-width: 0; }
+.row-came p { flex: 1; min-width: 0; font-size: 13px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.row-came button { flex: none; min-height: 34px; padding: 0 14px; border: 1px solid var(--card-border); border-radius: var(--r-ctrl); background: var(--panel); color: var(--ink); font-size: 13px; font-weight: 600; }
+.work-row.choosable .row-came { pointer-events: none; opacity: .55; }
 
 /* ---- decision / waiting block directly below a waiting row */
 .row-ask { padding: 0 12px 9px 26px; display: grid; gap: 6px; min-width: 0; }

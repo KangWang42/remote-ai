@@ -114,6 +114,7 @@
   const NONE = { own: '尚未添加，可在电脑端添加', public: '暂无可用线路' };
   const took = line => line.ms >= 0 ? line.ms + ' ms' : line.ms === -1 ? '连不上' : '';
   const SETTINGS = [
+    { name: 'auto_approve', agent: true, title: '权限确认自动同意', about: '完整权限的对话不再询问，包括删除文件和运行命令' },
     { name: 'rights', title: '新终端的权限', about: 'Claude Code 和 Codex 从手机启动时的权限模式', choices: [['full', '默认'], ['edit', '自动改文件'], ['read', '只读']] },
     { name: 'tunnel', title: '公网隧道的协议', about: '隧道经常断开时改用 HTTP/2，下次建立时生效', choices: [['auto', '自动'], ['http2', 'HTTP/2']] },
     { name: 'autostart', title: '登录 Windows 后自动启动' },
@@ -324,8 +325,9 @@
     const reached = told && told.settings.reach === true && (told.reach || []).length
       ? told.reach.map(one => one.name + stands[one.state] + (one.state === 'ready' && one.tool === 'codex' ? '，首次需在 Codex 里确认信任' : '')).join(' · ') : '';
     const well = !!reached && told.reach.every(one => one.state === 'good');
-    const rows = (told ? SETTINGS.filter(setting => setting.name in told.settings && (!setting.needs || told.settings[setting.needs] === true)) : []).map(setting => {
-      const value = told.settings[setting.name];
+    const valueOf = setting => setting.agent ? told[setting.name] : told.settings[setting.name];
+    const rows = (told ? SETTINGS.filter(setting => valueOf(setting) !== undefined && (!setting.needs || told.settings[setting.needs] === true)) : []).map(setting => {
+      const value = valueOf(setting);
       if (setting.sheet) return row({ act: () => pick(setting, value), disabled: busy }, text(setting.title),
         el('span', { className: 'act', textContent: (setting.choices.find(([key]) => key === value) || ['', value])[1] }), el('span', { className: 'chev', html: ICON.chev }));
       if (setting.name === 'reach' && reached) {

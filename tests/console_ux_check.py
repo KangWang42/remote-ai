@@ -191,7 +191,7 @@ def work_flow(b, url, out):
         run("$('[data-group=done] .fold-head button[aria-expanded=false]')?.click(); settled()")
         check("""$$('.state-strip button').map(b=>b.dataset.status).join()==='waiting,running,paused,failed,done' &&
           $$('.state-strip button').every(b=>{
-            const key=b.dataset.status, rows=$$(`[data-group=${key}] .work-row`);
+            const key=b.dataset.status, rows=$$(key==='done'?'[data-group=fresh] .work-row, [data-group=done] .work-row':`[data-group=${key}] .work-row`);
             return String(rows.length)===b.querySelector('b').textContent && rows.every(r=>r.dataset.status===key);
           }) && Number($('.nav-badge')?.textContent||0)===$$('[data-group=waiting] .work-row').length""")
 
@@ -225,11 +225,11 @@ def work_flow(b, url, out):
         click('.home-head .link-btn')
         click('[data-work="team:b"] .work-open')
         check("$('.pick-bar .btn').disabled")
-        click('[data-group=done] .link-btn')
+        click('[data-group=fresh] .link-btn')
         check("$('.pick-bar').innerText.includes('已选 3 项') && !$('.pick-bar .btn').disabled")
         shot('selected')
         click('.pick-bar .btn')
-        check("!$('.pick-bar') && !$('[data-group=done]') && !!$('[data-work=\"team:b\"]') && $('.toast').innerText.includes('已归档 2 项')")
+        check("!$('.pick-bar') && !$('[data-group=fresh]') && !$('[data-group=done]') && !!$('[data-work=\"team:b\"]') && $('.toast').innerText.includes('已归档 2 项')")
         counts()
         wait("sent('team_archive').length===2", 'both completed tasks archived')
         check("sent('team_archive').every(o=>o.path==='/api/work' && o.on===true) && sent('team_archive').map(o=>o.team).sort().join()==='d,e'")
@@ -267,7 +267,7 @@ def work_flow(b, url, out):
         run("$('.login').requestSubmit();settled()")
         run('mock.unlock()')
         wait("!!$('[data-group=scheduled]') && !!$('[data-work=\"team:a\"] .sub-toggle')", 'all task rows')
-        check("$$('.work-group').map(g=>g.dataset.group).join()==='waiting,running,failed,paused,done,scheduled,archived'")
+        check("$$('.work-group').map(g=>g.dataset.group).join()==='waiting,running,fresh,failed,paused,scheduled,archived'")
         check("$$('.fold-head [aria-expanded]').every(b=>b.ariaExpanded==='false') && !$('.work-folds .work-row')")
         check("$$('.state-strip b').map(e=>e.textContent).join()==='1,2,2,1,1'")
         check("$('[data-group=paused]').innerText.includes('Teams.cs') && $$('[data-group=paused] .work-progress').every(e=>e.innerText.includes('03:30 自动继续'))")
@@ -284,7 +284,8 @@ def work_flow(b, url, out):
         check("$$('[data-group=paused] .work-progress').every(e=>e.innerText.includes('03:30 自动继续'))")
         for state in ('waiting','running','failed','paused','done'):
             click(f'.state-strip [data-status={state}]')
-            check(f"$$('.work-group').length===1 && !!$('[data-group={state}]') && $$('.work-row').length===Number($('.state-strip [data-status={state}] b').textContent)")
+            shelf='fresh' if state=='done' else state
+            check(f"$$('.work-group').length===1 && !!$('[data-group={shelf}]') && $$('.work-row').length===Number($('.state-strip [data-status={state}] b').textContent)")
             if state=='done': check("$('.work-row').innerText.includes('3 项检查均已通过')")
             shot(state)
             click(f'.state-strip [data-status={state}]')
@@ -379,9 +380,9 @@ def work_flow(b, url, out):
         wait("!$('.nav-badge') && $('.state-strip [data-status=waiting] b').textContent==='0'",'approval immediately leaves queue')
         counts()
         run('approvals()')
-        wait("$$('.security-surface .btn').length===2",'command approvals')
+        wait("$$('.security-surface .btn.quiet').length===2",'command approvals')
         check("requests.every(a=>$$('.security-surface').some(e=>e.innerText.includes(a.command))) && $$('[data-group=waiting] .security-surface').every(e=>e.innerText.includes('高风险'))")
-        check("$$('.security-surface')[2].querySelectorAll('button').length===1 && $$('.security-surface')[2].innerText.includes('打开查看')")
+        check("$$('.security-surface')[2].querySelectorAll('button').length===1 && $$('.security-surface')[2].innerText.includes('去确认')")
         check("$('.security-surface').innerText.includes(requests[0].risk_reason)")
         for index in (0,1):
             check("['批准','拒绝'].every(t=>[...$('.security-surface').querySelectorAll('button')].some(e=>e.innerText===t&&!e.disabled))")

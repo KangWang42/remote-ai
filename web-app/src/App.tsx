@@ -35,7 +35,7 @@ import { Inspector, type InspectorTab } from './components/Inspector';
 import { NewThread, type NewThreadDraft } from './components/NewThread';
 import { SettingsDialog } from './components/SettingsDialog';
 import { makeTidy, threadSubject, workSubject, type TidyHost, type TidySubject } from './runtime/tidy';
-import type { WorkItem } from './runtime/work';
+import { teamSeenKey, type WorkItem } from './runtime/work';
 import { Sidebar } from './components/Sidebar';
 import { SharedTooltipHost } from './components/SharedTooltip';
 import { TeamView } from './components/TeamView';
@@ -417,6 +417,28 @@ export function App() {
     [envId],
   );
 
+  const markTeamsSeen = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    const now = Date.now();
+    setSeen((prev) => {
+      const next = { ...prev, ...Object.fromEntries(ids.map((id) => [teamSeenKey(id), now])) };
+      saveSeen(next, envId);
+      return next;
+    });
+  }, [envId]);
+  const markRead = (items: WorkItem[]) => {
+    markSeen(items.flatMap((i) => i.thread || []));
+    markTeamsSeen(items.flatMap((i) => i.team?.id || []));
+  };
+  // A task on screen is looked at, when it is opened and whenever something comes of it.
+  const shownTeam = center.kind === 'team' ? device?.team_cards?.find((c) => c.id === center.id) : undefined;
+  useEffect(() => {
+    const look = () => { if (shownTeam && !document.hidden) markTeamsSeen([shownTeam.id]); };
+    look();
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, [shownTeam?.id, shownTeam?.updated, markTeamsSeen]);
+
   // Automatically acknowledge completions/errors on threads currently visible on screen.
   useEffect(() => {
     const ackVisible = () => {
@@ -560,6 +582,7 @@ export function App() {
     const go = (action: string, done: string) => attempt(() => workAction(action, { team: team.id }), done);
     return [
       { label: '打开', run: () => openTeam(team) },
+      ...(item.fresh ? [{ label: '标为已读', run: () => markRead([item]) }] : []),
       ...(team.state === 'running' ? [{ label: '停止', run: () => go('team_stop', '已停止') }]
         : team.state === 'paused' && team.phase !== 'decision' ? [{ label: '继续', run: () => go('team_resume', '已继续') }] : []),
       SEP, ...tidyItems(workSubject(item), item.archived),
@@ -1068,6 +1091,7 @@ export function App() {
   } else {
     middle = (
       <Home
+        onRead={markRead}
         device={device}
         connected={connected}
         model={model}
@@ -1113,7 +1137,7 @@ export function App() {
       <div class="col-main">
         <div class="compact-actions">
           {!current && <button type="button" class="back-to-list" onClick={() => setNarrowList(true)}>← 项目与对话</button>}
-          <button type="button" class="btn" aria-haspopup="dialog" onClick={() => newTeam()}>Agent</button>
+          <button type="button" class="btn quiet" aria-haspopup="dialog" onClick={() => newTeam()}>Agent</button>
           <button type="button" class="btn primary" onClick={() => newChat()}>新建对话</button>
         </div>
         <div class="main-area">{middle}</div>
@@ -1292,7 +1316,7 @@ export function App() {
     </div>
   );
   return (
-    <WorkProvider model={model} key={envId} device={device} online={connected && !!device?.online} home={center.kind === 'home'} tidy={tidy} tidied={tidied}>
+    <WorkProvider model={model} key={envId} device={device} online={connected && !!device?.online} home={center.kind === 'home'} tidy={tidy} tidied={tidied} seen={seen}>
       {shell}
     </WorkProvider>
   );

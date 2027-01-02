@@ -931,6 +931,7 @@ class Pure(unittest.TestCase):
             pc = agent.Agent.__new__(agent.Agent)
             pc.completed, pc.reported = {}, set()
             pc.auto_archive = agent.auto_archive.AutoArchive(folder)
+            pc.auto_approve = agent.auto_approve.AutoApprove(folder)
             pc.policy = SimpleNamespace(report=lambda: {})
             pc.limits = SimpleNamespace(automatic=True)
             changed = []
@@ -945,6 +946,18 @@ class Pure(unittest.TestCase):
                 self.assertEqual(receipt["result"]["auto_archive"], days)
                 self.assertIs(type(receipt["result"]["auto_archive"]), int)
             self.assertEqual(changed, [0, 3, 7])
+            self.assertTrue(pc.auto_approve.on)      # until the owner turns it off
+            for value, error in ((False, ""), (True, ""), ("yes", "请选择是否自动同意")):
+                op = dict(id=uuid.uuid4().hex, at=time.time(), action="settings_change", name="auto_approve", value=value)
+                pc.execute(op, {"RemoteEnabled": True}, {})
+                self.assertEqual(pc.completed[op["id"]]["error"], error)
+                if not error:
+                    self.assertIs(agent.auto_approve.AutoApprove(folder).on, value)
+            kept = agent.auto_approve.AutoApprove(folder)
+            self.assertTrue(kept.on)
+            self.assertEqual([kept.allows(mode, kind) for mode, kind in (("", "command"), ("full", "tool"), ("edit", "command"),
+                                                                        ("read", "tool"), ("full", "question"), ("full", "plan"))],
+                             [True, True, False, False, False, False])
 
     def test_marks_retain_two_thousand_of_each_kind(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -2961,6 +2974,17 @@ class AgentTeamsAndChatIntegration(unittest.TestCase):
                        "request": {"subtype": "can_use_tool", "tool_name": "mcp__remote_ai__ask_ai",
                                    "input": {"tool": "codex", "question": "check"}}})
         self.assertEqual(sent[-1]["response"]["response"]["behavior"], "allow")
+
+        # What the owner has answered with yes by itself is not asked; a question still is.
+        step = {"type": "control_request", "request_id": "req-own", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf build"}}}
+        chat.approves = lambda kind: kind == "tool"
+        chat.received(step)
+        self.assertEqual((sent[-1]["response"]["request_id"], sent[-1]["response"]["response"]["behavior"], chat.asks), ("req-own", "allow", {}))
+        chat.received({"type": "control_request", "request_id": "req-question", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+                       "input": {"questions": [{"question": "哪一种？", "options": [{"label": "甲"}, {"label": "乙"}]}]}}})
+        self.assertEqual(len(chat.asks), 1)
+        chat.asks.clear()
+        chat.approves = None
 
         # Read-only auto_ask allows Read and denies Edit.
         chat.auto_ask = True

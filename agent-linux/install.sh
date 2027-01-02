@@ -253,6 +253,7 @@ install() {
     cp "$repo/agent-linux/task_links.py" "$share/task_links.py"
     cp "$repo/agent-linux/limit_recovery.py" "$share/limit_recovery.py"
     cp "$repo/agent-linux/auto_archive.py" "$share/auto_archive.py"
+    cp "$repo/agent-linux/auto_approve.py" "$share/auto_approve.py"
     cp "$repo/agent-linux/task_goals.py" "$share/task_goals.py"
     cp "$repo/agent-linux/delegations.py" "$share/delegations.py"
     cp "$repo/agent-linux/ownership.py" "$share/ownership.py"

@@ -53,7 +53,7 @@ export function Approval({ thread, online, onOpen, onChanged }: {
     {high && <strong class="ask-risk-note">高风险{why && ` · ${why}`}</strong>}
     {complete && options!.map(o => <button key={o.id} disabled={busy} class={o.id === 'deny' ? 'link-btn danger-link' : 'btn quiet'}
       onClick={() => void decide(o.id)}>{o.label}</button>)}
-    <button class="link-btn" onClick={() => onOpen(thread)}>打开查看</button>
+    <button class={complete ? 'link-btn' : 'btn primary'} onClick={() => onOpen(thread)}>{complete ? '打开对话' : '去确认'}</button>
     {error && <span role="alert" class="auto-bad">{error}</span>}
   </div>;
 }
