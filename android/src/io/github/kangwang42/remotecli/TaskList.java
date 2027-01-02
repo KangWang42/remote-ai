@@ -545,27 +545,15 @@ final class TaskList {
 
         List<AggregateSessions.Entry> children = entry.children();
         if (!children.isEmpty()) {
-            boolean open = opened.contains(key);
-            int done = 0;
-            for (AggregateSessions.Entry child : children) if ("done".equals(child.childStatus())) done++;
-            String label = open ? "收起 " + done + "/" + children.size() + " ▴" : "子任务 " + done + "/" + children.size() + " ▸";
-            TextView toggle = kit.medium(label, 11.5f, open ? kit.accentInk() : kit.MUTED);
-            toggle.setSingleLine(true);
-            toggle.setIncludeFontPadding(false);
-            toggle.setGravity(Gravity.CENTER);
-            toggle.setMinHeight(kit.dp(26));
-            toggle.setPadding(kit.dp(8), kit.dp(3), kit.dp(8), kit.dp(3));
-            toggle.setBackground(kit.shape(open ? kit.accentSoft() : kit.RAISED, 0, kit.isPixel() ? 2 : 5));
-            toggle.setContentDescription((open ? "收起" : "展开") + "子任务，" + done + " / " + children.size() + " 完成");
-            kit.press(toggle, () -> { if (!opened.remove(key)) opened.add(key); draw(); });
+            View pill = subPill(task, children);
             LinearLayout.LayoutParams togLp = new LinearLayout.LayoutParams(-2, -2);
             togLp.leftMargin = kit.dp(8);
-            second.addView(toggle, togLp);
-            toggle.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            second.addView(pill, togLp);
+            pill.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
                 android.graphics.Rect area = new android.graphics.Rect();
-                toggle.getHitRect(area);
+                pill.getHitRect(area);
                 area.left -= kit.dp(10); area.right += kit.dp(8); area.top -= kit.dp(10); area.bottom += kit.dp(10);
-                second.setTouchDelegate(new android.view.TouchDelegate(area, toggle));
+                second.setTouchDelegate(new android.view.TouchDelegate(area, pill));
             });
         }
 
@@ -593,23 +581,74 @@ final class TaskList {
         if (selection.active()) return box;
         if ("waiting".equals(work) && !task.offline && !task.archived()) ask(box, task);
         else if (result(task)) came(box, task);
-        boolean open = opened.contains(key);
         LinearLayout subs = kit.column();
         if (!task.archived()) for (AggregateSessions.Entry child : children)
-            if (open || work != null && !"done".equals(work) && "failed".equals(child.childStatus())) subs.addView(child(task, child));
+            if (work != null && !"done".equals(work) && "failed".equals(child.childStatus())) subs.addView(child(task, child, null));
         if (subs.getChildCount() > 0) {
-            if (open && subs.getChildCount() >= 2) {
-                TextView foldSubs = kit.medium("收起子任务 ▴", 12.5f, kit.MUTED);
-                foldSubs.setGravity(Gravity.CENTER);
-                foldSubs.setMinHeight(kit.dp(38));
-                foldSubs.setBackground(kit.shape(kit.RAISED, kit.dividerColor(), kit.isPixel() ? 3 : 8));
-                kit.press(foldSubs, () -> { opened.remove(key); draw(); });
-                subs.addView(foldSubs, kit.below(6));
-            }
             subs.setPadding(kit.dp(34), kit.dp(2), kit.dp(12), kit.dp(10));
             box.addView(subs);
         }
         return box;
+    }
+
+    /** GitHub-Checks-style status-dot progress pill; tapping opens the subtasks bottom drawer without expanding the list. */
+    private View subPill(AggregateSessions.Thing task, List<AggregateSessions.Entry> children) {
+        int done = 0, running = 0, failed = 0, waiting = 0;
+        for (AggregateSessions.Entry c : children) {
+            String st = c.childStatus();
+            if ("done".equals(st)) done++;
+            else if ("running".equals(st)) running++;
+            else if ("failed".equals(st)) failed++;
+            else if ("waiting".equals(st)) waiting++;
+        }
+        boolean hasBad = failed > 0 || waiting > 0;
+        boolean hasBusy = !hasBad && running > 0;
+        int bg = hasBad ? kit.badSoft() : hasBusy ? kit.busySoft() : kit.RAISED;
+        int fg = hasBad ? kit.BAD : hasBusy ? kit.busyInk() : kit.MUTED;
+        LinearLayout pill = kit.row();
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setMinimumHeight(kit.dp(26));
+        pill.setPadding(kit.dp(7), kit.dp(3), kit.dp(7), kit.dp(3));
+        pill.setBackground(kit.shape(bg, 0, kit.isPixel() ? 2 : 6));
+        int dots = Math.min(children.size(), 5);
+        for (int i = 0; i < dots; i++) {
+            View d = kit.dot(dot(children.get(i).childStatus()), 5);
+            LinearLayout.LayoutParams dlp = (LinearLayout.LayoutParams) d.getLayoutParams();
+            dlp.rightMargin = kit.dp(i == dots - 1 ? 5 : 3);
+            pill.addView(d);
+        }
+        TextView text = kit.medium(done + "/" + children.size() + " ›", 11.5f, fg);
+        text.setFontFeatureSettings("tnum");
+        text.setSingleLine(true); text.setIncludeFontPadding(false);
+        pill.addView(text);
+        pill.setContentDescription("查看子任务，" + done + " / " + children.size() + " 完成");
+        kit.press(pill, () -> showSubtasksSheet(task));
+        return pill;
+    }
+
+    /** Bottom drawer showing every sub-agent's tool, status, summary and quick jump/retry actions. */
+    private void showSubtasksSheet(AggregateSessions.Thing task) {
+        List<AggregateSessions.Entry> children = task.entry.children();
+        if (children.isEmpty()) return;
+        int done = 0, running = 0, failed = 0, waiting = 0;
+        for (AggregateSessions.Entry c : children) {
+            String st = c.childStatus();
+            if ("done".equals(st)) done++;
+            else if ("running".equals(st)) running++;
+            else if ("failed".equals(st)) failed++;
+            else if ("waiting".equals(st)) waiting++;
+        }
+        List<String> summary = new ArrayList<>();
+        summary.add("子任务 " + done + "/" + children.size() + " 完成");
+        if (waiting > 0) summary.add(waiting + " 等回答");
+        if (running > 0) summary.add(running + " 运行中");
+        if (failed > 0) summary.add(failed + " 失败");
+        kit.customSheet(task.entry.shownTitle(), TextUtils.join(" · ", summary), (content, dialog) -> {
+            for (AggregateSessions.Entry c : children) content.addView(child(task, c, dialog));
+            if (task.entry.team) {
+                content.addView(kit.button("打开协作详情", 0, () -> { dialog.dismiss(); bench.openTask(task); }), kit.below(10));
+            }
+        });
     }
     private LinearLayout behind(AggregateSessions.Thing task) {
         LinearLayout behind = kit.row();
@@ -731,7 +770,7 @@ final class TaskList {
     }
 
     /** One of its parts: what came of it can be read whole, one that failed can be tried again. */
-    private View child(AggregateSessions.Thing task, AggregateSessions.Entry child) {
+    private View child(AggregateSessions.Thing task, AggregateSessions.Entry child, android.app.Dialog sheet) {
         String state = child.childStatus();
         boolean failed = "failed".equals(state);
         String status = "waiting".equals(state) ? "等回答" : "queued".equals(state) ? "排队中" : "cancelled".equals(state) ? "已停止" : WorkState.label(state);
@@ -739,10 +778,10 @@ final class TaskList {
         if ("paused".equals(state) && retry > 0) status = clock(retry) + " 自动继续";
         LinearLayout box = kit.column();
         box.setPadding(kit.dp(12), kit.dp(10), kit.dp(12), kit.dp(failed ? 4 : 10));
-        int fill = failed ? kit.badSoft() : kit.subSurface();
-        int edge = failed ? Kit.tint(kit.BAD, 88) : kit.dividerColor();
+        int fill = failed ? kit.badSoft() : sheet != null ? kit.PANEL : kit.subSurface();
+        int edge = failed ? Kit.tint(kit.BAD, 88) : sheet != null ? kit.cardBorder() : kit.dividerColor();
         box.setBackground(kit.shape(fill, edge, kit.isPixel() ? 3 : 8));
-        LinearLayout.LayoutParams gap = kit.below(6);
+        LinearLayout.LayoutParams gap = kit.below(sheet != null ? 8 : 6);
         box.setLayoutParams(gap);
 
         LinearLayout head = kit.column();
@@ -773,7 +812,7 @@ final class TaskList {
         stateText.setSingleLine(true);
         metaRow.addView(stateText);
         head.addView(metaRow, kit.below(4));
-        if (!child.id.isEmpty()) kit.press(head, () -> bench.openTask(new AggregateSessions.Thing(task.url, task.computer, child, child.kind(null))));
+        if (!child.id.isEmpty()) kit.press(head, () -> { if (sheet != null) sheet.dismiss(); bench.openTask(new AggregateSessions.Thing(task.url, task.computer, child, child.kind(null))); });
         box.addView(head);
 
         String rawResult = "waiting".equals(state) ? "" : child.result.isEmpty() ? child.said : child.result;
@@ -783,16 +822,21 @@ final class TaskList {
             ((LinearLayout.LayoutParams) sep.getLayoutParams()).topMargin = kit.dp(8);
             box.addView(sep);
             TextView body = words(Tidy.key(task) + child.taskId, cleanResult, failed ? kit.INK : Kit.mix(kit.INK, kit.MUTED, .75f));
+            if (sheet != null) {
+                body.setMaxLines(4);
+                body.setOnClickListener(v -> body.setMaxLines(body.getMaxLines() > 4 ? 4 : 200));
+            }
             body.setTextSize(13f);
             body.setLineSpacing(kit.dp(3.5f), 1f);
             box.addView(body, kit.below(7));
         }
         if (failed && task.entry.team && "lead".equals(task.entry.teamMode) && !child.taskId.isEmpty() && !task.offline) {
             LinearLayout acts = kit.row();
-            acts.addView(small("重试", 0, () -> tidy.retry(task, child, "")));
+            acts.addView(small("重试", 0, () -> { if (sheet != null) sheet.dismiss(); tidy.retry(task, child, ""); }));
             final List<String> others = bench.toolsOf(task.url);
             others.remove(child.tool);
             if (!others.isEmpty()) acts.addView(small("换 AI 接手", 1, () -> {
+                if (sheet != null) sheet.dismiss();
                 String[] names = new String[others.size()];
                 for (int i = 0; i < names.length; i++) names[i] = AggregateSessions.toolName(others.get(i));
                 kit.sheet("换谁来做", "", names, null, -1, which -> tidy.retry(task, child, others.get(which)));

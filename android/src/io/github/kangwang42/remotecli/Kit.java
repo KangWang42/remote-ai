@@ -734,4 +734,28 @@ final class Kit {
         raise(dialog, box, true);
         field.requestFocus();
     }
+    /** A scrollable bottom drawer for structured content (such as a collaboration's subtasks). */
+    void customSheet(String title, String note, java.util.function.BiConsumer<LinearLayout, Dialog> bodyBuilder) {
+        final Dialog dialog = new Dialog(activity);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = sheetBox(title, note, 2);
+        android.widget.ScrollView scroller = new android.widget.ScrollView(activity);
+        scroller.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        LinearLayout content = column();
+        bodyBuilder.accept(content, dialog);
+        scroller.addView(content, new android.view.ViewGroup.LayoutParams(-1, -2));
+        int maxH = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.62f);
+        android.widget.FrameLayout host = new android.widget.FrameLayout(activity) {
+            @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int hMode = MeasureSpec.getMode(heightMeasureSpec);
+                int hSize = MeasureSpec.getSize(heightMeasureSpec);
+                int capped = hMode == MeasureSpec.UNSPECIFIED ? maxH : Math.min(hSize, maxH);
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(capped, MeasureSpec.AT_MOST));
+            }
+        };
+        host.addView(scroller, new android.widget.FrameLayout.LayoutParams(-1, -2));
+        box.addView(host, below(12));
+        box.addView(button("关闭", 1, dialog::dismiss), below(10));
+        raise(dialog, box, false);
+    }
 }
