@@ -142,9 +142,15 @@
   /* A new one begins from an example or from nothing. */
   function draft(seed) {
     const offered = tools();
+    const policy = window.RemoteToolPolicy;
     const tool = seed.leader || offered[0];
     if (!tool || !offered.includes(tool)) throw new Error('请选择可执行自动任务的 AI');
-    return { ...seed, name: '', text: seed.goal, tool, crew: [], ...window.RemoteTeams.projectFields(seed.dirs),
+    // Match immediate Agent capabilities: timed tasks keep multi-AI crew enabled unless explicitly read-only.
+    const crew = seed.read ? [] : offered.filter(t => t !== tool && (!policy || policy.automatic(page.data.device, t)));
+    const text = seed.refs && seed.refs.length && window.RemoteReferences
+      ? window.RemoteReferences.appendToRobotText(seed.goal, seed.refs, TOOLS)
+      : seed.goal;
+    return { ...seed, name: '', text, tool, crew, ...window.RemoteTeams.projectFields(seed.dirs),
       auto_dir: autoProjects() && !seed.dirs.length };
   }
   async function schedule(seed) {

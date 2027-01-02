@@ -456,19 +456,45 @@ html[data-theme="dark"] .tool.agy, html[data-theme="dark"] .tool.team { backgrou
   transition: border-color .15s;
 }
 .task-card-shell:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--card-border)); }
-.task-goal-wrap { padding: 12px 14px 10px; }
+.task-goal-wrap { display: grid; gap: 8px; padding: 12px 14px 10px; }
 .task-compose textarea {
-  display: block; width: 100%; min-height: 88px; max-height: 200px; padding: 0;
+  display: block; width: 100%; min-height: 76px; max-height: 200px; padding: 0;
   font-size: 14.5px; line-height: 1.55; color: var(--ink);
   background: transparent; border: 0; border-radius: 0; resize: none; box-shadow: none;
 }
 .task-compose textarea:focus { border: 0; outline: none; box-shadow: none; }
+.task-refs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.task-ref-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: min(100%, 172px);
+  min-height: 26px; padding: 0 5px 0 9px; border-radius: 999px;
+  background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--card-border));
+  color: var(--accent-ink, var(--accent)); font-size: 12px; font-weight: 550; min-width: 0;
+}
+.task-ref-chip.is-wait { background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 30%, var(--card-border)); color: var(--bad); }
+.task-ref-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.task-ref-x {
+  flex: none; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center;
+  color: inherit; opacity: .75; font-size: 13px; line-height: 1;
+}
+.task-ref-x:active { background: color-mix(in srgb, currentColor 14%, transparent); opacity: 1; }
+.task-ref-add {
+  display: inline-flex; align-items: center; min-height: 26px; padding: 0 9px;
+  border-radius: 999px; border: 1px dashed var(--line); background: var(--surface-sub);
+  color: var(--muted); font-size: 12px; font-weight: 550; white-space: nowrap;
+}
+.task-ref-add:active { background: var(--raised); color: var(--ink); }
 .task-match-box {
   display: grid; gap: 7px; margin: 0 12px 10px; padding: 9px 11px;
   border-radius: var(--r-ctrl);
   background: color-mix(in srgb, var(--accent-soft) 72%, var(--panel));
   border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--card-border));
 }
+.task-match-box.is-warn {
+  background: color-mix(in srgb, var(--bad-soft) 78%, var(--panel));
+  border-color: color-mix(in srgb, var(--bad) 32%, var(--card-border));
+}
+.task-match-box.is-warn .task-match { color: var(--bad); }
+.ref-picker-list { display: grid; gap: 8px; }
 .task-match { font-size: 12.5px; font-weight: 550; color: var(--accent-ink, var(--accent)); overflow-wrap: anywhere; white-space: pre-line; }
 .task-match-choices { display: grid; gap: 6px; }
 .task-match-choices button {
@@ -1133,7 +1159,7 @@ html[data-skin="pixel"] :is(.work-list, .status-bar, .fold-bar, .fold-details > 
   border-color: var(--px-edge);
   box-shadow: var(--px-card);
 }
-html[data-skin="pixel"] :is(.task-opt, .task-examples button, .task-match-box) {
+html[data-skin="pixel"] :is(.task-opt, .task-examples button, .task-match-box, .task-ref-chip, .task-ref-add) {
   border-radius: 3px;
   border-color: color-mix(in srgb, var(--px-edge) 72%, var(--card-border));
 }

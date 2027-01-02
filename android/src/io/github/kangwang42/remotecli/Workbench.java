@@ -42,6 +42,8 @@ final class Workbench {
         JSONArray teams = new JSONArray(), robots = new JSONArray();
         long fetched;
         String inventory = "";
+        String rawTerminalJson = "";
+        long rawAt;
         List<String> tools = new ArrayList<>();         // the AIs this computer has
         int days;       // finished conversations stand under 已归档 after so many days (0: never)
         String origin;
@@ -89,6 +91,16 @@ final class Workbench {
         return items;
     }
     private boolean shown() { return activity.showing("home") || activity.showing("projects"); }
+    /** Latest raw /api/terminal JSON for instant WebView first paint when opening Agent on this origin. */
+    String cachedTerminalJson(String savedUrl, String origin) {
+        if (savedUrl == null || savedUrl.isEmpty() || origin == null || origin.isEmpty()) return "";
+        Snapshot s = snapshots.get(savedUrl);
+        if (s == null || s.rawTerminalJson == null || s.rawTerminalJson.isEmpty()) return "";
+        if (!origin.equals(s.origin)) return "";
+        if (System.currentTimeMillis() - s.rawAt > 300_000L) return "";
+        return s.rawTerminalJson;
+    }
+
     /** The computers that answer now; all of them while none has been heard of yet. */
     List<String> reachable() {
         List<String> all = new ArrayList<>(), on = new ArrayList<>();
@@ -339,6 +351,7 @@ final class Workbench {
             activity.net.execute(() -> {
                 String state = "off", line = "无法连接：电脑未开机，或地址已变更";
                 JSONObject data = null;
+                String rawJson = "";
                 String origin = originOf(url);
                 for (int attempt = 0; attempt < 2; attempt++) {
                     String cookie = CookieManager.getInstance().getCookie(origin);
@@ -365,7 +378,8 @@ final class Workbench {
                                 }
                             }
                             whole = true;
-                            data = new JSONObject(bytes.toString("UTF-8"));
+                            rawJson = bytes.toString("UTF-8");
+                            data = new JSONObject(rawJson);
                             break;
                         }
                     } catch (Exception unreachable) { /* try alternate route once before marking "off" */ }
@@ -384,10 +398,13 @@ final class Workbench {
                 Set<String> alive = new HashSet<>();
                 Snapshot answer = inventory(data, alive, previous, origin, state, line);
                 answer.origin = origin;
+                if (!rawJson.isEmpty()) { answer.rawTerminalJson = rawJson; answer.rawAt = System.currentTimeMillis(); }
+                else if (previous != null && origin.equals(previous.origin)) { answer.rawTerminalJson = previous.rawTerminalJson; answer.rawAt = previous.rawAt; }
                 activity.runOnUiThread(() -> {
                     pending.remove(url);
                     if ("on".equals(answer.state)) prune(url, alive);
                     snapshots.put(url, answer);
+                    if ("on".equals(answer.state)) activity.maybePreloadAgent(url);
                     activity.waiting(waiting());
                     if (activity.showing("me")) activity.appPages.drawQuotas();
                     if (!shown()) return;

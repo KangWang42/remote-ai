@@ -117,9 +117,13 @@ export function QuickDispatch({ device, model, online, dialog, onOpenTeam, onSta
     robotId.current = '';
     dialog.close();
   };
-  const robot = () => ({ id: robotId.current ||= opId(), name: '', dir: '', ...projectFields(dirs, auto), text: goal,
-    tool: chosenLeader || tool, model: '', effort: '', read: false, quiet: false, keep: false, crew: [],
-    ...(showAutonomy ? { autonomy, failover: true } : {}) });
+  const robot = () => {
+    const leadTool = chosenLeader || tool;
+    return { id: robotId.current ||= opId(), name: '', dir: '', ...projectFields(dirs, auto), text: goal,
+      tool: leadTool, model: '', effort: '', read: false, quiet: false, keep: false,
+      crew: teamTools.filter((t) => t !== leadTool),
+      ...(showAutonomy ? { autonomy, failover: true } : {}) };
+  };
   const submit = async (separate = false, target = matchItem) => {
     if (disabled || scheduling) return;
     setProblem('');

@@ -133,6 +133,7 @@ public final class MainActivity extends Activity {
     private String cachedPagesOrigin = "";
     private EmbeddedPages cachedPages = null;
     private boolean webWarmupScheduled = false;
+    private boolean agentPreloadAttempted = false;
     private String movedFrom = "", movedTo = "";       // a computer that is turning to another line: where it was, and where its page was sent
     private ConnectionHealth connectionHealth = new ConnectionHealth();
     boolean showing(String name) { return foreground && name.equals(screen); }
@@ -778,6 +779,68 @@ public final class MainActivity extends Activity {
         return built;
     }
 
+    /** Pre-loads the Agent page into the detached single WebView once the first computer comes online,
+     * so even the very first tap on Agent opens immediately without a network or script-parse stall. */
+    void maybePreloadAgent(String savedUrl) {
+        if (agentPreloadAttempted || !foreground || !Tabs.has(screen) || !loadedOrigin.isEmpty()) return;
+        if (savedUrl == null || savedUrl.isEmpty()) return;
+        String last = prefs.getString("server", "");
+        if (!last.isEmpty() && !last.equals(savedUrl) && computerByUrl(last) != null) return;
+        agentPreloadAttempted = true;
+        ticker.postDelayed(() -> {
+            if (isFinishing() || isDestroyed() || !foreground || !Tabs.has(screen) || !loadedOrigin.isEmpty()) return;
+            Looper.myQueue().addIdleHandler(() -> {
+                if (!isFinishing() && !isDestroyed() && foreground && Tabs.has(screen) && loadedOrigin.isEmpty()) {
+                    preloadAgentPage(savedUrl);
+                }
+                return false;
+            });
+        }, 350L);
+    }
+
+    private void preloadAgentPage(String savedUrl) {
+        final String origin = activeOrigin(savedUrl);
+        if (origin == null || origin.isEmpty()) return;
+        final EmbeddedPages pages;
+        try { pages = embeddedPages(origin); }
+        catch (IllegalStateException ignored) { return; }
+        WebView view = ensureWeb();
+        currentComputerUrl = savedUrl;
+        currentOrigin = origin;
+        loadedClean = false;
+        loadedOrigin = origin;
+        loadedPath = "/?tab=together";
+        view.setWebViewClient(new WebViewClient() {
+            private boolean failed = false;
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) { return pages.intercept(req); }
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) { return !req.getUrl().toString().startsWith(origin + "/"); }
+            @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap icon) {
+                failed = false;
+                if (url.startsWith(origin + "/")) v.evaluateJavascript(lookScript(false, false), null);
+            }
+            @Override public void onPageFinished(WebView v, String url) {
+                if (!url.startsWith(origin + "/")) return;
+                v.clearHistory();
+                if (!failed && origin.equals(loadedOrigin) && "/?tab=together".equals(loadedPath)) loadedClean = true;
+                v.evaluateJavascript(lookScript(false, true), null);
+                if (!"web".equals(screen)) v.onPause();
+            }
+            @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
+                if (req.isForMainFrame()) { failed = true; loadedClean = false; }
+            }
+            @Override public void onReceivedHttpError(WebView v, WebResourceRequest req, WebResourceResponse resp) {
+                if (req.isForMainFrame()) { failed = true; loadedClean = false; }
+            }
+            @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
+                loadedClean = false; loadedOrigin = ""; loadedPath = "";
+                if (web == v) { detachWeb(); try { v.destroy(); } catch (Exception ignored) { } web = null; }
+                return true;
+            }
+        });
+        view.onResume();
+        view.loadUrl(origin + "/?tab=together");
+    }
+
     /** True when the single WebView already holds the clean Agent dispatch page for this origin, so switching back needs no reload or blank cover. */
     private boolean canReuseLoadedPage(WebView view, String origin, String password, String path) {
         if (view == null || !loadedClean || !password.isEmpty() || !dispatchWords.isEmpty()) return false;
@@ -785,10 +848,15 @@ public final class MainActivity extends Activity {
         if (!origin.equals(loadedOrigin) || !path.equals(loadedPath)) return false;
         String current = view.getUrl();
         if (current == null || !current.startsWith(origin + "/")) return false;
+        // Strip the origin prefix (which may include `/c/<20hex>` for public relays) before inspecting the route path.
+        String tail = current.substring(origin.length());
+        int hash = tail.indexOf('#');
+        if (hash >= 0) tail = tail.substring(0, hash);
+        int q = tail.indexOf('?');
+        String route = q >= 0 ? tail.substring(0, q) : tail;
+        if (!route.isEmpty() && !"/".equals(route)) return false;
         Uri uri = Uri.parse(current);
-        String p = uri.getPath();
-        return (p == null || p.isEmpty() || "/".equals(p))
-            && "together".equals(uri.getQueryParameter("tab"))
+        return "together".equals(uri.getQueryParameter("tab"))
             && uri.getQueryParameter("do") == null
             && uri.getQueryParameter("item") == null
             && uri.getQueryParameter("project") == null;
@@ -1123,6 +1191,8 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public String grants() { return ShellGrants.descriptorJson(versionName(), "apk-v2", canDictate(), watching()); }
         /** Called by the console after double-rAF first paint to dismiss the splash cover seamlessly. */
         @JavascriptInterface public void pagePainted() { runOnUiThread(MainActivity.this::dismissPageCover); }
+        /** Cached `/api/terminal` snapshot already fetched by Workbench so embedded pages render frame 1 with zero network wait. */
+        @JavascriptInterface public String cachedSnapshot() { return bench == null ? "" : bench.cachedTerminalJson(currentComputerUrl, currentOrigin); }
         /** Returns a redacted 4-step network diagnostics summary for troubleshooting. */
         @JavascriptInterface public String diagnostics() {
             String saved = currentComputerUrl.isEmpty() ? currentOrigin : currentComputerUrl;
@@ -1320,6 +1390,6 @@ public final class MainActivity extends Activity {
         super.onBackPressed();
     }
     @Override protected void onPause() { super.onPause(); foreground = false; bench.tasks.tidy.flush(); if (watching() && computers().length() > 0) Watcher.start(this); ticker.removeCallbacks(watch); bench.stop(); computerManagement.stop(); CookieManager.getInstance().flush(); if (web != null) web.onPause(); if (scanner != null) { endScan(); home(""); } }
-    @Override protected void onResume() { super.onResume(); foreground = true; reprobeRoutes(true); if (watching()) Watcher.start(this, true); if (web != null) { web.onResume(); ticker.post(watch); if ("web".equals(screen)) ticker.postDelayed(() -> { if (foreground && "web".equals(screen) && web != null) web.evaluateJavascript("window.RemoteAiConsoleRefresh&&window.RemoteAiConsoleRefresh()", null); }, ShellGrants.FOREGROUND_DUAL_RACE_MS); } if (Tabs.has(screen)) bench.refresh(); if ("me".equals(screen)) appPages.refresh(); if ("computer".equals(screen)) computerManagement.refresh(); if ("reminders".equals(screen)) reminderSettings(); if (updater != null) updater.checkIfDue(); }
+    @Override protected void onResume() { super.onResume(); foreground = true; reprobeRoutes(true); if (watching()) Watcher.start(this, true); if (web != null && "web".equals(screen)) { web.onResume(); ticker.post(watch); ticker.postDelayed(() -> { if (foreground && "web".equals(screen) && web != null) web.evaluateJavascript("window.RemoteAiConsoleRefresh&&window.RemoteAiConsoleRefresh()", null); }, ShellGrants.FOREGROUND_DUAL_RACE_MS); } if (Tabs.has(screen)) bench.refresh(); if ("me".equals(screen)) appPages.refresh(); if ("computer".equals(screen)) computerManagement.refresh(); if ("reminders".equals(screen)) reminderSettings(); if (updater != null) updater.checkIfDue(); }
     @Override protected void onDestroy() { foreground = false; ticker.removeCallbacks(watch); bench.stop(); computerManagement.stop(); if (routes != null) routes.stopMonitoring(); net.shutdownNow(); if (updater != null) updater.stop(); if (web != null) { detachWeb(); web.destroy(); web = null; } super.onDestroy(); }
 }

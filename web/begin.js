@@ -100,7 +100,7 @@
       ...values.map(([value, textContent]) => el('option', { value, textContent })));
     const projects = () => page.data.device.workspaces || [];
     const chatTools = () => offered().app.filter(page.chatOk);
-    let duplicate, last, busy = false, picked = [], selectedFollow = null;
+    let duplicate, last, busy = false, picked = [], selectedFollow = null, refs = [];
     const method = select('method', '安排方式', []);
     let offers = '';
     // what the computer can do is read after the page is drawn, and changes when it is updated
@@ -153,12 +153,22 @@
     }
     function match() {
       const text = goal.value.trim();
-      if (!text || later() || RemoteFollowUp.address(text)) return null;
+      if (!text || later() || refs.length || RemoteFollowUp.address(text)) return null;
       if (duplicate) return { kind: 'same', items: [duplicate] };
       const chats = page.things().filter(x => !x.team && !x.robot && !x.twice && !x.hidden && x.tool !== 'shell' &&
         (!dirs().length || dirs().includes(x.project)) && (x.live || x.s)).sort((a,b) => b.at - a.at).slice(0, 30);
       return RemoteWork.about(text, [...teams.candidates(dirs()), ...chats].sort((a,b) => (b.at || 0) - (a.at || 0)));
     }
+    const refBar = el('div', { className: 'task-refs', ariaLabel: '关联对象' });
+    const refAdd = button('ref-add', '+ 关联对话', () => {
+      if (!window.RemoteReferences) return;
+      window.RemoteReferences.openPicker(page, teams, refs, next => {
+        refs = next;
+        duplicate = selectedFollow = null;
+        update();
+      });
+    });
+    refAdd.className = 'task-ref-add';
     const hint = el('p', { className: 'task-match', role: 'status' });
     const choices = el('div', { className: 'task-match-choices', hidden: true });
     const matchBox = el('div', { className: 'task-match-box', hidden: true }, hint, choices);
@@ -168,6 +178,8 @@
     supplement.className = 'task-alt';
     const separate = button('separate', '仍然新建', () => submit(true));
     separate.className = 'task-alt';
+    const broadcast = button('broadcast', '分别发送', () => submit(false, 'broadcast'));
+    broadcast.className = 'task-alt';
     const more = button('more', '详细配置 ›', () => {
       try { later() ? robots.begin(draft()) : teams.begin(draft()); } catch (error) { toast(error.message); }
     });
@@ -178,27 +190,57 @@
     const machineOpt = machine ? optCell('电脑', machine, 'computer span-full') : '';
     goal.value = native?.dispatchWords?.() || '';
     const optionsRow = el('div', { className: 'task-options' }, machineOpt, chooseOpt, methodOpt, levelOpt, whenOpt);
-    const submitSub = el('div', { className: 'task-submit-sub' }, supplement, separate, more);
+    const submitSub = el('div', { className: 'task-submit-sub' }, supplement, broadcast, separate, more);
     const cardShell = el('div', { className: 'task-card-shell' },
-      el('div', { className: 'task-goal-wrap' }, goal),
+      el('div', { className: 'task-goal-wrap' }, goal, refBar),
       matchBox, optionsRow, fields,
       el('div', { className: 'task-submit' }, send, submitSub));
     const form = el('form', { className: 'task-compose', id: id('dispatch'), ariaLabel: '协作', onsubmit: e => { e.preventDefault(); submit(false); } },
       cardShell, examplesWrap);
+    function renderRefs() {
+      const refApi = window.RemoteReferences;
+      if (refs.length && refApi) refs = refApi.refreshSelection(page, teams, refs);
+      refBar.hidden = !refApi;
+      if (!refApi) return;
+      const chips = refs.map(r => el('span', { className: 'task-ref-chip' + (r.waiting ? ' is-wait' : '') },
+        el('span', { className: 'task-ref-name', textContent: r.title, title: [r.project, r.title].filter(Boolean).join(' · ') }),
+        el('button', { type: 'button', className: 'task-ref-x', ariaLabel: '移除 ' + r.title, textContent: '×', onclick: () => {
+          refs = refs.filter(one => one.key !== r.key);
+          duplicate = selectedFollow = null;
+          update();
+        } })));
+      refAdd.textContent = refs.length ? '+ 关联' : '+ 关联对话';
+      refBar.replaceChildren(...chips, refAdd);
+    }
     function update() {
       offer();
+      renderRefs();
       const found = match(), item = found?.items?.[0], status = RemoteWork.label(item?.status);
-      matchBox.hidden = !found;
-      hint.hidden = !found;
-      hint.textContent = found?.kind === 'follow' ? '这是要补充到下面哪一件？' : found ? '好像在说「' + (item?.title || '原任务') + '」' + (found.kind === 'like' ? '，可以补充到原任务' : status ? '（' + status + '）' : '') : '';
+      const singleRef = refs.length === 1 && !later() ? refs[0] : null;
+      const multiRef = refs.length >= 2 && !later();
+      const timedRef = refs.length > 0 && later();
+      const singleWait = !!(singleRef && singleRef.waiting);
+      const canBroadcast = multiRef && refs.every(r => r.kind === 'session' && r.sayable);
+
+      let boxText = '';
+      if (singleWait) boxText = '「' + singleRef.title + '」正在等确认，请先处理后再直接发送，或点下方「作为参考新建」';
+      else if (timedRef) boxText = '定时执行时将自动核对并推进以上 ' + refs.length + ' 个关联对象';
+      else if (found) boxText = found.kind === 'follow' ? '这是要补充到下面哪一件？' : '好像在说「' + (item?.title || '原任务') + '」' + (found.kind === 'like' ? '，可以补充到原任务' : status ? '（' + status + '）' : '');
+
+      matchBox.hidden = !boxText;
+      matchBox.classList.toggle('is-warn', singleWait);
+      hint.hidden = !boxText;
+      hint.textContent = boxText;
       choices.replaceChildren();
       choices.hidden = found?.kind !== 'follow';
       if (found?.kind === 'follow') found.items.slice(0, 3).forEach(candidate => {
         const picked = selectedFollow === candidateKey(candidate);
         choices.append(el('button', { type: 'button', className: 'choice', ariaPressed: String(picked), textContent: (candidate.title || '原任务') + (candidate.status ? ' · ' + RemoteWork.label(candidate.status) : ''), onclick: () => { selectedFollow = candidateKey(candidate); update(); } }));
       });
-      examplesWrap.hidden = examples.hidden = !!goal.value;
-      chooseLabel.textContent = dirs().length > 1 ? dirs().length + ' 个项目' : dirs()[0] || teams.autoLabel(goal.value);
+      examplesWrap.hidden = examples.hidden = !!goal.value || refs.length > 0;
+      const refDirs = refs.length && window.RemoteReferences ? window.RemoteReferences.projectsOf(refs, projects()) : [];
+      const shownDirs = picked.length ? picked : (refDirs.length ? refDirs : dirs());
+      chooseLabel.textContent = shownDirs.length > 1 ? shownDirs.length + ' 个项目' : shownDirs[0] || teams.autoLabel(goal.value);
       examples.lastChild.hidden = when.hidden = !robots.supported();
       whenOpt.hidden = when.hidden;
       more.hidden = chat() && !later();
@@ -210,36 +252,75 @@
       if (later() && !fields.childElementCount) showTime();
       const selected = targetOf(found);
       supplement.hidden = found?.kind !== 'like';
-      separate.hidden = !found || found.kind === 'like';
-      separate.textContent = found?.kind === 'follow' ? '新建任务' : '仍然新建';
-      submitSub.hidden = supplement.hidden && separate.hidden && more.hidden;
+      broadcast.hidden = !canBroadcast;
+      separate.hidden = singleRef ? false : (!found || found.kind === 'like');
+      separate.textContent = singleRef ? '作为参考新建' : found?.kind === 'follow' ? '新建任务' : '仍然新建';
+      submitSub.hidden = supplement.hidden && broadcast.hidden && separate.hidden && more.hidden;
       send.textContent = busy ? '发送中…'
+        : singleWait ? '请先处理原确认'
+        : singleRef ? (singleRef.kind === 'team' ? '补充到原任务' : '发送到原对话')
+        : multiRef ? ('开始（联动 ' + refs.length + ' 个对象）')
+        : timedRef ? '保存定时任务'
         : found?.kind === 'follow' && !selected ? '先选上方目标'
         : selected && found.kind !== 'like' ? '补充到原任务'
         : later() ? '保存'
         : RemoteFollowUp.address(goal.value) ? '发送到原目标'
         : '开始';
       for (const node of form.elements) node.disabled = busy || !page.usable();
-      if (found?.kind === 'follow' && !selected) send.disabled = true;
+      if ((found?.kind === 'follow' && !selected) || singleWait) send.disabled = true;
     }
     function candidateKey(x) { return x.s || x.t ? x.tool + ':' + (x.s?.id || x.t.id) : 'team:' + x.id; }
     function targetOf(found) {
       return found?.kind === 'follow' ? found.items.find(x => candidateKey(x) === selectedFollow) : found?.items[0];
     }
     function draft() {
-      const value = { ...time, dirs: dirs(), goal: goal.value.trim(), auto_dir: !dirs().length, autonomy: level.value, leader: chat() ? '' : method.value };
-      const key = JSON.stringify([value, method.value, when.value]);
+      const refApi = window.RemoteReferences;
+      const refDirs = refs.length && !picked.length && refApi ? refApi.projectsOf(refs, projects()) : [];
+      const effectiveDirs = picked.length ? picked : (refDirs.length ? (teams.manyProjects() ? refDirs : refDirs.slice(0, 1)) : dirs());
+      const context = refs.length && refApi ? refApi.formatContext(refs, TOOLS) : '';
+      const value = { ...time, dirs: effectiveDirs, goal: goal.value.trim(), auto_dir: !effectiveDirs.length, autonomy: level.value, leader: chat() ? '' : method.value,
+        ...(context ? { context } : {}), ...(refs.length ? { refs: refs.slice() } : {}) };
+      const key = JSON.stringify([value.dirs, value.goal, value.autonomy, value.leader, value.context || '', method.value, when.value]);
       if (!last || last.key !== key) last = { key, id: newId(), receipt: newId() };
       return { ...value, id: last.id };
     }
     async function submit(force, action = 'main') {
       if (busy || !page.usable()) return;
       const data = draft(), text = data.goal, found = match();
-      const target = !force && (action === 'supplement' || found?.kind !== 'like') ? targetOf(found) : null;
-      if (!force && found?.kind === 'follow' && !target) return;
+      const singleRef = refs.length === 1 && !later() ? refs[0] : null;
+      const target = !force && !refs.length && (action === 'supplement' || found?.kind !== 'like') ? targetOf(found) : null;
+      if (!force && !refs.length && found?.kind === 'follow' && !target) return;
       busy = true; update();
       try {
-        if (!text && (!chat() || later())) throw new Error('请先写下要做的事');
+        if (!text && (!chat() || later() || refs.length)) throw new Error('请先写下要做的事');
+        if (action === 'broadcast' && refs.length >= 2) {
+          const results = await Promise.all(refs.map(async r => {
+            try { await page.sayTo({ id: r.id, s: r.s, t: r.t }, text); return true; }
+            catch { return false; }
+          }));
+          const ok = results.filter(Boolean).length;
+          if (!ok) throw new Error('未能发送到所选对话，请检查对话状态');
+          toast(ok === refs.length ? '已分别发给 ' + ok + ' 段对话' : '已发给 ' + ok + ' / ' + refs.length + ' 段对话');
+          page.refresh();
+          if (ok === refs.length) { goal.value = ''; goal.style.height = ''; refs = []; picked = []; duplicate = last = selectedFollow = null; }
+          return;
+        }
+        if (singleRef && !force) {
+          if (singleRef.waiting) throw new Error('请先处理原对话或任务的确认请求');
+          if (singleRef.kind === 'team') {
+            await teams.supplement(singleRef.team, text, last.receipt);
+          } else {
+            if (!singleRef.open && singleRef.s && page.chatOk(singleRef.tool)) {
+              const dir = singleRef.s.dir || projects()[0];
+              if (!await page.chat(singleRef.tool, dir, singleRef.s.id, false, null, { text, operation: last.receipt })) return;
+            } else {
+              await page.sayTo({ id: singleRef.id, s: singleRef.s, t: singleRef.t }, text, last.receipt);
+              toast('已送达');
+            }
+          }
+          goal.value = ''; goal.style.height = ''; refs = []; picked = []; duplicate = last = selectedFollow = null;
+          return;
+        }
         if (target) {
           if (target.s || target.t) {
             if (target.status === 'waiting') throw new Error('请先处理原对话的确认请求');
@@ -247,7 +328,7 @@
               if (!await page.chat(target.tool, target.project, target.s.id, false, null, { text, operation: last.receipt })) return;
             } else { await page.sayTo({ ...target, id: target.s?.id }, text, last.receipt); toast('已送达'); }
           } else await teams.supplement(target, text, last.receipt);
-        } else if (!later() && RemoteFollowUp.address(text)) {
+        } else if (!later() && !refs.length && RemoteFollowUp.address(text)) {
           await teams.dispatch(data);
         } else {
           if (!projects().length) { page.go('projects', true); return toast('请先添加一个项目'); }
@@ -261,12 +342,12 @@
             if (!await page.chat(tool, dir, null, false, null, { text, operation: last.receipt })) return;
           } else if (!page.has('teams-roster')) return teams.begin(data);
           else {
-            duplicate = await teams.dispatch({ ...data, separate: force });
+            duplicate = await teams.dispatch({ ...data, separate: force || refs.length > 0 });
             if (duplicate) return;
           }
         }
-        const started = !target && !later() && !chat() && !RemoteFollowUp.address(text);
-        goal.value = ''; goal.style.height = ''; picked = []; duplicate = last = selectedFollow = null;
+        const started = !target && !later() && !chat() && (refs.length > 0 || !RemoteFollowUp.address(text));
+        goal.value = ''; goal.style.height = ''; refs = []; picked = []; duplicate = last = selectedFollow = null;
         if (started) {
           toast('已派出任务');
           page.go('tasks');

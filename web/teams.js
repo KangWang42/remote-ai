@@ -511,7 +511,7 @@
     toast(result.queued ? '排队中' : '已送达');
     await reloadTeams(); await page.refresh();
   }
-  async function dispatch({ id, goal, dirs, autonomy, leader: requested, separate }) {
+  async function dispatch({ id, goal, dirs, autonomy, leader: requested, separate, context }) {
     const address = window.RemoteFollowUp.address(goal);
     if (address) {
       await window.RemoteFollowUp.send(address, work, deviceCards(), page.has('teams') && hasV2());
@@ -530,9 +530,10 @@
     if (effort) leader.effort = effort;
     const item = { id, goal, ...projectFields(dirs), mode: 'lead', auto_roster: true, tools: [tool], roster: [leader] };
     if (hasAutonomy(item.mode)) item.autonomy = autonomy;
+    if (context) item.context = context;
     const rules = savedRules().trim();
     if (rules) item.rules = rules;
-    const made = await startTeam(item, separate);
+    const made = await startTeam(item, separate || !!context);
     if (made.duplicate) return made.duplicate;
     if (made.team) teams = [made.team, ...(teams || []).filter(t => t.id !== made.team.id)];
     await Promise.all([reloadTeams(), page.refresh()]);
@@ -1055,8 +1056,9 @@
         }
         if (hasAutonomy(plan.mode)) item.autonomy = plan.autonomy;
         if (trimmedRules) item.rules = trimmedRules;
+        if (seed.context) item.context = seed.context;
         const finish = async separate => {
-          const made = await startTeam(item, separate);
+          const made = await startTeam(item, separate || !!seed.context);
           if (made.duplicate) {
             const target = made.duplicate, receipt = newId();
             p.sheet.push({ title: '新任务', build(q) {

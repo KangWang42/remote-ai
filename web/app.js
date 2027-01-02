@@ -2622,21 +2622,50 @@
         try { await api('api/login', ticket ? { ticket } : { password: given }); }
         catch (error) { showLogin(); $('login-error').textContent = ticket ? '这个窗口的登录已过期，请从电脑端程序重新打开' : error.message; return; }
       }
+      // Inside the Android app, Workbench has usually just fetched `/api/terminal`: hydrate frame 1
+      // immediately so switching to Agent never blocks on a slow mobile/VPN round-trip.
+      let hydrated = false;
+      if (!given && !ticket && !/^[a-f0-9]{32}$/.test(wanted) && native && typeof native.cachedSnapshot === 'function') {
+        try {
+          const raw = native.cachedSnapshot();
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (parsed && parsed.device) {
+            project = history.state && history.state.project || new URLSearchParams(location.search).get('project') || '';
+            if (project) tab = 'projects';
+            else { const requested = new URLSearchParams(location.search).get('tab'); if (['tasks', 'projects', 'together', 'me'].includes(requested)) tab = requested; }
+            data = parsed;
+            lastRev = Number(data && data.rev) || 0;
+            if (data.device.shell) TOOLS.shell = data.device.shell;
+            $('heading').textContent = project || TABS[tab];
+            $('home').dataset.tab = tab;
+            document.querySelectorAll('#tabs button').forEach(b => {
+              if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
+              else b.removeAttribute('aria-current');
+            });
+            $('home').hidden = false; $('tabs').hidden = false;
+            if (views[tab] && views[tab].open) views[tab].open();
+            draw();
+            hydrated = true;
+          }
+        } catch (error) { /* fall back to normal network boot */ }
+      }
       if (!/^[a-f0-9]{32}$/.test(wanted)) early = fetch('api/terminal', { credentials: 'same-origin' }).then(reply => reply.ok ? reply.json() : null).catch(() => null);
       const session = await (await fetch('api/session', { credentials: 'same-origin' })).json();
       relayVersion = session.version || '';
       if (!session.signed_in) return showLogin();
       if (/^[a-f0-9]{32}$/.test(wanted)) return location.replace('terminal/?id=' + wanted);
-      project = history.state && history.state.project || new URLSearchParams(location.search).get('project') || '';
-      if (project) tab = 'projects';
-      else { const requested = new URLSearchParams(location.search).get('tab'); if (['tasks', 'projects', 'together', 'me'].includes(requested)) tab = requested; }
-      $('heading').textContent = project || TABS[tab];
-      $('home').dataset.tab = tab;
-      document.querySelectorAll('#tabs button').forEach(b => {
-        if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
-        else b.removeAttribute('aria-current');
-      });
-      $('home').hidden = false; $('tabs').hidden = false;
+      if (!hydrated) {
+        project = history.state && history.state.project || new URLSearchParams(location.search).get('project') || '';
+        if (project) tab = 'projects';
+        else { const requested = new URLSearchParams(location.search).get('tab'); if (['tasks', 'projects', 'together', 'me'].includes(requested)) tab = requested; }
+        $('heading').textContent = project || TABS[tab];
+        $('home').dataset.tab = tab;
+        document.querySelectorAll('#tabs button').forEach(b => {
+          if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
+          else b.removeAttribute('aria-current');
+        });
+        $('home').hidden = false; $('tabs').hidden = false;
+      }
       refresh();
     } catch (error) { showLogin(); $('login-error').textContent = '连不上服务，请检查地址'; }
   })();
